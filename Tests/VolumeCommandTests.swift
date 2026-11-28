@@ -76,7 +76,10 @@ import Foundation
         }
         let play = PhrasePattern(slot: .playVideoPhrase, text: "Play video", similar: true, dictionaries: dictionaries)
         check(play.kind(for: "Play a video") == .dictionary, "Play a video is shipped from the shared dictionary")
-        check(HomeCommand.all.first?.slots == [.silentPhrase, .silencePhrase], "Shush remains first")
+        // The later “above unsilence” request replaces the earlier Shush-first order.
+        let silenceIndex = HomeCommand.all.firstIndex { $0.slots == [.silentPhrase, .silencePhrase] }!
+        let restoreIndex = HomeCommand.all.firstIndex { $0.slots == [.unsilencePhrase] }!
+        check(restoreIndex == silenceIndex + 1, "Silence Voice is immediately above Unsilence Voice")
 
         final class Fixture {
             var volume: Int? = 49
