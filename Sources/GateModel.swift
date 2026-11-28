@@ -568,6 +568,32 @@ import SwiftUI
     @Published private(set) var speakerOutputSettings = SpeakerOutputSettings.load()
     @Published private(set) var speakerOutputStatus: String?
     private var showVoiceDetector = StandaloneWake()
+    private var showTranscriptionDetector = StandaloneWake()
+    @Published var showTranscriptionPhrase = PhraseSlot.showTranscriptionPhrase.savedValue() {
+        didSet { UserDefaults.standard.set(showTranscriptionPhrase, forKey: "showTranscriptionPhrase"); updatePhrases() }
+    }
+    @Published private(set) var liveTranscriptionRequest: UUID?
+    var openHome: (() -> Void)?
+
+    // Explicit Show live transcription is independent of passive phrase feedback.
+    // Reuse the singleton Home opener and retain the scroll request until it appears. — GPT-6.1 Sol
+    @discardableResult func revealLiveTranscription() -> Bool {
+        guard !quitting, let openHome else { return false }
+        liveTranscriptionRequest = UUID()
+        openHome()
+        phraseWindow.show() // Also unminimize the existing Home, without moving it.
+        return true
+    }
+    func didRevealLiveTranscription(_ request: UUID) {
+        if liveTranscriptionRequest == request { liveTranscriptionRequest = nil }
+    }
+    private func requestLiveTranscription(receipt: UUID) {
+        guard !quitting, repetitions.shouldRun(receipt) else { finishCommand(receipt, .superseded); return }
+        let requested = revealLiveTranscription()
+        finishCommand(receipt, requested ? .submitted : .failedBeforeDispatch,
+                      detail: requested ? "Requested H Chat at Live transcription." : "Open H Chat from the menu bar, then try again.")
+        if requested, repetitions.isFirst(receipt) { feedback.play(PhraseSlot.showTranscriptionPhrase.cue) }
+    }
     private var spotifyVolumeDetector = SpotifyCommandVolumePhrase()
     private var outputVolumeDetector = OutputCommandVolumePhrase()
     private var speedDetector = ChatSpeedPhrase()
@@ -747,7 +773,16 @@ import SwiftUI
     }
     private var compiledPatterns: [PhraseSlot: [PhrasePattern]] = [:]
     private var configuredPatterns: [PhraseSlot: [PhrasePattern]] = [:]
-    func patterns(for slot: PhraseSlot) -> [PhrasePattern] { compiledPatterns[slot] ?? [] }
+    func patterns(for slot: PhraseSlot) -> [PhrasePattern] {
+        guard slot == .showTranscriptionPhrase else { return compiledPatterns[slot] ?? [] }
+        return (compiledPatterns[slot] ?? []).filter { !customOwnsNewTranscriptionPhrase($0, slot: slot) }
+    }
+    private func customOwnsNewTranscriptionPhrase(_ pattern: PhrasePattern, slot: PhraseSlot) -> Bool {
+        slot == .showTranscriptionPhrase && customScriptPhrases?.command(for: pattern.text) != nil
+    }
+    var transcriptionPhraseConflict: Bool {
+        (configuredPatterns[.showTranscriptionPhrase] ?? []).contains { customOwnsNewTranscriptionPhrase($0, slot: .showTranscriptionPhrase) }
+    }
     var phrasePatterns: [PhrasePattern] { PhraseSlot.allCases.flatMap { patterns(for: $0) } + activeSpeakerCommands.map(\.pattern) }
     // Every phrase for an audio action, with the section that owns it, so the cue follows the match.
     private func patterns(for action: VoiceAudioAction) -> [(slot: PhraseSlot, pattern: PhrasePattern)] {
@@ -831,6 +866,7 @@ import SwiftUI
         case .switchAppPhrase: return \.switchAppPhrase
         case .openAppPhrase: return \.openAppPhrase
         case .showVoicePhrase: return \.showVoicePhrase
+        case .showTranscriptionPhrase: return \.showTranscriptionPhrase
         case .setSpeedPhrase: return \.setSpeedPhrase
         case .zoomInPhrase: return \.zoomInPhrase
         case .zoomOutPhrase: return \.zoomOutPhrase
@@ -977,6 +1013,7 @@ import SwiftUI
             self?.nextTrackDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.historyDetectors.audio(level: level, seconds: seconds, at: audioTime)
             self?.showVoiceDetector.audio(level: level, seconds: seconds, at: audioTime)
+            self?.showTranscriptionDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.spotifyVolumeDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.speedDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.outputVolumeDetector.audio(level: level, seconds: seconds, at: audioTime)
@@ -1538,7 +1575,9 @@ import SwiftUI
     private func reservesCustomPhrase(_ utterance: String, includeDisabledSpeakers: Bool = false, excluding slot: PhraseSlot? = nil) -> Bool {
         let words = PhraseMatcher.words(utterance)
         let speakers = includeDisabledSpeakers ? configuredSpeakerCommands : activeSpeakerCommands
-        return configuredPatterns.filter { $0.key != slot }.values.joined().contains { !$0.matches(in: words, forReservation: true).isEmpty }
+        return configuredPatterns.filter { $0.key != slot }.contains { entry in
+            entry.value.contains { !customOwnsNewTranscriptionPhrase($0, slot: entry.key) && !$0.matches(in: words, forReservation: true).isEmpty }
+        }
             || speakers.contains { !$0.pattern.matches(in: words).isEmpty }
     }
 
@@ -1589,6 +1628,7 @@ import SwiftUI
         musicPhraseDetector.reset()
         nextTrackDetector.reset(); historyDetectors.reset()
         showVoiceDetector.reset()
+        showTranscriptionDetector.reset()
         spotifyVolumeDetector.reset()
         speedDetector.reset()
         outputVolumeDetector.reset()
@@ -2216,6 +2256,7 @@ import SwiftUI
         nextTrackDetector.update(text, at: Diagnostics.now, timings: timings)
         historyDetectors.update(text, at: Diagnostics.now, timings: timings)
         showVoiceDetector.update(text, at: Diagnostics.now, timings: timings)
+        showTranscriptionDetector.update(text, at: Diagnostics.now, timings: timings)
         spotifyVolumeDetector.update(text, at: Diagnostics.now, timings: timings)
         speedDetector.update(text, at: Diagnostics.now, timings: timings)
         outputVolumeDetector.update(text, at: Diagnostics.now, timings: timings)
@@ -2256,7 +2297,8 @@ import SwiftUI
         let wakePatterns = patterns(for: .wakePhrase)
         var endPatterns = patterns(for: .sleepPhrase)
         if let spelling = FinalizedEndSpelling.pattern(in: transcript, finalized: utteranceEnded,
-            active: voice.connected && !busy && !endingVoice, alternativesEnabled: similarPhrases,
+            presence: observedVoicePresence, hasCallIdentity: receiptSession != nil,
+            eligible: !busy && !endingVoice, alternativesEnabled: similarPhrases,
             endPatterns: endPatterns,
             ownedElsewhere: customScriptPhrases?.command(for: transcript) != nil ||
                 reservesCustomPhrase(transcript, includeDisabledSpeakers: true, excluding: .sleepPhrase)) {
@@ -2273,6 +2315,7 @@ import SwiftUI
             nextTrackDetector.cancelPending(patterns: patterns(for: .nextTrackPhrase), endPatterns: endPatterns)
             historyDetectors.cancelPending(aliases: historyPatterns, endPatterns: endPatterns)
             showVoiceDetector.cancelPending(patterns: patterns(for: .showVoicePhrase), endPatterns: endPatterns)
+            showTranscriptionDetector.cancelPending(patterns: patterns(for: .showTranscriptionPhrase), endPatterns: endPatterns)
             spotifyVolumeDetector.cancelPending(prefixes: patterns(for: .spotifyVolumePhrase), endPatterns: endPatterns)
             speedDetector.cancelPending(prefixes: patterns(for: .setSpeedPhrase), endPatterns: endPatterns)
             outputVolumeDetector.cancelPending(prefixes: patterns(for: .outputVolumePhrase), endPatterns: endPatterns)
@@ -2464,6 +2507,16 @@ import SwiftUI
                 repeatShowVoice(receipt: id)
             }
         }
+        let transcriptionPatterns = patterns(for: .showTranscriptionPhrase)
+        if let first = transcriptionPatterns.first,
+           showTranscriptionDetector.poll(at: Diagnostics.now, phrase: first.text, similar: first.similar,
+                                          rejectNegated: true, patterns: transcriptionPatterns, directOnly: true) {
+            standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: transcriptionPatterns)
+            if let id = reserveSpeech(PhraseSlot.showTranscriptionPhrase.rawValue, range: showTranscriptionDetector.acceptedRange,
+                repeatAction: { [weak self] id in self?.requestLiveTranscription(receipt: id) }) {
+                requestLiveTranscription(receipt: id)
+            }
+        }
         // A full prefix + destination is required. Consume matching app prefixes too: the
         // generic "Switch" app prefix must not also open an app named after a speaker.
         let speakerCommands = activeSpeakerCommands
@@ -2486,7 +2539,7 @@ import SwiftUI
             for accepted in zooms { requestZoom(accepted.command, range: accepted.range) }
         }
         let appCommands = appCommandDetector.poll(switchPrefixes: patterns(for: .switchAppPhrase), openPrefixes: patterns(for: .openAppPhrase),
-            reserved: patterns(for: .showVoicePhrase) + activeSpeakerCommands.map(\.pattern),
+            reserved: patterns(for: .showVoicePhrase) + patterns(for: .showTranscriptionPhrase) + activeSpeakerCommands.map(\.pattern),
             reservedSwitchPrefixes: activeSpeakerPrefixes,
             immediateSwitchNames: desktopCommands.commandNames(spellings: appNameSpellings) { [weak self] in
                 guard let self, !self.quitting, self.enabled, !self.notificationReplies.interceptsSpeech else { return }

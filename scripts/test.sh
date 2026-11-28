@@ -143,5 +143,7 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCor
 "$build_dir/RelativeVolumeTests"
 
 # This exceptional End spelling only enters the shared detector after a real final.
-swiftc -swift-version 5 -parse-as-library Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/FinalizedEndSpelling.swift Tests/FinalizedEndSpellingTests.swift -o "$build_dir/FinalizedEndSpellingTests"
+swiftc -swift-version 5 -parse-as-library Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VolumeAdjustment.swift Sources/SpotifyVolumeSession.swift Sources/FinalizedEndSpelling.swift Tests/FinalizedEndSpellingTests.swift -o "$build_dir/FinalizedEndSpellingTests"
 "$build_dir/FinalizedEndSpellingTests"
+swiftc -swift-version 5 -parse-as-library Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Tests/ShowTranscriptionPhraseTests.swift -o "$build_dir/ShowTranscriptionPhraseTests"
+"$build_dir/ShowTranscriptionPhraseTests"

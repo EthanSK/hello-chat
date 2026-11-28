@@ -14,6 +14,85 @@ import SwiftUI
         else { throw XCTSkip("Run scripts/test-control-integration.sh with its isolated home.") }
     }
     // Stock names must appear in the same launch that migrates them; never touch live routes. — GPT-6.1 Sol
+    func testLiveTranscriptionRequestKeepsTranscriptAndUsesOnlySingletonOpener() async throws {
+        try isolatedHome()
+        let model = GateModel(enableSpotifyControl: false)
+        let transcript = model.transcript
+        XCTAssertFalse(model.revealLiveTranscription(), "An absent Home opener reports unavailable without losing state")
+        XCTAssertNil(model.liveTranscriptionRequest)
+        var openings = 0
+        model.openHome = { openings += 1 }
+        XCTAssertTrue(model.revealLiveTranscription())
+        let first = try XCTUnwrap(model.liveTranscriptionRequest)
+        XCTAssertEqual(openings, 1)
+        XCTAssertTrue(model.revealLiveTranscription())
+        let second = try XCTUnwrap(model.liveTranscriptionRequest)
+        XCTAssertNotEqual(first, second, "A repeated explicit request can scroll an already-open Home again")
+        model.didRevealLiveTranscription(first)
+        XCTAssertEqual(model.liveTranscriptionRequest, second, "An older view update cannot consume the next request")
+        model.didRevealLiveTranscription(second)
+        XCTAssertNil(model.liveTranscriptionRequest)
+        XCTAssertEqual(model.transcript, transcript, "Showing transcription never clears it")
+        XCTAssertEqual(openings, 2)
+        await model.notificationReplies.shutdown()
+    }
+
+    func testExistingCustomCommandKeepsTheNewTranscriptionPhrase() async throws {
+        try isolatedHome()
+        let file = CustomScriptPhrases.file
+        let previous = try? Data(contentsOf: file)
+        defer { if let previous { try? previous.write(to: file) } else { try? FileManager.default.removeItem(at: file) } }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let command = CustomScriptPhrases.Command(name: "Existing words", phrases: ["Show live transcription"], executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+        try JSONEncoder().encode([command]).write(to: file)
+        let model = GateModel(enableSpotifyControl: false)
+        model.loadCustomScriptPhrases()
+        XCTAssertTrue(model.transcriptionPhraseConflict)
+        XCTAssertTrue(model.patterns(for: .showTranscriptionPhrase).isEmpty, "A new stock command cannot steal a saved custom phrase")
+        XCTAssertEqual(model.customCommands, [command])
+        XCTAssertEqual(try JSONDecoder().decode([CustomScriptPhrases.Command].self, from: Data(contentsOf: file)), [command])
+        await model.notificationReplies.shutdown()
+    }
+
+    func testLiveTranscriptionScrollsActualHomeWithoutShowingAWindow() async throws {
+        try isolatedHome()
+        _ = NSApplication.shared
+        let model = GateModel(enableSpotifyControl: false)
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 480, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: MainView(model: model, zoom: InterfaceZoom(), updater: AppUpdater()))
+        window.contentView = view
+        func scrollView(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.lazy.compactMap { scrollView(in: $0) }.first
+        }
+        // Wait only for this offscreen SwiftUI layout; never raise or activate it.
+        for _ in 0..<30 { view.layoutSubtreeIfNeeded(); if scrollView(in: view) != nil { break }; try await Task.sleep(nanoseconds: 10_000_000) }
+        let scroll = try XCTUnwrap(scrollView(in: view))
+        let document = try XCTUnwrap(scroll.documentView)
+        let bottom = max(0, document.bounds.height - scroll.contentView.bounds.height)
+        XCTAssertGreaterThan(bottom, 200, "Use the real long Home, not a matching implementation stub")
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom)); scroll.reflectScrolledClipView(scroll.contentView)
+        let before = scroll.contentView.bounds.minY
+        model.openHome = {} // Keep the physical user window and focus untouched.
+        XCTAssertTrue(model.revealLiveTranscription())
+        for _ in 0..<30 { try await Task.sleep(nanoseconds: 10_000_000); view.layoutSubtreeIfNeeded(); if model.liveTranscriptionRequest == nil { break } }
+        XCTAssertNil(model.liveTranscriptionRequest)
+        XCTAssertLessThan(scroll.contentView.bounds.minY, before)
+        XCTAssertLessThanOrEqual(scroll.contentView.bounds.minY, 50, "Live transcription is at the top")
+        if let directory = ProcessInfo.processInfo.environment["HCHAT_COMMAND_SETTINGS_CAPTURE_DIR"] {
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            let destination = URL(fileURLWithPath: directory)
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+            try png.write(to: destination.appendingPathComponent("home-transcription-revealed.png"))
+        }
+        XCTAssertFalse(window.isVisible)
+        await model.notificationReplies.shutdown()
+    }
+
     func testRenamedVoiceDefaultsLoadImmediatelyAndPreserveCustomDictionaries() async throws {
         try isolatedHome()
         let defaults = UserDefaults.standard

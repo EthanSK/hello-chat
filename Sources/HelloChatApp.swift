@@ -517,9 +517,12 @@ private struct HControlWindow: ViewModifier {
 
     func body(content: Content) -> some View {
         content.onAppear {
-            control.openWindow = { id in
-                openWindow(id: id); NSApp.activate(ignoringOtherApps: true)
+            let open = openWindow
+            let show: (String) -> Void = { id in
+                open(id: id); NSApp.activate(ignoringOtherApps: true)
             }
+            control.openWindow = show
+            control.model.openHome = { show("main") }
         }
     }
 }
@@ -572,6 +575,7 @@ struct MainView: View {
     private var connecting: Bool { model.status == "Connecting" }
     var body: some View {
         GeometryReader { viewport in
+            ScrollViewReader { scroll in
             Form {
                 Section {
                     TranscriptPane(segments: model.transcript.isEmpty ? [] : [model.transcript], phrase: model.wakePhrase, endPhrase: model.sleepPhrase,
@@ -599,7 +603,7 @@ struct MainView: View {
                         .disabled(model.busy).accessibilityIdentifier("voiceRefreshButton")
                     }
                     .textCase(nil)
-                }
+                }.id("liveTranscription")
                 if updater.waitingToInstall {
                     Section {
                         Text("Update ready.")
@@ -680,6 +684,10 @@ struct MainView: View {
                                   rewindSeconds: model.rewindVideoSeconds).equatable()
                     PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.musicSlots).equatable()
                     PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.desktopSlots).equatable()
+                    if model.transcriptionPhraseConflict {
+                        Text("A custom command already uses a Show live transcription phrase. Change that phrase in its gear to use both commands.")
+                            .foregroundStyle(.orange).accessibilityIdentifier("transcriptionPhraseConflict")
+                    }
                     if model.isCommandListed(.speakerOutput, on: .home) {
                         SpeakerOutputCommandRow(model: model, origin: .home)
                     }
@@ -697,6 +705,9 @@ struct MainView: View {
             .coordinateSpace(name: TranscriptPane.coordinateSpace)
             // Presented from the whole Form, not its row, so live layout changes can't dismiss it. — Claude Opus 5.5
             .sheet(isPresented: $editingMicrophonePriority) { MicrophonePriorityEditor(inputs: model.inputs) }
+            .onAppear { revealTranscription(using: scroll) }
+            .onChange(of: model.liveTranscriptionRequest) { _ in revealTranscription(using: scroll) }
+            }
         }
         .frame(minWidth: 380, minHeight: 380)
         .modifier(CommandSettingsHost(model: model, origin: .home))
@@ -708,6 +719,11 @@ struct MainView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshPermissions(); model.refreshVideoBridge() // A status check only; no playback change.
         }
+    }
+    private func revealTranscription(using scroll: ScrollViewProxy) {
+        guard let request = model.liveTranscriptionRequest else { return }
+        scroll.scrollTo("liveTranscription", anchor: .top)
+        model.didRevealLiveTranscription(request)
     }
 }
 
@@ -1135,6 +1151,7 @@ private extension PhraseSlot {
         case .zoomInPhrase: return "Sends Zoom In to the app you’re using."
         case .zoomOutPhrase: return "Sends Zoom Out to the app you’re using."
         case .showVoicePhrase: return "Opens the current Voice chat in Codex, or your last Voice chat if the call has ended."
+        case .showTranscriptionPhrase: return "Brings H Chat to the front and scrolls Home to Live transcription. The transcript and your Voice call stay as they are."
         case .setSpeedPhrase: return "Sets Standard, Fast or Ultrafast in the current Codex Voice chat through Model Bar. Your model, reasoning and ordinary new-chat defaults stay the same. Without a speed name, it does nothing."
         case .callDotPhrase: return "Opens Your dot in ChatGPT and starts a call. It won’t start while Codex Voice is active or its status is unknown. A Dot call that’s already active or opening is left alone."
         case .hangUpDotPhrase: return "Ends the Dot call shown in ChatGPT. If Dot call controls aren’t available, it does nothing."
