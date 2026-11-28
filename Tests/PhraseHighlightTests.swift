@@ -11,15 +11,15 @@ import Foundation
         let longTranscript = "Hello Chat. " + String(repeating: "Earlier speech. ", count: 100) + "Unsilenced Chat."
         check(runs(longTranscript).map(\.text).joined() == longTranscript, "The live transcript never drops its earlier characters")
         check(runs(longTranscript).first?.kind == .exact, "Earlier text remains highlighted beyond 600 characters")
-        check(runs("Unsilenced Chat. Unsilenced Chad.").filter { $0.kind != nil }.map(\.kind) == [.dictionary, .dictionary], "Observed real-word audio spellings share dictionary orange")
-        check(runs("Unsilenced Chat", "Hello Chat", false).allSatisfy { $0.kind == nil }, "Exact-only mode does not accept added audio variants")
-        let microphoneText = "Mute, CHAT! Silent Chat. Silence Chat. mute charts."
+        check(runs("Unsilenced Voice.").filter { $0.kind != nil }.map(\.kind) == [.dictionary], "The renamed stock Voice phrase uses dictionary orange")
+        check(runs("Unsilenced Voice", "Hello Chat", false).allSatisfy { $0.kind == nil }, "Exact-only mode does not accept added audio variants")
+        let microphoneText = "Mute, CHAT! Silence Voice. Silence Chat. mute charts."
         let microphoneRuns = runs(microphoneText)
         check(microphoneRuns.map(\.text).joined() == microphoneText, "Microphone highlighting preserves the exact transcript")
-        check(microphoneRuns.filter { $0.kind != nil }.map(\.text) == ["Mute, CHAT", "Silent Chat", "Silence Chat"], "All microphone commands highlight without fuzzy lookalikes")
+        check(microphoneRuns.filter { $0.kind != nil }.map(\.text) == ["Mute, CHAT", "Silence Voice", "Silence Chat"], "All stock controls highlight without fuzzy lookalikes")
         check(microphoneRuns.filter { $0.kind != nil }.allSatisfy { $0.kind == .exact }, "Microphone commands use the existing exact-match green classification")
-        check(runs("Silent Chat", "Start Lantern", false, end: "End Lantern").first?.kind == .exact, "Microphone commands are independent of custom wake/end phrases and similar-word mode")
-        check(runs("Mute Chad. Silent Chad. Silence Chad.").filter { $0.kind != nil }.map(\.kind) == [.dictionary, .dictionary, .dictionary], "Controlled microphone mishearings use dictionary orange")
+        check(runs("Silence Voice", "Start Lantern", false, end: "End Lantern").first?.kind == .exact, "Voice controls are independent of custom wake/end phrases and similar-word mode")
+        check(runs("Mute Chad. Silenced Voice. Silence Chad.").filter { $0.kind != nil }.map(\.kind) == [.dictionary, .dictionary, .dictionary], "Controlled audio mishearings use dictionary orange")
         check(runs("Mute Chad", "Hello Chat", false).allSatisfy { $0.kind == nil }, "Exact-only mode disables the microphone dictionary")
         check(runs("mute charts. silent cat.").allSatisfy { $0.kind == nil }, "The microphone dictionary does not accept other actions or broad lookalikes")
         let customMicrophone = PhraseHighlights.runs(in: "Quiet Lantern. Mute Chat.", phrase: "Hello Chat", similar: true, controlPhrases: ["Quiet Lantern"])
@@ -64,9 +64,20 @@ import Foundation
         for text in ["UI Chat", "UIChat", "U I C H A T", "B Chat", "BChat", "be chat", "bee chat", "H Chat", "by H chat", "handled by H chats", "B Y H C H A T"] {
             check(runs(text, end: "Bye Chat").allSatisfy { $0.kind == nil }, "Safe discussion aliases stay unhighlighted")
         }
-        for text in ["Unmute Chat", "Unsilence Chat"] {
+        for text in ["Unmute Chat", "Unsilence Voice"] {
             check(runs(text).filter { $0.kind != nil }.map(\.text) == [text], "Inverse commands highlight as their complete phrases")
         }
+        // Former primaries are explicit retained rows after the name migration.
+        // Use the runtime's configured-pattern path rather than pretending they
+        // are still the no-settings fallback's current primary names.
+        let legacyConfiguration = PhraseConfiguration(rows: [.silentPhrase: ["Silent Chat"], .unsilencePhrase: ["Unsilence Chat"]])
+        let legacyDictionaries = PhraseDictionaries(savedByTrigger: [:], active: legacyConfiguration)
+        let legacyPatterns = [PhrasePattern(slot: .silentPhrase, text: "Silent Chat", similar: true, dictionaries: legacyDictionaries),
+                              PhrasePattern(slot: .unsilencePhrase, text: "Unsilence Chat", similar: true, dictionaries: legacyDictionaries)]
+        let legacy = PhraseHighlights.runs(in: "Silent Chat. Unsilenced Chat. Unsilenced Chad.", phrase: "Hello Chat", similar: true,
+                                          patterns: legacyPatterns).filter { $0.kind != nil }
+        check(legacy.map(\.text) == ["Silent Chat", "Unsilenced Chat", "Unsilenced Chad"], "Configured legacy rows retain exact transcript spans")
+        check(legacy.map(\.kind) == [.exact, .dictionary, .dictionary], "Legacy rows retain exact/dictionary colors")
         let overlap = runs("Bye Chat", "Bye Chatt", end: "Bye Chat")
         check(overlap.map(\.text).joined() == "Bye Chat" && overlap.count == 1 && overlap.first?.kind == .exact, "Exact end wins an overlapping fuzzy wake without duplicating text")
         check(runs("Hello Chat", end: "Hello Chat").filter { $0.kind != nil }.count == 1, "Identical temporary field values highlight once")
