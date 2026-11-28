@@ -26,8 +26,8 @@ import Foundation
             check(!detector.poll(at: 1, phrase: slot.defaultText, similar: false, rejectNegated: true, ending: slot.ending, patterns: patterns), "New default row preserves the mention guard")
         }
         check((savedDefaults.dictionary(forKey: PhraseList.defaultsKey)?["futurePhrase"] as? [String]) == ["Keep me"], "Future-build preferences survive seeding")
-        check(seeded[.mutePhrase] == ["Mute mic"] && seeded[.silentPhrase] == ["Mute speakers", "Silent speakers", "Silent speaker", "Shush"], "New installs list both mute aliases")
-        check(PhraseAction.allCases.filter { $0.settingsTitle.hasSuffix(" (Codex Voice)") } == [.wake, .end, .muteMicrophone, .unmuteMicrophone, .silenceSpeakers, .unsilenceSpeakers, .setSpeed], "Call start, end, audio and speed controls carry the Codex Voice scope in the list and its editor")
+        check(seeded[.mutePhrase] == ["Mute mic"] && seeded[.silentPhrase] == ["Silent Chat", "Mute speakers", "Silent speakers", "Silent speaker", "Shush"], "New installs keep the former primary and mute aliases")
+        check(PhraseAction.allCases.filter { $0.settingsTitle.hasSuffix(" (Codex Voice)") } == [.muteMicrophone, .unmuteMicrophone, .setSpeed], "Microphone and speed keep their scope; the renamed Voice rows use Ethan's exact titles")
         let configuration = PhraseConfiguration(rows: Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.map {
             ($0, [$0.savedValue(in: savedDefaults)] + (seeded[$0] ?? []))
         }))
@@ -62,7 +62,7 @@ import Foundation
         savedDefaults.set(["zoomInPhrase": ["Mute-mic"]], forKey: PhraseList.defaultsKey)
         PhraseList.seedDefaults(in: savedDefaults)
         let upgraded = PhraseList.decode(savedDefaults.object(forKey: PhraseList.defaultsKey))
-        check(upgraded[.zoomInPhrase] == ["Mute-mic"] && upgraded[.silentPhrase] == ["Mute speakers", "Silent speakers", "Silent speaker", "Shush"] && upgraded[.wakePhrase] == ["Start chat"] && upgraded[.mutePhrase] == nil, "Upgrade respects existing ownership and deleted old defaults")
+        check(upgraded[.zoomInPhrase] == ["Mute-mic"] && upgraded[.silentPhrase] == ["Silent Chat", "Mute speakers", "Silent speakers", "Silent speaker", "Shush"] && upgraded[.wakePhrase] == ["Start chat"] && upgraded[.mutePhrase] == nil, "Upgrade respects existing ownership and deleted old defaults")
         savedDefaults.set(["zoomInPhrase": ["Mute-mic"]], forKey: PhraseList.defaultsKey)
         PhraseList.seedDefaults(in: savedDefaults)
         check(PhraseList.decode(savedDefaults.object(forKey: PhraseList.defaultsKey))[.silentPhrase] == nil, "Removed mute alias stays removed")
@@ -168,7 +168,7 @@ import Foundation
         let extraClash = rows([.mutePhrase: ["Hush"], .unmutePhrase: ["hush"]])
         check(extraClash.issue(.unmutePhrase, row: 1) == .conflict(.mutePhrase) && extraClash.phrases(for: .unmutePhrase) == ["Unmute Chat"],
               "Opposite commands never share a phrase")
-        let shared = rows([.silencePhrase: ["Silent chat"], .switchAppPhrase: ["Open app"], .wakePhrase: ["Hello chat"]])
+        let shared = rows([.silencePhrase: [PhraseSlot.silentPhrase.defaultText], .switchAppPhrase: ["Open app"], .wakePhrase: ["Hello chat"]])
         check(shared.issue(.silencePhrase, row: 1) == .duplicate(.silentPhrase) && shared.issue(.switchAppPhrase, row: 1) == .duplicate(.openAppPhrase)
               && shared.issue(.wakePhrase, row: 1) == .duplicate(.wakePhrase), "A repeat for the same action is redundant, not a conflict")
         check(shared.phrases(for: .silencePhrase) == ["Silence Chat"] && shared.phrases(for: .openAppPhrase) == ["Open app"],

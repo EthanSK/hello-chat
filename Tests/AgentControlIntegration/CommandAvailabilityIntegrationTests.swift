@@ -13,6 +13,29 @@ import SwiftUI
               FileManager.default.fileExists(atPath: expected + "/control-fixture-owner")
         else { throw XCTSkip("Run scripts/test-control-integration.sh with its isolated home.") }
     }
+    // Stock names must appear in the same launch that migrates them; never touch live routes. — GPT-6.1 Sol
+    func testRenamedVoiceDefaultsLoadImmediatelyAndPreserveCustomDictionaries() async throws {
+        try isolatedHome()
+        let defaults = UserDefaults.standard
+        let keys = ["silentPhrase", "silencePhrase", "unsilencePhrase", "voicePrimaryNames20261128", "voiceLegacyNames20261128", PhraseList.defaultsKey, "phraseDictionaries"]
+        let before = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, before) { defaults.set(value, forKey: key) } }
+        defaults.removeObject(forKey: "voicePrimaryNames20261128")
+        defaults.removeObject(forKey: "voiceLegacyNames20261128")
+        defaults.set("Silent Chat", forKey: "silentPhrase")
+        defaults.set("Silence Chat", forKey: "silencePhrase")
+        defaults.set("Unsilence Chat", forKey: "unsilencePhrase")
+        defaults.set(["silentPhrase": ["Quiet please"]], forKey: PhraseList.defaultsKey)
+        defaults.set(["silentPhrase": ["Quiet alternate"]], forKey: "phraseDictionaries")
+        let model = GateModel(enableSpotifyControl: false)
+        XCTAssertEqual(model.silentPhrase, "Silence Voice")
+        XCTAssertEqual(model.unsilencePhrase, "Unsilence Voice")
+        XCTAssertEqual(model.phraseConfiguration.phrases(for: .silentPhrase).prefix(3), ["Silence Voice", "Quiet please", "Silent Chat"])
+        XCTAssertEqual(model.phraseDictionaries["silentPhrase:silentchat"], ["Quiet alternate"])
+        XCTAssertTrue(model.patterns(for: .silentPhrase).contains { $0.kind(for: "Silence Voice") == .exact })
+        XCTAssertTrue(model.patterns(for: .silentPhrase).contains { $0.kind(for: "Quiet alternate") != nil })
+        await model.notificationReplies.shutdown()
+    }
     func testAllCommandsStopMatchingAndKeepTheirSavedSettings() async throws {
         try isolatedHome()
         let defaults = UserDefaults.standard
@@ -151,10 +174,19 @@ import SwiftUI
         }
         try capture(Form { DisabledCommandsSection(model: model) }.formStyle(.grouped), name: "disabled-empty", height: 180)
         try capture(MainView(model: model, zoom: InterfaceZoom(), updater: AppUpdater()), name: "home-settings-commands", width: 480, height: 1500)
+        model.playVideoPhrase = "Play video"
+        try capture(Form { PhraseFields(model: model, configuration: model.phraseConfiguration, slots: [.playVideoPhrase]) }.formStyle(.grouped), name: "matching-first-phrase", width: 480, height: 160)
+        try capture(Form { PhraseFields(model: model, configuration: model.phraseConfiguration) }.formStyle(.grouped), name: "voice-command-order", width: 540, height: 620)
+        var speakerPreview = SpeakerOutputSettings()
+        speakerPreview.prefixes = "Switch output"
+        try capture(SpeakerOutputEditor(initial: speakerPreview, otherPatterns: [],
+            preview: { _ in XCTFail("A cue preview is render-only") },
+            save: { _ in XCTFail("A cue preview cannot save"); return false }), name: "speaker-output-cue")
         for command in HomeCommand.all {
             if command == .speakerOutput {
                 try capture(SpeakerOutputEditor(initial: model.speakerOutputSettings, otherPatterns: [],
                     initialEnabled: true, saveEnabled: { _ in XCTFail("Rendering cannot save Enabled") },
+                    preview: { _ in XCTFail("Rendering cannot play a sound") },
                     save: { _ in XCTFail("Rendering cannot save speakers"); return false }), name: "editor-" + command.id)
             } else {
                 try capture(CommandPhrasesView(model: model, slots: command.slots), name: "editor-" + command.id)

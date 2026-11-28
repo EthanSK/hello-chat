@@ -211,9 +211,10 @@ import Foundation
         // occurrence ownership. These are injected words, never a live shortcut. — GPT-6.1 Sol
         let shush = PhrasePattern(slot: .silentPhrase, text: "Shush", similar: true, dictionaries: configured)
         let shushForms = ["Shush"] + PhraseSlot.silentPhrase.stockSpellings(for: "Shush")
-        check(HomeCommand.all.first?.slots == [.silentPhrase, .silencePhrase], "Speaker silence is the first command group")
+        let silenceIndex = HomeCommand.all.firstIndex { $0.slots == [.silentPhrase, .silencePhrase] }!
+        check(HomeCommand.all[silenceIndex + 1].slots == [.unsilencePhrase], "Silence Voice is immediately above Unsilence Voice")
         let oldOrder = PhraseSlot.settingsGroups(PhraseSlot.allCases.filter { !$0.controlsVideo && !$0.controlsMusic && !$0.controlsDesktop && !$0.controlsDot })
-        check(PhraseSlot.settingsGroups(PhraseSlot.voiceSlots).dropFirst().elementsEqual(oldOrder.filter { $0.first?.action != .silenceSpeakers }, by: ==), "Other Voice rows retain their relative order")
+        check(PhraseSlot.settingsGroups(PhraseSlot.voiceSlots).filter { $0.first?.action != .silenceSpeakers }.elementsEqual(oldOrder.filter { $0.first?.action != .silenceSpeakers }, by: ==), "Other Voice rows retain their relative order")
         check(PhraseSlot.silentPhrase.action == .silenceSpeakers && VoiceAudioAction.silenceSpeakers.controlsSpeakers, "Shush keeps the speaker channel")
         func detectsShush(_ text: String, finalized: Bool = false) -> Bool {
             var detector = StandaloneWake()

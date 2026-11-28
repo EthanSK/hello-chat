@@ -66,12 +66,22 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
         var checks = 0
         func check(_ condition: Bool, _ message: String) { precondition(condition, message); checks += 1 }
         typealias Cue = FeedbackSounds.Cue
-        let commandCues: Set<Cue> = [.silent, .videoPaused, .videoPlayed, .rewind, .rewindFive, .rewindTen, .musicPause, .musicPlay, .spotifyVolume, .outputVolume, .youtubeVolume, .nextTrack, .back, .forward, .callDot, .hangUpDot, .switchApp, .openApp, .zoomIn, .zoomOut, .showVoice, .setSpeed, .customScript]
+        let commandCues: Set<Cue> = [.silent, .videoPaused, .videoPlayed, .rewind, .rewindFive, .rewindTen, .musicPause, .musicPlay, .spotifyVolume, .outputVolume, .youtubeVolume, .nextTrack, .back, .forward, .callDot, .hangUpDot, .switchApp, .openApp, .zoomIn, .zoomOut, .showVoice, .setSpeed, .customScript, .speakerOutput]
 
         // Each phrase slot owns a distinct sound, including the two ways to silence speakers.
         let slotCues = Set(PhraseSlot.allCases.map(\.cue))
-        check(slotCues.union([.microphoneDetected, .notificationReplyAccepted, .customScript]) == Set(Cue.allCases) && !slotCues.contains(.microphoneDetected),
-              "Phrase slots and the three non-slot cues account for every cue")
+        let dedicatedCues = Set(FeedbackSounds.DedicatedCommand.allCases.map(\.cue))
+        check(slotCues.isDisjoint(with: dedicatedCues) && dedicatedCues.count == FeedbackSounds.DedicatedCommand.allCases.count,
+              "Dedicated commands own distinct defaults outside PhraseSlot")
+        check(HomeCommand.all.filter { $0.slots.isEmpty }.map(\.id) == [FeedbackSounds.DedicatedCommand.speakerOutput.rawValue],
+              "Every dedicated Home command has a typed cue owner")
+        for command in FeedbackSounds.DedicatedCommand.allCases {
+            check(FeedbackSounds.selected("default", default: command.cue) == command.cue, "Default resolves to the dedicated cue")
+            check(FeedbackSounds.selected("off", default: command.cue) == nil, "Explicit off stays silent")
+            check(FeedbackSounds.selected("Wake", default: command.cue) == .wake, "Explicit override survives the new default")
+        }
+        check(slotCues.union(dedicatedCues).union([.microphoneDetected, .notificationReplyAccepted]) == Set(Cue.allCases) && !slotCues.contains(.microphoneDetected),
+              "Slots, dedicated commands and lifecycle cues account for every cue")
         check(slotCues.count == PhraseSlot.allCases.count, "Every phrase slot has a distinct sound")
         check(PhraseSlot.wakePhrase.cue == .wake && PhraseSlot.sleepPhrase.cue == .ended, "Wake and End keep their chimes")
         check(VoiceAudioAction.allCases.map { $0.slots.map(\.cue) } ==
@@ -103,7 +113,7 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
         }
 
         let speakerSlots = VoiceAudioAction.silenceSpeakers.slots
-        let overlapping = PhraseDictionaries(["silentchat": ["silence chat", "quiet speakers"]])
+        let overlapping = PhraseDictionaries(["silencevoice": ["silence chat", "quiet speakers"]])
         let speakerPatterns = speakerSlots.map {
             PhrasePattern(slot: $0, text: $0.defaultText, similar: true, dictionaries: overlapping)
         }
@@ -117,7 +127,7 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
                   "An accepted speaker phrase is consumed once")
             return speakerSlots[index].cue
         }
-        check(speakerCue("Silent Chat", patterns: speakerPatterns) == .silent, "First speaker phrase plays its sound")
+        check(speakerCue("Silence Voice", patterns: speakerPatterns) == .silent, "Renamed primary keeps its original slot sound")
         check(speakerCue("Silence Chat", patterns: speakerPatterns) == .speakersMuted, "Exact phrase takes priority over an overlapping alias")
         check(speakerCue("Quiet speakers", patterns: speakerPatterns) == .silent, "A dictionary alias keeps its slot's sound")
         let edited = zip(speakerSlots, ["Turn down voice", "Quiet now"]).map {

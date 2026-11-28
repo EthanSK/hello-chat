@@ -73,8 +73,8 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .wakePhrase: return "Wake phrase"
-        case .sleepPhrase: return "End phrase"
+        case .wakePhrase: return "Start Voice Phrase"
+        case .sleepPhrase: return "End Voice Phrase"
         case .mutePhrase: return "Mute phrase"
         case .unmutePhrase: return "Unmute phrase"
         case .silentPhrase: return "Silent phrase"
@@ -122,9 +122,9 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .sleepPhrase: return "Bye Chat"
         case .mutePhrase: return "Mute Chat"
         case .unmutePhrase: return "Unmute Chat"
-        case .silentPhrase: return "Silent Chat"
+        case .silentPhrase: return "Silence Voice"
         case .silencePhrase: return "Silence Chat"
-        case .unsilencePhrase: return "Unsilence Chat"
+        case .unsilencePhrase: return "Unsilence Voice"
         case .pauseVideoPhrase: return "Pause video"
         case .playVideoPhrase: return "Play video"
         case .rewindVideoPhrase: return "Rewind video"
@@ -165,12 +165,9 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     var controlsDot: Bool { [.callDotPhrase, .hangUpDotPhrase].contains(self) }
     static let dotSlots = allCases.filter(\.controlsDot)
     var controlsDesktop: Bool { [.switchAppPhrase, .openAppPhrase, .zoomInPhrase, .zoomOutPhrase, .showVoicePhrase, .outputVolumePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase].contains(self) }
-    // Ethan wants the Voice speaker-silence command first. This changes presentation only;
-    // declaration/detection order and all existing saved command identities stay intact. — GPT-6.1 Sol
-    static let voiceSlots: [Self] = {
-        let slots = allCases.filter { !$0.controlsVideo && !$0.controlsMusic && !$0.controlsDesktop && !$0.controlsDot }
-        return slots.filter { $0.action == .silenceSpeakers } + slots.filter { $0.action != .silenceSpeakers }
-    }()
+    // Ethan's later “Actually, no … above unsilence” replaces Silence-first: the pair
+    // follows the microphone rows, preserving every other row's relative order. — GPT-6.1 Sol
+    static let voiceSlots = allCases.filter { !$0.controlsVideo && !$0.controlsMusic && !$0.controlsDesktop && !$0.controlsDot }
     static let videoSlots = allCases.filter(\.controlsVideo)
     static let musicSlots = allCases.filter(\.controlsMusic)
     static let desktopSlots = allCases.filter(\.controlsDesktop)
@@ -190,12 +187,22 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     var ending: Bool { self == .sleepPhrase }
     var identifier: String { self == .sleepPhrase ? "endPhrase" : rawValue }
     func isDefault(_ text: String) -> Bool { PhraseMatcher.words(text) == PhraseMatcher.words(defaultText) }
+    // Retain the shipped Chat forms as editable alternatives when the stock primary is renamed.
+    // Custom text and dictionaries remain owned by their existing slot. — GPT-6.1 Sol
+    var previousVoiceDefault: String? {
+        switch self {
+        case .silentPhrase: return "Silent Chat"
+        case .unsilencePhrase: return "Unsilence Chat"
+        default: return nil
+        }
+    }
     func spellingKey(for text: String) -> String {
         isDefault(text) ? rawValue : rawValue + ":" + PhraseList.key(text)
     }
     func stockSpellings(for text: String) -> [String] {
         let additions = addedStockSpellings(for: text)
-        let existing = isDefault(text) ? Array(PhraseMatcher.knownSpellings(for: text, similar: true, ending: ending).dropFirst()) : []
+        let legacy = previousVoiceDefault.map { PhraseList.key($0) == PhraseList.key(text) } ?? false
+        let existing = isDefault(text) || legacy ? Array(PhraseMatcher.knownSpellings(for: text, similar: true, ending: ending).dropFirst()) : []
         var seen = Set([PhraseList.key(text)])
         return (existing + additions).filter { seen.insert(PhraseList.key($0)).inserted }
     }
@@ -303,15 +310,16 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
 
 enum PhraseAction: String, CaseIterable {
     case wake, end, muteMicrophone, unmuteMicrophone, silenceSpeakers, unsilenceSpeakers, pauseVideo, playVideo, rewind, rewindFive, rewindTen, mediaPlayPause, spotifyVolume, outputVolume, youtubeVolume, nextTrack, back, forward, callDot, hangUpDot, app, zoomIn, zoomOut, showVoice, setSpeed
-    // Ethan’s “brackets Codex” identifies the four call audio rows in Home and their phrase editors.
+    // Former “brackets Codex” scope stays on the microphone/speed rows. Ethan's
+    // 28 November exact Voice titles already name call playback/start/end. — GPT-6.1 Sol
     var settingsTitle: String {
         switch self {
-        case .wake: return "Wake phrase (Codex Voice)"
-        case .end: return "End phrase (Codex Voice)"
+        case .wake: return "Start Voice Phrase"
+        case .end: return "End Voice Phrase"
         case .muteMicrophone: return "Mute microphone (Codex Voice)"
         case .unmuteMicrophone: return "Unmute microphone (Codex Voice)"
-        case .silenceSpeakers: return "Silence speakers (Codex Voice)"
-        case .unsilenceSpeakers: return "Unsilence speakers (Codex Voice)"
+        case .silenceSpeakers: return "Silence Voice"
+        case .unsilenceSpeakers: return "Unsilence Voice"
         case .pauseVideo: return "Pause video"
         case .playVideo: return "Play video"
         case .rewind: return "Rewind video"
@@ -341,7 +349,12 @@ enum PhraseAction: String, CaseIterable {
 struct HomeCommand: Identifiable, Equatable {
     let id: String
     let slots: [PhraseSlot]
-    var title: String { slots.first?.settingsTitle ?? "Switch speakers" }
+    var title: String { slots.first?.settingsTitle ?? "Switch Output" }
+    // Captions show saved phrases in order, even when the first repeats the fixed title.
+    // Spellings stay in their own editor; this is not a second matching rule. — GPT-6.1 Sol
+    func phrases(in configuration: PhraseConfiguration) -> [String] {
+        slots.flatMap { configuration.rows[$0] ?? [] }.filter { !PhraseMatcher.words($0).isEmpty }
+    }
     static let speakerOutput = HomeCommand(id: "speakerOutput", slots: [])
     static let all: [HomeCommand] = PhraseSlot.settingsGroups(
         PhraseSlot.voiceSlots + PhraseSlot.dotSlots + PhraseSlot.videoSlots + PhraseSlot.musicSlots + PhraseSlot.desktopSlots
@@ -394,6 +407,7 @@ enum PhraseList {
     static let editableShortFormsKey = "appShortFormsAreEditable"
     // Store each batch once. A deleted row stays deleted when a later version adds defaults.
     static func seedDefaults(in defaults: UserDefaults, conflictsWithSpeaker: (PhrasePattern) -> Bool = { _ in false }) {
+        upgradeVoiceNames(in: defaults, conflictsWithSpeaker: conflictsWithSpeaker)
         let batches: [(key: String, additions: [(PhraseSlot, [String])])] = [
             ("phraseDefaults20261115", [(.wakePhrase, ["Hey Chat"]), (.sleepPhrase, ["Goodbye Chat"]),
                                        (.switchAppPhrase, ["Switch up", "Switch to", "Switch"])]),
@@ -417,7 +431,8 @@ enum PhraseList {
             ("appShowPrefixDefaults20261121", [(.openAppPhrase, ["Show app", "Show me", "Show", "Open"])]),
             // Add once after older rows; deletion and custom primary phrases stay effective. — GPT-6.1 Sol
             ("speakerShushPhrase20261127", [(.silentPhrase, ["Shush"])]),
-            ("speakerUnshushPhrase20261128", [(.unsilencePhrase, ["Unshush"])])
+            ("speakerUnshushPhrase20261128", [(.unsilencePhrase, ["Unshush"])]),
+            ("voiceLegacyNames20261128", [(.silentPhrase, ["Silent Chat"]), (.unsilencePhrase, ["Unsilence Chat"])])
         ]
         for batch in batches where !defaults.bool(forKey: batch.key) {
             let saved = defaults.object(forKey: defaultsKey)
@@ -449,6 +464,55 @@ enum PhraseList {
             }
             defaults.set(true, forKey: batch.key)
         }
+    }
+    // Rename only the original factory primary, never a custom/empty phrase. Existing exact
+    // phrases, dictionaries and physical-output commands keep ownership of any collision.
+    // Stock spelling overrides remain attached to the legacy row as well. — GPT-6.1 Sol
+    private static func upgradeVoiceNames(in defaults: UserDefaults, conflictsWithSpeaker: (PhrasePattern) -> Bool) {
+        let migration = "voicePrimaryNames20261128"
+        guard !defaults.bool(forKey: migration) else { return }
+        defer { defaults.set(true, forKey: migration) }
+        var aliases = decode(defaults.object(forKey: defaultsKey))
+        var dictionaries = defaults.dictionary(forKey: "phraseDictionaries") as? [String: [String]] ?? [:]
+        var rows = Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.map { slot in
+            (slot, [defaults.string(forKey: slot.rawValue) ?? slot.previousVoiceDefault ?? slot.defaultText] + (aliases[slot] ?? []))
+        })
+        for slot in [PhraseSlot.silentPhrase, .unsilencePhrase] {
+            guard let old = slot.previousVoiceDefault, let primary = rows[slot]?.first,
+                  key(primary) == key(old) else { continue }
+            if let saved = dictionaries[slot.rawValue], dictionaries[slot.rawValue + ":" + key(old)] == nil {
+                dictionaries[slot.rawValue + ":" + key(old)] = saved
+            }
+            // The two Silence trigger slots share one editor. A custom sibling remains
+            // the user's choice, just as in the older additive-default migrations.
+            let stockGroup = slot.action.slots.allSatisfy { member in
+                guard let value = rows[member]?.first else { return true }
+                return member.isDefault(value) || member.previousVoiceDefault.map { key($0) == key(value) } == true
+            }
+            guard stockGroup else {
+                if defaults.object(forKey: slot.rawValue) == nil { defaults.set(old, forKey: slot.rawValue) }
+                continue
+            }
+            let new = slot.defaultText
+            let configuration = PhraseConfiguration(rows: rows)
+            let activeDictionaries = PhraseDictionaries(savedByTrigger: dictionaries, active: configuration)
+            let occupied = PhraseSlot.allCases.filter { $0.action != slot.action }.contains { other in
+                configuration.phrases(for: other).contains { text in
+                    PhrasePattern(slot: other, text: text, similar: true, dictionaries: activeDictionaries).kind(for: new) != nil
+                }
+            }
+            let pattern = PhrasePattern(slot: slot, text: new, similar: false, dictionaries: .init())
+            guard !occupied, !conflictsWithSpeaker(pattern) else {
+                // An absent setting must not acquire the new default through fallback after refusal.
+                if defaults.object(forKey: slot.rawValue) == nil { defaults.set(old, forKey: slot.rawValue) }
+                continue
+            }
+            if !(aliases[slot] ?? []).contains(where: { key($0) == key(old) }) { aliases[slot, default: []].append(old) }
+            defaults.set(new, forKey: slot.rawValue)
+            rows[slot] = [new] + (aliases[slot] ?? [])
+        }
+        defaults.set(encode(aliases, preserving: defaults.object(forKey: defaultsKey)), forKey: defaultsKey)
+        if !dictionaries.isEmpty { defaults.set(dictionaries, forKey: "phraseDictionaries") }
     }
     static func key(_ text: String) -> String { PhraseMatcher.words(text).joined() }
     // Trimmed, nonempty pieces in typed order.
@@ -738,15 +802,21 @@ struct PhraseMatcher {
         pauseVideoPhrase: combinations(["pause", "paws"], ["video", "thevideo", "thisvideo"]),
         playVideoPhrase: combinations(["play"], ["video", "thevideo", "thisvideo"]),
     ]
-    private static let defaultEndings = Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.map { (words($0.defaultText).joined(), $0.ending) }) // Normalize defaults once; this lookup runs for every candidate span.
+    // Old stock primaries remain explicit editable rows after the Voice name migration.
+    // Preserve their finite dictionaries when such a row is present. — GPT-6.1 Sol
+    private static let defaultEndings = Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.flatMap { slot in
+        [(words(slot.defaultText).joined(), slot.ending)] + (slot.previousVoiceDefault.map { [(words($0).joined(), slot.ending)] } ?? [])
+    }) // Normalize defaults once; this lookup runs for every candidate span.
     // Real-word speech substitutions only (Ethan, 15 November 2026). No generated letter edits.
     // Explicit dictionaries and custom rows remain user-owned and are never pruned.
     private static let audioVariants: [String: Set<String>] = [
         mutePhrase: combinations(["mute", "muted"], ["chat", "chad"]),
         unmutePhrase: combinations(["unmute", "unmuted"], ["chat", "chad"]),
-        silentPhrase: combinations(["silent", "silenced"], ["chat", "chad"]),
+        silentPhrase: combinations(["silence", "silenced"], ["voice"]),
+        "silent chat": combinations(["silent", "silenced"], ["chat", "chad"]),
         silencePhrase: combinations(["silence", "silenced"], ["chat", "chad"]),
-        unsilencePhrase: combinations(["unsilence", "unsilenced"], ["chat", "chad"]),
+        unsilencePhrase: combinations(["unsilence", "unsilenced"], ["voice"]),
+        "unsilence chat": combinations(["unsilence", "unsilenced"], ["chat", "chad"]),
     ]
 
     static func hasOpenEndedWakeVariants(_ phrase: String, similar: Bool, ending: Bool, dictionaries: PhraseDictionaries = .init()) -> Bool {
@@ -763,7 +833,7 @@ struct PhraseMatcher {
         if similar, let entries = dictionaries[compact] {
             return [phrase] + entries.filter { words($0).joined() != compact }
         }
-        guard PhraseSlot.allCases.contains(where: { $0.isDefault(phrase) && $0.ending == ending }) else { return [phrase] }
+        guard PhraseSlot.allCases.contains(where: { ($0.isDefault(phrase) || $0.previousVoiceDefault.map { words($0) == expected } == true) && $0.ending == ending }) else { return [phrase] }
         var candidates: Set<String>
         if usesWakeDictionary(expected, similar: similar, ending: ending) {
             candidates = wakeVariants.union(weakWakeVariants)
@@ -783,7 +853,7 @@ struct PhraseMatcher {
             // Equivalent display forms ("goodbye" / "good bye") must be stable between editor/control reads. — GPT-6.1 Sol
             if let full = commandDisplaySpellings.first(where: { words($0).joined() == spelling }) { return full }
             if spelling == "aswellchat" { return "as well chat" }
-            for name in ["chad", "chat"] where spelling.hasSuffix(name) {
+            for name in ["voice", "chad", "chat"] where spelling.hasSuffix(name) {
                 return String(spelling.dropLast(name.count)) + " " + name
             }
             for name in ["thevideo", "thisvideo", "video"] where spelling.hasSuffix(name) {

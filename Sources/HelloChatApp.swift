@@ -679,7 +679,7 @@ struct MainView: View {
                     }
                     // A configuration error, not a command outcome, so it stays beside its command.
                     if model.commandAvailability.isEnabled(.speakerOutput), let phrase = model.speakerOutputConflict {
-                        Label("Switch speakers is off because another command already uses “\(phrase)”.", systemImage: "exclamationmark.triangle")
+                        Label("Switch Output is off because another command already uses “\(phrase)”.", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red).accessibilityIdentifier("speakerOutputConflict")
                     }
                 }
@@ -907,17 +907,17 @@ struct SpeakerOutputEditor: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Switch speakers").font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(HomeCommand.speakerOutput.title).font(.headline).accessibilityAddTraits(.isHeader)
                     Spacer()
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                     Button("Done") { finish() }
                         .disabled(problem != nil && !onlyDisabling)
                         .keyboardShortcut(.defaultAction).accessibilityIdentifier("speakerOutputSave")
                 }
-                Text("Say a phrase, then a speaker name, such as “Switch speakers to Kitchen”.")
+                Text("Say a phrase, then a speaker name, such as “Switch output to Kitchen”.")
                     .foregroundStyle(.secondary)
                 CommandEnabledToggle(command: .speakerOutput, isOn: $enabledDraft)
-                RepeatCountToggle(command: RepeatCountToggle.speakerOutput, example: "Switch speakers to Kitchen", draft: $repeatDraft)
+                RepeatCountToggle(command: RepeatCountToggle.speakerOutput, example: "Switch output to Kitchen", draft: $repeatDraft)
                 if !alternateSpellings { AlternateSpellingsOffNote() }
                 if !loadingDevices && !hasOutputHelper {
                     Label("The speaker switching helper is missing.", systemImage: "exclamationmark.triangle")
@@ -989,7 +989,7 @@ struct SpeakerOutputEditor: View {
                 }
                 if let preview {
                     Section {
-                        CommandSoundPicker(control: "speakerOutput", title: "Sound", defaultCue: nil, draft: $soundDraft, preview: preview)
+                        CommandSoundPicker(control: FeedbackSounds.DedicatedCommand.speakerOutput.rawValue, title: "Sound", defaultCue: FeedbackSounds.DedicatedCommand.speakerOutput.cue, draft: $soundDraft, preview: preview)
                     }
                 }
             }
@@ -1037,7 +1037,7 @@ struct SpeakerOutputEditor: View {
             dismiss()
         } else {
             // The model rechecks against the current commands, which can change while this is open.
-            saveError = "Another command changed while this was open. Cancel, then open Switch speakers again."
+            saveError = "Another command changed while this was open. Cancel, then open Switch Output again."
         }
     }
 }
@@ -1264,13 +1264,11 @@ struct PhraseFields: View, Equatable {
                             Text(slot.settingsTitle)
                             CommandInfoButton(title: slot.settingsTitle, detail: help(for: slot))
                         }
-                        let phrases = (slot.isRewind ? [.rewindVideoPhrase] : group).flatMap { configuration.phrases(for: $0) }
-                        let actionTitle = slot.settingsTitle.components(separatedBy: " (").first ?? slot.settingsTitle
-                        if phrases.count != 1 || PhraseList.key(phrases[0]) != PhraseList.key(actionTitle) {
-                            Text(phrases.isEmpty ? "No phrases" : phrases.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                        let phrases = command.phrases(in: configuration)
+                        Text(phrases.isEmpty ? "No phrases" : phrases.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier(command.id + "Phrases")
                     }
                     Spacer(minLength: 12)
                     CommandSettingsButton(title: slot.settingsTitle) { model.openCommandSettings(command, from: origin) }

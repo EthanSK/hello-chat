@@ -11,13 +11,15 @@ struct SpeakerOutputSettings: Codable, Equatable {
     static let defaultsKey = "speakerOutputSettings"
     private static let previousPrefixes = "Switch speakers\nSwitch audio\nChange audio"
     private static let singularPrefixes = previousPrefixes + "\nSwitch speaker"
-    static let defaultPrefixes = singularPrefixes + "\nSwitch back"
+    private static let returnPrefixes = singularPrefixes + "\nSwitch back"
+    static let defaultPrefixes = "Switch output\n" + returnPrefixes
     var prefixes = defaultPrefixes
     var destinations: [SpeakerDestination] = []
     var prefixSpellings: [String: [String]]?
 
     static func builtInSpellings(for prefix: String) -> [String] {
         switch PhraseList.key(prefix) {
+        case "switchoutput": return ["Switch the output", "Change output"]
         case "switchspeakers": return ["Switch the speakers", "Change speakers"]
         case "switchspeaker": return ["Switch the speaker", "Change speaker"]
         case "switchaudio": return ["Switch the audio", "Switch output"]
@@ -94,6 +96,21 @@ struct SpeakerOutputSettings: Codable, Equatable {
         guard effective.issue == nil, effective.conflictingPhrase(with: otherPatterns) == nil else { return nil }
         upgraded.save(to: defaults)
         return upgraded
+    }
+    // “Switch output” is now the stock primary, not a spelling gated by the alternate
+    // toggle. Keep custom prefix lists, dictionaries, mappings and subsequent deletions.
+    // An existing command's ownership wins over this one-time stock upgrade. — GPT-6.1 Sol
+    func addingOutputDefault(in defaults: UserDefaults, avoiding otherPatterns: [PhrasePattern]) -> Self? {
+        let key = "speakerOutputPrimary20261128"
+        guard !defaults.bool(forKey: key) else { return nil }
+        defer { defaults.set(true, forKey: key) }
+        guard prefixes == Self.returnPrefixes else { return nil }
+        var next = self
+        next.prefixes = Self.defaultPrefixes
+        let effective = next.omittingConflictingBuiltIns(avoiding: otherPatterns)
+        guard effective.issue == nil, effective.conflictingPhrase(with: otherPatterns) == nil else { return nil }
+        next.save(to: defaults)
+        return next
     }
     // Ethan wants requested dictionary additions in every build, not only his local settings.
     // Add the Headset row once; conflicting/custom destinations and later deletions win. — GPT-6.1 Sol

@@ -516,3 +516,8 @@ native speaker must check the exact private app status in the existing playback 
 only through a metadata worker can stall behind that worker's bounded status IPC. Synthetic timed
 recognition, owned inert children and native offscreen rendering qualify those boundaries
 separately from physical-microphone recognition or audible stop latency.
+
+
+## 2026-11-28 — Incomplete origin log appends are pending only for observation
+
+A JSONL file watcher may fire after a writer has begun its next row but before the terminating newline. Splitting complete rows as bytes before UTF-8 decoding avoids treating partial JSON or a partial multibyte character as an invalid completed record. Capture keeps both the completed-newline cursor and the full originally observed size, so truncating just the partial suffix still fails validation. The existing watcher can defer that unfinished suffix while validating all preceding complete rows, including cancelling immediately for a newer human input. Reservation, send claims and direct arrival checks remain strict; no extra timer or retry is needed. Origin74, native-arrival72 and actual coordinator/protocol52 checks covered this correction, including real file notifications. This class does not explain a separate required Voice-state read failure.

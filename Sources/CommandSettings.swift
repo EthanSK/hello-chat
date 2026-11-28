@@ -59,15 +59,20 @@ struct SpeakerOutputCommandRow: View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text("Switch speakers")
-                    CommandInfoButton(title: "Switch speakers", detail: "Switches Mac audio to a speaker you’ve added. Say a phrase followed by its name. This keeps your microphone and alert output in place.")
+                    Text(HomeCommand.speakerOutput.title)
+                    CommandInfoButton(title: HomeCommand.speakerOutput.title, detail: "Switches Mac audio to a speaker you’ve added. Say a phrase followed by its name. This keeps your microphone and alert output in place.")
                 }
+                let phrases = SpeakerOutputSettings.lines(model.speakerOutputSettings.prefixes)
+                Text(phrases.isEmpty ? "No phrases" : phrases.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("speakerOutputPhrases")
                 let names = model.speakerOutputSettings.destinations.compactMap { SpeakerOutputSettings.lines($0.names).first }
                 Text(names.isEmpty ? "No speakers added" : names.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            CommandSettingsButton(title: "Switch speakers") { model.openCommandSettings(.speakerOutput, from: origin) }
+            CommandSettingsButton(title: HomeCommand.speakerOutput.title) { model.openCommandSettings(.speakerOutput, from: origin) }
                 .disabled(model.commandEditor != nil)
                 .accessibilityIdentifier("speakerOutputSettings")
         }

@@ -56,7 +56,7 @@ struct UnmuteChatMicrophoneIntent: AppIntent {
 }
 
 struct SilenceChatSpeakersIntent: AppIntent {
-    static var title: LocalizedStringResource = "Silence chat speakers"
+    static var title: LocalizedStringResource = "Silence Voice"
     static var description = IntentDescription("Silence audio from an open Codex Voice chat.")
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String> {
         .result(value: try await HChatShortcutActions.perform(.silenceSpeakers))
@@ -64,7 +64,7 @@ struct SilenceChatSpeakersIntent: AppIntent {
 }
 
 struct RestoreChatSpeakersIntent: AppIntent {
-    static var title: LocalizedStringResource = "Restore chat speakers"
+    static var title: LocalizedStringResource = "Unsilence Voice"
     static var description = IntentDescription("Restore audio from an open Codex Voice chat.")
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String> {
         .result(value: try await HChatShortcutActions.perform(.unsilenceSpeakers))
@@ -114,9 +114,9 @@ struct HChatShortcuts: AppShortcutsProvider {
         AppShortcut(intent: UnmuteChatMicrophoneIntent(), phrases: ["Unmute the chat microphone with \(.applicationName)"],
                     shortTitle: "Unmute microphone", systemImageName: "mic")
         AppShortcut(intent: SilenceChatSpeakersIntent(), phrases: ["Silence chat speakers with \(.applicationName)"],
-                    shortTitle: "Silence speakers", systemImageName: "speaker.slash")
+                    shortTitle: "Silence Voice", systemImageName: "speaker.slash")
         AppShortcut(intent: RestoreChatSpeakersIntent(), phrases: ["Restore chat speakers with \(.applicationName)"],
-                    shortTitle: "Restore speakers", systemImageName: "speaker.wave.2")
+                    shortTitle: "Unsilence Voice", systemImageName: "speaker.wave.2")
         AppShortcut(intent: SetVoiceUltrafastIntent(), phrases: ["Set Voice to Ultrafast with \(.applicationName)"],
                     shortTitle: "Voice Ultrafast", systemImageName: "bolt.fill")
         AppShortcut(intent: ChatStatusIntent(), phrases: ["Get chat status with \(.applicationName)"],

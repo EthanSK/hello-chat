@@ -82,7 +82,7 @@ import SwiftUI
     private func commandTitle(_ action: String) -> String {
         if let slot = PhraseSlot(rawValue: action) { return slot.settingsTitle }
         if let audio = VoiceAudioAction(rawValue: action), let slot = audio.slots.first { return slot.settingsTitle }
-        return action == "speakerOutput" ? "Switch speakers" : "Switch app"
+        return action == "speakerOutput" ? HomeCommand.speakerOutput.title : "Switch app"
     }
 
     private func finishCommand(_ id: UUID?, _ phase: SpokenCommandJournal.Phase, message: String? = nil, detail: String? = nil,
@@ -628,6 +628,9 @@ import SwiftUI
         if let upgraded = speakerOutputSettings.upgradingDefaultPrefixes(in: .standard, avoiding: otherPatterns) {
             speakerOutputSettings = upgraded
         }
+        if let upgraded = speakerOutputSettings.addingOutputDefault(in: .standard, avoiding: otherPatterns) {
+            speakerOutputSettings = upgraded
+        }
         let effective = similarPhrases ? speakerOutputSettings.omittingConflictingBuiltIns(avoiding: otherPatterns) : speakerOutputSettings
         let conflict = effective.conflictingPhrase(with: otherPatterns, alternateSpellings: similarPhrases)
         let enabledConflict = commandAvailability.isEnabled(.speakerOutput) ? conflict : nil
@@ -708,7 +711,7 @@ import SwiftUI
             }
         }
         if let conflict = entries.first(where: { value in configuredSpeakerCommands.contains { $0.pattern.kind(for: value) != nil } }) {
-            return "“" + conflict + "” already belongs to Switch speakers."
+            return "“" + conflict + "” already belongs to " + HomeCommand.speakerOutput.title + "."
         }
         return nil
     }
@@ -905,6 +908,10 @@ import SwiftUI
         PhraseList.seedDefaults(in: .standard) { [speakerOutputSettings] pattern in
             speakerOutputSettings.conflictingPhrase(with: [pattern]) != nil
         }
+        // Publish the stock name upgrade in this launch as well as in persisted settings.
+        silentPhrase = PhraseSlot.silentPhrase.savedValue()
+        unsilencePhrase = PhraseSlot.unsilencePhrase.savedValue()
+        phraseDictionaries = UserDefaults.standard.dictionary(forKey: "phraseDictionaries") as? [String: [String]] ?? [:]
         phraseAliases = PhraseList.decode(UserDefaults.standard.object(forKey: PhraseList.defaultsKey)).mapValues { $0.map { PhraseRow($0) } }
         Diagnostics.shared.record("app.started", info: ["build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"])
         Task { [weak self] in
@@ -1221,7 +1228,7 @@ import SwiftUI
                                           info: ["verified": String(outcome.verified), "receipt": first, "destination": destination])
                 if !quitting {
                     speakerOutputStatus = outcome.message; lastEvent = outcome.message
-                    if outcome.verified, request.receipts.contains(where: { repetitions.isFirst($0) }) { feedback.play(control: "speakerOutput", default: nil) }
+                    if outcome.verified, request.receipts.contains(where: { repetitions.isFirst($0) }) { feedback.play(command: .speakerOutput) }
                 }
             }
             speakerOutputTask = nil
@@ -1557,7 +1564,7 @@ import SwiftUI
             }
             runningCustomScript = true
             lastEvent = "Running: \(command.name)"
-            feedback.play(control: "customScript." + command.name, default: .customScript)
+            feedback.play(control: "customScript." + command.name, default: FeedbackSounds.DedicatedCommand.customScript.cue)
             Diagnostics.shared.record("custom_script.started")
         } catch {
             lastEvent = "Couldn't run \(command.name). Check the executable and its working folder."

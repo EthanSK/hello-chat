@@ -62,10 +62,22 @@ struct VoiceEndFeedback {
         case spotifyVolume = "SpotifyVolume"
         case setSpeed = "SetSpeed"
         case customScript = "CustomScript"
+        case speakerOutput = "SpeakerOutput"
         case outputVolume = "OutputVolume", youtubeVolume = "YouTubeVolume"
         case nextTrack = "NextTrack", back = "Back", forward = "Forward"
         case callDot = "CallDot", hangUpDot = "HangUpDot"
         case switchApp = "SwitchApp", openApp = "OpenApp", zoomIn = "ZoomIn", zoomOut = "ZoomOut", showVoice = "ShowVoice"
+    }
+    // Dedicated commands are not PhraseSlots. Keep their defaults typed and exhaustive too,
+    // so a new independently defined command cannot silently default to no cue. — GPT-6.1 Sol
+    enum DedicatedCommand: String, CaseIterable {
+        case speakerOutput, customScript
+        var cue: Cue {
+            switch self {
+            case .speakerOutput: return .speakerOutput
+            case .customScript: return .customScript
+            }
+        }
     }
     private var sounds: [Cue: AVAudioPlayer] = [:]
     var loadedCues: Set<Cue> { Set(sounds.keys) }
@@ -83,6 +95,7 @@ struct VoiceEndFeedback {
         return value.flatMap(Cue.init(rawValue:)) ?? cue
     }
     func play(_ cue: Cue) { play(control: cue.rawValue, default: cue) }
+    func play(command: DedicatedCommand) { play(control: command.rawValue, default: command.cue) }
     func play(control: String, default cue: Cue?) {
         let selection = UserDefaults.standard.string(forKey: Self.preferenceKey(control))
         guard let selected = Self.selected(selection, default: cue) else { return }
