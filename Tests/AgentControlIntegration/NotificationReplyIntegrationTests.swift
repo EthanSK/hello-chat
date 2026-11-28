@@ -121,6 +121,92 @@ import SwiftUI
             deliveredUptime: delivery, deliveredWall: f.clock.wallBase + delivery,
             skipReason: "agent-flow-speech-denied", expiresAt: f.clock.wallBase + f.clock.time + 3)
     }
+
+    // Real file-watcher notifications retain the audio-end boundary while the writer
+    // finishes a row. Found by Claude Opus 5.5. Regression by GPT-6.1 Sol.
+    func testIncompleteAppendDoesNotCancelOrStartTheReplyWindow() async throws {
+        let f = try fixture(), event = UUID(), m = f.coordinator
+        _ = try await prepare(f, event: event)
+        _ = try m.audioStarted(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
+        let pending = expectation(description: "actual watcher read an unfinished append")
+        let complete = expectation(description: "actual watcher read its completed row")
+        let observe = m.observeOrigin
+        m.observeOrigin = { origin, reply, arrival in
+            let result = try observe(origin, reply, arrival)
+            if result == .pendingAppend { pending.fulfill() }
+            if result == .unchanged { complete.fulfill() }
+            return result
+        }
+        let writer = try FileHandle(forWritingTo: f.origin.rollout); defer { try? writer.close() }
+        try writer.seekToEnd()
+        try writer.write(contentsOf: Data("{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"hel".utf8))
+        await fulfillment(of: [pending], timeout: 3)
+        var status = try m.status(event: event, instance: m.instance)
+        XCTAssertEqual(status["phase"] as? String, "announcing")
+        XCTAssertTrue(status["opportunityUptime"] is NSNull, "An unfinished log append does not invent completed audio")
+        try writer.write(contentsOf: Data("lo\"}}\n".utf8))
+        await fulfillment(of: [complete], timeout: 3)
+        f.clock.time = 120
+        _ = try m.audioEnded(event: event, instance: m.instance, uptime: 120, wall: f.clock.wallBase + 120, completed: true)
+        f.clock.time = 124.9; m.checkBounds()
+        status = try m.status(event: event, instance: m.instance)
+        XCTAssertEqual(status["phase"] as? String, "waiting")
+        XCTAssertEqual(status["opportunityUptime"] as? Double, 120)
+        XCTAssertEqual(f.calls.count, 0)
+        await m.shutdown()
+    }
+
+    func testCompleteNewHumanRowWinsOverTrailingIncompleteAppend() async throws {
+        let f = try fixture(), event = UUID(), m = f.coordinator
+        _ = try await prepare(f, event: event)
+        _ = try m.audioStarted(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
+        let cancelled = expectation(description: "a complete newer instruction still cancels")
+        m.outcome = { id, phase, reason, _ in
+            if id == event && phase == .cancelled && reason == "originStale" { cancelled.fulfill() }
+        }
+        let human: [String: Any] = ["type": "event_msg", "payload": ["type": "user_message", "message": "A newer instruction"]]
+        let data = try JSONSerialization.data(withJSONObject: human) + Data([10]) + Data("{\"type\":\"event_msg\"".utf8)
+        let writer = try FileHandle(forWritingTo: f.origin.rollout); defer { try? writer.close() }
+        try writer.seekToEnd(); try writer.write(contentsOf: data)
+        await fulfillment(of: [cancelled], timeout: 3)
+        let status = try m.status(event: event, instance: m.instance)
+        XCTAssertEqual(status["phase"] as? String, "cancelled")
+        XCTAssertEqual(status["reason"] as? String, "originStale")
+        _ = try m.audioEnded(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time, completed: true)
+        XCTAssertEqual(try m.status(event: event, instance: m.instance)["phase"] as? String, "cancelled", "Completing audio never revives the cancelled origin")
+        XCTAssertEqual(f.calls.count, 0)
+        await m.shutdown()
+    }
+
+    func testClaimedArrivalWaitsForItsTrailingAppendWithoutResending() async throws {
+        let f = try fixture(), event = UUID(), m = f.coordinator
+        _ = try await prepare(f, event: event); try finish(f, event: event)
+        _ = try m.mediaReleased(event: event, instance: m.instance, released: true)
+        await m.waitForPendingDelivery()
+        let envelope = try await claim(f, event: event), relay = try XCTUnwrap(f.relays.latest)
+        let message = try XCTUnwrap(envelope["message"] as? String)
+        let escaped = message.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+        let output = "<codex_delegation>\n  <source_thread_id>\(relay.thread.uuidString.lowercased())</source_thread_id>\n  <input>" + escaped + "</input>\n</codex_delegation>"
+        let row: [String: Any] = ["type": "response_item", "payload": ["type": "function_call_output", "namespace": "codex_app", "name": "send_message_to_thread", "id": "fco_partial_fixture", "output": output]]
+        let pending = expectation(description: "claimed arrival sees unfinished following row")
+        let delivered = expectation(description: "completed append confirms the exact host arrival")
+        let observe = m.observeOrigin
+        m.observeOrigin = { origin, reply, arrival in
+            let result = try observe(origin, reply, arrival)
+            if result == .pendingAppend { pending.fulfill() }
+            return result
+        }
+        m.outcome = { id, phase, _, _ in if id == event && phase == .delivered { delivered.fulfill() } }
+        let writer = try FileHandle(forWritingTo: f.origin.rollout); defer { try? writer.close() }
+        try writer.seekToEnd()
+        try writer.write(contentsOf: JSONSerialization.data(withJSONObject: row) + Data([10]) + Data("{\"type\":\"event_msg\"".utf8))
+        await fulfillment(of: [pending], timeout: 3)
+        XCTAssertEqual(try m.status(event: event, instance: m.instance)["phase"] as? String, "releasing")
+        try writer.write(contentsOf: Data(",\"payload\":{\"type\":\"agent_message\",\"message\":\"done\"}}\n".utf8))
+        await fulfillment(of: [delivered], timeout: 3)
+        XCTAssertEqual(f.calls.count, 1, "A pending file append does not create another broker or send")
+        await m.shutdown()
+    }
     func testStopSpeakingUsesNegotiatedAudioAndNeverDispatches() async throws {
         for supported in [false, true] {
             let f = try fixture(), event = UUID(), m = f.coordinator

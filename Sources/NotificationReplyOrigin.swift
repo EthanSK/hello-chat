@@ -15,12 +15,14 @@ import Darwin
 /// An immutable origin and its saved new-user-message boundary; never a foreground/latest-chat guess. — GPT-6.1 Sol
 struct NotificationReplyOrigin {
     enum Failure: String, Error { case originUnavailable, originStale, questionClosed, duplicateDispatch, submissionUnknown, invalidContent }
+    enum WatcherResult: Equatable { case unchanged, pendingAppend, arrived }
     let thread: UUID
     let turn: UUID?
     let question: String
     let rollout: URL
     let inode: UInt64
     let offset: UInt64
+    let observedSize: UInt64
     let home: URL
     let database: URL
 
@@ -86,8 +88,10 @@ struct NotificationReplyOrigin {
         }
     }
 
+    // The injectable bounded tail read lets inert fixtures exercise real append,
+    // truncate and replacement races at this file boundary. — GPT-6.1 Sol
     static func capture(thread: UUID, turn: UUID?, question: String, home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                        database: URL? = nil) throws -> Self {
+                        database: URL? = nil, readTail: (FileHandle, Int) throws -> Data? = { try $0.read(upToCount: $1) }) throws -> Self {
         let codex = home.appendingPathComponent(".codex", isDirectory: true)
         let candidates = try FileManager.default.contentsOfDirectory(at: codex, includingPropertiesForKeys: nil)
             .filter { $0.lastPathComponent.range(of: #"^state_[0-9]+\.sqlite$"#, options: .regularExpression) != nil }
@@ -113,16 +117,26 @@ struct NotificationReplyOrigin {
         defer { try? handle.close() }
         var info = stat()
         guard fstat(handle.fileDescriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw Failure.originUnavailable }
+        // Keep both boundaries: parsing starts at the last committed newline, but
+        // removing even the already-observed partial suffix is still truncation.
+        // Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
+        let observedSize = UInt64(info.st_size), count = min(UInt64(info.st_size), 8 * 1024 * 1024)
+        try handle.seek(toOffset: observedSize - count)
+        let data = try readTail(handle, Int(count)) ?? Data()
+        guard data.count == Int(count) else { throw Failure.originStale }
+        let completeCount = data.lastIndex(of: 10).map { data.distance(from: data.startIndex, to: $0) + 1 } ?? 0
+        guard observedSize == 0 || completeCount > 0 else { throw Failure.originUnavailable }
+        var after = stat(), current = stat()
+        guard fstat(handle.fileDescriptor, &after) == 0, after.st_size >= info.st_size,
+              lstat(file.path, &current) == 0, current.st_mode & S_IFMT == S_IFREG,
+              current.st_ino == info.st_ino, current.st_size >= info.st_size else { throw Failure.originStale }
         let origin = Self(thread: thread, turn: turn, question: question, rollout: file, inode: UInt64(info.st_ino),
-                          offset: UInt64(info.st_size), home: home, database: database)
+                          offset: observedSize - count + UInt64(completeCount), observedSize: observedSize, home: home, database: database)
         try origin.validateQuestion()
         if let turn {
             // A delayed completion from an earlier turn must not capture an answer to newer work. — GPT-6.1 Sol
-            let count = min(UInt64(info.st_size), 8 * 1024 * 1024)
-            try handle.seek(toOffset: UInt64(info.st_size) - count)
-            guard let data = try handle.read(upToCount: Int(count)), let text = String(data: data, encoding: .utf8) else { throw Failure.originUnavailable }
-            let contexts = text.split(separator: "\n").compactMap { line -> UUID? in
-                guard let row = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+            let contexts = data.prefix(completeCount).split(separator: 10).compactMap { line -> UUID? in
+                guard let row = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
                       row["type"] as? String == "turn_context", let payload = row["payload"] as? [String: Any],
                       let raw = payload["turn_id"] as? String else { return nil }
                 return UUID(uuidString: raw)
@@ -133,6 +147,27 @@ struct NotificationReplyOrigin {
     }
 
     func validate(reply: ReplyIdentity? = nil) throws {
+        try withValidatedState { try validateRows(appendedRows(), reply: reply) }
+    }
+
+    /// A watcher may wait for an append's newline; it never authorizes sending or a partial arrival.
+    /// Complete newer user input still wins before an unfinished suffix. — GPT-6.1 Sol
+    func checkForUpdates(reply: ReplyIdentity? = nil, awaitingArrival: Bool = false) throws -> WatcherResult {
+        if awaitingArrival, let reply {
+            let appended = try readAppend(allowIncomplete: true)
+            guard !appended.incomplete else { return .pendingAppend }
+            return appended.rows.contains(where: reply.matches) ? .arrived : .unchanged
+        }
+        return try withValidatedState {
+            let appended = try readAppend(allowIncomplete: true)
+            try validateRows(appended.rows, reply: reply)
+            return appended.incomplete ? .pendingAppend : .unchanged
+        }
+    }
+
+    // Extraction of validate's existing archive/path/question guards. Keep its SQL
+    // read alive through the same row check, including on the strict send path. — GPT-6.1 Sol
+    private func withValidatedState<T>(_ body: () throws -> T) throws -> T {
         // Never wake/unarchive a source the user has archived while a reply was pending. — GPT-6.1 Sol
         var db: OpaquePointer?
         guard sqlite3_open_v2(database.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK, let db else {
@@ -148,7 +183,11 @@ struct NotificationReplyOrigin {
         guard sqlite3_step(statement) == SQLITE_ROW, let raw = sqlite3_column_text(statement, 0),
               String(cString: raw) == rollout.path else { throw Failure.originStale }
         try validateQuestion()
-        for row in try appendedRows() {
+        return try body()
+    }
+
+    private func validateRows(_ rows: [[String: Any]], reply: ReplyIdentity?) throws {
+        for row in rows {
             guard let payload = row["payload"] as? [String: Any] else { continue }
             if (row["type"] as? String == "event_msg" && payload["type"] as? String == "user_message") ||
                 (row["type"] as? String == "response_item" && payload["role"] as? String == "user") {
@@ -200,20 +239,35 @@ struct NotificationReplyOrigin {
         // Crashes/unknown submissions retain this claim; neither the original queue nor a second relay may resend. — GPT-6.1 Sol
     }
 
-    private func appendedRows() throws -> [[String: Any]] {
+    private func appendedRows() throws -> [[String: Any]] { try readAppend(allowIncomplete: false).rows }
+
+    /// Read bounded bytes before decoding rows, so a split UTF8 character stays pending.
+    /// Only watcher reads allow an unfinished suffix; reserve/claim/arrival remain strict.
+    /// Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
+    private func readAppend(allowIncomplete: Bool) throws -> (rows: [[String: Any]], incomplete: Bool) {
         let handle = try FileHandle(forReadingFrom: rollout)
         defer { try? handle.close() }
         var info = stat()
         guard fstat(handle.fileDescriptor, &info) == 0, UInt64(info.st_ino) == inode,
-              info.st_size >= 0, UInt64(info.st_size) >= offset,
+              info.st_size >= 0, UInt64(info.st_size) >= max(offset, observedSize),
               UInt64(info.st_size) - offset <= 2 * 1024 * 1024 else { throw Failure.originStale }
         try handle.seek(toOffset: offset)
-        let data = try handle.readToEnd() ?? Data()
-        guard data.isEmpty || data.last == 10 else { throw Failure.originUnavailable }
-        return try data.split(separator: 10).map {
+        let data = try handle.read(upToCount: 2 * 1024 * 1024 + 1) ?? Data()
+        var after = stat(), current = stat()
+        guard data.count <= 2 * 1024 * 1024, fstat(handle.fileDescriptor, &after) == 0,
+              after.st_size >= 0, UInt64(after.st_size) >= observedSize,
+              UInt64(after.st_size) >= offset + UInt64(data.count), UInt64(after.st_size) - offset <= 2 * 1024 * 1024,
+              lstat(rollout.path, &current) == 0, current.st_mode & S_IFMT == S_IFREG,
+              UInt64(current.st_ino) == inode, current.st_size >= after.st_size,
+              UInt64(current.st_size) - offset <= 2 * 1024 * 1024 else { throw Failure.originStale }
+        let incomplete = (!data.isEmpty && data.last != 10) || UInt64(current.st_size) != offset + UInt64(data.count)
+        guard allowIncomplete || !incomplete else { throw Failure.originUnavailable }
+        let completeCount = data.lastIndex(of: 10).map { data.distance(from: data.startIndex, to: $0) + 1 } ?? 0
+        let rows: [[String: Any]] = try data.prefix(completeCount).split(separator: 10).map {
             guard let row = try JSONSerialization.jsonObject(with: Data($0)) as? [String: Any] else { throw Failure.originUnavailable }
             return row
         }
+        return (rows, incomplete)
     }
     private static func marker(_ event: UUID) -> String { "[H CHAT NOTIFICATION REPLY \(event.uuidString.lowercased())]" }
     func candidateMessage(event: UUID, spokenText: String, body: String) throws -> String {

@@ -74,6 +74,9 @@ import Foundation
     }
     var validateOrigin: (NotificationReplyOrigin) throws -> Void = { try $0.validate() }
     var validateSubmittedOrigin: (NotificationReplyOrigin, NotificationReplyOrigin.ReplyIdentity) throws -> Void = { try $0.validate(reply: $1) }
+    var observeOrigin: (NotificationReplyOrigin, NotificationReplyOrigin.ReplyIdentity?, Bool) throws -> NotificationReplyOrigin.WatcherResult = {
+        try $0.checkForUpdates(reply: $1, awaitingArrival: $2)
+    }
     // Reuse ShowVoiceCommand's verified native deep-link route; never navigate by current selection. — GPT-6.1 Sol
     var openOrigin: (Int32, UUID) async -> Bool = { pid, thread in
         guard let link = URL(string: "codex://threads/" + thread.uuidString.lowercased()) else { return false }
@@ -567,20 +570,16 @@ import Foundation
         guard originTasks[session.event] == nil else { originAgain.insert(session.event); return }
         let queued = session.core.phase == .queued || session.relay?.sendClaimed == true
         let event = session.event
-        let reply = session.replyIdentity, validate = validateSubmittedOrigin
+        let reply = session.replyIdentity, observe = observeOrigin
         originTasks[session.event] = Task { [weak self, weak session] in
-            let result: Result<Bool, Error> = await Task.detached(priority: .utility) {
-                Result {
-                    if queued, let reply { return try origin.hasArrived(reply: reply) }
-                    if let reply { try validate(origin, reply) } else { try origin.validate() }
-                    return false
-                }
+            let result: Result<NotificationReplyOrigin.WatcherResult, Error> = await Task.detached(priority: .utility) {
+                Result { try observe(origin, reply, queued) }
             }.value
             guard let self, let session else { return }
             self.originTasks[session.event] = nil
             switch result {
-            case .success(let arrived):
-                if arrived {
+            case .success(let observation):
+                if case .arrived = observation {
                     if let relay = session.relay, relay.sendClaimed {
                         // Saved exact host-tool arrival is authoritative even if a later cancellation made navigation ineligible. — GPT-6.1 Sol
                         session.core.relayDelivered()

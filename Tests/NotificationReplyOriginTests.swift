@@ -75,6 +75,158 @@ import SQLite3
         fails("mixed content stays newer input") { try mixed.validate(reply: identity) }
         let mixedArrival = try mixed.hasArrived(reply: identity)
         check(!mixedArrival, "Only one exact text part is our arrival")
+        try capturePartialAppend(home: home, database: db, sessions: sessions)
+        try watcherAppends(home: home, database: db, sessions: sessions)
         print("Notification reply origin: \(checks) checks passed")
+    }
+
+    // A rollout append is not a committed JSON line until its newline arrives.
+    // Found by Claude Opus 5.5. Regression written by GPT-6.1 Sol.
+    static func capturePartialAppend(home: URL, database: OpaquePointer?, sessions: URL) throws {
+        let thread = UUID(), turn = UUID(), file = sessions.appendingPathComponent("partial.jsonl")
+        let prefix = try JSONSerialization.data(withJSONObject: ["type": "turn_context", "payload": ["turn_id": turn.uuidString.lowercased()]]) + Data([10])
+        try prefix.write(to: file)
+        let head = Data("{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"hel".utf8)
+        let handle = try FileHandle(forWritingTo: file)
+        defer { try? handle.close() }
+        try handle.seekToEnd(); try handle.write(contentsOf: head)
+        check(sqlite3_exec(database, "INSERT INTO threads(id,rollout_path) VALUES ('\(thread.uuidString.lowercased())','\(file.path)');", nil, nil, nil) == SQLITE_OK, "partial append fixture")
+        let captured = try NotificationReplyOrigin.capture(thread: thread, turn: turn, question: "", home: home)
+        check(captured.offset == UInt64(prefix.count), "Capture must retain the last complete line boundary, not a partial JSON offset")
+        try handle.write(contentsOf: Data("lo\"}}\n".utf8))
+        try captured.validate(); checks += 1
+    }
+
+    // Exercise real file bytes and SQLite metadata without live Codex, capture or dispatch.
+    // Found by Claude Opus 5.5. Regression written by GPT-6.1 Sol.
+    static func watcherAppends(home: URL, database: OpaquePointer?, sessions: URL) throws {
+        func bytes(_ data: Data, to file: URL) throws {
+            let handle = try FileHandle(forWritingTo: file); defer { try? handle.close() }
+            try handle.seekToEnd(); try handle.write(contentsOf: data)
+        }
+        func rejects(_ reason: NotificationReplyOrigin.Failure, _ name: String, _ action: () throws -> Void) {
+            do { try action(); fatalError(name) }
+            catch let error as NotificationReplyOrigin.Failure { check(error == reason, name) }
+            catch { fatalError("Unexpected failure for \(name): \(error)") }
+        }
+        func fixture(partial: Data = Data(), question: String = "",
+                     readTail: (FileHandle, Int, URL) throws -> Data? = { handle, count, _ in try handle.read(upToCount: count) }) throws -> (NotificationReplyOrigin, URL) {
+            let thread = UUID(), turn = UUID(), file = sessions.appendingPathComponent(UUID().uuidString + ".jsonl")
+            let seed = try JSONSerialization.data(withJSONObject: ["type": "turn_context", "payload": ["turn_id": turn.uuidString.lowercased()]]) + Data([10])
+            try (seed + partial).write(to: file)
+            check(sqlite3_exec(database, "INSERT INTO threads(id,rollout_path) VALUES ('\(thread.uuidString.lowercased())','\(file.path)');", nil, nil, nil) == SQLITE_OK, "watcher fixture row")
+            if !question.isEmpty {
+                let directory = home.appendingPathComponent(".codex/state/question-reminders/" + thread.uuidString.lowercased())
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try JSONSerialization.data(withJSONObject: ["thread_id": thread.uuidString.lowercased(), "questions": [["question_id": question, "status": "open"]]])
+                    .write(to: directory.appendingPathComponent("pending-questions.json"))
+            }
+            let origin = try NotificationReplyOrigin.capture(thread: thread, turn: turn, question: question, home: home,
+                readTail: { try readTail($0, $1, file) })
+            return (origin, file)
+        }
+        let head = Data("{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"hel".utf8)
+        let tail = Data("lo\"}}\n".utf8)
+        let (origin, file) = try fixture()
+        try bytes(head, to: file)
+        let pendingAppend = try origin.checkForUpdates()
+        check(pendingAppend == .pendingAppend, "An ordinary unfinished append is pending in the watcher")
+        rejects(.originUnavailable, "Strict validation never accepts an incomplete tail") { try origin.validate() }
+        let claims = home.appendingPathComponent("partial-claims"), event = UUID()
+        rejects(.originUnavailable, "A pending watcher result does not reserve delivery") {
+            try origin.reserve(event: event, claims: claims, valid: { true })
+        }
+        check(!FileManager.default.fileExists(atPath: claims.appendingPathComponent(event.uuidString.lowercased() + ".claim").path), "Incomplete input creates no delivery claim")
+        var sends = 0
+        fails("An incomplete tail cannot dispatch a reply") {
+            try origin.dispatch(event: UUID(), spokenText: "Ready", body: "yes", executable: URL(fileURLWithPath: "/unused"),
+                claims: claims, valid: { true }, run: { _ in sends += 1; return 0 })
+        }
+        check(sends == 0, "No send occurs during a pending append")
+        try bytes(tail, to: file)
+        let completeAppend = try origin.checkForUpdates()
+        check(completeAppend == .unchanged, "The completed assistant row is harmless")
+        try origin.validate(); checks += 1
+
+        let (human, humanFile) = try fixture()
+        try append(["type": "event_msg", "payload": ["type": "user_message", "message": "new instruction"]], to: humanFile)
+        try bytes(head, to: humanFile)
+        rejects(.originStale, "A complete newer human row wins before a trailing partial row") { _ = try human.checkForUpdates() }
+
+        let (malformed, malformedFile) = try fixture()
+        try bytes(Data("not-json\n".utf8) + head, to: malformedFile)
+        fails("A complete malformed row is not hidden by an unfinished suffix") { _ = try malformed.checkForUpdates() }
+
+        let unicode = Data("{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"💬\"}}\n".utf8)
+        let split = unicode.range(of: Data("💬".utf8))!.lowerBound + 2
+        let first = Data(unicode.prefix(split)), last = Data(unicode.dropFirst(split))
+        check(String(data: first, encoding: .utf8) == nil, "The fixture actually splits a UTF8 character")
+        let (utf8, utf8File) = try fixture(partial: first)
+        let pendingUTF8 = try utf8.checkForUpdates()
+        check(pendingUTF8 == .pendingAppend, "A partial UTF8 suffix at capture is pending")
+        try bytes(last, to: utf8File)
+        try utf8.validate(); checks += 1
+        let completeUTF8 = try utf8.checkForUpdates()
+        check(completeUTF8 == .unchanged, "A completed multibyte row parses from its real boundary")
+
+        let (truncated, truncatedFile) = try fixture(partial: head)
+        let truncator = try FileHandle(forWritingTo: truncatedFile)
+        try truncator.truncate(atOffset: truncated.offset); try truncator.close()
+        rejects(.originStale, "Removing only the observed partial suffix is still truncation") { _ = try truncated.checkForUpdates() }
+
+        let (replaced, replacedFile) = try fixture(partial: head)
+        try (Data(contentsOf: replacedFile)).write(to: replacedFile, options: .atomic)
+        rejects(.originStale, "Replacement cannot be mistaken for a pending append") { _ = try replaced.checkForUpdates() }
+
+        let (oversized, oversizedFile) = try fixture()
+        try bytes(Data(repeating: 32, count: 2 * 1024 * 1024 + 1), to: oversizedFile)
+        rejects(.originStale, "The existing two-MiB append limit still applies") { _ = try oversized.checkForUpdates() }
+
+        let (archived, archivedFile) = try fixture()
+        try bytes(head, to: archivedFile)
+        check(sqlite3_exec(database, "UPDATE threads SET archived=1 WHERE id='\(archived.thread.uuidString.lowercased())';", nil, nil, nil) == SQLITE_OK, "archive fixture")
+        rejects(.originStale, "An incomplete suffix cannot hide an archived origin") { _ = try archived.checkForUpdates() }
+
+        let (question, questionFile) = try fixture(question: "still-open")
+        try bytes(head, to: questionFile)
+        let pending = home.appendingPathComponent(".codex/state/question-reminders/\(question.thread.uuidString.lowercased())/pending-questions.json")
+        try JSONSerialization.data(withJSONObject: ["thread_id": question.thread.uuidString.lowercased(), "questions": [["question_id": "still-open", "status": "resolved"]]]).write(to: pending)
+        rejects(.questionClosed, "An incomplete suffix cannot hide a resolved question") { _ = try question.checkForUpdates() }
+
+        let (arrival, arrivalFile) = try fixture()
+        let replyEvent = UUID(), identity = try arrival.replyIdentity(event: replyEvent, spokenText: "Ready", body: "yes")
+        let message = try arrival.candidateMessage(event: replyEvent, spokenText: "Ready", body: "yes")
+        try append(["type": "response_item", "payload": ["role": "user", "content": [["type": "input_text", "text": message]]]], to: arrivalFile)
+        try bytes(head, to: arrivalFile)
+        let pendingArrival = try arrival.checkForUpdates(reply: identity, awaitingArrival: true)
+        check(pendingArrival == .pendingAppend, "A partial tail grants no new arrival confirmation")
+        fails("The direct arrival boundary stays strict") { _ = try arrival.hasArrived(reply: identity) }
+        rejects(.originUnavailable, "The claimed-reply validator stays strict") { try arrival.validate(reply: identity) }
+        try bytes(tail, to: arrivalFile)
+        let completeArrival = try arrival.checkForUpdates(reply: identity, awaitingArrival: true)
+        check(completeArrival == .arrived, "A complete exact arrival is still accepted")
+
+        let (completedDuringRead, _) = try fixture(partial: head, readTail: { handle, count, file in
+            let result = try handle.read(upToCount: count); try bytes(tail, to: file); return result
+        })
+        try completedDuringRead.validate(); checks += 1
+        let (newHumanDuringRead, _) = try fixture(readTail: { handle, count, file in
+            let result = try handle.read(upToCount: count)
+            try append(["type": "event_msg", "payload": ["type": "user_message", "message": "new instruction"]], to: file)
+            return result
+        })
+        rejects(.originStale, "A human append during capture is not swallowed into the baseline") { try newHumanDuringRead.validate() }
+        rejects(.originStale, "Capture detects removing its partial suffix during the read") {
+            _ = try fixture(partial: head, readTail: { handle, count, file in
+                let result = try handle.read(upToCount: count), writer = try FileHandle(forWritingTo: file)
+                try writer.truncate(atOffset: UInt64(count - head.count)); try writer.close(); return result
+            })
+        }
+        rejects(.originStale, "Capture detects replacing its inode during the read") {
+            _ = try fixture(readTail: { handle, count, file in
+                let result = try handle.read(upToCount: count)
+                try Data(contentsOf: file).write(to: file, options: .atomic); return result
+            })
+        }
     }
 }

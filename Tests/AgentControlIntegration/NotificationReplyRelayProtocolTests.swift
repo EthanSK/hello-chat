@@ -16,7 +16,7 @@ final class NotificationReplyRelayProtocolTests: XCTestCase {
         let sessions = root.appendingPathComponent(".codex/sessions")
         try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
         let relay = UUID(), original = sessions.appendingPathComponent("source.jsonl")
-        let origin = NotificationReplyOrigin(thread: UUID(), turn: UUID(), question: "", rollout: original, inode: 0, offset: 0,
+        let origin = NotificationReplyOrigin(thread: UUID(), turn: UUID(), question: "", rollout: original, inode: 0, offset: 0, observedSize: 0,
             home: root, database: root.appendingPathComponent(".codex/state_5.sqlite"))
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         return .init(origin: origin, relay: relay, firstTurn: UUID(), path: sessions.appendingPathComponent("relay-" + relay.uuidString.lowercased() + ".jsonl"), root: root)
