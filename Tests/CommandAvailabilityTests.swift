@@ -38,6 +38,6 @@ import Foundation
         saved.setEnabled(true, for: future); saved.save(to: defaults)
         precondition(defaults.object(forKey: CommandAvailability.preferenceKey) == nil)
         precondition(commands.allSatisfy(CommandAvailability.load(from: defaults).isEnabled))
-        print("Command availability: 20 groups, all phrase slots, directional choices and persistence passed")
+        print("Command availability: \(commands.count) groups, all phrase slots, directional choices and persistence passed")
     }
 }
