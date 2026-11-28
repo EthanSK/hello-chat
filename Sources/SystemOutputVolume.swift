@@ -48,14 +48,21 @@ struct SystemOutputVolume {
     // Ethan's “Set volume thirty” is absolute volume on the output selected at admission.
     // A later output change refuses instead of adjusting a different speaker. — GPT-6.1 Sol
     func set(_ percent: Int, on expected: Device) throws -> Snapshot {
+        try set(.absolute(percent), on: expected)
+    }
+    // Refactor of existing set(Int) native writer with new relative arithmetic.
+    // Relative values read this same selected device inside the native writer.
+    // Unsupported controls and replacement routes retain the existing refusal.
+    func set(_ adjustment: VolumeAdjustment, on expected: Device) throws -> Snapshot {
         var dispatched = false
         do {
-            guard (0...100).contains(percent) else { throw Failure.invalidValue }
+            guard adjustment.isValid else { throw Failure.invalidValue }
             guard try hardware.current() == expected else { throw Failure.outputChanged }
             let controls = try hardware.controls(expected)
             guard !controls.isEmpty else { throw Failure.unsupported(expected.name) }
             try validate(controls)
             guard let peak = controls.map(\.value).max() else { throw Failure.unsupported(expected.name) }
+            guard let percent = adjustment.target(from: Int((peak * 100).rounded())) else { throw Failure.invalidValue }
             let requested = Float(percent) / 100
             let targets = controls.map { peak > 0 ? $0.value * requested / peak : requested }
             for (control, value) in zip(controls, targets) {
@@ -165,6 +172,10 @@ extension SystemOutputVolume.Hardware {
 
     func set(_ percent: Int, on device: SystemOutputVolume.Device,
              beforeWrite: (() throws -> Void)? = nil) async throws -> SystemOutputVolume.Snapshot {
+        try await set(.absolute(percent), on: device, beforeWrite: beforeWrite)
+    }
+    func set(_ adjustment: VolumeAdjustment, on device: SystemOutputVolume.Device,
+             beforeWrite: (() throws -> Void)? = nil) async throws -> SystemOutputVolume.Snapshot {
         let previous = tail
         let operation = Task { [self] in
             await previous?.value
@@ -172,7 +183,7 @@ extension SystemOutputVolume.Hardware {
                 throw SystemOutputVolume.OperationFailure(underlying: CancellationError(), beforeDispatch: true)
             }
             try beforeWrite?()
-            return try await Task.detached { [control] in try control.set(percent, on: device) }.value
+            return try await Task.detached { [control] in try control.set(adjustment, on: device) }.value
         }
         tail = Task { _ = try? await operation.value }
         return try await operation.value

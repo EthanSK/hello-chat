@@ -188,6 +188,25 @@ extension SpokenValuePhrase where Value == Int {
 }
 
 
+// Relative amounts share the existing occurrence and numeric-boundary guards.
+// The legacy Int parser stays absolute for YouTube and existing callers. — GPT-6.1 Sol
+typealias OutputCommandVolumePhrase = SpokenValuePhrase<VolumeAdjustment>
+extension SpokenValuePhrase where Value == VolumeAdjustment {
+    init() { self.init(parse: Self.parseAdjustment) }
+    fileprivate static func parseAdjustment(_ text: String, _ words: [String], _ start: Int) -> (value: VolumeAdjustment, end: Int)? {
+        var at = start
+        if ["to", "two", "too"].contains(words[safe: at] ?? ""), ["plus", "minus"].contains(words[safe: at + 1] ?? "") { at += 1 }
+        if let direction = words[safe: at], ["plus", "minus"].contains(direction) {
+            guard CommandNumber.read(words, at: at + 1) != nil,
+                  let parsed = SpotifyVolumePhrase.parseVolume(text, words, at + 1) else { return nil }
+            return (.relative(direction == "minus" ? -parsed.value : parsed.value), parsed.end)
+        }
+        guard let parsed = SpotifyVolumePhrase.parseVolume(text, words, start) else { return nil }
+        return (.absolute(parsed.value), parsed.end)
+    }
+}
+
+
 typealias ChatSpeedPhrase = SpokenValuePhrase<CodexSpeed>
 
 extension SpokenValuePhrase where Value == CodexSpeed {
@@ -211,15 +230,21 @@ extension SpokenValuePhrase where Value == CodexSpeed {
 // The presets and percentages share the same admitted occurrence, revisions and receipt.
 // “Normal” is a saved pre-Voice level, never a factory percentage. — GPT-6.1 Sol
 enum SpotifyVolumeChoice: Equatable {
-    case percent(Int), preset(SpotifyVolumePreset)
+    case percent(Int), relative(Int), preset(SpotifyVolumePreset)
+    var isRelative: Bool { if case .relative = self { return true }; return false }
     var receiptTarget: String {
-        switch self { case .percent(let value): return String(value); case .preset(let preset): return preset.rawValue }
+        switch self { case .percent(let value): return String(value); case .relative(let value): return VolumeAdjustment.relative(value).receiptTarget; case .preset(let preset): return preset.rawValue }
     }
 }
 typealias SpotifyCommandVolumePhrase = SpokenValuePhrase<SpotifyVolumeChoice>
 extension SpokenValuePhrase where Value == SpotifyVolumeChoice {
     init() { self.init { text, words, start in
-        if let parsed = SpotifyVolumePhrase.parseVolume(text, words, start) { return (.percent(parsed.value), parsed.end) }
+        if let parsed = OutputCommandVolumePhrase.parseAdjustment(text, words, start) {
+            switch parsed.value {
+            case .absolute(let value): return (.percent(value), parsed.end)
+            case .relative(let value): return (.relative(value), parsed.end)
+            }
+        }
         guard words.indices.contains(start) else { return nil }
         switch words[start] {
         case "normal": return (.preset(.normal), start + 1)

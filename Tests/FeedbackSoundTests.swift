@@ -80,8 +80,8 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
             check(FeedbackSounds.selected("off", default: command.cue) == nil, "Explicit off stays silent")
             check(FeedbackSounds.selected("Wake", default: command.cue) == .wake, "Explicit override survives the new default")
         }
-        check(slotCues.union(dedicatedCues).union([.microphoneDetected, .notificationReplyAccepted]) == Set(Cue.allCases) && !slotCues.contains(.microphoneDetected),
-              "Slots, dedicated commands and lifecycle cues account for every cue")
+        check(slotCues.union(dedicatedCues).union([.microphoneDetected, .notificationReplyAccepted, .customScript]) == Set(Cue.allCases) && !slotCues.contains(.microphoneDetected),
+              "Slots, dedicated commands, lifecycle and explicit legacy custom cues account for every bundled cue")
         check(slotCues.count == PhraseSlot.allCases.count, "Every phrase slot has a distinct sound")
         check(PhraseSlot.wakePhrase.cue == .wake && PhraseSlot.sleepPhrase.cue == .ended, "Wake and End keep their chimes")
         check(VoiceAudioAction.allCases.map { $0.slots.map(\.cue) } ==

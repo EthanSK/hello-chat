@@ -234,12 +234,24 @@ final class SpotifyVolumeSession: @unchecked Sendable {
     // equals our current cap. Persist that override before sending so End/Quit
     // cannot restore the pre-call value over it. — GPT-6.1 Sol
     func setVolume(_ volume: Int, preservingForCall: Bool, callIdentifier: String?, beforeWrite: (() throws -> Void)? = nil) throws -> Int {
+        try changeVolume(.absolute(volume), preservingForCall: preservingForCall, callIdentifier: callIdentifier, beforeWrite: beforeWrite)
+    }
+
+    // Resolve a relative request on this same serial player owner, immediately
+    // before the existing compare-and-write. End retains the manual choice.
+    func adjustVolume(_ delta: Int, preservingForCall: Bool, callIdentifier: String?, beforeWrite: (() throws -> Void)? = nil) throws -> Int {
+        try changeVolume(.relative(delta), preservingForCall: preservingForCall, callIdentifier: callIdentifier, beforeWrite: beforeWrite)
+    }
+
+    // Extraction of existing setVolume persistence/compare-and-write; the new
+    // relative amount resolves from its fresh read before that same manual override.
+    private func changeVolume(_ adjustment: VolumeAdjustment, preservingForCall: Bool, callIdentifier: String?, beforeWrite: (() throws -> Void)?) throws -> Int {
         var dispatched = false
         do {
-            guard (0...100).contains(volume) else { throw SpotifyControlError.invalidReply }
+            guard adjustment.isValid else { throw SpotifyControlError.invalidReply }
             try load()
             guard let current = try access.read() else { throw SpotifyControlError.unavailable }
-            guard (0...100).contains(current) else { throw SpotifyControlError.invalidReply }
+            guard let volume = adjustment.target(from: current) else { throw SpotifyControlError.invalidReply }
             try beforeWrite?()
             if var saved = lease ?? (preservingForCall
                 ? SpotifyVolumeLease(original: current, applied: current, confirmed: true, callIdentifier: callIdentifier, cap: 100) : nil) {

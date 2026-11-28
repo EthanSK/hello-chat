@@ -52,12 +52,12 @@ import SwiftUI
     private var speedRequests: [UUID: SpokenSpeed] = [:]
     private var speedTail: Task<Void, Never>?
     private final class SpokenOutputVolume {
-        var value: Int
+        var value: VolumeAdjustment
         let device: Result<SystemOutputVolume.Device, Error>
         var root: UUID?
         var cuePlayed = false
         var valid = true
-        init(_ value: Int) {
+        init(_ value: VolumeAdjustment) {
             self.value = value
             device = Result { try SystemOutputVolume().read().device }
         }
@@ -265,6 +265,7 @@ import SwiftUI
                 }
                 switch choice {
                 case .percent(let volume): actual = try await self.spotifyVolume.setVolume(to: volume, beforeWrite: beforeWrite)
+                case .relative(let delta): actual = try await self.spotifyVolume.adjustVolume(by: delta, beforeWrite: beforeWrite)
                 case .preset(let preset): actual = try await self.spotifyVolume.setPreset(preset, beforeWrite: beforeWrite)
                 }
                 self.finishCommand(id, .confirmed,
@@ -349,11 +350,14 @@ import SwiftUI
                 let actual = try await self.outputVolumeCommands.set(volume, on: device) {
                     guard request.valid, self.repetitions.shouldRun(id) else { throw SystemOutputVolume.OperationFailure(underlying: CancellationError(), beforeDispatch: true) }
                 }
-                self.finishCommand(id, .confirmed, detail: "Output volume · \(actual.percent ?? volume)% · \(device.name)")
+                guard let percent = actual.percent else {
+                    throw SystemOutputVolume.OperationFailure(underlying: SystemOutputVolume.Failure.unconfirmed, beforeDispatch: false)
+                }
+                self.finishCommand(id, .confirmed, detail: "Output volume · \(percent)% · \(device.name)")
                 if request.valid, request.value == volume, !request.cuePlayed {
                     request.cuePlayed = true; self.feedback.play(PhraseSlot.outputVolumePhrase.cue)
                 }
-                Diagnostics.shared.record("output.volume.command", numbers: ["requested": Double(volume)])
+                Diagnostics.shared.record("output.volume.command", numbers: ["requested": Double(volume.amount)], info: ["mode": volume.isRelative ? "relative" : "absolute"])
             } catch {
                 let failure = error as? SystemOutputVolume.OperationFailure
                 let detail: String
@@ -565,7 +569,7 @@ import SwiftUI
     @Published private(set) var speakerOutputStatus: String?
     private var showVoiceDetector = StandaloneWake()
     private var spotifyVolumeDetector = SpotifyCommandVolumePhrase()
-    private var outputVolumeDetector = SpotifyVolumePhrase()
+    private var outputVolumeDetector = OutputCommandVolumePhrase()
     private var speedDetector = ChatSpeedPhrase()
     private var youtubeVolumeDetector = SpotifyVolumePhrase()
     private var dotPhraseDetectors = CommandPhraseDetectors<DotCallCommand.Action>()
@@ -1531,10 +1535,10 @@ import SwiftUI
     }
 
     // Saved built-in phrases keep precedence even when their command is disabled.
-    private func reservesCustomPhrase(_ utterance: String, includeDisabledSpeakers: Bool = false) -> Bool {
+    private func reservesCustomPhrase(_ utterance: String, includeDisabledSpeakers: Bool = false, excluding slot: PhraseSlot? = nil) -> Bool {
         let words = PhraseMatcher.words(utterance)
         let speakers = includeDisabledSpeakers ? configuredSpeakerCommands : activeSpeakerCommands
-        return configuredPatterns.values.joined().contains { !$0.matches(in: words, forReservation: true).isEmpty }
+        return configuredPatterns.filter { $0.key != slot }.values.joined().contains { !$0.matches(in: words, forReservation: true).isEmpty }
             || speakers.contains { !$0.pattern.matches(in: words).isEmpty }
     }
 
@@ -1564,7 +1568,7 @@ import SwiftUI
             }
             runningCustomScript = true
             lastEvent = "Running: \(command.name)"
-            feedback.play(control: "customScript." + command.name, default: FeedbackSounds.DedicatedCommand.customScript.cue)
+            feedback.play(custom: command.soundIdentity, valid: { [weak self] in self?.quitting == false })
             Diagnostics.shared.record("custom_script.started")
         } catch {
             lastEvent = "Couldn't run \(command.name). Check the executable and its working folder."
@@ -2249,7 +2253,15 @@ import SwiftUI
         }
         // Every listed phrase for a command shares its detector, occurrence count and sound.
         // A phrase listed for different commands keeps its first owner in PhraseConfiguration.
-        let wakePatterns = patterns(for: .wakePhrase), endPatterns = patterns(for: .sleepPhrase)
+        let wakePatterns = patterns(for: .wakePhrase)
+        var endPatterns = patterns(for: .sleepPhrase)
+        if let spelling = FinalizedEndSpelling.pattern(in: transcript, finalized: utteranceEnded,
+            active: voice.connected && !busy && !endingVoice, alternativesEnabled: similarPhrases,
+            endPatterns: endPatterns,
+            ownedElsewhere: customScriptPhrases?.command(for: transcript) != nil ||
+                reservesCustomPhrase(transcript, includeDisabledSpeakers: true, excluding: .sleepPhrase)) {
+            endPatterns.append(spelling)
+        }
         if let endPattern = endPatterns.first, endPhrase.poll(at: Diagnostics.now, phrase: endPattern.text, similar: endPattern.similar, rejectNegated: true, ending: true, patterns: endPatterns) {
             for action in VoiceAudioAction.allCases {
                 let entries = patterns(for: action).map(\.pattern)
@@ -2339,6 +2351,13 @@ import SwiftUI
                     repetitions.invalidateValue(root)
                     continue
                 }
+                if request.value != command.value && (request.value.isRelative || command.value.isRelative) {
+                    // A revised relative amount must never add another delta to a prior effect.
+                    // Retire the same receipt; absolute-to-absolute correction stays idempotent.
+                    request.valid = false; repetitionDetails[root] = nil
+                    repetitions.invalidateValue(root)
+                    continue
+                }
                 _ = repetitions.reviseValue(root, range: command.range, reapply: request.value != command.value, finishingUtterance: finalValueFrame) {
                     guard receipts.retarget(root, to: command.value.receiptTarget, revisingValue: true) else { return false }
                     request.value = command.value
@@ -2364,16 +2383,23 @@ import SwiftUI
                     repetitions.invalidateValue(root)
                     continue
                 }
-                _ = repetitions.reviseValue(root, range: command.range, reapply: request.value != command.volume, finishingUtterance: finalValueFrame) {
-                    guard receipts.retarget(root, to: String(command.volume), revisingValue: true) else { return false }
-                    request.value = command.volume
+                if request.value != command.value && (request.value.isRelative || command.value.isRelative) {
+                    // A revised relative amount must never add another delta to a prior effect.
+                    // Retire the same receipt; absolute-to-absolute correction stays idempotent.
+                    request.valid = false; repetitionDetails[root] = nil
+                    repetitions.invalidateValue(root)
+                    continue
+                }
+                _ = repetitions.reviseValue(root, range: command.range, reapply: request.value != command.value, finishingUtterance: finalValueFrame) {
+                    guard receipts.retarget(root, to: command.value.receiptTarget, revisingValue: true) else { return false }
+                    request.value = command.value
                     repetitionDetails[root] = nil
                     return true
                 }
             } else {
-                let request = SpokenOutputVolume(command.volume)
+                let request = SpokenOutputVolume(command.value)
                 outputVolumeRequests[command.id] = request
-                if let id = reserveSpeech(PhraseSlot.outputVolumePhrase.rawValue, target: String(command.volume), range: command.range,
+                if let id = reserveSpeech(PhraseSlot.outputVolumePhrase.rawValue, target: command.value.receiptTarget, range: command.range,
                     onReserved: { request.root = $0 },
                     repeatAction: { [weak self] id in self?.requestOutputVolume(request, receipt: id) }) {
                     requestOutputVolume(request, receipt: id)

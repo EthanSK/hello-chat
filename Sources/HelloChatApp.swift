@@ -26,11 +26,12 @@ import Darwin
             }
             // The installed parser and saved settings only: no model, capture,
             // Apple Event, receipt, cue or playback action. — GPT-6.1 Sol
-            var detector = SpotifyVolumePhrase()
+            var detector = SpotifyCommandVolumePhrase()
             detector.audio(level: 0.2, seconds: 0.1, at: 0)
             detector.update(arguments[1], at: 1, timings: nil); detector.endUtterance()
             let commands = detector.poll(at: 1, prefixes: prefixes)
-            let report: [String: Any] = ["volumes": commands.map(\.volume),
+            let report: [String: Any] = ["volumes": commands.compactMap { command -> Int? in if case .percent(let value) = command.value { return value }; return nil },
+                "relativeChanges": commands.compactMap { command -> Int? in if case .relative(let value) = command.value { return value }; return nil },
                 "repeatEnabled": CommandRepetition.enabled(PhraseSlot.spotifyVolumePhrase.rawValue),
                 "title": PhraseSlot.spotifyVolumePhrase.settingsTitle]
             print(String(decoding: try! JSONSerialization.data(withJSONObject: report, options: .sortedKeys), as: UTF8.self))
@@ -74,9 +75,14 @@ import Darwin
                 guard let output = SpeakerOutputSettings.load().receiptTarget(supplied) else { print("unknownSpeaker"); return }
                 target = output
             case PhraseSlot.spotifyVolumePhrase.rawValue:
-                guard ["normal", "lowered"].contains(supplied) || (Int(supplied).map { (0...100).contains($0) && String($0) == supplied } == true) else { print("invalid"); exit(2) }
+                guard ["normal", "lowered"].contains(supplied) || VolumeAdjustment.receipt(supplied) != nil else { print("invalid"); exit(2) }
                 target = supplied
-            case PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue:
+            case PhraseSlot.outputVolumePhrase.rawValue:
+                if let value = VolumeAdjustment.receipt(supplied) { target = value.receiptTarget }
+                // Preserve the old absolute receipt normalization (for example 010 → 10).
+                else if let volume = Int(supplied), (0...100).contains(volume) { target = String(volume) }
+                else { print("invalid"); exit(2) }
+            case PhraseSlot.youtubeVolumePhrase.rawValue:
                 guard let volume = Int(supplied), (0...100).contains(volume) else { print("invalid"); exit(2) }
                 target = String(volume)
             case PhraseSlot.setSpeedPhrase.rawValue:
@@ -1136,8 +1142,8 @@ private extension PhraseSlot {
         case .backPhrase: return "Sends the standard Back mouse button to the active app. The app decides how to handle it."
         case .forwardPhrase: return "Sends the standard Forward mouse button to the active app. The app decides how to handle it."
         case .youtubeVolumePhrase: return "Sets the chosen YouTube player’s volume from 0 to 100 through Agent Flow. Playing, paused and mute states stay the same. Requires the updated bridge and extension."
-        case .outputVolumePhrase: return "Sets the current Mac output volume from 0 to 100. Microphone, alerts, playback and output selection aren’t changed. Outputs without software volume keep their own volume control."
-        case .spotifyVolumePhrase: return "Sets Spotify’s volume from 0 to 100. During Voice, Normal restores the saved pre-chat volume; Lower or Lowered uses your Voice volume limit. Spotify must already be running. System volume and playback aren’t changed."
+        case .outputVolumePhrase: return "Sets the current Mac output volume from 0 to 100. Say plus ten or minus ten to raise or lower it by ten percentage points. Microphone, alerts, playback and output selection aren’t changed. Outputs without software volume keep their own volume control."
+        case .spotifyVolumePhrase: return "Sets Spotify’s volume from 0 to 100. Say plus ten or minus ten to raise or lower it by ten percentage points. During Voice, Normal restores the saved pre-chat volume; Lower or Lowered uses your Voice volume limit. Spotify must already be running. System volume and playback aren’t changed."
         }
     }
 }

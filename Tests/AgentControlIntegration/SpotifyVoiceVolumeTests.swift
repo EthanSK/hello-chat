@@ -79,4 +79,27 @@ import XCTest
         XCTAssertEqual(player.writes, writes)
         await controller.shutdown(preservingVolume: false)
     }
+    func testRelativeCommandsUseFreshSerialPlayerValues() async throws {
+        try isolatedHome()
+        let player = Player(), monitor = VoiceCallMonitor()
+        let controller = SpotifyVoiceVolume(monitor: monitor, access: player.access)
+        async let first = controller.adjustVolume(by: 10)
+        async let second = controller.adjustVolume(by: 10)
+        let results = try await [first, second]
+        XCTAssertEqual(results.sorted(), [59, 69])
+        XCTAssertEqual(player.writes, [59, 69], "Each explicit occurrence reads after the previous write")
+        let absolute = try await controller.setVolume(to: 40)
+        XCTAssertEqual(absolute, 40)
+        let lower = try await controller.adjustVolume(by: -10)
+        XCTAssertEqual(lower, 30)
+        let writes = player.writes
+        do {
+            _ = try await controller.adjustVolume(by: 10, beforeWrite: { throw CancellationError() })
+            XCTFail("Expired authority cannot adjust the player")
+        } catch {}
+        XCTAssertEqual(player.writes, writes)
+        await controller.shutdown(preservingVolume: false)
+        XCTAssertEqual(player.writes, writes, "No call lease means no restoration write")
+    }
+
 }

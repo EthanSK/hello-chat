@@ -49,8 +49,17 @@ struct VoiceEndFeedback {
     }
 }
 
+// Playback is injected only by inert checks; production keeps AVAudioPlayer.
+protocol FeedbackPlayback: AnyObject {
+    var currentTime: TimeInterval { get set }
+    var volume: Float { get set }
+    var duration: TimeInterval { get }
+    func play() -> Bool
+    func stop()
+}
+extension AVAudioPlayer: FeedbackPlayback {}
+
 @MainActor final class FeedbackSounds: NSObject, AVAudioPlayerDelegate {
-    // One short, non-speech file per cue in Resources/Sounds (scripts/make-feedback-sounds.py).
     enum Cue: String, CaseIterable {
         case wake = "Wake", ended = "Ended"
         case microphoneDetected = "MicrophoneDetected", microphoneMuted = "MicrophoneMuted", microphoneUnmuted = "MicrophoneUnmuted"
@@ -68,24 +77,41 @@ struct VoiceEndFeedback {
         case callDot = "CallDot", hangUpDot = "HangUpDot"
         case switchApp = "SwitchApp", openApp = "OpenApp", zoomIn = "ZoomIn", zoomOut = "ZoomOut", showVoice = "ShowVoice"
     }
-    // Dedicated commands are not PhraseSlots. Keep their defaults typed and exhaustive too,
-    // so a new independently defined command cannot silently default to no cue. — GPT-6.1 Sol
+    // Bundled non-slot defaults stay typed. Named custom actions instead own
+    // stable recipes in CustomCommandSound.Store; the old CustomScript asset
+    // remains available as an explicitly selected legacy sound.
     enum DedicatedCommand: String, CaseIterable {
-        case speakerOutput, customScript
-        var cue: Cue {
-            switch self {
-            case .speakerOutput: return .speakerOutput
-            case .customScript: return .customScript
-            }
-        }
+        case speakerOutput
+        var cue: Cue { switch self { case .speakerOutput: return .speakerOutput } }
     }
-    private var sounds: [Cue: AVAudioPlayer] = [:]
+    private var sounds: [Cue: any FeedbackPlayback] = [:]
+    private var customSound: (recipe: UInt32, player: any FeedbackPlayback)?
+    private var requestGeneration = UUID()
+    private var customLevel = 0.1
+    private let defaults: UserDefaults
+    private let createCustomPlayer: (Data) throws -> any FeedbackPlayback
+    private let resolveCustom: @Sendable (CustomCommandSound.Identity) async throws -> UInt32
+    private let record: (String, [String: Double], [String: String]) -> Void
     var loadedCues: Set<Cue> { Set(sounds.keys) }
-    init(locate: (Cue) -> URL? = { Bundle.main.url(forResource: $0.rawValue, withExtension: "wav", subdirectory: "Sounds") }) {
+    init(locate: (Cue) -> URL? = { Bundle.main.url(forResource: $0.rawValue, withExtension: "wav", subdirectory: "Sounds") },
+         createPlayer: (URL) throws -> any FeedbackPlayback = { try AVAudioPlayer(contentsOf: $0) },
+         createCustomPlayer: @escaping (Data) throws -> any FeedbackPlayback = { try AVAudioPlayer(data: $0) },
+         resolveCustom: (@Sendable (CustomCommandSound.Identity) async throws -> UInt32)? = nil,
+         defaults: UserDefaults = .standard,
+         record: @escaping (String, [String: Double], [String: String]) -> Void = { Diagnostics.shared.record($0, numbers: $1, info: $2) }) {
+        self.defaults = defaults; self.createCustomPlayer = createCustomPlayer; self.record = record
+        let store = CustomCommandSound.Store()
+        self.resolveCustom = resolveCustom ?? { identity in
+            try await Task.detached(priority: .utility) { try store.recipe(for: identity) }.value
+        }
         super.init()
         for cue in Cue.allCases {
-            if let url = locate(cue), let sound = try? AVAudioPlayer(contentsOf: url) {
-                sound.delegate = self; sounds[cue] = sound
+            if let url = locate(cue) {
+                if cue == .customScript { customLevel = CustomCommandSound.referenceLevel(try? Data(contentsOf: url)) }
+                if let player = try? createPlayer(url) {
+                    (player as? AVAudioPlayer)?.delegate = self
+                    sounds[cue] = player
+                }
             }
         }
     }
@@ -94,39 +120,103 @@ struct VoiceEndFeedback {
         if value == "off" { return nil }
         return value.flatMap(Cue.init(rawValue:)) ?? cue
     }
+    enum CustomChoice: Equatable { case generated, cue(Cue), off }
+    nonisolated static func customChoice(_ value: String?) -> CustomChoice {
+        if value == "off" { return .off }
+        return value.flatMap(Cue.init(rawValue:)).map(CustomChoice.cue) ?? .generated
+    }
+    private var enabled: Bool { defaults.object(forKey: "soundEffects") as? Bool ?? true }
     func play(_ cue: Cue) { play(control: cue.rawValue, default: cue) }
     func play(command: DedicatedCommand) { play(control: command.rawValue, default: command.cue) }
     func play(control: String, default cue: Cue?) {
-        let selection = UserDefaults.standard.string(forKey: Self.preferenceKey(control))
-        guard let selected = Self.selected(selection, default: cue) else { return }
-        sample(selected)
+        requestGeneration = UUID()
+        guard let selected = Self.selected(defaults.string(forKey: Self.preferenceKey(control)), default: cue) else { return }
+        sampleStatic(selected)
+    }
+    // The process was already accepted by GateModel. Resolve/render away from
+    // recognition/UI; an older asynchronous cue cannot overtake a newer cue.
+    // Aliases share this identity, and explicit choices/off keep their old key.
+    @discardableResult func play(custom identity: CustomCommandSound.Identity,
+                                valid: @escaping () -> Bool = { true }) -> Task<Void, Never> {
+        let generation = UUID(); requestGeneration = generation
+        guard valid() else { return Task {} }
+        switch Self.customChoice(defaults.string(forKey: Self.preferenceKey(identity.control))) {
+        case .off: return Task {}
+        case .cue(let choice): sampleStatic(choice); return Task {}
+        case .generated: break
+        }
+        guard enabled else {
+            record("feedback.skipped", [:], ["cue": "CustomScript", "reason": "disabled"])
+            return Task {}
+        }
+        let resolve = resolveCustom, level = customLevel
+        return Task { [weak self] in
+            do {
+                let recipe = try await resolve(identity)
+                guard let self, self.current(generation, identity: identity, valid: valid) else { return }
+                if let cached = self.customSound, cached.recipe == recipe {
+                    self.sample(cached.player, label: "CustomScript:\(recipe)")
+                    return
+                }
+                let data = await Task.detached(priority: .utility) { CustomCommandSound.wave(recipe: recipe, level: level) }.value
+                guard self.current(generation, identity: identity, valid: valid) else { return }
+                let player = try self.createCustomPlayer(data)
+                (player as? AVAudioPlayer)?.delegate = self
+                self.customSound?.player.stop()
+                self.customSound = (recipe, player)
+                self.sample(player, label: "CustomScript:\(recipe)")
+            } catch {
+                guard let self, self.requestGeneration == generation else { return }
+                self.record("feedback.skipped", [:], ["cue": "CustomScript", "reason": "custom_default_unavailable"])
+            }
+        }
+    }
+    private func current(_ generation: UUID, identity: CustomCommandSound.Identity, valid: () -> Bool) -> Bool {
+        requestGeneration == generation && enabled && valid() &&
+            Self.customChoice(defaults.string(forKey: Self.preferenceKey(identity.control))) == .generated
     }
     func sample(_ cue: Cue) {
-        guard UserDefaults.standard.object(forKey: "soundEffects") as? Bool ?? true else {
-            Diagnostics.shared.record("feedback.skipped", info: ["cue": cue.rawValue, "reason": "disabled"])
+        requestGeneration = UUID()
+        sampleStatic(cue)
+    }
+    private func sampleStatic(_ cue: Cue) {
+        guard enabled else {
+            record("feedback.skipped", [:], ["cue": cue.rawValue, "reason": "disabled"])
             return
         }
         guard let sound = sounds[cue] else {
-            Diagnostics.shared.record("feedback.skipped", info: ["cue": cue.rawValue, "reason": "missing_resource"])
+            record("feedback.skipped", [:], ["cue": cue.rawValue, "reason": "missing_resource"])
+            return
+        }
+        sample(sound, label: cue.rawValue)
+    }
+    // Extraction of existing sample(Cue) playback: same stop/reset/gain/logging,
+    // now also used by the new generated custom-command player.
+    private func sample(_ sound: any FeedbackPlayback, label: String) {
+        guard enabled else {
+            record("feedback.skipped", [:], ["cue": label, "reason": "disabled"])
             return
         }
         let requestedAt = Diagnostics.now
-        Diagnostics.shared.record("feedback.requested", numbers: ["uptime": requestedAt], info: ["cue": cue.rawValue])
+        record("feedback.requested", ["uptime": requestedAt], ["cue": label])
         sounds.values.forEach { $0.stop() }
-        // Every cue starts at its first sample, including a replay after a
-        // previous cue was interrupted. No system volume or route is changed.
+        customSound?.player.stop()
+        // Preserve the existing one app-audio channel, reset and gain policy.
         sound.currentTime = 0
-        sound.volume = FeedbackVolume.level(UserDefaults.standard.object(forKey: FeedbackVolume.defaultsKey))
+        sound.volume = FeedbackVolume.level(defaults.object(forKey: FeedbackVolume.defaultsKey))
         let played = sound.play()
-        Diagnostics.shared.record("feedback.play", numbers: [
-            "play_call_ms": (Diagnostics.now - requestedAt) * 1000,
-            "volume": Double(sound.volume), "duration_s": sound.duration
-        ], info: ["cue": cue.rawValue, "started": String(played), "player": "AVAudioPlayer"])
+        record("feedback.play", ["play_call_ms": (Diagnostics.now - requestedAt) * 1000,
+            "volume": Double(sound.volume), "duration_s": sound.duration],
+            ["cue": label, "started": String(played), "player": "AVAudioPlayer"])
     }
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        guard let cue = sounds.first(where: { $0.value === player })?.key else { return }
-        Diagnostics.shared.record("feedback.finished", numbers: ["duration_s": player.duration],
-            info: ["cue": cue.rawValue, "completed": String(flag), "player": "AVAudioPlayer"])
+        let label: String?
+        if let cue = sounds.first(where: { $0.value === player })?.key { label = cue.rawValue }
+        else if let customSound, customSound.player === player { label = "CustomScript:\(customSound.recipe)" }
+        else { label = nil }
+        guard let label else { return }
+        record("feedback.finished", ["duration_s": player.duration],
+            ["cue": label, "completed": String(flag), "player": "AVAudioPlayer"])
     }
 }
 

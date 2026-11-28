@@ -191,6 +191,14 @@ enum SpotifyVolumeControl {
     }
 
     func setVolume(to volume: Int, beforeWrite: (() throws -> Void)? = nil) async throws -> Int {
+        try await changeVolume(.absolute(volume), beforeWrite: beforeWrite)
+    }
+    func adjustVolume(by delta: Int, beforeWrite: (() throws -> Void)? = nil) async throws -> Int {
+        try await changeVolume(.relative(delta), beforeWrite: beforeWrite)
+    }
+    // Extraction of existing setVolume dispatch; relative values now use the
+    // same serial owner and permission result without changing automatic lowering.
+    private func changeVolume(_ adjustment: VolumeAdjustment, beforeWrite: (() throws -> Void)?) async throws -> Int {
         generation += 1 // Older automatic checks cannot replace this command's permission result.
         let generation = self.generation
         let session = self.session
@@ -199,7 +207,14 @@ enum SpotifyVolumeControl {
         do {
             let actual: Int = try await withCheckedThrowingContinuation { continuation in
                 queue.async {
-                    do { continuation.resume(returning: try session.setVolume(volume, preservingForCall: preserve, callIdentifier: identifier, beforeWrite: beforeWrite)) }
+                    do {
+                        let actual: Int
+                        switch adjustment {
+                        case .absolute(let volume): actual = try session.setVolume(volume, preservingForCall: preserve, callIdentifier: identifier, beforeWrite: beforeWrite)
+                        case .relative(let delta): actual = try session.adjustVolume(delta, preservingForCall: preserve, callIdentifier: identifier, beforeWrite: beforeWrite)
+                        }
+                        continuation.resume(returning: actual)
+                    }
                     catch { continuation.resume(throwing: error) }
                 }
             }
