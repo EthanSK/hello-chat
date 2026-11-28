@@ -9,6 +9,11 @@ import Foundation
         precondition(SpeechModel.saved(in: preferences) == .nemotron560)
         precondition(SpeechModel.allCases.first == .nemotron560)
         precondition(Set(SpeechModel.allCases.map(\.rawValue)).count == 4)
+        precondition(SpeechModel.nemotron560.title == "Nemotron Speech EN 0.6B · 560 ms")
+        precondition(SpeechModel.parakeet320.title == "Parakeet Realtime EOU 120M · 320 ms")
+        precondition(SpeechModel.parakeet160.title == "Parakeet Realtime EOU 120M · 160 ms")
+        precondition(SpeechModel.appleLocal.title == "Apple Speech · local" && SpeechModel.appleLocal.latencyMilliseconds == nil,
+                     "Do not invent an Apple model version or latency")
         for model in SpeechModel.allCases {
             preferences.set(model.rawValue, forKey: "speechModel")
             let reopened = UserDefaults(suiteName: domain)!

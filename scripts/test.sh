@@ -87,9 +87,11 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/Transcr
 "$build_dir/TranscriptArchiveTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Tests/StandaloneWakeTests.swift -o "$build_dir/StandaloneWakeTests"
 "$build_dir/StandaloneWakeTests"
-swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/StartupSpeech.swift Sources/SpokenCommandJournal.swift Sources/SpeakerOutput.swift Tests/SpeakerOutputTests.swift -o "$build_dir/SpeakerOutputTests"
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/StartupSpeech.swift Sources/SpokenCommandJournal.swift Sources/SpeakerOutput.swift Sources/NativeOutputRouting.swift Tests/SpeakerOutputTests.swift -o "$build_dir/SpeakerOutputTests"
 "$build_dir/SpeakerOutputTests"
-swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/StartupSpeech.swift Sources/SpokenCommandJournal.swift Sources/SpeakerOutput.swift Tests/CommandWordingTests.swift -o "$build_dir/CommandWordingTests"
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/StartupSpeech.swift Sources/SpokenCommandJournal.swift Sources/SpeakerOutput.swift Sources/NativeOutputRouting.swift Tests/NativeOutputRoutingTests.swift -o "$build_dir/NativeOutputRoutingTests" -framework CoreAudio
+"$build_dir/NativeOutputRoutingTests"
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/StartupSpeech.swift Sources/SpokenCommandJournal.swift Sources/SpeakerOutput.swift Sources/NativeOutputRouting.swift Tests/CommandWordingTests.swift -o "$build_dir/CommandWordingTests"
 "$build_dir/CommandWordingTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/StartupSpeech.swift Tests/PhraseListTests.swift -o "$build_dir/PhraseListTests"
 "$build_dir/PhraseListTests"
@@ -99,7 +101,7 @@ swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources
 "$build_dir/YouTubeVolumeTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/DesktopSession.swift Sources/AppCommands.swift Sources/AppActivation.swift Sources/DesktopCommands.swift Sources/Diagnostics.swift Tests/DesktopCommandTests.swift -o "$build_dir/DesktopCommandTests" -framework AppKit -framework ApplicationServices
 "$build_dir/DesktopCommandTests"
-swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/StartupSpeech.swift Sources/SpokenCommandJournal.swift Sources/SpeakerOutput.swift Sources/DesktopSession.swift Sources/AppCommands.swift Sources/AppActivation.swift Sources/DesktopCommands.swift Sources/HistoryNavigation.swift Sources/Diagnostics.swift Tests/NavigationMediaTests.swift -o "$build_dir/NavigationMediaTests" -framework AppKit -framework ApplicationServices
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/StartupSpeech.swift Sources/SpokenCommandJournal.swift Sources/SpeakerOutput.swift Sources/NativeOutputRouting.swift Sources/DesktopSession.swift Sources/AppCommands.swift Sources/AppActivation.swift Sources/DesktopCommands.swift Sources/HistoryNavigation.swift Sources/Diagnostics.swift Tests/NavigationMediaTests.swift -o "$build_dir/NavigationMediaTests" -framework AppKit -framework ApplicationServices
 "$build_dir/NavigationMediaTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/AppCommands.swift Tests/AppSpellingTests.swift -o "$build_dir/AppSpellingTests"
 "$build_dir/AppSpellingTests"

@@ -897,7 +897,7 @@ struct SpeakerOutputEditor: View {
     @State private var validation: Validation
     private var problem: String? { validation.problem }
     @State private var loadingDevices = true
-    @State private var hasOutputHelper = true
+    @State private var hasReconnectHelper = true // Former hasOutputHelper; connected routing is now bundled.
     init(initial: SpeakerOutputSettings, otherPatterns: [PhrasePattern], initialEnabled: Bool = true,
          saveEnabled: @escaping (Bool) -> Void = { _ in },
          preview: ((FeedbackSounds.Cue) -> Void)? = nil, save: @escaping (SpeakerOutputSettings) -> Bool) {
@@ -941,8 +941,8 @@ struct SpeakerOutputEditor: View {
                 CommandEnabledToggle(command: .speakerOutput, isOn: $enabledDraft)
                 RepeatCountToggle(command: RepeatCountToggle.speakerOutput, example: "Switch output to Kitchen", draft: $repeatDraft)
                 if !alternateSpellings { AlternateSpellingsOffNote() }
-                if !loadingDevices && !hasOutputHelper {
-                    Label("The speaker switching helper is missing.", systemImage: "exclamationmark.triangle")
+                if !loadingDevices && devices.isEmpty {
+                    Label("Couldn't list audio outputs. Check macOS Sound settings, then reopen this gear.", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary)
                 }
                 if let saveError {
@@ -1006,7 +1006,7 @@ struct SpeakerOutputEditor: View {
                     Button("Add speaker") { draft.destinations.append(SpeakerDestination(names: "", output: "")) }
                         .accessibilityIdentifier("speakerOutputAdd")
                 } footer: {
-                    Text("Lists connected outputs and saved Bluetooth speakers. Choosing one here doesn't switch to it.")
+                    Text(hasReconnectHelper ? "Lists connected outputs and saved Bluetooth speakers. Choosing one here doesn't switch to it." : "Lists connected Mac outputs. Connect a Bluetooth speaker in macOS Sound settings first. Choosing one here doesn't switch to it.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let preview {
@@ -1025,7 +1025,7 @@ struct SpeakerOutputEditor: View {
         }
         .task {
             let inventory = await Task.detached { (SpeakerOutput.helperInstalled, SpeakerOutput.available()) }.value
-            hasOutputHelper = inventory.0
+            hasReconnectHelper = inventory.0
             devices = inventory.1
             loadingDevices = false
         }

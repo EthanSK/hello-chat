@@ -252,6 +252,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
             .setSpeedPhrase: ["Set speed": ["Set speed to", "Set the speed", "Set the speed to"]],
             .showVoicePhrase: ["Show voice": ["Show the voice chat", "Show voice chat", "Show Codex Voice",
                                               "Sho voice"]],
+            .showTranscriptionPhrase: ["Show live transcription": ["Show the live transcription"]],
         ]
         for (slot, number, numeral) in [(Self.rewindFivePhrase, "five", "5"), (.rewindTenPhrase, "ten", "10")] {
             rows[slot] = [

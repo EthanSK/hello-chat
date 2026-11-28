@@ -9,14 +9,25 @@ enum SpeechModel: String, CaseIterable, Identifiable, Sendable {
         SpeechModel(rawValue: preferences.string(forKey: "speechModel") ?? "") ?? defaultModel
     }
     var id: String { rawValue }
-    var title: String {
+    // Ethan wants the actual checkpoint family/size visible, with latency
+    // separate from its version. Core ML's encoder-v2 conversion is not an
+    // invented Nemotron model version. Stable saved IDs above do not change. — GPT-6.1 Sol
+    var modelName: String {
         switch self {
-        case .parakeet320: return "Parakeet EOU · 320 ms"
-        case .parakeet160: return "Parakeet EOU · 160 ms"
-        case .nemotron560: return "Nemotron · 560 ms"
-        case .appleLocal: return "Apple Speech · local"
+        case .parakeet320, .parakeet160: return "Parakeet Realtime EOU 120M"
+        case .nemotron560: return "Nemotron Speech EN 0.6B"
+        case .appleLocal: return "Apple Speech"
         }
     }
+    var latencyMilliseconds: Int? {
+        switch self {
+        case .nemotron560: return 560
+        case .parakeet320: return 320
+        case .parakeet160: return 160
+        case .appleLocal: return nil
+        }
+    }
+    var title: String { modelName + (latencyMilliseconds.map { " · \($0) ms" } ?? " · local") }
     var detail: String {
         self == .appleLocal ? "On-device Apple speech. Neural Engine placement isn't exposed by Apple." : "Local Core ML · Neural Engine + CPU · GPU off"
     }

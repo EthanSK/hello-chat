@@ -341,25 +341,18 @@ enum SpeakerOutput {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/skills/live-voice-mode/scripts/switch-output.py")
     }
     static var helperInstalled: Bool { FileManager.default.isReadableFile(atPath: helper.path) }
-    // CoreAudio's output inventory plus the helper's reconnectable favourites.
-    // This lists devices only. The same helper verifies and switches the route later.
+    // CoreAudio's connected inventory works on a fresh install. An existing
+    // helper additionally supplies its reconnectable favourites; it is never
+    // executed while listing the settings. — GPT-6.1 Sol
     static func available(helper: URL = Self.helper, connected: () -> [String] = connectedOutputs) -> [String] {
-        guard FileManager.default.isReadableFile(atPath: helper.path) else { return [] }
         let devices = Dictionary(grouping: connected(), by: { $0 })
-        let names = Set(devices.keys).union(configured(helper))
+        let favourites = FileManager.default.isReadableFile(atPath: helper.path) ? configured(helper) : []
+        let names = Set(devices.keys).union(favourites)
         return names.filter { devices[$0, default: []].count < 2 }
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
     static func connectedOutputs() -> [String] {
-        let locations = ["/opt/homebrew/bin/SwitchAudioSource", "/usr/local/bin/SwitchAudioSource"]
-        guard let tool = locations.first(where: { FileManager.default.isExecutableFile(atPath: $0) }),
-              let data = read(URL(fileURLWithPath: tool), arguments: ["-a", "-t", "output", "-f", "json"]),
-              let text = String(data: data, encoding: .utf8) else { return [] }
-        struct Device: Decodable { let name: String }
-        let decoder = JSONDecoder()
-        return text.split(whereSeparator: \.isNewline).compactMap {
-            (try? decoder.decode(Device.self, from: Data($0.utf8)))?.name
-        }
+        (try? NativeOutputRouting.Hardware.native.devices().map(\.name)) ?? []
     }
     private static func configured(_ helper: URL) -> [String] {
         // Parse constants without importing the helper: opening settings must never execute
@@ -388,11 +381,15 @@ enum SpeakerOutput {
             return process.terminationStatus == 0 ? data : nil
         } catch { return nil }
     }
-    // The shared helper snapshots input before connecting Bluetooth, verifies routing, and restores
-    // only known speaker-microphone takeovers. Never duplicate that policy in the app.
-    static func switchTo(_ output: String, dispatchBefore: Double? = nil) -> SpeakerSwitchOutcome {
-        guard FileManager.default.isReadableFile(atPath: helper.path) else { return .failure("Audio switch helper not found.", beforeDispatch: true) }
-        guard available().contains(output) else { return .failure("Output is unavailable or has a duplicate name.", beforeDispatch: true) }
+    // Preserve the shared helper's proven Bluetooth reconnect/input policy.
+    // Only its absence selects the connected-only native path: an uncertain
+    // helper result is never retried through another transport. — GPT-6.1 Sol
+    static func switchTo(_ output: String, dispatchBefore: Double? = nil, helper: URL = Self.helper,
+                         native: NativeOutputRouting = .init()) -> SpeakerSwitchOutcome {
+        guard FileManager.default.isReadableFile(atPath: helper.path) else {
+            return native.switchTo(output, dispatchBefore: dispatchBefore)
+        }
+        guard available(helper: helper).contains(output) else { return .failure("Output is unavailable or has a duplicate name.", beforeDispatch: true) }
         return run(output, helper: helper, dispatchBefore: dispatchBefore)
     }
     static func run(_ output: String, helper: URL, dispatchBefore: Double? = nil) -> SpeakerSwitchOutcome {

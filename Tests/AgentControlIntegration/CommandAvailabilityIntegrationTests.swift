@@ -37,6 +37,33 @@ import SwiftUI
         await model.notificationReplies.shutdown()
     }
 
+    func testFreshSpeakerGearListsNativeOutputsWithoutPrivateSetup() async throws {
+        try isolatedHome()
+        _ = NSApplication.shared
+        XCTAssertFalse(SpeakerOutput.helperInstalled, "The disposable profile has no personal routing helper")
+        let names = SpeakerOutput.available()
+        XCTAssertEqual(Set(names).count, names.count, "Native choices exclude ambiguous duplicate names; a headless host may have none")
+        let initial = SpeakerOutputSettings(destinations: [.init(names: "This Mac", output: names.first ?? "Example output")])
+        XCTAssertEqual(initial.prefixes, SpeakerOutputSettings.defaultPrefixes)
+        XCTAssertTrue(initial.commands(alternateSpellings: false).contains { $0.pattern.text.lowercased().hasPrefix("switch output") })
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 600, height: 1100), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.appearance = NSAppearance(named: .darkAqua)
+        let view = NSHostingView(rootView: SpeakerOutputEditor(initial: initial, otherPatterns: [], preview: { _ in XCTFail("Never play a cue during the fixture") }, save: { _ in XCTFail("Never save or route during the fixture"); return false }).environment(\.colorScheme, .dark).background(Color(nsColor: .windowBackgroundColor)))
+        window.contentView = view
+        for _ in 0..<20 { view.layoutSubtreeIfNeeded(); try await Task.sleep(nanoseconds: 10_000_000) }
+        if let directory = ProcessInfo.processInfo.environment["HCHAT_COMMAND_SETTINGS_CAPTURE_DIR"] {
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            let destination = URL(fileURLWithPath: directory)
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+            try data.write(to: destination.appendingPathComponent("fresh-speaker-routing.png"))
+        }
+        XCTAssertFalse(window.isVisible)
+    }
+
     func testExistingCustomCommandKeepsTheNewTranscriptionPhrase() async throws {
         try isolatedHome()
         let file = CustomScriptPhrases.file
