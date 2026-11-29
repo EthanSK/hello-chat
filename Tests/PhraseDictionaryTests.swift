@@ -152,8 +152,16 @@ import Foundation
             let otherText = otherDefault.defaultText
             let moved = PhrasePattern(slot: slot, text: otherText, similar: true, dictionaries: .init([PhraseMatcher.words(otherText).joined(): [alias]]))
             check(moved.matches(in: PhraseMatcher.words(alias)).isEmpty, "Another slot's default stays custom here")
-            let highlighted = PhraseHighlights.runs(in: "Custom lantern. \(slot.defaultText).", phrase: "", similar: true, patterns: [pattern])
-            check(highlighted.filter { $0.kind != nil }.count == 2, "Detection and highlighting share patterns")
+            // A Width preset deliberately rejects free-form continuation. Exercise its
+            // alias and primary as separate complete requests, retaining the combined
+            // sample for other commands and checking the guarded combined Width case. — GPT-6.1 Sol
+            let examples = slot.action == .codexWidth ? ["Custom lantern.", "\(slot.defaultText)."] : ["Custom lantern. \(slot.defaultText)."]
+            let highlighted = examples.flatMap { PhraseHighlights.runs(in: $0, phrase: "", similar: true, patterns: [pattern]) }
+            check(highlighted.filter { $0.kind != nil }.count == 2, "Detection and highlighting share eligible patterns")
+            if slot.action == .codexWidth {
+                let combined = PhraseHighlights.runs(in: "Custom lantern. \(slot.defaultText).", phrase: "", similar: true, patterns: [pattern])
+                check(combined.filter { $0.kind != nil }.count == 1, "A continued Width alias is not falsely highlighted as accepted")
+            }
             var detector = StandaloneWake()
             detector.audio(level: 0.2, seconds: 0.1)
             detector.update(alias, at: 1)
