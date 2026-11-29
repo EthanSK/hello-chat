@@ -261,7 +261,7 @@ class Catalog(unittest.TestCase):
         manifest = json.loads(text)
         self.assertEqual(json.dumps(manifest, indent=2) + '\n', text, 'Keep SpeechModels.json in its generated format')
         names = models.validate(manifest)
-        self.assertEqual(set(names), {'parakeet320', 'parakeet160', 'nemotron560'})
+        self.assertEqual(set(names), {'parakeet320', 'parakeet160', 'nemotron560', 'nemotron35Latin560'})
         self.assertEqual(manifest['bundled'], ['nemotron560'])
         self.assertEqual(models.select(manifest, 'bundled'), ['nemotron560'])
         self.assertEqual(set(models.select(manifest, 'all')), set(names))
