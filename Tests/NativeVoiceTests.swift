@@ -14,6 +14,77 @@ import Foundation
         precondition(!ownedOpening.matches(request: request, generation: UUID()))
         precondition(!ownedOpening.matches(request: UUID(), generation: generation))
         precondition(!VoiceStartContext().matches(request: request, generation: generation))
+        // The existing-chat button is one separate start route. All effects are
+        // injected: no Codex window, AX press, microphone or call is used here.
+        for scenario in ["reuse", "slow-preparation", "new", "different", "attempted-error", "before-error", "cancelled", "input-changed", "already-active"] {
+            let target = UUID(), other = UUID(), session = UUID()
+            var globalStarts = 0, presses = 0, preparations = 0, ends = 0, handoffs = 0, input: UInt32 = 1
+            var active = scenario == "already-active"
+            let context = VoiceStartContext()
+            let native = NativeVoice(transport: .init(snapshot: { state(active ? .listening : nil) },
+                send: { _, _ in globalStarts += 1; active = true }, activate: { _ in fatalError("No activation") },
+                requestEnd: { ends += 1; return nil }, prepareReuse: { _ in
+                    preparations += 1
+                    if scenario == "slow-preparation" { try await Task.sleep(for: .milliseconds(120)) }
+                    if scenario == "new" { return nil }
+                    return .init(thread: target, press: { check in
+                        try check()
+                        if scenario == "before-error" { throw BridgeError.message("Unavailable") }
+                        presses += 1; active = true
+                        if scenario == "input-changed" { input = 2 }
+                        if scenario == "attempted-error" || scenario == "cancelled" {
+                            throw NativeVoice.ReusePressAttempted(underlying: scenario == "cancelled" ? CancellationError() : BridgeError.message("Unconfirmed"))
+                        }
+                    })
+                }, currentCall: {
+                    .init(status: .active, call: VoicePeerCall(token: "\((scenario == "different" ? other : target).uuidString):\(session.uuidString):123"),
+                          startedAtMilliseconds: Int64(Date().timeIntervalSince1970 * 1000))
+                }, physicalInput: { [input] }), confirmationTimeout: scenario == "slow-preparation" ? 0.05 : 0.6)
+            native.onNewCall = { _ in handoffs += 1 }
+            do {
+                _ = try await native.start(context: context)
+                precondition(["reuse", "slow-preparation", "new", "already-active"].contains(scenario))
+            } catch {
+                precondition(!["reuse", "slow-preparation", "new", "already-active"].contains(scenario))
+                await native.recoverFromStartFailure(error, context: context)
+            }
+            precondition(ends == 0, "No uncertain reuse result may end a working or replacement call")
+            if scenario == "new" {
+                precondition(globalStarts == 1 && presses == 0 && handoffs == 1 && context.reusedThread == nil)
+            } else {
+                precondition(globalStarts == 0, "A prepared/attempted existing-chat start must never fall back to the global shortcut")
+            }
+            if scenario == "already-active" {
+                precondition(preparations == 0 && presses == 0 && handoffs == 0 && !context.requestedNewCall)
+            } else if scenario == "before-error" {
+                precondition(presses == 0 && handoffs == 0 && !context.requestedNewCall)
+            } else if scenario != "new" {
+                precondition(presses == 1 && handoffs == 1 && context.requestedNewCall && context.preserveCallOnCancellation)
+            }
+            if scenario == "reuse" { precondition(context.confirmedReuse?.call?.thread == target && native.connected) }
+            if scenario == "different" { precondition(context.confirmedReuse == nil && !native.connected) }
+        }
+        print("Native reuse: one button/global start, active-call precedence, exact resulting thread, pre/after-press errors, input change and cancellation preservation passed")
+        var releaseReusePress: CheckedContinuation<Void, Never>?
+        var cancelledReusePresses = 0, cancelledReuseHandoffs = 0
+        let cancelledReuseContext = VoiceStartContext()
+        let cancelledReuse = NativeVoice(transport: .init(snapshot: { state() },
+            send: { _, _ in fatalError("Cancelled reuse cannot use global Start") }, activate: { _ in fatalError("No activation") },
+            requestEnd: { fatalError("Cancellation cannot end an unrelated call") }, prepareReuse: { _ in
+                .init(thread: UUID(), press: { check in
+                    await withCheckedContinuation { releaseReusePress = $0 }
+                    try check()
+                    cancelledReusePresses += 1
+                })
+            }))
+        cancelledReuse.onNewCall = { _ in cancelledReuseHandoffs += 1 }
+        let cancelledReuseTask = Task { try await cancelledReuse.start(context: cancelledReuseContext) }
+        while releaseReusePress == nil { await Task.yield() }
+        cancelledReuseTask.cancel(); releaseReusePress?.resume()
+        do { _ = try await cancelledReuseTask.value; preconditionFailure("Cancelled opening reached dispatch") }
+        catch is CancellationError { await cancelledReuse.recoverFromStartFailure(CancellationError(), context: cancelledReuseContext) }
+        precondition(cancelledReusePresses == 0 && cancelledReuseHandoffs == 0 && !cancelledReuseContext.requestedNewCall)
+        print("Native reuse: cancellation while background preparation is suspended prevents the final press")
         for action in VoiceAudioAction.allCases {
             var sends = 0, recognitions = 0, targets = 0
             let audio = NativeVoice(transport: .init(

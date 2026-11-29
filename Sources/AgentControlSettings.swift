@@ -211,6 +211,9 @@ extension HAgentControl {
             "notificationCancelReplySpellings": model.phraseDictionaries[NotificationReplyCore.Commands.cancelReplySpellingKey] ?? NotificationReplyCore.Commands.defaultCancelReplySpellings,
             "notificationStopSpeakingSpellings": model.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey] ?? NotificationReplyCore.Commands.defaultStopSpeakingSpellings,
             "ultrafastForNewVoiceChats": UserDefaults.standard.object(forKey: CodexVoiceSpeed.preferenceKey) as? Bool ?? true,
+            "reuseLastCreatedVoiceChat": VoiceChatReuseSettings().enabled,
+            "reuseVoiceChatOnlyIfPinned": VoiceChatReuseSettings().pinnedOnly,
+            "lastHChatCreatedVoiceChat": VoiceChatReuseSettings().rememberedThread?.uuidString.lowercased() ?? "",
             "speechModel": model.speechModel.rawValue, "microphone": model.inputs.selectedUID,
             // Include the same owner state in the revision so a newer priority edit cannot be
             // overwritten by a stale agent request. Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.

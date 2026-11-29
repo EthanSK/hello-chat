@@ -475,6 +475,59 @@ private final class StartupEventLog: @unchecked Sendable {
         expect(legacyView.formatVersion == 1 && legacyView.phase == "capturing" && legacyView.text == "new format" && legacyView.claimedBy == owner)
         print("Startup provisional reads: ownership, revisions, final read-once, limit, cancellation, races, replacement, abandonment, coalescing and format compatibility passed")
 
+        // A new call in an old remembered chat needs producer-bound call identity,
+        // not a wider timestamp window or a reader-supplied current timestamp.
+        let oldChat = UUID(), oldCreation = now.addingTimeInterval(-86_400)
+        let reuseID = UUID(), session = UUID()
+        let binding = StartupSpeechFile.ReusedCall(thread: oldChat, session: session, pid: 123,
+            startedAtMilliseconds: Int64(now.addingTimeInterval(1).timeIntervalSince1970 * 1000))
+        expect(await store.begin(id: reuseID, text: "opening in the old chat", truncated: false, at: now, reusedThread: oldChat))
+        read = try store.consume(voiceCreatedAt: oldCreation, threadID: oldChat, now: now.addingTimeInterval(2))
+        expect(read.status == "capturing" && read.request == nil, "An unbound reused start exposes no words or claim")
+        let unclaimed = try JSONDecoder().decode(StartupSpeechFile.Document.self, from: Data(contentsOf: pending))
+        expect(unclaimed.claimedBy == nil && unclaimed.formatVersion == 2,
+               "Legacy readers must refuse the reused-call format rather than ignore its binding")
+        var downgraded = try JSONSerialization.jsonObject(with: Data(contentsOf: pending)) as! [String: Any]
+        downgraded["formatVersion"] = 1
+        try writeRaw(downgraded)
+        do { _ = try store.consume(voiceCreatedAt: now, threadID: oldChat); fatalError("Reused opening accepted under the legacy format") }
+        catch { expect(error is CocoaError) }
+        expect(await store.begin(id: reuseID, text: "opening in the old chat", truncated: false, at: now, reusedThread: oldChat))
+        expect(try store.consume(voiceCreatedAt: now, threadID: UUID(), now: now.addingTimeInterval(2)).status == "unrelated")
+        let wrongThread = StartupSpeechFile.ReusedCall(thread: UUID(), session: session, pid: 123, startedAtMilliseconds: binding.startedAtMilliseconds)
+        expect(!(await store.bindReusedCall(id: reuseID, call: wrongThread, at: now.addingTimeInterval(2))))
+        expect(!(await store.bindReusedCall(id: reuseID, call: binding, at: now)))
+        expect(!(await store.bindReusedCall(id: reuseID, call: binding, at: now.addingTimeInterval(31))))
+        expect(await store.bindReusedCall(id: reuseID, call: binding, at: now.addingTimeInterval(2)))
+        expect(await store.bindReusedCall(id: reuseID, call: binding, at: now.addingTimeInterval(2)))
+        let replacement = StartupSpeechFile.ReusedCall(thread: oldChat, session: UUID(), pid: 123, startedAtMilliseconds: binding.startedAtMilliseconds)
+        expect(!(await store.bindReusedCall(id: reuseID, call: replacement, at: now.addingTimeInterval(2))))
+        expect(try store.consume(voiceCreatedAt: oldCreation, threadID: oldChat, now: now.addingTimeInterval(2)).status == "unrelated",
+               "A binding alone is not current-call evidence")
+        read = try store.consume(voiceCreatedAt: oldCreation, threadID: oldChat, now: now.addingTimeInterval(2), validateReusedCall: { $0 == binding })
+        expect(read.status == "capturing" && read.request?.text == "opening in the old chat")
+        store.update(id: reuseID, text: "complete opening", truncated: false, boundary: .utterance)
+        await store.flush()
+        read = try store.consume(voiceCreatedAt: oldCreation, threadID: oldChat, now: Date(), validateReusedCall: { $0 == binding })
+        expect(read.status == "speech" && read.request?.text == "complete opening")
+        expect(!(await store.bindReusedCall(id: reuseID, call: binding, at: now.addingTimeInterval(2))))
+        store.update(id: reuseID, text: "late text", truncated: false, boundary: .utterance)
+        await store.flush()
+        expect(try store.consume(voiceCreatedAt: oldCreation, threadID: oldChat, validateReusedCall: { _ in true }).status == "empty")
+        let cancelledReuse = UUID()
+        expect(await store.begin(id: cancelledReuse, text: "cancelled", truncated: false, at: now, reusedThread: oldChat))
+        store.cancel(id: cancelledReuse); await store.flush()
+        expect(!(await store.bindReusedCall(id: cancelledReuse, call: binding, at: now.addingTimeInterval(2))))
+        let nextReuse = UUID()
+        expect(await store.begin(id: nextReuse, text: "new call", truncated: false, at: now, reusedThread: oldChat))
+        expect(!(await store.bindReusedCall(id: cancelledReuse, call: binding, at: now.addingTimeInterval(2))))
+        expect(try store.consume(voiceCreatedAt: oldCreation, threadID: oldChat, now: now.addingTimeInterval(31), validateReusedCall: { _ in true }).status == "unrelated",
+               "An unbound expired call must not remain capturing forever")
+        expect(await store.begin(id: UUID(), text: "ordinary new chat", truncated: false, at: now))
+        expect(try store.consume(voiceCreatedAt: oldCreation, threadID: oldChat, validateReusedCall: { _ in true }).status == "unrelated",
+               "The reuse validator never widens the ordinary timestamp window")
+        print("Startup reused calls: old-chat identity, no unbound text/claim, wrong reader/session, current-call validation, expiry, final once, cancellation and no resurrection passed")
+
         // Repeated new calls must reuse the mailbox instead of retaining one
         // file/descriptor per request. A small allowance covers runtime caches;
         // a descriptor leak on the repeated path would grow by hundreds here.

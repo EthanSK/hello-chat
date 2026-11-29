@@ -155,7 +155,12 @@ import Darwin
             do {
                 let result = try StartupSpeechFile(onEvent: {
                     Diagnostics.shared.record($0.name, numbers: $0.numbers, info: $0.info)
-                }).consume(voiceCreatedAt: Date(timeIntervalSince1970: seconds), threadID: threadID)
+                }).consume(voiceCreatedAt: Date(timeIntervalSince1970: seconds), threadID: threadID, validateReusedCall: { binding in
+                    let current = VoicePeerControl.localStatus()
+                    return current.status == .active && current.call?.thread == binding.thread
+                        && current.call?.session == binding.session && current.call?.pid == binding.pid
+                        && current.startedAtMilliseconds == binding.startedAtMilliseconds
+                })
                 Diagnostics.shared.flush()
                 print(String(decoding: try JSONEncoder().encode(result), as: UTF8.self)); exit(0)
             } catch {
@@ -1912,6 +1917,8 @@ struct PhraseDictionaryEditor: View {
 
 struct SettingsView: View {
     @AppStorage(CodexVoiceSpeed.preferenceKey) private var ultrafastForNewVoiceChats = true
+    @AppStorage(VoiceChatReuseSettings.enabledKey) private var reuseVoiceChat = false
+    @AppStorage(VoiceChatReuseSettings.pinnedOnlyKey) private var reuseVoiceChatOnlyIfPinned = true
     @ObservedObject var model: GateModel
     @ObservedObject var zoom: InterfaceZoom
     @ObservedObject var updater: AppUpdater
@@ -1931,6 +1938,7 @@ struct SettingsView: View {
             }
             VoiceClaritySettingsSection(clarity: model.voiceClarity)
             Section("Voice chats") {
+                VoiceChatReuseSettingsRows(enabled: $reuseVoiceChat, pinnedOnly: $reuseVoiceChatOnlyIfPinned)
                 Button(settingUltrafast ? "Setting Ultrafast…" : "Set Voice to Ultrafast") { setUltrafast() }
                     .disabled(model.busy || settingUltrafast).accessibilityIdentifier("setVoiceUltrafast")
                 if let ultrafastResult {

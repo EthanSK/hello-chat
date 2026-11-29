@@ -17,6 +17,9 @@ import Foundation
     var defaultsExecutable: URL?
     private(set) var requestedNewCall = false
     private(set) var requestedPID: Int32?
+    var reusedThread: UUID?
+    var confirmedReuse: VoicePeerReceipt?
+    var dispatchInput: [UInt32]?
     private var handedToModelBar = false
     init(remoteOwner: (request: UUID, generation: UUID)? = nil) { self.remoteOwner = remoteOwner }
     func matches(request: UUID, generation: UUID) -> Bool {
@@ -39,6 +42,10 @@ import Foundation
 // applies speed to the identified call through Model Bar after Start. Start uses Codex's global "Voice chat hotkey"; the
 // composer's "Toggle voice chat" remains untouched. End stays dedicated.
 @MainActor final class NativeVoice {
+    typealias ReuseTarget = VoiceChatReuseTarget
+    // Any attempted AX press, including an error result, has uncertain effects.
+    // It must never be followed by a global Start or an automatic End.
+    typealias ReusePressAttempted = VoiceChatReusePressAttempted
     struct Transport {
         var snapshot: () async -> VoiceSnapshot
         var send: (String, Int32) async throws -> Void
@@ -54,6 +61,9 @@ import Foundation
         var audioTargetPID: () -> Int32? = { nil }
         var prepareNewVoiceSpeed: (@MainActor (Int32?, VoiceStartContext) async throws -> Void)? = nil
         var finishLaunchDefaults: (@MainActor (VoiceStartContext, Date?) async throws -> Void)? = nil
+        var prepareReuse: ((Int32) async throws -> ReuseTarget?)? = nil
+        var currentCall: (() async -> VoicePeerReceipt)? = nil
+        var physicalInput: () -> [UInt32] = CodexChatSpeed.physicalInputCounters
         static var live: Self {
             Self(snapshot: {
                     await Task.detached(priority: .utility) {
@@ -105,7 +115,9 @@ import Foundation
                  }, startSession: { .current },
                  guardedShortcut: { command, pid, check in
                     try await Task.detached(priority: .userInitiated) { try VoiceBridge.post(command: command, pid: pid, beforePost: check) }.value
-                 }, audioTargetPID: { VoiceBridge.currentApplication()?.processIdentifier })
+                 }, audioTargetPID: { VoiceBridge.currentApplication()?.processIdentifier },
+                 prepareReuse: { pid in try await CodexChatSpeed.prepareVoiceReuse(pid: pid) },
+                 currentCall: { await Task.detached { VoicePeerControl.localStatus() }.value })
             // Ethan clarified that Ultrafast must be set AFTER launch through Model Bar,
             // preserving model and reasoning. The former temporary fixed-model preset
             // also failed its live-call defaults restoration on the M1. Do not change
@@ -285,10 +297,44 @@ import Foundation
                 pendingUntil = Date().addingTimeInterval(confirmationTimeout)
                 pendingOpeningID = opening.id
                 do {
+                    let reuse = try await transport.prepareReuse?(pid)
+                    try checkStartAllowed()
+                    if transport.prepareReuse != nil {
+                        let afterSelection = await snapshot()
+                        try checkStartAllowed()
+                        guard afterSelection.pid == pid, afterSelection.accessibilityAllowed else {
+                            throw BridgeError.message("Codex changed while opening Voice.")
+                        }
+                        if confirmOpening(afterSelection, context: opening, startedAt: starting) { return afterSelection.microphone }
+                        guard !afterSelection.endControlAvailable, afterSelection.savedVoiceActive != true else {
+                            throw BridgeError.message("Couldn't confirm Codex Voice. Check Voice in Codex.")
+                        }
+                    }
+                    opening.reusedThread = reuse?.thread
+                    if reuse != nil { opening.preserveCallOnCancellation = true }
                     await opening.prepareNewCall?()
                     try checkStartAllowed()
                     opening.sentAt = Date()
-                    if let check = opening.beforeRemoteDispatch, let guarded = transport.guardedShortcut {
+                    opening.dispatchInput = transport.physicalInput()
+                    if let reuse {
+                        let cancellation = SpokenDispatchPermission(expires: nil, clock: { ProcessInfo.processInfo.systemUptime })
+                        let beforeDispatch = opening.beforeRemoteDispatch
+                        do {
+                            try await withTaskCancellationHandler(operation: {
+                                try await reuse.press {
+                                    try cancellation.check()
+                                    try beforeDispatch?()
+                                    try cancellation.check()
+                                }
+                            }, onCancel: { cancellation.invalidate() })
+                        } catch let failure as ReusePressAttempted {
+                            opening.didRequestNewCall(pid: pid)
+                            opening.preserveCallOnCancellation = true
+                            if opening.takeNewCallHandoff() { onNewCall?(opening) }
+                            throw failure.underlying
+                        }
+                        opening.preserveCallOnCancellation = true
+                    } else if let check = opening.beforeRemoteDispatch, let guarded = transport.guardedShortcut {
                         try await guarded(VoiceBridge.startCommand, pid, check)
                     } else {
                         try opening.beforeRemoteDispatch?()
@@ -296,6 +342,9 @@ import Foundation
                     }
                     lastVoicePID = pid
                     opening.didRequestNewCall(pid: pid)
+                    // Selecting the old chat is preparation, not time spent
+                    // confirming a call that has not been started yet.
+                    pendingUntil = Date().addingTimeInterval(confirmationTimeout)
                     // Arm only after a successful dispatch, before a native confirmation
                     // read can suspend or be cancelled. The existing observer still must
                     // prove this exact new call before Model Bar can act. — GPT-6.1 Sol
@@ -307,7 +356,7 @@ import Foundation
                 }
                 catch { clearPendingOpening(ownedBy: opening.id); throw error }
                 diagnostics?.record("voice.shortcut.sent", numbers: ["ms_since_request": (Diagnostics.now - starting) * 1000],
-                                    info: ["command": VoiceBridge.startCommand, "delivery": "global_hotkey"])
+                                    info: ["command": VoiceBridge.startCommand, "delivery": opening.reusedThread == nil ? "global_hotkey" : "existing_chat_button"])
             }
         }
         try checkStartAllowed()
@@ -320,6 +369,22 @@ import Foundation
             // Keep waiting for this start without resending its toggle.
             if fresh.pid == nil { continue }
             guard fresh.pid == pid else { throw BridgeError.message("Codex closed while opening Voice.") }
+            if let expected = opening.reusedThread, fresh.voiceConnectionEvidence != nil {
+                guard opening.dispatchInput == transport.physicalInput() else { throw CancellationError() }
+                let observed = await transport.currentCall?()
+                try checkStartAllowed()
+                guard let observed, observed.status == .active, let call = observed.call,
+                      call.thread == expected, call.pid == pid,
+                      let sent = opening.sentAt, let started = observed.startedAtMilliseconds,
+                      Double(started) >= sent.timeIntervalSince1970 * 1000,
+                      Double(started) <= min(Date().timeIntervalSince1970, sent.timeIntervalSince1970 + 30) * 1000 else {
+                    if observed?.status == .active, observed?.call?.thread != expected {
+                        throw BridgeError.message("Codex opened a different Voice chat. The call was left running.")
+                    }
+                    continue
+                }
+                opening.confirmedReuse = observed
+            }
             if confirmOpening(fresh, context: opening, startedAt: starting) { return fresh.microphone }
         }
         throw BridgeError.message("Couldn't confirm Codex Voice. Check Voice in Codex.")
@@ -327,6 +392,7 @@ import Foundation
 
     private func confirmOpening(_ state: VoiceSnapshot, context: VoiceStartContext, startedAt: TimeInterval) -> Bool {
         guard let evidence = state.voiceConnectionEvidence else { return false }
+        if context.reusedThread != nil, context.confirmedReuse == nil { return false }
         context.didResolveCall()
         connected = true
         lastVoicePID = state.pid

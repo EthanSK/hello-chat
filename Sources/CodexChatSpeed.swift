@@ -1,5 +1,7 @@
-// H Chat's exact-chat speed action uses Codex's native composer menu. It never types a slash
-// command, sends a message, changes model/reasoning or starts Voice. — GPT-6.1 Sol
+// H Chat's exact-chat speed action uses Codex's native composer menu without
+// typing, sending messages or changing model/reasoning. Optional Voice-chat
+// reuse shares the same retained surface/ownership checks for its one Start
+// button press, separate from speed selection. — GPT-6.1 Sol
 import AppKit
 import ApplicationServices
 import CoreGraphics
@@ -44,6 +46,8 @@ enum CodexChatSpeed {
     enum Failure: String, Error {
         case unavailable, ambiguousChat, wrongChat, multiplePanes, busy, unsupported, interrupted, unconfirmed
     }
+
+    static func physicalInputCounters() -> [UInt32] { NativePicker.inputCounters() }
 
     static func perform(thread: UUID, speed: Speed?, picker: Picker) -> Result {
         var selected: Selection?
@@ -138,6 +142,73 @@ enum CodexChatSpeed {
         return title
     }
 
+    // Only this retained native surface can start a call in an existing chat.
+    // Both configured Voice keyboard shortcuts create a new chat in Codex.
+    @MainActor static func prepareVoiceReuse(pid: Int32) async throws -> VoiceChatReuseTarget? {
+        let settings = VoiceChatReuseSettings()
+        guard settings.enabled, let thread = settings.rememberedThread,
+              let url = URL(string: "codex://threads/" + thread.uuidString.lowercased()),
+              !Task.isCancelled else { return nil }
+        // Check the catalogue before navigation too. A duplicate title cannot
+        // supply the UUID-to-AX binding, even if a deep link is accepted.
+        let eligible = await Task.detached {
+            guard let metadata = VoiceChatReuseMetadata.live(thread: thread), metadata.available,
+                  !metadata.archived, metadata.voiceCreated else { return false }
+            return (try? uniqueTitle(thread: thread, database: VoiceTimeline.databaseURL())) != nil
+        }.value
+        guard eligible else { return nil }
+        // No call has been attempted: an unavailable settings lease uses the
+        // same ordinary new-chat fallback as an unavailable retained surface.
+        guard let lease = try? NativeReuseLease() else { return nil }
+        let input = NativePicker.inputCounters()
+        guard VoiceBridge.currentApplication()?.processIdentifier == pid,
+              await VoiceBridge.openChat(pid, url) else { return nil }
+        try Task.checkCancellation()
+        guard NativePicker.inputCounters() == input else { throw Failure.interrupted }
+        let prepared = await Task.detached { () -> NativePicker? in
+            guard VoiceBridge.currentApplication()?.processIdentifier == pid else { return nil }
+            guard let picker = try? NativePicker(thread: thread, expectedCall: nil,
+                                                readDeadline: ProcessInfo.processInfo.systemUptime + 2),
+                  settings.eligibility(metadata: VoiceChatReuseMetadata.live(thread: thread), pinned: settings.pinnedOnly ? (try? picker.pinned()) : nil) == .eligible(thread),
+                  (try? picker.voiceStartButton()) != nil else { return nil }
+            return picker
+        }.value
+        try Task.checkCancellation()
+        guard NativePicker.inputCounters() == input else { throw Failure.interrupted }
+        guard let prepared else { return nil }
+        return VoiceChatReuseTarget(thread: thread, press: { check in
+            try await Task.detached {
+                defer { lease.release() }
+                try check()
+                guard NativePicker.inputCounters() == input, VoiceChatReuseSettings() == settings,
+                      settings.eligibility(metadata: VoiceChatReuseMetadata.live(thread: thread), pinned: settings.pinnedOnly ? (try? prepared.pinned()) : nil) == .eligible(thread),
+                      VoicePeerControl.localStatus().status == .inactive else { throw Failure.interrupted }
+                let button = try prepared.voiceStartButton()
+                try check()
+                // This is the only mutating call. Even AXError cannot prove it
+                // did nothing, so report attempted and forbid a second route.
+                do { try NativePicker.press(button) }
+                catch { throw VoiceChatReusePressAttempted(underlying: error) }
+            }.value
+        })
+    }
+
+    private final class NativeReuseLease {
+        private var descriptor: Int32
+        private let lock = NSLock()
+        init() throws {
+            try FileManager.default.createDirectory(at: AppPaths.support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            descriptor = Darwin.open(AppPaths.support.appendingPathComponent("codex-chat-speed.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+            guard descriptor >= 0 else { throw Failure.unavailable }
+            guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { close(descriptor); descriptor = -1; throw Failure.busy }
+        }
+        func release() {
+            lock.lock(); defer { lock.unlock() }
+            if descriptor >= 0 { flock(descriptor, LOCK_UN); close(descriptor); descriptor = -1 }
+        }
+        deinit { release() }
+    }
+
     private final class NativePicker: Picker {
         let thread: UUID
         let database: URL
@@ -156,7 +227,7 @@ enum CodexChatSpeed {
         let expectedCall: VoicePeerCall?
         var ownsMenu = false
 
-        init(thread: UUID, expectedCall: VoicePeerCall?) throws {
+        init(thread: UUID, expectedCall: VoicePeerCall?, readDeadline: TimeInterval? = nil) throws {
             guard AXIsProcessTrusted(), DesktopSessionState.current == .interactive,
                   let running = VoiceBridge.currentApplication(), let launched = running.launchDate else { throw Failure.unavailable }
             let database = VoiceTimeline.databaseURL()
@@ -168,26 +239,29 @@ enum CodexChatSpeed {
             // A deep-link window appears before its pane/composer. Wait for the whole
             // owned surface inside the existing readiness bound, not only its title. — GPT-6.1 Sol
             let surface: (AXUIElement, AXUIElement, AXUIElement, AXUIElement) = try Self.wait {
+                try Self.checkReadDeadline(readDeadline)
                 guard !Task.isCancelled, Self.inputCounters() == initialInput else { throw Failure.interrupted }
-                let windows = Self.children(app, key: kAXWindowsAttribute).filter {
-                    Self.string(kAXSubroleAttribute, $0) == kAXStandardWindowSubrole && Self.string(kAXTitleAttribute, $0) == title
+                let windows = try Self.children(app, key: kAXWindowsAttribute).filter {
+                    try Self.checkReadDeadline(readDeadline)
+                    return Self.string(kAXSubroleAttribute, $0) == kAXStandardWindowSubrole && Self.string(kAXTitleAttribute, $0) == title
                 }
                 guard windows.count <= 1 else { throw Failure.wrongChat }
                 guard let window = windows.first else { return nil }
-                let panes = try Self.search(window, stopAtPane: true) { Self.isPane($0) }
+                let panes = try Self.search(window, stopAtPane: true, deadline: readDeadline) { Self.isPane($0) }
                 guard panes.count <= 1 else { throw Failure.multiplePanes }
                 guard let pane = panes.first else { return nil }
-                let rows = try Self.search(window, stopAtPane: true) { Self.string(kAXRoleAttribute, $0) == kAXButtonRole && Self.label($0) == title }
+                let rows = try Self.search(window, stopAtPane: true, deadline: readDeadline) { Self.string(kAXRoleAttribute, $0) == kAXButtonRole && Self.label($0) == title }
                 guard rows.count <= 1 else { throw Failure.wrongChat }
                 guard let row = rows.first, Self.string("AXARIACurrent", row) == "page" else { return nil }
-                let composers = try Self.search(pane) { Self.string(kAXRoleAttribute, $0) == kAXTextAreaRole }
-                let triggers = try Self.search(pane) { Self.string(kAXRoleAttribute, $0) == kAXPopUpButtonRole && Self.string(kAXTitleAttribute, $0).hasPrefix("GPT-") }
+                let composers = try Self.search(pane, deadline: readDeadline) { Self.string(kAXRoleAttribute, $0) == kAXTextAreaRole }
+                let triggers = try Self.search(pane, deadline: readDeadline) { Self.string(kAXRoleAttribute, $0) == kAXPopUpButtonRole && Self.string(kAXTitleAttribute, $0).hasPrefix("GPT-") }
                 guard composers.count == 1, triggers.count == 1, let composer = composers.first, let trigger = triggers.first,
                       (VoiceBridge.attribute("AXDOMClassList", composer) as? [String])?.contains("ProseMirror") == true else { return nil }
                 return (window, pane, composer, trigger)
             }
             let (window, pane, composer, trigger) = surface
-            guard try Self.menuItems(app).isEmpty else { throw Failure.busy }
+            guard try Self.menuItems(app, deadline: readDeadline).isEmpty else { throw Failure.busy }
+            try Self.checkReadDeadline(readDeadline)
             self.thread = thread; self.database = database; self.title = title; self.pid = pid; self.launched = launched
             self.app = app; self.window = window; self.pane = pane; self.composer = composer; self.trigger = trigger
             self.expectedCall = expectedCall
@@ -207,6 +281,64 @@ enum CodexChatSpeed {
                 return items.first
             }
             return Selection(model: model, speed: speed, draft: draft)
+        }
+
+        func voiceStartButton() throws -> AXUIElement {
+            let deadline = ProcessInfo.processInfo.systemUptime + 2
+            try owned(deadline: deadline)
+            guard try Self.menuItems(app, deadline: deadline).isEmpty else { throw Failure.busy }
+            let buttons = try Self.search(pane, deadline: deadline) {
+                Self.string(kAXRoleAttribute, $0) == kAXButtonRole && Self.label($0) == "Start voice chat"
+            }
+            guard buttons.count == 1, VoiceBridge.attribute(kAXEnabledAttribute, buttons[0]) as? Bool == true else { throw Failure.unavailable }
+            try Self.checkReadDeadline(deadline)
+            return buttons[0]
+        }
+
+        func pinned() throws -> Bool {
+            let deadline = ProcessInfo.processInfo.systemUptime + 2
+            try owned(deadline: deadline)
+            // Native proof: the current account's Pinned header is immediately
+            // followed by its AXContentList. Private account pin stores disagree.
+            var stack = [window], lists: [AXUIElement] = [], visited = 0
+            while let parent = stack.popLast() {
+                try Self.checkReadDeadline(deadline)
+                visited += 1; guard visited <= 2000 else { throw Failure.unavailable }
+                let children = Self.children(parent)
+                for index in children.indices {
+                    try Self.checkReadDeadline(deadline)
+                    guard Self.string(kAXRoleAttribute, children[index]) == kAXButtonRole,
+                          Self.label(children[index]) == "Pinned", index + 1 < children.count else { continue }
+                    let list = children[index + 1]
+                    guard Self.string(kAXRoleAttribute, list) == kAXListRole,
+                          Self.string(kAXSubroleAttribute, list) == "AXContentList" else { continue }
+                    lists.append(list)
+                }
+                if !Self.isPane(parent), ![kAXStaticTextRole, kAXImageRole, kAXButtonRole, kAXTextAreaRole].contains(Self.string(kAXRoleAttribute, parent)) {
+                    stack.append(contentsOf: children)
+                }
+            }
+            guard lists.count == 1 else { throw Failure.unavailable }
+            let groups = try Self.search(lists[0], deadline: deadline) { Self.string(kAXSubroleAttribute, $0) == "AXApplicationGroup" }
+            let matching = try groups.filter { group in
+                try Self.checkReadDeadline(deadline)
+                let entries = Self.children(group)
+                guard entries.count <= 16 else { throw Failure.unavailable }
+                return try entries.contains {
+                    try Self.checkReadDeadline(deadline)
+                    return Self.string(kAXRoleAttribute, $0) == kAXButtonRole && Self.label($0) == title
+                }
+            }
+            guard matching.count <= 1 else { throw Failure.wrongChat }
+            guard let group = matching.first else { return false }
+            let labels: [String] = try Self.children(group).compactMap {
+                try Self.checkReadDeadline(deadline)
+                return Self.string(kAXRoleAttribute, $0) == kAXButtonRole ? Self.label($0) : nil
+            }
+            guard labels.filter({ $0 == title }).count == 1, labels.filter({ $0 == "Unpin chat" }).count == 1,
+                  labels.filter({ $0 == "Archive chat" }).count == 1, !labels.contains("Pin chat") else { throw Failure.unavailable }
+            try Self.checkReadDeadline(deadline)
+            return true
         }
 
         func select(_ speed: Speed) throws {
@@ -260,7 +392,8 @@ enum CodexChatSpeed {
             try Self.press(trigger); ownsMenu = true
         }
 
-        private func owned(allowCancellation: Bool = false) throws {
+        private func owned(allowCancellation: Bool = false, deadline: TimeInterval? = nil) throws {
+            try Self.checkReadDeadline(deadline)
             guard (allowCancellation || !Task.isCancelled), Self.inputCounters() == input else { throw Failure.interrupted }
             if let expectedCall {
                 let current = VoicePeerControl.localStatus()
@@ -271,11 +404,11 @@ enum CodexChatSpeed {
                   Self.string(kAXTitleAttribute, window) == title,
                   Self.children(app, key: kAXWindowsAttribute).contains(where: { CFEqual($0, window) }),
                   Self.string(kAXValueAttribute, composer) == draft else { throw Failure.wrongChat }
-            let panes = try Self.search(window, stopAtPane: true) { Self.isPane($0) }
+            let panes = try Self.search(window, stopAtPane: true, deadline: deadline) { Self.isPane($0) }
             guard panes.count == 1, CFEqual(panes[0], pane) else { throw Failure.multiplePanes }
-            let rows = try Self.search(window, stopAtPane: true) { Self.string(kAXRoleAttribute, $0) == kAXButtonRole && Self.label($0) == title }
+            let rows = try Self.search(window, stopAtPane: true, deadline: deadline) { Self.string(kAXRoleAttribute, $0) == kAXButtonRole && Self.label($0) == title }
             guard rows.count == 1, Self.string("AXARIACurrent", rows[0]) == "page" else { throw Failure.wrongChat }
-            let triggers = try Self.search(pane) {
+            let triggers = try Self.search(pane, deadline: deadline) {
                 Self.string(kAXRoleAttribute, $0) == kAXPopUpButtonRole &&
                     (Self.string(kAXTitleAttribute, $0).hasPrefix("GPT-") || Self.string(kAXTitleAttribute, $0) == "Select effort")
             }
@@ -283,9 +416,10 @@ enum CodexChatSpeed {
             trigger = triggers[0]
             let label = Self.string(kAXTitleAttribute, trigger)
             guard label == model || (ownsMenu && label == "Select effort") else { throw Failure.interrupted }
+            try Self.checkReadDeadline(deadline)
         }
 
-        private static func inputCounters() -> [UInt32] {
+        static func inputCounters() -> [UInt32] {
             [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown].map { CGEventSource.counterForEventType(.hidSystemState, eventType: $0) }
         }
         private static func string(_ key: String, _ e: AXUIElement) -> String { VoiceBridge.attribute(key, e) as? String ?? "" }
@@ -298,9 +432,14 @@ enum CodexChatSpeed {
         private static func isPane(_ e: AXUIElement) -> Bool {
             (VoiceBridge.attribute("AXDOMClassList", e) as? [String] ?? []).contains { $0.contains("--thread-floating-content-top-inset") }
         }
-        private static func search(_ root: AXUIElement, stopAtPane: Bool = false, menusOnly: Bool = false, matching: (AXUIElement) -> Bool) throws -> [AXUIElement] {
+        private static func checkReadDeadline(_ deadline: TimeInterval?) throws {
+            if let deadline, ProcessInfo.processInfo.systemUptime >= deadline { throw Failure.unavailable }
+        }
+        private static func search(_ root: AXUIElement, stopAtPane: Bool = false, menusOnly: Bool = false,
+                                   deadline: TimeInterval? = nil, matching: (AXUIElement) -> Bool) throws -> [AXUIElement] {
             var stack = [root], found: [AXUIElement] = [], visited = 0
             while let e = stack.popLast() {
+                try checkReadDeadline(deadline)
                 visited += 1
                 guard visited <= 2000 else { throw Failure.unavailable }
                 if matching(e) { found.append(e) }
@@ -312,16 +451,17 @@ enum CodexChatSpeed {
             }
             return found
         }
-        private static func menuItems(_ app: AXUIElement) throws -> [AXUIElement] {
+        private static func menuItems(_ app: AXUIElement, deadline: TimeInterval? = nil) throws -> [AXUIElement] {
             try children(app, key: kAXWindowsAttribute).flatMap { window in
+                try checkReadDeadline(deadline)
                 // Opus observed untitled page-content menu items with no open menu.
                 // Only named actionable items count as an open composer menu. — GPT-6.1 Sol
-                try search(window, menusOnly: true) {
+                return try search(window, menusOnly: true, deadline: deadline) {
                     string(kAXRoleAttribute, $0) == kAXMenuItemRole && !string(kAXTitleAttribute, $0).isEmpty
                 }
             }
         }
-        private static func press(_ e: AXUIElement) throws {
+        static func press(_ e: AXUIElement) throws {
             guard AXUIElementPerformAction(e, kAXPressAction as CFString) == .success else { throw Failure.unconfirmed }
         }
         private static func wait<T>(_ read: () throws -> T?) throws -> T {

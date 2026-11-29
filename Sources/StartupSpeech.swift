@@ -102,6 +102,15 @@ final class StartupSpeechFile: @unchecked Sendable {
         case utterance, pause, limit, interrupted
         var mayBeIncomplete: Bool { self != .utterance }
     }
+    // A NEW call in an OLD remembered chat cannot use that chat's creation
+    // timestamp. Bind the producer request to its observed exact new call;
+    // never widen the ordinary new-chat timestamp window. — GPT-6.1 Sol
+    struct ReusedCall: Codable, Equatable, Sendable {
+        let thread: UUID
+        let session: UUID
+        let pid: Int32
+        let startedAtMilliseconds: Int64
+    }
     struct Document: Codable {
         var formatVersion = 1
         let id: UUID
@@ -115,6 +124,8 @@ final class StartupSpeechFile: @unchecked Sendable {
         // 1.0.6 readers ignore these keys. `revision` changes with the text.
         var revision: Int? = nil
         var boundary: Boundary? = nil
+        var expectedReuseThread: UUID? = nil
+        var reusedCall: ReusedCall? = nil
     }
     struct Delivery: Codable {
         let status: String
@@ -122,7 +133,7 @@ final class StartupSpeechFile: @unchecked Sendable {
     }
     // Correlate producer, disk and reader timing without logging spoken words.
     struct Event: Sendable {
-        enum Operation: String, Sendable, Equatable { case begin, write, cancel, read }
+        enum Operation: String, Sendable, Equatable { case begin, write, cancel, read, bind }
         let operation: Operation
         let request: UUID?
         let reader: UUID?
@@ -172,14 +183,17 @@ final class StartupSpeechFile: @unchecked Sendable {
 
     // Publish before the global Start command, so even a fast first Voice
     // handoff sees the new request. Disk failure must never prevent Voice.
-    func begin(id: UUID, text: String, truncated: Bool, at date: Date = Date()) async -> Bool {
+    func begin(id: UUID, text: String, truncated: Bool, at date: Date = Date(), reusedThread: UUID? = nil) async -> Bool {
         let started = ProcessInfo.processInfo.systemUptime
         return await withCheckedContinuation { continuation in
             queue.async { [self] in
                 do {
-                    let document = Document(id: id, requestedAt: date.timeIntervalSince1970,
+                    // Old format-1 readers ignore unknown keys. Reused-call
+                    // identity therefore needs format 2, which they refuse.
+                    let document = Document(formatVersion: reusedThread == nil ? 1 : 2, id: id, requestedAt: date.timeIntervalSince1970,
                         updatedAt: date.timeIntervalSince1970, phase: .capturing,
-                        text: String(text.prefix(Self.textLimit)), truncated: truncated, revision: 0)
+                        text: String(text.prefix(Self.textLimit)), truncated: truncated, revision: 0,
+                        expectedReuseThread: reusedThread)
                     try locked(create: true) {
                         do {
                             try write(document)
@@ -192,6 +206,37 @@ final class StartupSpeechFile: @unchecked Sendable {
                     }
                     report(.begin, document: document, status: "saved", started: started)
                     continuation.resume(returning: true)
+                } catch { onError(error); continuation.resume(returning: false) }
+            }
+        }
+    }
+
+    // Queued beside text updates, retaining the existing request ID/file lock.
+    // Unknown, ended, cancelled, consumed or replaced requests cannot be bound.
+    func bindReusedCall(id: UUID, call: ReusedCall, at now: Date = Date()) async -> Bool {
+        let started = ProcessInfo.processInfo.systemUptime
+        return await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                do {
+                    var committed: Document?
+                    let accepted = try locked(create: false, waitForReader: true) {
+                        guard var value = try read(), value.id == id,
+                              value.phase == .capturing || value.phase == .ready,
+                              value.expectedReuseThread == call.thread,
+                              (0...30).contains(now.timeIntervalSince1970 - value.requestedAt),
+                              call.pid > 0, call.startedAtMilliseconds > 0,
+                              Double(call.startedAtMilliseconds) >= value.requestedAt * 1000,
+                              Double(call.startedAtMilliseconds) <= (value.requestedAt + 30) * 1000,
+                              Double(call.startedAtMilliseconds) <= now.timeIntervalSince1970 * 1000,
+                              value.reusedCall == nil || value.reusedCall == call else { return false }
+                        if value.reusedCall == call { return true }
+                        value.reusedCall = call
+                        value.updatedAt = max(value.updatedAt, now.timeIntervalSince1970)
+                        try write(value); committed = value
+                        return true
+                    }
+                    if let committed { report(.bind, document: committed, status: "saved", started: started) }
+                    continuation.resume(returning: accepted)
                 } catch { onError(error); continuation.resume(returning: false) }
             }
         }
@@ -261,16 +306,27 @@ final class StartupSpeechFile: @unchecked Sendable {
     // The window tolerates thread creation during the existing Start deadline;
     // it adds no sleep or delay. This is a local latest-start mailbox, not a
     // desktop message API or a guarantee about simultaneous manually made calls.
-    func consume(voiceCreatedAt: Date, threadID: UUID, now: Date = Date()) throws -> Delivery {
+    func consume(voiceCreatedAt: Date, threadID: UUID, now: Date = Date(),
+                 validateReusedCall: (ReusedCall) -> Bool = { _ in false }) throws -> Delivery {
         let started = ProcessInfo.processInfo.systemUptime
         var inspected: Document?
         let delivery = try locked(create: false) {
             guard var value = try read() else { return Delivery(status: "empty") }
             inspected = value
-            guard value.requestedAt >= voiceCreatedAt.timeIntervalSince1970 - 30,
-                  value.requestedAt <= voiceCreatedAt.timeIntervalSince1970 + 2,
-                  value.updatedAt <= now.timeIntervalSince1970 + 5 else { return Delivery(status: "unrelated") }
+            guard value.updatedAt <= now.timeIntervalSince1970 + 5 else { return Delivery(status: "unrelated") }
             guard value.phase == .capturing || value.phase == .ready else { return Delivery(status: "empty") }
+            if let expected = value.expectedReuseThread {
+                guard threadID == expected else { return Delivery(status: "unrelated") }
+                // A first handoff can beat the observer. Return no words and
+                // claim nothing until the exact new session is actually bound.
+                guard let call = value.reusedCall else {
+                    return Delivery(status: now.timeIntervalSince1970 - value.requestedAt <= 30 ? "capturing" : "unrelated")
+                }
+                guard call.thread == threadID, validateReusedCall(call) else { return Delivery(status: "unrelated") }
+            } else {
+                guard value.requestedAt >= voiceCreatedAt.timeIntervalSince1970 - 30,
+                      value.requestedAt <= voiceCreatedAt.timeIntervalSince1970 + 2 else { return Delivery(status: "unrelated") }
+            }
             // The first matching coordinator to read owns this request, so a
             // second coordinator can't act on the same provisional words.
             if let owner = value.claimedBy, owner != threadID { return Delivery(status: "claimed") }
@@ -337,8 +393,15 @@ final class StartupSpeechFile: @unchecked Sendable {
         let data = try handle.read(upToCount: 65_537) ?? Data()
         guard data.count == info.st_size else { throw CocoaError(.fileReadCorruptFile) }
         let value = try JSONDecoder().decode(Document.self, from: data)
-        guard value.formatVersion == 1, value.requestedAt.isFinite, value.updatedAt.isFinite,
+        guard [1, 2].contains(value.formatVersion),
+              (value.formatVersion == 2) == (value.expectedReuseThread != nil),
+              value.requestedAt.isFinite, value.updatedAt.isFinite,
               value.updatedAt >= value.requestedAt, value.text.count <= Self.textLimit else { throw CocoaError(.fileReadCorruptFile) }
+        if let call = value.reusedCall {
+            guard value.expectedReuseThread == call.thread, call.pid > 0, call.startedAtMilliseconds > 0,
+                  Double(call.startedAtMilliseconds) >= value.requestedAt * 1000,
+                  Double(call.startedAtMilliseconds) <= (value.requestedAt + 30) * 1000 else { throw CocoaError(.fileReadCorruptFile) }
+        }
         return value
     }
 

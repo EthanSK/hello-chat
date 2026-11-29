@@ -644,6 +644,10 @@ import SwiftUI
     private var modelBarLaunchTask: Task<Void, Never>?
     private var modelBarLaunchExpiry: Task<Void, Never>?
     private var modelBarReadinessChanged = false
+    private var voiceChatCreation = VoiceChatCreationTracker()
+    private var voiceChatCreationInput: [UInt32]?
+    private var reusedStartup: (id: UUID, thread: UUID, pid: Int32, sent: Date, input: [UInt32]?)?
+    private var postLaunchID: UUID?
     private var speakerOutputDetector = StandaloneWake(speakerRoute: true)
     private var speakerQueue = SpeakerOutputQueue()
     private var speakerOutputTask: Task<Void, Never>?
@@ -1174,21 +1178,40 @@ import SwiftUI
         updatePhrases()
         if enableSpotifyControl {
             self.voice.onNewCall = { [weak self] context in
-                guard let self, !self.quitting, let pid = context.requestedPID, let sent = context.sentAt,
-                      UserDefaults.standard.object(forKey: CodexVoiceSpeed.preferenceKey) as? Bool ?? true else { return }
-                self.modelBarLaunch.arm(sent: sent, pid: pid)
-                Diagnostics.shared.record("voice.model_bar.armed", numbers: ["sent_wall": sent.timeIntervalSince1970],
-                                          info: ["pid": String(pid)])
+                guard let self, !self.quitting, let pid = context.requestedPID, let sent = context.sentAt else { return }
+                self.postLaunchID = context.id
+                self.voiceChatCreation.cancel()
+                if let thread = context.reusedThread {
+                    self.reusedStartup = (context.id, thread, pid, sent, context.dispatchInput)
+                } else {
+                    self.reusedStartup = nil
+                    self.voiceChatCreation.arm(sent: sent, pid: pid)
+                    self.voiceChatCreationInput = context.dispatchInput
+                }
+                if UserDefaults.standard.object(forKey: CodexVoiceSpeed.preferenceKey) as? Bool ?? true {
+                    self.modelBarLaunch.arm(sent: sent, pid: pid)
+                    Diagnostics.shared.record("voice.model_bar.armed", numbers: ["sent_wall": sent.timeIntervalSince1970],
+                                              info: ["pid": String(pid)])
+                }
                 self.modelBarLaunchExpiry?.cancel()
                 self.modelBarLaunchExpiry = Task { [weak self] in
                     do { try await Task.sleep(for: .seconds(30)) } catch { return }
-                    guard let self, !self.quitting, self.modelBarLaunch.pending?.sent == sent else { return }
-                    let gate = self.modelBarLaunch.readiness.rawValue
-                    self.modelBarLaunch.cancel()
-                    self.lastEvent = CodexChatSpeed.Result(status: "unconfirmed", thread: nil, speed: nil, model: nil).message
-                    Diagnostics.shared.record("voice.model_bar.after_launch", info: ["outcome": "identity-unconfirmed", "gate": gate])
+                    guard let self, !self.quitting, self.postLaunchID == context.id else { return }
+                    self.voiceChatCreation.cancel(); self.voiceChatCreationInput = nil
+                    if let pending = self.reusedStartup {
+                        self.startupSpeechFile.cancel(id: pending.id); self.reusedStartup = nil
+                    }
+                    if self.modelBarLaunch.pending != nil {
+                        let gate = self.modelBarLaunch.readiness.rawValue
+                        self.modelBarLaunch.cancel()
+                        self.lastEvent = CodexChatSpeed.Result(status: "unconfirmed", thread: nil, speed: nil, model: nil).message
+                        Diagnostics.shared.record("voice.model_bar.after_launch", info: ["outcome": "identity-unconfirmed", "gate": gate])
+                    }
+                    self.postLaunchID = nil
                 }
-                self.lastEvent = CodexChatSpeed.Result(status: "unconfirmed", thread: nil, speed: nil, model: nil).message
+                if self.modelBarLaunch.pending != nil {
+                    self.lastEvent = CodexChatSpeed.Result(status: "unconfirmed", thread: nil, speed: nil, model: nil).message
+                }
                 self.applyPendingModelBarSpeed()
             }
             Task { await CodexVoiceSpeed.shared.recoverOnLaunch() }
@@ -2217,7 +2240,8 @@ import SwiftUI
                   var capture = self.startupSpeech, capture.id == context.id else { return }
             capture.markPublished(); self.startupSpeech = capture
             self.lastStartupSpeechID = context.id
-            let saved = await self.startupSpeechFile.begin(id: context.id, text: capture.text, truncated: capture.truncated)
+            let saved = await self.startupSpeechFile.begin(id: context.id, text: capture.text, truncated: capture.truncated,
+                                                         reusedThread: context.reusedThread)
             if !saved, self.startupSpeech?.id == context.id { self.startupSpeech = nil }
             if saved { Diagnostics.shared.record("voice.startup_speech.started", info: ["request": context.id.uuidString]) }
         }
@@ -2283,31 +2307,45 @@ import SwiftUI
     // existing identity observer, never infer the target from whichever chat is in front.
     // The previous shortcut-only launch omitted this step. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
     private func applyPendingModelBarSpeed() {
-        guard !quitting, modelBarLaunch.pending != nil else { return }
+        guard !quitting, let launchID = postLaunchID,
+              modelBarLaunch.pending != nil || voiceChatCreation.pending != nil || reusedStartup != nil else { return }
         guard modelBarLaunchTask == nil else { modelBarReadinessChanged = true; return }
         modelBarReadinessChanged = false
         modelBarLaunchTask = Task { [weak self] in
             guard let self else { return }
             defer {
+                if self.postLaunchID == launchID, self.modelBarLaunch.pending == nil,
+                   self.voiceChatCreation.pending == nil, self.reusedStartup == nil { self.postLaunchID = nil }
                 self.modelBarLaunchTask = nil
                 if self.modelBarReadinessChanged { self.applyPendingModelBarSpeed() }
             }
+            guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
             var state = await Task.detached { VoicePeerControl.localStatus() }.value
+            guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
+            await self.observeLaunchedVoiceChat(state, launchID: launchID)
+            guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
+            guard self.modelBarLaunch.pending != nil else {
+                self.finishPostLaunchIfIdle()
+                return
+            }
             // Show the genuinely identified new chat before requiring its rendered
             // title/composer. The previous gate could wait on an unopened chat.
             // Ethan's requested startup ordering. — GPT-6.1 Sol
             if let call = self.modelBarLaunch.takeNavigation(state, at: Date()) {
-                guard await ModelBarVoiceSpeed.Environment().open(call) else {
+                let opened = await ModelBarVoiceSpeed.Environment().open(call)
+                guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
+                guard opened else {
                     self.modelBarLaunch.cancel()
                     Diagnostics.shared.record("voice.model_bar.after_launch", info: ["outcome": "navigation-unconfirmed"])
                     return
                 }
                 state = await Task.detached { VoicePeerControl.localStatus() }.value
+                guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
             }
             let titleReady = await Task.detached {
                 state.call.flatMap { try? CodexChatSpeed.uniqueTitle(thread: $0.thread, database: VoiceTimeline.databaseURL()) } != nil
             }.value
-            guard !Task.isCancelled, !self.quitting else { return }
+            guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
             let previousGate = self.modelBarLaunch.readiness
             let selected = self.modelBarLaunch.take(state, at: Date(), composerReady: titleReady)
             // Retain the actual gate, once per transition, without logging titles or body text
@@ -2316,24 +2354,64 @@ import SwiftUI
                 Diagnostics.shared.record("voice.model_bar.readiness", info: ["gate": self.modelBarLaunch.readiness.rawValue,
                     "identity": state.status.rawValue, "title_ready": String(titleReady)])
             }
-            if self.modelBarLaunch.pending == nil { self.modelBarLaunchExpiry?.cancel(); self.modelBarLaunchExpiry = nil }
+            self.finishPostLaunchIfIdle()
             guard let started = state.startedAtMilliseconds, let call = selected else { return }
             // Finish the launch's existing defaults receipt before acquiring the speed lease.
             // This recovery changes no call state and cannot send a shortcut. — GPT-6.1 Sol
             do { try await CodexVoiceSpeed.shared.observedSessionStart(Date(timeIntervalSince1970: Double(started) / 1000),
                                                                        executable: CodexVoiceSpeed.executable(pid: call.pid)) }
             catch {
+                guard self.postLaunchID == launchID else { return }
                 self.lastEvent = CodexChatSpeed.Result(status: "defaultsUnconfirmed", thread: call.thread, speed: nil, model: nil).message
                 Diagnostics.shared.failure("voice.model_bar.defaults_restore_failed", error)
                 return
             }
-            guard !Task.isCancelled, !self.quitting else { return }
-            let result = await ModelBarVoiceSpeed.perform(call: call)
-            guard !Task.isCancelled, !self.quitting else { return }
+            guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
+            let result = await ModelBarVoiceSpeed.perform(call: call, valid: { [weak self] in self?.postLaunchID == launchID && self?.quitting == false })
+            guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
             self.lastEvent = result.message
             Diagnostics.shared.record("voice.model_bar.after_launch", info: ["outcome": result.status,
                 "selected": result.speed?.rawValue ?? "unverified", "effective_first_turn": "unverified"])
         }
+    }
+
+    private func observeLaunchedVoiceChat(_ state: VoicePeerReceipt, launchID: UUID) async {
+        guard postLaunchID == launchID else { return }
+        let now = Date()
+        if voiceChatCreation.pending != nil {
+            let uninterrupted = voiceChatCreationInput == CodexChatSpeed.physicalInputCounters()
+            // Bind the first new identity before the metadata read suspends.
+            _ = voiceChatCreation.observe(state, metadata: nil, uninterrupted: uninterrupted, at: now)
+            if let call = voiceChatCreation.pending?.call {
+                let metadata = await Task.detached { VoiceChatReuseMetadata.live(thread: call.thread) }.value
+                guard postLaunchID == launchID, !Task.isCancelled, !quitting else { return }
+                if let thread = voiceChatCreation.observe(state, metadata: metadata,
+                    uninterrupted: voiceChatCreationInput == CodexChatSpeed.physicalInputCounters(), at: Date()) {
+                    UserDefaults.standard.set(thread.uuidString.lowercased(), forKey: VoiceChatReuseSettings.rememberedKey)
+                    Diagnostics.shared.record("voice.reuse.remembered", info: ["thread": thread.uuidString.lowercased()])
+                }
+            }
+            if voiceChatCreation.pending == nil { voiceChatCreationInput = nil }
+        }
+        if let pending = reusedStartup, state.status == .active, let call = state.call {
+            guard pending.input == CodexChatSpeed.physicalInputCounters(), call.thread == pending.thread, call.pid == pending.pid,
+                  let started = state.startedAtMilliseconds,
+                  Double(started) >= pending.sent.timeIntervalSince1970 * 1000 else {
+                startupSpeechFile.cancel(id: pending.id); reusedStartup = nil
+                modelBarLaunch.cancel()
+                Diagnostics.shared.record("voice.reuse.identity_unconfirmed")
+                return
+            }
+            let binding = StartupSpeechFile.ReusedCall(thread: call.thread, session: call.session, pid: call.pid, startedAtMilliseconds: started)
+            if await startupSpeechFile.bindReusedCall(id: pending.id, call: binding), postLaunchID == launchID, reusedStartup?.id == pending.id {
+                reusedStartup = nil
+            }
+        }
+    }
+
+    private func finishPostLaunchIfIdle() {
+        guard modelBarLaunch.pending == nil, voiceChatCreation.pending == nil, reusedStartup == nil else { return }
+        modelBarLaunchExpiry?.cancel(); modelBarLaunchExpiry = nil
     }
     private func muteVoice(event: String, feedbackAlreadyPlayed: Bool = false, reserved: Bool = false, force: Bool = false, receipt: UUID? = nil) async {
         defer { finishCommand(receipt, .unknown) }
@@ -2785,6 +2863,10 @@ import SwiftUI
         else { startupSpeechFile.cancel(id: capture.id) }
     }
     private func cancelStartupSpeech() {
+        if let pending = reusedStartup { startupSpeechFile.cancel(id: pending.id) }
+        reusedStartup = nil
+        voiceChatCreation.cancel(); voiceChatCreationInput = nil
+        modelBarLaunch.cancel(); modelBarLaunchExpiry?.cancel(); postLaunchID = nil
         startupSpeech = nil
         finishedStartupObservation = nil
         if let id = lastStartupSpeechID { startupSpeechFile.cancel(id: id); lastStartupSpeechID = nil }
@@ -2831,6 +2913,7 @@ import SwiftUI
         let pendingSpeed = speedTail; pendingSpeed?.cancel()
         let pendingModelBar = modelBarLaunchTask
         modelBarLaunch.cancel(); pendingModelBar?.cancel(); modelBarLaunchExpiry?.cancel()
+        voiceChatCreation.cancel(); voiceChatCreationInput = nil; reusedStartup = nil; postLaunchID = nil
         let pendingDot = Array(dotTasks.values)
         pendingDot.forEach { $0.cancel() }
         voiceStatusTask?.cancel(); voiceStatusTask = nil
