@@ -27,6 +27,36 @@ feeds = load("release_feed", "create-appcast.py")
 
 
 class Releases(unittest.TestCase):
+    def test_asr_only_resource_packaging_accepts_clean_and_reused_outputs(self):
+        # Exercise the production packaging boundary with no dependency bundle,
+        # as a clean FluidAudio 0.18.4 ASR-only build actually produces. Cached
+        # 0.17.7 resources must neither mask that case nor survive the next app.
+        script = Path(__file__).with_name('build.sh').read_text()
+        start = script.index('resource_bundle="$app/Contents/Resources/FluidAudio_FluidAudio.bundle"')
+        end = script.index('install -m 644 "$build_dir/checkouts/FluidAudio/LICENSE"', start)
+        packaging = script[start:end]
+        for reused in [False, True]:
+            with self.subTest(reused=reused), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                app, binary = root / 'HelloChat.app', root / 'clean-release'
+                resources = app / 'Contents/Resources'
+                resources.mkdir(parents=True)
+                binary.mkdir()
+                other = resources / 'keep.txt'
+                other.write_text('Unrelated app resource')
+                old = resources / 'FluidAudio_FluidAudio.bundle'
+                if reused:
+                    old.mkdir()
+                    stale = old / 'old-resource.txt'
+                    stale.write_text('Previous SDK resource')
+                    stale.chmod(0o444)
+                result = subprocess.run(['zsh', '-euo', 'pipefail', '-c',
+                                         'app="$1"; bin_dir="$2"\n' + packaging,
+                                         '--', str(app), str(binary)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(old.exists())
+                self.assertEqual(other.read_text(), 'Unrelated app resource')
+
     def test_signed_source_rejects_new_public_work_dirty_code_and_unrecorded_floor(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

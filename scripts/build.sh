@@ -64,14 +64,14 @@ install -m 644 "$build_dir/checkouts/Sparkle/LICENSE" "$app/Contents/Resources/S
 python3 scripts/fetch-speech-models.py --output "$build_dir/models" \
   --models "${HELLOCHAT_BUNDLED_SPEECH_MODELS:-bundled}" --bundle "$app/Contents/Resources/LocalSpeech"
 install -m 644 Resources/SpeechModels.json "$app/Contents/Resources/SpeechModels.json"
-# SwiftPM marks some resource files read-only. Replace this owned bundle as a
-# unit so a second build works and removed upstream resources cannot linger.
+# FluidAudio 0.18.4's ASR-only configuration has no SDK resource bundle. Remove
+# the old 0.17.7 bundle from reused app folders; copying it fails on a clean
+# hosted build and silently retained stale files locally. — GPT-6.1 Sol
 resource_bundle="$app/Contents/Resources/FluidAudio_FluidAudio.bundle"
 if [[ -d "$resource_bundle" ]]; then
   chmod -R u+w "$resource_bundle"
   rm -rf "$resource_bundle"
 fi
-ditto "$bin_dir/FluidAudio_FluidAudio.bundle" "$resource_bundle"
 install -m 644 "$build_dir/checkouts/FluidAudio/LICENSE" "$app/Contents/Resources/FluidAudio-LICENSE.txt"
 cp Resources/THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/"
 install -m 644 Resources/VoiceStartup.md "$app/Contents/Resources/VoiceStartup.md"
