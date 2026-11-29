@@ -28,7 +28,13 @@ import Foundation
         let configured = PhraseDictionaries(savedByTrigger: [:], active: active)
         for slot in PhraseSlot.allCases {
             let builtIn = slot.stockSpellings(for: slot.defaultText)
-            check(!builtIn.isEmpty, "Every primary command has a finite spelling list")
+            // Width presets ship their exact phrases, with optional spellings in the SAME
+            // editable store. Do not invent factory misrecognitions to satisfy a count. — GPT-6.1 Sol
+            if [.codexWidthHalfPhrase, .codexWidePhrase].contains(slot) {
+                check(builtIn.isEmpty && PhrasePattern(slot: slot, text: slot.defaultText, similar: true,
+                      dictionaries: configured).kind(for: slot.defaultText) == .exact,
+                      "Width defaults stay exact-only; saved optional spellings were checked above")
+            } else { check(!builtIn.isEmpty, "Every other primary command has a finite spelling list") }
             for phrase in stockRows[slot] ?? [] {
                 let pattern = PhrasePattern(slot: slot, text: phrase, similar: true, dictionaries: configured)
                 for spelling in slot.stockSpellings(for: phrase) {
