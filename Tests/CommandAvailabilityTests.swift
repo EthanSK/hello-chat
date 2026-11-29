@@ -4,7 +4,7 @@ import Foundation
 @main enum CommandAvailabilityTests {
     static func main() {
         let commands = HomeCommand.all
-        precondition(commands.count == 27)
+        precondition(commands.count == 28) // Width's shared group and Show chat are new distinct commands.
         precondition(Set(commands.map(\.id)).count == commands.count)
         precondition(Set(commands.flatMap(\.slots)) == Set(PhraseSlot.allCases), "Every current phrase slot inherits a command switch")
         // Ethan moved Dot below the ordinary commands; availability still covers
@@ -15,6 +15,7 @@ import Foundation
         precondition(HomeCommand.containing(.rewindFivePhrase) == HomeCommand.containing(.rewindVideoPhrase))
         precondition(HomeCommand.containing(.rewindTenPhrase) == HomeCommand.containing(.rewindVideoPhrase))
         precondition(HomeCommand.containing(.zoomInPhrase) != HomeCommand.containing(.zoomOutPhrase))
+        precondition(HomeCommand.containing(.showChatPhrase) != HomeCommand.containing(.showVoicePhrase))
         precondition(HomeCommand.containing(.pauseMusicPhrase) != HomeCommand.containing(.playMusicPhrase))
         for slot in PhraseSlot.allCases { precondition(HomeCommand.forAction(slot.rawValue) == HomeCommand.containing(slot)) }
         for action in VoiceAudioAction.allCases { precondition(HomeCommand.forAction(action.rawValue) == HomeCommand.containing(action.slots[0])) }

@@ -28,18 +28,18 @@ struct CommandPhraseDetectors<Command: CaseIterable & Hashable> {
         }
     }
     // Accepted commands in spoken order. Each occurrence is consumed once.
-    mutating func poll(at time: Double, patterns: [Command: PhrasePattern], directOnly: Bool = false,
+    mutating func poll(at time: Double, patterns: [Command: PhrasePattern], directOnly: Bool = false, utteranceEnded: Bool = false,
                        onDecision: ((Command, String) -> Void)? = nil) -> [(command: Command, range: Range<Int>)] {
-        poll(at: time, aliases: patterns.mapValues { [$0] }, directOnly: directOnly, onDecision: onDecision)
+        poll(at: time, aliases: patterns.mapValues { [$0] }, directOnly: directOnly, utteranceEnded: utteranceEnded, onDecision: onDecision)
     }
-    mutating func poll(at time: Double, aliases: [Command: [PhrasePattern]], directOnly: Bool = false, directCommands: Set<Command> = [], embeddedCommands: Set<Command> = [],
+    mutating func poll(at time: Double, aliases: [Command: [PhrasePattern]], directOnly: Bool = false, directCommands: Set<Command> = [], embeddedCommands: Set<Command> = [], utteranceEnded: Bool = false,
                        onDecision: ((Command, String) -> Void)? = nil) -> [(command: Command, range: Range<Int>)] {
         var matches: [(command: Command, range: Range<Int>)] = []
         for command in Command.allCases {
             guard let list = aliases[command]?.filter({ !PhraseMatcher.words($0.text).isEmpty }), let pattern = list.first,
                   detectors[command, default: StandaloneWake()].poll(at: time, phrase: pattern.text, similar: pattern.similar,
                       rejectNegated: true, ending: pattern.ending, patterns: list, directOnly: directOnly || directCommands.contains(command), embeddedCommand: embeddedCommands.contains(command),
-                      collectOccurrences: true, onDecision: { decision, _, _ in onDecision?(command, decision) })
+                      collectOccurrences: true, utteranceEnded: utteranceEnded, onDecision: { decision, _, _ in onDecision?(command, decision) })
             else { continue }
             for occurrence in detectors[command]?.occurrences ?? [] {
                 if usedOccurrences.contains(where: { $0.0 != command && $0.1.overlaps(occurrence) }) { continue }
@@ -78,6 +78,7 @@ struct StandaloneWake {
     }
     private static let tokenizer = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+|[.!?;\\n]+")
     private var context: [String] = []
+    private var sourceText = ""
     private var wordTimings: [(word: String, start: Double, end: Double)]?
     private(set) var sentenceStarts: [Int] = []
     private var desktopBoundaries: [Int] = []
@@ -110,7 +111,7 @@ struct StandaloneWake {
 
     mutating func reset() { self = StandaloneWake(requiredPause: requiredPause, speakerRoute: speakerRoute) }
     mutating func resetContext() {
-        context = []; sentenceStarts = []; desktopBoundaries = []; audioBoundary = 0
+        context = []; sourceText = ""; sentenceStarts = []; desktopBoundaries = []; audioBoundary = 0
         directAudioBoundaries = []
         wordTimings = nil
         consumed = 0; revision += 1; quiet = 0
@@ -147,7 +148,9 @@ struct StandaloneWake {
         }
         wordTimings = timings
         let boundaries = DesktopSpeechBoundaries.indices(words: words, timings: timings, gap: 0.35)
-        guard words != context || starts != sentenceStarts || boundaries != desktopBoundaries else { return }
+        let sourceChanged = sourceText != text
+        sourceText = text
+        guard words != context || starts != sentenceStarts || boundaries != desktopBoundaries || sourceChanged else { return }
         if audioBoundary > 0 {
             let common = zip(context, words).prefix { $0 == $1 }.count
             audioBoundary = min(audioBoundary, common)
@@ -212,6 +215,27 @@ struct StandaloneWake {
                 && sentenceStarts.contains { $0 > match.start && $0 < match.end }
             let range = match.start..<match.end
             let pattern = patternByRange[range].map { patterns[$0.index] }
+            if pattern?.isRewindCommand == true, RewindDuration.invalidPunctuation(sourceText, words: context, range: range) {
+                consumed = index + 1; rememberConsumed(audioRanges[index]); continue
+            }
+            if let rewind = pattern?.rewindArgument(in: context, range: range) {
+                // Explicit “… seconds” is ready immediately. A bare phrase or number can
+                // still grow into a duration, so use the recognizer's existing final signal,
+                // never a new post-keyword timer or a global silence gate. — GPT-6.1 Sol
+                let ready: Bool
+                switch rewind {
+                case .seconds(_, _, let hasUnit): ready = hasUnit
+                case .bare:
+                    if Array(context.dropFirst(range.upperBound)) == ["now"] { ready = true }
+                    else if case .value(_, let used) = CommandRepetition.count(in: context, after: range.upperBound) {
+                        ready = context[range.upperBound + used - 1] == "times"
+                    } else { ready = false }
+                case .invalid: ready = false
+                }
+                if !utteranceEnded && (!ready || pattern?.awaitsCustomRewindContinuation(context, range: range) == true) {
+                    waitingForPause = true; continue
+                }
+            }
             let bareSpeakerRestore = pattern?.isBareSpeakerRestore(context[range]) ?? false
             let bareSpeakerHush = pattern?.isBareSpeakerHush ?? false
             let bareNavigation = pattern?.isBareNavigation ?? false

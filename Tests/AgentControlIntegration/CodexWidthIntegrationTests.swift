@@ -21,7 +21,9 @@ import XCTest
         model.codexWidthSettings = .init(display: "fixture-display", wideFraction: 1987.0 / 3440)
         let command = try XCTUnwrap(HomeCommand.containing(.codexWidthHalfPhrase))
         XCTAssertEqual(command.slots, [.codexWidthHalfPhrase, .codexWidePhrase])
-        XCTAssertEqual(command.phrases(in: model.phraseConfiguration), ["Codex half size", "Codex reading size"])
+        // Editing the main phrase keeps the independently editable shipped alias. — GPT-6.1 Sol
+        let savedPhrases = ["Codex half size", "Codex reading size", "Codex width wide"]
+        XCTAssertEqual(command.phrases(in: model.phraseConfiguration), savedPhrases)
         XCTAssertEqual(model[keyPath: model.phraseKeyPath(for: .codexWidePhrase)], "Codex reading size")
         model.openCommandSettings(command, from: .home)
         XCTAssertEqual(model.commandEditor?.command, command)
@@ -31,7 +33,7 @@ import XCTest
         XCTAssertTrue(model.patterns(for: .codexWidePhrase).isEmpty)
         let restarted = GateModel(enableSpotifyControl: false)
         XCTAssertEqual(restarted.codexWidthSettings, model.codexWidthSettings)
-        XCTAssertEqual(command.phrases(in: restarted.phraseConfiguration), ["Codex half size", "Codex reading size"])
+        XCTAssertEqual(command.phrases(in: restarted.phraseConfiguration), savedPhrases)
         XCTAssertFalse(restarted.commandAvailability.isEnabled(command))
         model.setCommandEnabled(true, command: command)
         XCTAssertFalse(model.patterns(for: .codexWidthHalfPhrase).isEmpty)
@@ -51,7 +53,8 @@ import XCTest
         let model = GateModel(enableSpotifyControl: false)
         model.loadCustomScriptPhrases()
         XCTAssertTrue(model.patterns(for: .codexWidthHalfPhrase).isEmpty)
-        XCTAssertTrue(model.patterns(for: .codexWidePhrase).isEmpty)
+        // Only the exact saved phrases belong to the script; the new unclaimed alias remains usable.
+        XCTAssertEqual(model.patterns(for: .codexWidePhrase).map(\.text), ["Codex width wide"])
         XCTAssertEqual(model.customCommands, [saved])
         XCTAssertEqual(try JSONDecoder().decode([CustomScriptPhrases.Command].self, from: Data(contentsOf: file)), [saved])
         await model.notificationReplies.shutdown()

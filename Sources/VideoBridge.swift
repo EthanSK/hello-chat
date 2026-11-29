@@ -11,7 +11,7 @@ enum VideoCommand: String, CaseIterable, Hashable {
         let value = defaults.integer(forKey: rewindSecondsPreference)
         return durationRange.contains(value) ? value : 10
     }
-    static let durationRange = 1...3600
+    static let durationRange = RewindDuration.range
     func resolved(rewindSeconds: Int) -> Self {
         guard self == .rewind else { return self }
         switch rewindSeconds {

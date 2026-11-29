@@ -22,6 +22,8 @@ struct CodexWindowWidth {
         let position: (CGPoint) -> Bool
         var permitted: () -> Bool = { true }
         var didDispatch: () -> Void = {}
+        var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        var pause: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
     }
     let environment: Environment
 
@@ -52,15 +54,28 @@ struct CodexWindowWidth {
             guard e.resize(requested.size) else { return .unconfirmed }
             e.didDispatch()
         }
-        guard e.permitted(), let resized = e.read(), Self.sameOwner(before, resized),
-              Self.close(resized.frame.size, requested.size) else { return .unconfirmed }
+        guard let resized = settled(from: before, matching: { Self.close($0.frame.size, requested.size) }) else { return .unconfirmed }
         if !Self.close(resized.frame.origin, requested.origin) {
+            guard e.permitted(), let current = e.read(), Self.sameOwner(before, current),
+                  Self.close(current.frame.size, requested.size) else { return .unconfirmed }
             guard e.position(requested.origin) else { return .unconfirmed }
             e.didDispatch()
         }
-        guard e.permitted(), let after = e.read(), Self.sameOwner(before, after),
-              Self.close(after.frame, requested) else { return .unconfirmed }
+        guard settled(from: before, matching: { Self.close($0.frame, requested) }) != nil else { return .unconfirmed }
         return .confirmed
+    }
+
+    // AX accepting a size does not mean Electron has published the new geometry yet.
+    // Follow the existing bounded native-readback pattern; NEVER repeat either write.
+    // Unknown identity, physical input or missing data still refuses immediately. — GPT-6.1 Sol
+    private func settled(from owner: Target, matching: (Target) -> Bool) -> Target? {
+        let e = environment, deadline = environment.now() + 2
+        while true {
+            guard e.permitted(), let current = e.read(), Self.sameOwner(owner, current) else { return nil }
+            if matching(current) { return current }
+            guard e.now() < deadline else { return nil }
+            e.pause(0.015)
+        }
     }
 
     private static func sameOwner(_ a: Target, _ b: Target) -> Bool {

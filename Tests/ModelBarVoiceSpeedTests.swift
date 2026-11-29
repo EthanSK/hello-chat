@@ -46,6 +46,16 @@ import Foundation
     @MainActor static func main() async {
         var checks = 0
         func check(_ condition: Bool, _ why: String) { precondition(condition, why); checks += 1 }
+        let folder = URL(fileURLWithPath: "/fixture/Model Bar.app/Contents/MacOS", isDirectory: true)
+        let absolute = folder.appendingPathComponent("CodexModelBar")
+        let relative = URL(string: "CodexModelBar", relativeTo: folder)!
+        check(absolute != relative && absolute.absoluteURL == relative.absoluteURL, "Reproduce the M5 URL-base distinction")
+        check(ModelBarVoiceSpeed.sameExecutable(absolute, expected: relative), "The same file is available in either URL form")
+        check(ModelBarVoiceSpeed.sameExecutable(relative, expected: absolute), "Comparison works both ways")
+        check(!ModelBarVoiceSpeed.sameExecutable(nil, expected: absolute), "Missing executable remains unavailable")
+        check(!ModelBarVoiceSpeed.sameExecutable(folder.appendingPathComponent("Other"), expected: absolute), "Another program remains refused")
+        check(!ModelBarVoiceSpeed.sameExecutable(URL(fileURLWithPath: "/other/Model Bar.app/Contents/MacOS/CodexModelBar"), expected: absolute), "Another bundle remains refused")
+        check(!ModelBarVoiceSpeed.sameExecutable(URL(string: "https://example.invalid/CodexModelBar"), expected: absolute), "Remote URL remains refused")
         let good = Fixture()
         let result = await ModelBarVoiceSpeed.perform(call: good.call, environment: good.environment)
         check(result.succeeded && result.speed == .ultrafast && result.model == good.model, "Exact selection and original model readback")

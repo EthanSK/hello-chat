@@ -38,6 +38,36 @@ import Foundation
         check(current.frame == half, "Final frame equals the requested plan")
         check(controller().perform(fraction: 0.5) == .unchanged && sizes == 1 && positions == 1, "Already-target never writes again")
 
+        // Native setters can accept once before AX publishes the updated bounds.
+        // Exercise that sequence through the actual controller, never a live window. — GPT-6.1 Sol
+        var delayed = before, requestedSize: CGSize?, delayedReads = 0, delayedSizes = 0, delayedPositions = 0
+        let asynchronousBounds = CodexWindowWidth(environment: .init(read: {
+            delayedReads += 1
+            if delayedReads >= 4, let requestedSize {
+                var origin = delayed.frame.origin
+                if delayedReads == 5 { origin.x -= 13 } // Native resizing may also refit the origin.
+                delayed = target(frame: CGRect(origin: origin, size: requestedSize))
+            }
+            return delayed
+        }, resize: { value in delayedSizes += 1; requestedSize = value; return true },
+        position: { value in delayedPositions += 1; delayed = target(frame: CGRect(origin: value, size: delayed.frame.size)); return true }))
+        check(asynchronousBounds.perform(fraction: 0.5) == .confirmed && delayed.frame == half && delayedSizes == 1 && delayedPositions == 1,
+              "Accepted size settles before the single right-edge position write")
+        var clock = 0.0, pendingWrites = 0, pendingPositions = 0
+        let neverSettled = CodexWindowWidth(environment: .init(read: { before }, resize: { _ in pendingWrites += 1; return true },
+            position: { _ in pendingPositions += 1; return true }, now: { clock }, pause: { clock += $0 }))
+        check(neverSettled.perform(fraction: 0.5) == .unconfirmed && pendingWrites == 1 && pendingPositions == 0 && clock <= 2.02,
+              "Missing size readback is bounded, never followed by a position or a second size write")
+        for replacement in [target(pid: 9), target(window: 9), target(input: [1])] {
+            var reads = 0, writes = 0, positions = 0, time = 0.0
+            let controller = CodexWindowWidth(environment: .init(read: {
+                reads += 1; return reads < 4 ? before : replacement
+            }, resize: { _ in writes += 1; return true }, position: { _ in positions += 1; return true },
+            now: { time }, pause: { time += $0 }))
+            check(controller.perform(fraction: 0.5) == .unconfirmed && writes == 1 && positions == 0 && time < 1,
+                  "Takeover while size is settling stops immediately without another write")
+        }
+
         for replacement in [target(pid: 9), target(window: 9), target(input: [1])] {
             var reads = 0, writes = 0
             let controller = CodexWindowWidth(environment: .init(read: {
@@ -75,19 +105,26 @@ import Foundation
         check(configuration.issues.isEmpty, "New shipped defaults have no phrase-owner conflict")
         let home = HomeCommand.containing(.codexWidthHalfPhrase)
         check(home?.slots == [.codexWidthHalfPhrase, .codexWidePhrase] && home?.title == "Codex width", "One discoverable editor includes both independent presets")
+        PhraseList.seedDefaults(in: defaults)
+        let extra = PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))
+        check(extra[.codexWidePhrase]?.contains("Codex width wide") == true, "The naturally requested Wide wording ships as an editable default")
         let patterns = Dictionary(uniqueKeysWithValues: CodexWidthPreset.allCases.map { preset in
-            (preset, configuration.phrases(for: preset.slot).map { PhrasePattern(slot: preset.slot, text: $0, similar: false, dictionaries: .init()) })
+            (preset, (configuration.phrases(for: preset.slot) + (extra[preset.slot] ?? [])).map { PhrasePattern(slot: preset.slot, text: $0, similar: false, dictionaries: .init()) })
         })
         func detected(_ text: String) -> [CodexWidthPreset] {
             var detector = CommandPhraseDetectors<CodexWidthPreset>()
             detector.audio(level: 0.2, seconds: 0.1, at: 0)
             detector.update(text, at: 1)
-            return detector.poll(at: 1, aliases: patterns, directOnly: true).map(\.command)
+            return detector.poll(at: 1, aliases: patterns, directOnly: true, embeddedCommands: Set(CodexWidthPreset.allCases)).map(\.command)
         }
         check(detected("Codex width half") == [.half], "Stock Half matches with alternate spellings disabled")
         check(detected("Codex wide") == [.wide], "Stock Wide matches with alternate spellings disabled")
+        check(detected("Codex width wide") == [.wide], "The longer Wide wording shares its original preset without alternate spellings")
         check(detected("Please Codex width half") == [.half], "Direct polite request")
-        for text in ["don't Codex wide", "do not Codex width half", "say Codex wide", "add the phrase Codex width half", "the command Codex wide", "Codex width", "Codex width half baked", "Codex widely"] {
+        check(detected("That looks fine Codex wide") == [.wide], "A clear terminal command works inside ordinary speech")
+        check(detected("That looks fine Codex wide and then keep working") == [.wide], "A command can be followed by the next clause")
+        check(detected("That looks fine Codex width half") == [.half], "Both presets share embedded recognition")
+        for text in ["don't Codex wide", "do not Codex width half", "say Codex wide", "add the phrase Codex width half", "the command Codex wide", "Codex width", "Codex width half baked", "Codex widely", "I said Codex wide", "Codex wide thing", "Codex wide later", "If I say Codex wide and then keep working"] {
             check(detected(text).isEmpty, "Discussion, negation, incomplete and continued phrases do not resize: \(text)")
         }
         var once = CommandPhraseDetectors<CodexWidthPreset>()

@@ -1,0 +1,54 @@
+// Ethan's “show chat <approximate title>” owns its title as data, including any
+// words that are also other commands. Reuse the common direct-address and
+// occurrence rules; never navigate from an incomplete title. — GPT-6.1 Sol
+import Foundation
+
+struct ShowChatPhrase {
+    struct Request: Equatable {
+        let query: String
+        let range: Range<Int>
+        let prefixEnd: Int
+    }
+    private var detector = StandaloneWake()
+    private var pending: Request?
+    private var sourceWords: [String] = []
+    private(set) var protectsCommands = false
+    mutating func reset() { self = Self() }
+    mutating func audio(level: Double, seconds: Double, at time: Double?) {
+        detector.audio(level: level, seconds: seconds, at: time)
+    }
+    mutating func update(_ text: String, at time: Double,
+                         patterns: [PhrasePattern], timings: [(word: String, start: Double, end: Double)]? = nil) {
+        detector.update(text, at: time, timings: timings)
+        pending = nil; protectsCommands = false
+        let words = PhraseMatcher.words(text)
+        sourceWords = words
+        var prefixes: [(start: Int, end: Int)] = []
+        for pattern in patterns { prefixes.append(contentsOf: pattern.matches(in: words, timings: timings)) }
+        prefixes.sort { left, right in left.start == right.start ? left.end > right.end : left.start < right.start }
+        guard let prefix = prefixes.first(where: { detector.permitsDirectCommandPrefix(in: $0.start..<$0.end) }) else { return }
+        protectsCommands = true
+        guard prefix.end < words.count, words.count - prefix.end <= 32,
+              detector.permitsDirectCommand(in: prefix.start..<words.count) else { return }
+        pending = Request(query: words[prefix.end...].joined(separator: " "),
+                          range: prefix.start..<words.count, prefixEnd: prefix.end)
+    }
+    mutating func poll(finalized: Bool, at time: Double, words: [String]) -> Request? {
+        guard finalized, let pending, sourceWords == words,
+              pending.range.lowerBound >= 0, pending.range.upperBound <= words.count else { return nil }
+        let complete = PhrasePattern(text: words[pending.range].joined(separator: " "), similar: false)
+        guard detector.poll(at: time, phrase: complete.text, similar: false, rejectNegated: true,
+                            patterns: [complete], directOnly: true, utteranceEnded: true) else { return nil }
+        return pending
+    }
+}
+
+// Defaults are local preferences, independent of the user's phrase and alias store.
+// Missing means pinned-only, including on an existing profile. — GPT-6.1 Sol
+struct ShowChatSettings {
+    static let pinnedOnlyKey = "showChatPinnedOnly"
+    var pinnedOnly: Bool
+    init(defaults: UserDefaults = .standard) {
+        pinnedOnly = defaults.object(forKey: Self.pinnedOnlyKey) as? Bool ?? true
+    }
+}

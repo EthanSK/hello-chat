@@ -21,7 +21,8 @@ extension HAgentControl {
         }
         let bools: [String: ReferenceWritableKeyPath<GateModel, Bool>] = [
             "soundEffects": \.soundEffects, "lowerSpotifyDuringChat": \.lowerSpotifyDuringChat, "saveTranscripts": \.saveTranscripts,
-            "automaticListening": \.automaticListening, "similarPhrases": \.similarPhrases, "bringHomeForward": \.bringHomeForward
+            "automaticListening": \.automaticListening, "similarPhrases": \.similarPhrases, "bringHomeForward": \.bringHomeForward,
+            "showChatPinnedOnly": \.showChatPinnedOnly
         ]
         for (name, key) in bools {
             write("settings." + name, ["value": .bool]) { [model] request in
@@ -201,7 +202,7 @@ extension HAgentControl {
         let settings: [String: Any] = ["soundEffects": model.soundEffects, "soundEffectsVolume": model.soundEffectsVolume,
             "lowerSpotifyDuringChat": model.lowerSpotifyDuringChat, "spotifyVolumeLimit": model.spotifyVolumeLimit,
             "saveTranscripts": model.saveTranscripts, "automaticListening": model.automaticListening, "similarPhrases": model.similarPhrases,
-            "bringHomeForward": model.bringHomeForward,
+            "bringHomeForward": model.bringHomeForward, "showChatPinnedOnly": model.showChatPinnedOnly,
             "commands": Dictionary(uniqueKeysWithValues: HomeCommand.all.map { ($0.id, model.commandAvailability.isEnabled($0)) }),
             "notificationRepliesEnabled": model.notificationReplies.settings.enabled,
             "notificationReplyIdleSeconds": model.notificationReplies.settings.idleSeconds,

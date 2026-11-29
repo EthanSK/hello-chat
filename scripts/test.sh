@@ -25,12 +25,16 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/Transcr
 "$build_dir/AgentControlTests"
 swiftc -swift-version 5 -parse-as-library Sources/CommandRepetition.swift Tests/CommandRepetitionTests.swift -o "$build_dir/CommandRepetitionTests"
 "$build_dir/CommandRepetitionTests"
+swiftc -swift-version 5 -parse-as-library Sources/SavedWindowFrame.swift Tests/SavedWindowFrameTests.swift -o "$build_dir/SavedWindowFrameTests" -framework AppKit
+"$build_dir/SavedWindowFrameTests"
 swiftc -swift-version 5 -parse-as-library Sources/GateCore.swift Sources/CommandRepetition.swift Tests/CommandAvailabilityTests.swift -o "$build_dir/CommandAvailabilityTests"
 "$build_dir/CommandAvailabilityTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/SpokenCommandJournal.swift Tests/SpokenCommandJournalTests.swift -o "$build_dir/SpokenCommandJournalTests"
 "$build_dir/SpokenCommandJournalTests"
 swiftc -swift-version 5 -parse-as-library $speed_sources -o "$build_dir/CodexChatSpeedTests" -framework AppKit -framework ApplicationServices -framework CoreAudio -lsqlite3
 "$build_dir/CodexChatSpeedTests"
+swiftc -swift-version 5 -parse-as-library ${speed_sources[1,-2]} Sources/StandaloneWake.swift Sources/AppCommands.swift Sources/ChatTitleSearch.swift Sources/ShowChatPhrase.swift Sources/ChatTitleCatalogue.swift Sources/ShowChatCommand.swift Tests/ShowChatCommandTests.swift -o "$build_dir/ShowChatCommandTests" -framework AppKit -framework ApplicationServices -framework CoreAudio -lsqlite3
+"$build_dir/ShowChatCommandTests"
 swiftc -swift-version 5 -parse-as-library ${speed_sources[1,-2]} Tests/ModelBarVoiceSpeedTests.swift -o "$build_dir/ModelBarVoiceSpeedTests" -framework AppKit -framework ApplicationServices -framework CoreAudio -lsqlite3
 "$build_dir/ModelBarVoiceSpeedTests"
 swiftc -swift-version 5 -parse-as-library ${speed_sources[1,-2]} Tests/VoiceChatReuseTests.swift -o "$build_dir/VoiceChatReuseTests" -framework AppKit -framework ApplicationServices -framework CoreAudio -lsqlite3
@@ -107,6 +111,8 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCor
 "$build_dir/PhraseListTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VideoBridge.swift Tests/VideoBridgeTests.swift -o "$build_dir/VideoBridgeTests" -framework Combine
 "$build_dir/VideoBridgeTests"
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VideoBridge.swift Tests/RewindCommandTests.swift -o "$build_dir/RewindCommandTests" -framework Combine
+"$build_dir/RewindCommandTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Sources/VideoBridge.swift Tests/YouTubeVolumeTests.swift -o "$build_dir/YouTubeVolumeTests" -framework Combine
 "$build_dir/YouTubeVolumeTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/DesktopSession.swift Sources/AppCommands.swift Sources/AppActivation.swift Sources/DesktopCommands.swift Sources/Diagnostics.swift Tests/DesktopCommandTests.swift -o "$build_dir/DesktopCommandTests" -framework AppKit -framework ApplicationServices
@@ -115,6 +121,12 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCor
 "$build_dir/NavigationMediaTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/AppCommands.swift Tests/AppSpellingTests.swift -o "$build_dir/AppSpellingTests"
 "$build_dir/AppSpellingTests"
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/ShowChatPhrase.swift Tests/ShowChatPhraseTests.swift -o "$build_dir/ShowChatPhraseTests"
+"$build_dir/ShowChatPhraseTests"
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/AppCommands.swift Sources/ChatTitleSearch.swift Tests/ChatTitleSearchTests.swift -o "$build_dir/ChatTitleSearchTests"
+"$build_dir/ChatTitleSearchTests"
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/AppCommands.swift Sources/ChatTitleSearch.swift Sources/ChatTitleCatalogue.swift Tests/ChatTitleCatalogueTests.swift -o "$build_dir/ChatTitleCatalogueTests" -lsqlite3
+"$build_dir/ChatTitleCatalogueTests" "$build_dir/ChatTitleCatalogueChecks.noindex"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VideoBridge.swift Sources/AppCommands.swift Sources/Diagnostics.swift Sources/SpotifyVolumeSession.swift Sources/SpeechPreparationGate.swift Sources/CustomScriptPhrases.swift Sources/CustomCommandSound.swift Sources/NotificationReplyCore.swift Sources/FeedbackSounds.swift Tests/FeedbackSoundTests.swift -o "$build_dir/FeedbackSoundTests" -framework AppKit -framework Combine -framework AVFoundation
 "$build_dir/FeedbackSoundTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/PhraseHighlights.swift Tests/PhraseHighlightTests.swift -o "$build_dir/PhraseHighlightTests"

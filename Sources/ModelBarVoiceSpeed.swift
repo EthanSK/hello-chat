@@ -128,8 +128,16 @@ enum ModelBarVoiceSpeed {
               let bundle = Bundle(url: bundleURL), bundle.bundleIdentifier == "com.ethansk.codex-model-bar",
               let version = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
               let build = Int(version), build >= (speed == "ultrafast" ? 60 : 61),
-              let executable = bundle.executableURL, app.executableURL == executable else { return nil }
+              let executable = bundle.executableURL, sameExecutable(app.executableURL, expected: executable) else { return nil }
         return (app, executable)
+    }
+
+    // NSBundle can return a URL relative to its MacOS folder while the running
+    // application reports an absolute URL. Raw URL equality rejects the SAME
+    // installed file on the M5. Keep exact file identity; normalize only the base
+    // representation, not another path or executable. — GPT-6.1 Sol
+    static func sameExecutable(_ reported: URL?, expected: URL) -> Bool {
+        reported?.isFileURL == true && expected.isFileURL && reported?.absoluteURL == expected.absoluteURL
     }
 
     // The bar's versioned CLI relays to its already running signed desktop process. A bounded

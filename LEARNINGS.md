@@ -1,5 +1,14 @@
 # Hello Chat engineering notes
 
+## 29 November 2026 — Native readback and named-chat commands
+
+- `Bundle.executableURL` can retain a base URL while the running application's URL is absolute. Compare their exact absolute file URLs before rejecting the installed Model Bar. The native read-only reproduction showed unequal raw URLs for the same executable; the guarded endpoint then became available without changing any app or call.
+- Accessibility accepting a window size does not mean Electron has published it. Wait for bounded same-owner size readback before the single right-edge position write, then confirm the complete frame. Delayed geometry, identity/input changes and a never-settling window have injected checks; no extra write is a recovery strategy.
+- A current Codex Pinned section can wrap its content list beside header/menu controls. Bind that exact native section, inspect every row against the validated local catalogue, and refuse incomplete or ambiguous evidence. Catalogue title uniqueness remains required before navigation or selected-pane confirmation; a deep-link acceptance alone is not selected-chat proof.
+- Variable rewind waits for the recognizer's existing final signal when its number or unit is incomplete. Explicit seconds can dispatch immediately. Preserve legacy fixed-distance owners, exact saved scripts and immutable per-occurrence durations rather than changing global silence timing.
+- A final named-chat callback must match the pending transcript revision before indexing its saved word range. A shortened callback reproduced an array-bounds crash; shortened and same-length replacement fixtures now refuse without consuming the valid original request.
+- Restore an autosaved Home frame directly only while it still fits a current visible screen. Asking AppKit to reinterpret its historical display metadata can relocate a valid multi-display frame; disconnected/resized-display recovery remains native.
+
 ## 28 November 2026 — Notification reply controls use command gears
 
 User-requested: Notification Replies keeps its four real controls, Reply, End reply, Cancel reply and Shut up, each in a Home-style row with an info button, its phrase caption and a gear. The gear shows the fixed phrase and opens the existing spelling editor; the spelling-button identifiers and saved dictionary keys moved with it unchanged. No per-control Enabled, sound, repeat or timing setting exists, so none was added. `NotificationReplyGearIntegrationTests` asserts each control's row, gear and Done through hidden renders and accessibility presses, and asserts that no spelling choice is saved. It compiles but hadn't run when this was written.

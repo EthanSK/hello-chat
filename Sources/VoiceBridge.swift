@@ -85,6 +85,13 @@ struct VoiceBridge {
         await openChat(pid, link, activate: true)
     }
     @MainActor static func openChat(_ pid: Int32?, _ link: URL, activate: Bool) async -> Bool {
+        await openChat(pid, link, activate: activate, beforeOpen: { true }, didOpen: {})
+    }
+    // The existing navigation, with action-time speech permission and a first-
+    // effect receipt for bounded confirmation after the app accepts the link.
+    // Original callers keep their function-value signatures above. — GPT-6.1 Sol
+    @MainActor static func openChat(_ pid: Int32?, _ link: URL, activate: Bool,
+                                   beforeOpen: () -> Bool, didOpen: () -> Void) async -> Bool {
         guard DesktopSessionState.current == .interactive, !Task.isCancelled,
               let url = try? applicationURL() else { return false }
         if let pid, currentApplication()?.processIdentifier != pid { return false }
@@ -92,10 +99,12 @@ struct VoiceBridge {
         configuration.activates = activate
         configuration.createsNewApplicationInstance = false
         do {
+            guard beforeOpen() else { return false }
             let opened = try await NSWorkspace.shared.open([link], withApplicationAt: url, configuration: configuration)
             guard opened.bundleIdentifier == "com.openai.codex", !opened.isTerminated,
                   opened.bundleURL == url, pid == nil || opened.processIdentifier == pid,
                   !Task.isCancelled, DesktopSessionState.current == .interactive else { return false }
+            didOpen()
             // The owned relay wake URL is a background route, not a request to bring Codex forward. — GPT-6.1 Sol
             if !activate { return true }
             let foreground = await AppActivation.request(pid: opened.processIdentifier,

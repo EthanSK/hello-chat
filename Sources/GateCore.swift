@@ -69,7 +69,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     case pauseVideoPhrase, playVideoPhrase, rewindVideoPhrase, rewindFivePhrase, rewindTenPhrase
     case pauseMusicPhrase, playMusicPhrase, spotifyVolumePhrase, outputVolumePhrase, youtubeVolumePhrase, nextTrackPhrase
     case callDotPhrase, hangUpDotPhrase
-    case switchAppPhrase, openAppPhrase, zoomInPhrase, zoomOutPhrase, showVoicePhrase, backPhrase, forwardPhrase, setSpeedPhrase, showTranscriptionPhrase, codexWidthHalfPhrase, codexWidePhrase
+    case switchAppPhrase, openAppPhrase, zoomInPhrase, zoomOutPhrase, showVoicePhrase, backPhrase, forwardPhrase, setSpeedPhrase, showTranscriptionPhrase, codexWidthHalfPhrase, codexWidePhrase, showChatPhrase
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -99,6 +99,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .zoomInPhrase: return "Zoom in phrase"
         case .zoomOutPhrase: return "Zoom out phrase"
         case .showVoicePhrase: return "Show Voice phrase"
+        case .showChatPhrase: return "Show chat phrase"
         case .showTranscriptionPhrase: return "Show live transcription phrase"
         case .codexWidthHalfPhrase: return "Codex width half phrase"
         case .codexWidePhrase: return "Codex wide phrase"
@@ -113,6 +114,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .rewindVideoPhrase: return "A phrase with a duration uses that duration."
         case .spotifyVolumePhrase: return "Say a phrase followed by a volume from 0 to 100."
         case .setSpeedPhrase: return "Say a phrase followed by Standard, Fast or Ultrafast."
+        case .showChatPhrase: return "Say a phrase followed by the chat’s name. An approximate name works when it has one clear match."
         case .outputVolumePhrase: return "Say a phrase followed by a volume from 0 to 100."
         case .youtubeVolumePhrase: return "Say a phrase followed by a volume from 0 to 100."
 
@@ -148,6 +150,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .zoomInPhrase: return "Zoom in"
         case .zoomOutPhrase: return "Zoom out"
         case .showVoicePhrase: return "Show voice"
+        case .showChatPhrase: return "Show chat"
         case .showTranscriptionPhrase: return "Show live transcription"
         case .codexWidthHalfPhrase: return "Codex width half"
         case .codexWidePhrase: return "Codex wide"
@@ -170,7 +173,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     // Desktop phrases act on Mac apps and never reach Codex Voice either.
     var controlsDot: Bool { [.callDotPhrase, .hangUpDotPhrase].contains(self) }
     static let dotSlots = allCases.filter(\.controlsDot)
-    var controlsDesktop: Bool { [.switchAppPhrase, .openAppPhrase, .zoomInPhrase, .zoomOutPhrase, .showVoicePhrase, .outputVolumePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase].contains(self) }
+    var controlsDesktop: Bool { [.switchAppPhrase, .openAppPhrase, .zoomInPhrase, .zoomOutPhrase, .showVoicePhrase, .outputVolumePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase].contains(self) }
     // Ethan's later “Actually, no … above unsilence” replaces Silence-first: the pair
     // follows the microphone rows, preserving every other row's relative order. — GPT-6.1 Sol
     static let voiceSlots = allCases.filter { !$0.controlsVideo && !$0.controlsMusic && !$0.controlsDesktop && !$0.controlsDot }
@@ -315,6 +318,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .zoomInPhrase: return .zoomIn
         case .zoomOutPhrase: return .zoomOut
         case .showVoicePhrase: return .showVoice
+        case .showChatPhrase: return .showChat
         case .showTranscriptionPhrase: return .showTranscription
         case .codexWidthHalfPhrase, .codexWidePhrase: return .codexWidth
         case .setSpeedPhrase: return .setSpeed
@@ -329,7 +333,7 @@ enum CodexWidthPreset: String, CaseIterable {
 }
 
 enum PhraseAction: String, CaseIterable {
-    case wake, end, muteMicrophone, unmuteMicrophone, silenceSpeakers, unsilenceSpeakers, pauseVideo, playVideo, rewind, rewindFive, rewindTen, mediaPlayPause, spotifyVolume, outputVolume, youtubeVolume, nextTrack, back, forward, callDot, hangUpDot, app, zoomIn, zoomOut, showVoice, setSpeed, showTranscription, codexWidth
+    case wake, end, muteMicrophone, unmuteMicrophone, silenceSpeakers, unsilenceSpeakers, pauseVideo, playVideo, rewind, rewindFive, rewindTen, mediaPlayPause, spotifyVolume, outputVolume, youtubeVolume, nextTrack, back, forward, callDot, hangUpDot, app, zoomIn, zoomOut, showVoice, setSpeed, showTranscription, codexWidth, showChat
     // Former “brackets Codex” scope stays on the microphone/speed rows. Ethan's
     // 28 November exact Voice titles already name call playback/start/end. — GPT-6.1 Sol
     var settingsTitle: String {
@@ -358,6 +362,7 @@ enum PhraseAction: String, CaseIterable {
         case .zoomIn: return "Zoom in"
         case .zoomOut: return "Zoom out"
         case .showVoice: return "Show Voice"
+        case .showChat: return "Show chat"
         case .showTranscription: return "Show live transcription"
         case .codexWidth: return "Codex width"
         case .setSpeed: return "Set speed (Codex Voice)"
@@ -457,7 +462,9 @@ enum PhraseList {
             // Add once after older rows; deletion and custom primary phrases stay effective. — GPT-6.1 Sol
             ("speakerShushPhrase20261127", [(.silentPhrase, ["Shush"])]),
             ("speakerUnshushPhrase20261128", [(.unsilencePhrase, ["Unshush"])]),
-            ("voiceLegacyNames20261128", [(.silentPhrase, ["Silent Chat"]), (.unsilencePhrase, ["Unsilence Chat"])])
+            ("voiceLegacyNames20261128", [(.silentPhrase, ["Silent Chat"]), (.unsilencePhrase, ["Unsilence Chat"])]),
+            // Ethan also says “Codex width wide”; keep the same preset/cue and editable row store. — GPT-6.1 Sol
+            ("codexWidthWidePhrase20261129", [(.codexWidePhrase, ["Codex width wide"])])
         ]
         for batch in batches where !defaults.bool(forKey: batch.key) {
             let saved = defaults.object(forKey: defaultsKey)
@@ -722,6 +729,8 @@ struct PhrasePattern: Equatable {
     let ending: Bool
     let dictionaries: PhraseDictionaries
     private let slot: PhraseSlot?
+    private var customRewindOwners: [[String]] = []
+    private var customRewindKeys: Set<String> = []
     init(text: String, similar: Bool, ending: Bool = false, dictionaries: PhraseDictionaries = .init(), slot: PhraseSlot? = nil) {
         self.text = text; self.similar = similar; self.ending = ending; self.dictionaries = dictionaries; self.slot = slot
     }
@@ -747,30 +756,44 @@ struct PhrasePattern: Equatable {
             || (slot?.action == .unsilenceSpeakers && PhraseList.key(text) == "unshush")
     }
     var isBareNavigation: Bool { slot == .backPhrase || slot == .forwardPhrase }
+    var isRewindCommand: Bool { slot?.isRewind == true }
+    // Existing exact custom commands could already own these formerly unsupported durations.
+    // Cache only derived recognition ownership, never a second editable phrase store. — GPT-6.1 Sol
+    func reservingCustomRewinds(_ phrases: [String]) -> Self {
+        var result = self
+        guard slot == .rewindVideoPhrase else { return result }
+        result.customRewindOwners = phrases.map(PhraseMatcher.words).filter { words in
+            PhraseMatcher.matches(in: words, phrase: text, similar: similar, ending: ending, dictionaries: dictionaries).contains { prefix in
+                guard prefix.start == 0 else { return false }
+                if case .seconds = RewindDuration.argument(words, after: prefix.end) { return true }
+                return false
+            }
+        }
+        result.customRewindKeys = Set(result.customRewindOwners.map { $0.joined() })
+        return result
+    }
+    func awaitsCustomRewindContinuation(_ words: [String], range: Range<Int>) -> Bool {
+        range.lowerBound == 0 && customRewindOwners.contains { $0.starts(with: words) }
+    }
     func isBareSpeakerRestore(_ words: ArraySlice<String>) -> Bool {
         guard slot == .unsilencePhrase else { return false }
         let spoken = words.joined()
         return spoken == "unmute" || spoken == "unsilence"
     }
     func matches(in tokens: [String], timings: [(word: String, start: Double, end: Double)]? = nil, forReservation: Bool = false) -> [(start: Int, end: Int)] {
+        if !customRewindKeys.isEmpty && customRewindKeys.contains(tokens.joined()) { return [] }
         let blockSplitUn = slot.map { [.muteMicrophone, .silenceSpeakers, .pauseVideo].contains($0.action) } ?? false
         return PhraseMatcher.matches(in: tokens, phrase: text, similar: similar, ending: ending, timings: timings,
                                      dictionaries: dictionaries, blockSplitUn: blockSplitUn).filter { match in
             let next = tokens[safe: match.end]
             switch slot {
             case .rewindVideoPhrase:
-                // A bare number remains the existing distance argument. Only an explicit
-                // times suffix belongs to the shared repetition path. — GPT-6.1 Sol
-                if case .value(_, let used) = CommandRepetition.count(in: tokens, after: match.end),
-                   tokens[match.end + used - 1] == "times" { return true }
-                let following = next == "by" ? tokens[safe: match.end + 1] : next
-                return !["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-                         "eleven", "twelve", "thirteen", "fourteen", "fifteen", "twenty", "thirty",
-                         "seconds", "minutes"].contains(following ?? "") && following.flatMap(Int.init) == nil
+                return RewindDuration.argument(tokens, after: match.end) != .invalid
             case .codexWidthHalfPhrase, .codexWidePhrase:
                 // A preset has no free-form argument: “half baked” and discussion continuations
                 // must not resize a window. Keep the normal explicit repeat count. — GPT-6.1 Sol
                 if match.end == tokens.count || Array(tokens.dropFirst(match.end)) == ["please"] { return true }
+                if ["and", "then", "but"].contains(next ?? "") { return true }
                 if case .value(_, let used) = CommandRepetition.count(in: tokens, after: match.end) {
                     return match.end + used == tokens.count || Array(tokens.dropFirst(match.end + used)) == ["please"]
                 }
@@ -779,10 +802,87 @@ struct PhrasePattern: Equatable {
                 return !["memos", "memo", "over", "control"].contains(next ?? "") && (forReservation || next != "settings")
             default: return true
             }
+        }.map { match in
+            guard slot == .rewindVideoPhrase,
+                  case .seconds(_, let end, _) = RewindDuration.argument(tokens, after: match.end) else { return match }
+            return (start: match.start, end: end)
         }
+    }
+    // Ethan's “rewind video <any number of seconds>” is an argument, not a list of
+    // new phrases. Keep legacy fixed-distance owners and their cues. — GPT-6.1 Sol
+    func rewindArgument(in words: [String], range: Range<Int>) -> RewindDuration.Argument? {
+        guard slot == .rewindVideoPhrase,
+              let prefix = PhraseMatcher.matches(in: words, phrase: text, similar: similar, ending: ending,
+                  dictionaries: dictionaries).first(where: { $0.start == range.lowerBound && $0.end <= range.upperBound }) else { return nil }
+        return RewindDuration.argument(words, after: prefix.end)
     }
     func kind(for candidate: String) -> PhraseMatcher.MatchKind? {
         PhraseMatcher.matchKind(candidate, to: text, similar: similar, ending: ending, dictionaries: dictionaries)
+    }
+}
+
+// Whole spoken seconds share the bridge's limit. Do not widen repeat counts or
+// percentage parsing when adding hundreds/thousands to this command. — GPT-6.1 Sol
+enum RewindDuration {
+    static let range = 1...3600
+    enum Argument: Equatable { case bare, seconds(Int, end: Int, hasUnit: Bool), invalid }
+    static func argument(_ words: [String], after start: Int) -> Argument {
+        if case .value(_, let used) = CommandRepetition.count(in: words, after: start),
+           words[start + used - 1] == "times" { return .bare }
+        var at = start
+        if words[safe: at] == "by" { at += 1 }
+        guard let first = words[safe: at] else { return at == start ? .bare : .invalid }
+        guard let number = number(words, at: at) else {
+            let invalid = at != start || first.allSatisfy(\.isNumber) ||
+                ["minus", "negative", "plus", "point", "hundred", "thousand", "second", "seconds", "sec", "secs", "minute", "minutes", "hour", "hours"].contains(first)
+            return invalid ? .invalid : .bare
+        }
+        guard range.contains(number.value) else { return .invalid }
+        var end = at + number.words
+        let unit = ["second", "seconds", "sec", "secs"].contains(words[safe: end] ?? "")
+        if unit { end += 1 }
+        if let next = words[safe: end] {
+            if unit, case .value(_, let used) = CommandRepetition.count(in: words, after: end),
+               words[end + used - 1] == "times" { return .seconds(number.value, end: end, hasUnit: true) }
+            if Self.number(words, at: end) != nil || ["hundred", "thousand", "point", "second", "seconds", "sec", "secs", "minute", "minutes", "hour", "hours", "percent"].contains(next) { return .invalid }
+            if !unit && !["please", "now"].contains(next) { return .invalid }
+        }
+        return .seconds(number.value, end: end, hasUnit: unit)
+    }
+    private static func number(_ words: [String], at start: Int) -> (value: Int, words: Int)? {
+        guard let first = words[safe: start] else { return nil }
+        if let numeric = Int(first) { return (numeric, 1) }
+        // CommandNumber retains its deliberately small repeat/percentage vocabulary.
+        func belowThousand(_ position: Int) -> (value: Int, words: Int)? {
+            let units = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+            if let word = words[safe: position], let digit = units.firstIndex(of: word),
+               words[safe: position + 1] == "hundred" {
+                var end = position + 2, value = (digit + 1) * 100
+                if words[safe: end] == "and" { end += 1 }
+                if let tail = CommandNumber.read(words, at: end), (1...99).contains(tail.value) { value += tail.value; end += tail.words }
+                else if end != position + 2 { return nil }
+                return (value, end - position)
+            }
+            return CommandNumber.read(words, at: position)
+        }
+        if let leading = CommandNumber.read(words, at: start), (1...3).contains(leading.value),
+           leading.words == 1, words[safe: start + 1] == "thousand" {
+            var end = start + 2, value = leading.value * 1000
+            if words[safe: end] == "and" { end += 1 }
+            if let tail = belowThousand(end), (1...999).contains(tail.value) { value += tail.value; end += tail.words }
+            else if end != start + 2 { return nil }
+            return (value, end - start)
+        }
+        return belowThousand(start)
+    }
+    static func invalidPunctuation(_ text: String, words: [String], range: Range<Int>) -> Bool {
+        let source = text as NSString
+        let spans = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+")
+            .matches(in: text, range: NSRange(location: 0, length: source.length)).map(\.range)
+        guard spans.count == words.count, !range.isEmpty, range.upperBound <= spans.count else { return true }
+        let raw = source.substring(with: NSRange(location: spans[range.lowerBound].location,
+            length: NSMaxRange(spans[range.upperBound - 1]) - spans[range.lowerBound].location))
+        return raw.range(of: "(?<![\\p{L}\\p{N}])[-−+]\\s*(?:[0-9]|one\\b|two\\b|three\\b|four\\b|five\\b|six\\b|seven\\b|eight\\b|nine\\b|ten\\b|twenty\\b|thirty\\b|forty\\b|fifty\\b|sixty\\b|seventy\\b|eighty\\b|ninety\\b)|[0-9]\\s*[.,]\\s*[0-9]", options: [.regularExpression, .caseInsensitive]) != nil
     }
 }
 

@@ -104,13 +104,13 @@ private final class FakeTimers {
             ($0, [PhrasePattern(slot: $0.slot, text: $0.slot.defaultText, similar: true, dictionaries: .init())])
         })
         var defaultRewind = detectors("Rewind video")
-        check(defaultRewind.poll(at: 1, aliases: allVideo, directCommands: [.rewind]).map(\.command) == [.rewind], "Generic rewind matches")
+        check(defaultRewind.poll(at: 1, aliases: allVideo, directCommands: [.rewind], utteranceEnded: true).map(\.command) == [.rewind], "Final bare rewind uses the saved amount")
         defaultRewind.update("Rewind video five seconds", at: 2)
         check(defaultRewind.poll(at: 2, aliases: allVideo, directCommands: [.rewind, .rewindFive]).isEmpty, "Revision never seeks twice")
         var explicitFive = detectors("Rewind video five seconds")
         check(explicitFive.poll(at: 1, aliases: allVideo, directCommands: [.rewind, .rewindFive]).map(\.command) == [.rewindFive], "Explicit duration wins")
         var wrongDuration = detectors("Rewind video by fifteen seconds")
-        check(wrongDuration.poll(at: 1, aliases: allVideo, directCommands: [.rewind, .rewindFive, .rewindTen]).isEmpty, "Unsupported distance does not use the default")
+        check(wrongDuration.poll(at: 1, aliases: allVideo, directCommands: [.rewind, .rewindFive, .rewindTen]).map(\.command) == [.rewind], "A spoken duration uses the variable rewind path")
         check(VideoCommand.rewind.resolved(rewindSeconds: 5) == .rewindFive && VideoCommand.rewind.resolved(rewindSeconds: 10) == .rewindTen &&
               VideoCommand.rewind.resolved(rewindSeconds: 17) == .rewind && VideoCommand.rewindFive.resolved(rewindSeconds: 10) == .rewindFive, "The preference applies to the generic phrase and preserves explicit distances")
         func checkBatch(_ detector: inout VideoPhraseDetectors) -> [VideoCommand] {
@@ -284,8 +284,8 @@ private final class FakeTimers {
         let rewindRepeat = PhrasePattern(slot: .rewindVideoPhrase, text: "Rewind video", similar: false, dictionaries: .init())
         check(rewindRepeat.matches(in: PhraseMatcher.words("Rewind video three times")).count == 1,
               "Generic rewind accepts an explicit repetition argument")
-        check(rewindRepeat.matches(in: PhraseMatcher.words("Rewind video three seconds")).isEmpty,
-              "A distance argument cannot become generic rewind repeats")
+        check(rewindRepeat.matches(in: PhraseMatcher.words("Rewind video three seconds")).first?.end == 4,
+              "A distance belongs inside the command, rather than becoming a repeat suffix")
         print("Passed \(checks) video bridge checks")
     }
 }

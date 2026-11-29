@@ -578,6 +578,16 @@ import SwiftUI
     @Published private(set) var speakerOutputStatus: String?
     private var showVoiceDetector = StandaloneWake()
     private var showTranscriptionDetector = StandaloneWake()
+    private var showChatDetector = ShowChatPhrase()
+    private var showChatTask: Task<Void, Never>?
+    private var showChatTargets: [UUID: ShowChatCommand.Target] = [:]
+    private var showChatGeneration = UUID()
+    @Published var showChatPhrase = PhraseSlot.showChatPhrase.savedValue() {
+        didSet { UserDefaults.standard.set(showChatPhrase, forKey: PhraseSlot.showChatPhrase.rawValue); updatePhrases() }
+    }
+    @Published var showChatPinnedOnly = ShowChatSettings().pinnedOnly {
+        didSet { UserDefaults.standard.set(showChatPinnedOnly, forKey: ShowChatSettings.pinnedOnlyKey) }
+    }
     @Published var showTranscriptionPhrase = PhraseSlot.showTranscriptionPhrase.savedValue() {
         didSet { UserDefaults.standard.set(showTranscriptionPhrase, forKey: "showTranscriptionPhrase"); updatePhrases() }
     }
@@ -609,6 +619,87 @@ import SwiftUI
         finishCommand(receipt, requested ? .submitted : .failedBeforeDispatch,
                       detail: requested ? "Requested H Chat at Live transcription." : "Open H Chat from the menu bar, then try again.")
         if requested, repetitions.isFirst(receipt) { feedback.play(PhraseSlot.showTranscriptionPhrase.cue) }
+    }
+    private func requestShowChat(_ request: ShowChatPhrase.Request) {
+        guard !quitting else { return }
+        guard showChatTask == nil else {
+            if let id = reserveSpeech(PhraseSlot.showChatPhrase.rawValue, target: request.query, range: request.range,
+                repeatAction: { _ in }) {
+                finishCommand(id, .failedBeforeDispatch, detail: "A chat search is already running. Try again when it finishes.")
+            }
+            return
+        }
+        let pinnedOnly = showChatPinnedOnly
+        let input = CodexChatSpeed.physicalInputCounters(), token = showChatGeneration
+        // Claim at the real accepted speech frame, before asynchronous catalogue work.
+        // The existing app-command argument adjustment handles a later count resolution
+        // even after recognition has reset its text. — GPT-6.1 Sol
+        guard let id = reserveSpeech(PhraseSlot.showChatPhrase.rawValue, target: request.query, range: request.range,
+            repeatAction: { [weak self] step in
+                guard let self, let root = self.repetitions.root(for: step), let target = self.showChatTargets[root] else { return }
+                self.repeatShowChat(target, receipt: step)
+            }) else { return }
+        let expires = repetitions.dispatchDeadline(for: id)
+        showChatTask = Task { [weak self] in
+            let preparation = await Task.detached {
+                ShowChatCommand.prepare(request, pinnedOnly: pinnedOnly,
+                    snapshot: ShowChatCommand.snapshot(pinnedOnly: pinnedOnly, expectedInput: input, expires: expires),
+                    deadline: min(expires ?? .infinity, ProcessInfo.processInfo.systemUptime + 2))
+            }.value
+            guard let self else { return }
+            guard self.showChatGeneration == token else { self.finishCommand(id, .superseded); return }
+            self.showChatTask = nil
+            guard !self.quitting, !Task.isCancelled, self.repetitions.shouldRun(id) else {
+                self.finishCommand(id, .superseded); return
+            }
+            let target = preparation.target
+            guard let target else {
+                self.finishCommand(id, .failedBeforeDispatch, detail: preparation.message)
+                self.desktopCommandStatus = preparation.message
+                return
+            }
+            if preparation.range != request.range,
+               !self.repetitions.setArgumentRange(preparation.range, for: id) {
+                self.finishCommand(id, .failedBeforeDispatch); return
+            }
+            guard let root = self.repetitions.root(for: id),
+                  self.receipts.retarget(root, to: target.id.uuidString.lowercased()) else {
+                self.finishCommand(id, .failedBeforeDispatch); return
+            }
+            self.showChatTargets[root] = target
+            self.repeatShowChat(target, receipt: id)
+        }
+    }
+    private func repeatShowChat(_ target: ShowChatCommand.Target, receipt: UUID) {
+        guard !quitting, showChatTask == nil, repetitions.shouldRun(receipt) else {
+            finishCommand(receipt, .superseded); return
+        }
+        let token = showChatGeneration
+        let permission = repetitions.dispatchPermission(for: receipt)
+        let expires = permission?.deadline
+        showChatTask = Task { [weak self] in
+            let result = await ShowChatCommand.perform(target,
+                validate: { target in await Task.detached { ShowChatCommand.revalidate(target, expires: expires) }.value },
+                open: { pid, link in
+                    await VoiceBridge.openChat(pid, link, activate: true,
+                        beforeOpen: { permission?.permits() == true }, didOpen: { permission?.didDispatch() })
+                }, valid: { [weak self] in
+                self?.quitting == false && self?.showChatGeneration == token && self?.repetitions.shouldRun(receipt) == true
+            })
+            guard let self else { return }
+            guard self.showChatGeneration == token else { self.finishCommand(receipt, result.dispatched ? .unknown : .superseded); return }
+            self.showChatTask = nil
+            self.finishCommand(receipt, result.confirmed ? .confirmed : (result.dispatched ? .unknown : .failedBeforeDispatch), detail: result.message)
+            self.desktopCommandStatus = result.message
+            self.desktopStatusRequiresInactiveVoice = false
+            if result.confirmed, self.repetitions.isFirst(receipt) { self.feedback.play(PhraseSlot.showChatPhrase.cue) }
+        }
+    }
+    private func cancelShowChat() {
+        showChatGeneration = UUID()
+        showChatTask?.cancel(); showChatTask = nil
+        if let command = HomeCommand.containing(.showChatPhrase)?.id { repetitions.cancelPending(command: command) }
+        showChatTargets.removeAll()
     }
     private var spotifyVolumeDetector = SpotifyCommandVolumePhrase()
     private var outputVolumeDetector = OutputCommandVolumePhrase()
@@ -797,7 +888,7 @@ import SwiftUI
         Dictionary(uniqueKeysWithValues: ZoomDirection.allCases.map { ($0, patterns(for: $0.slot)) })
     }
     // Browser video control through Agent Flow Bridge. Independent of Codex Voice.
-    let videoBridge = VideoBridge()
+    let videoBridge: VideoBridge
     @Published private(set) var videoCommandStatus: String?
     private var videoPhraseDetectors = VideoPhraseDetectors()
     private var videoPatterns: [VideoCommand: [PhrasePattern]] {
@@ -854,12 +945,26 @@ import SwiftUI
     }
     private var compiledPatterns: [PhraseSlot: [PhrasePattern]] = [:]
     private var configuredPatterns: [PhraseSlot: [PhrasePattern]] = [:]
+    private var configuredRewindPatterns: [PhrasePattern] = []
     func patterns(for slot: PhraseSlot) -> [PhrasePattern] {
-        guard [.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase].contains(slot) else { return compiledPatterns[slot] ?? [] }
+        if slot == .rewindVideoPhrase { return commandAvailability.isEnabled(slot) ? configuredRewindPatterns : [] }
+        guard [.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase].contains(slot) else { return compiledPatterns[slot] ?? [] }
         return (compiledPatterns[slot] ?? []).filter { !customOwnsNewStockPhrase($0, slot: slot) }
     }
     private func customOwnsNewStockPhrase(_ pattern: PhrasePattern, slot: PhraseSlot) -> Bool {
-        [PhraseSlot.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase].contains(slot) && customScriptPhrases?.command(for: pattern.text) != nil
+        [PhraseSlot.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase].contains(slot) && customScriptPhrases?.command(for: pattern.text) != nil
+    }
+    private func rebuildRewindOwnership() {
+        // Preserve exact saved scripts without overriding pre-existing fixed/built-in owners.
+        // Rebuild on phrase/file edits, never scan every custom alias on each audio frame. — GPT-6.1 Sol
+        let previousOwners = configuredPatterns.filter { $0.key != .rewindVideoPhrase }.values.flatMap { $0 }
+        let owners = (customScriptPhrases?.entries ?? []).flatMap(\.phrases).filter { text in
+            let words = PhraseMatcher.words(text)
+            return !previousOwners.contains {
+                !$0.matches(in: words, forReservation: true).isEmpty
+            }
+        }
+        configuredRewindPatterns = (configuredPatterns[.rewindVideoPhrase] ?? []).map { $0.reservingCustomRewinds(owners) }
     }
     var transcriptionPhraseConflict: Bool {
         (configuredPatterns[.showTranscriptionPhrase] ?? []).contains { customOwnsNewStockPhrase($0, slot: .showTranscriptionPhrase) }
@@ -947,6 +1052,7 @@ import SwiftUI
         case .switchAppPhrase: return \.switchAppPhrase
         case .openAppPhrase: return \.openAppPhrase
         case .showVoicePhrase: return \.showVoicePhrase
+        case .showChatPhrase: return \.showChatPhrase
         case .showTranscriptionPhrase: return \.showTranscriptionPhrase
         case .setSpeedPhrase: return \.setSpeedPhrase
         case .codexWidthHalfPhrase: return \.codexWidthHalfPhrase
@@ -1030,7 +1136,9 @@ import SwiftUI
     // it must not start the optional Spotify side effect.
     init(enableSpotifyControl: Bool = true, voice: NativeVoice? = nil,
          speechModels suppliedSpeechModels: SpeechModelLibrary? = nil,
+         videoBridge: VideoBridge? = nil,
          listeningAccess: ListeningAccess = .init()) {
+        self.videoBridge = videoBridge ?? VideoBridge()
         self.listeningAccess = listeningAccess
         let permission = listeningAccess.permission()
         micAllowed = permission == .authorized
@@ -1044,6 +1152,7 @@ import SwiftUI
             guard let self else { return }
             if let outcome = progress.outcome, let phase = SpokenCommandJournal.Phase(rawValue: outcome.rawValue) {
                 self.finishCommand(progress.id, phase, detail: self.repetitionDetails[progress.id]?.1, repetition: progress)
+                self.showChatTargets[progress.id] = nil
             } else {
                 _ = self.receipts.progress(progress.id, requested: progress.requested, completed: progress.completed, phase: .attempted)
             }
@@ -1118,6 +1227,7 @@ import SwiftUI
             self?.historyDetectors.audio(level: level, seconds: seconds, at: audioTime)
             self?.showVoiceDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.showTranscriptionDetector.audio(level: level, seconds: seconds, at: audioTime)
+            self?.showChatDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.spotifyVolumeDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.speedDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.outputVolumeDetector.audio(level: level, seconds: seconds, at: audioTime)
@@ -1350,12 +1460,13 @@ import SwiftUI
     }
     // Spoken or button video control. Sent once; Agent Flow Bridge picks the browser video and
     // answers with the outcome. Nothing here changes Voice, the microphone or the busy state.
-    func requestVideo(_ requested: VideoCommand, receipt: UUID? = nil) {
+    func requestVideo(_ requested: VideoCommand, seconds spokenSeconds: Int? = nil, receipt: UUID? = nil) {
         guard !quitting else { return }
-        let command = requested.resolved(rewindSeconds: rewindVideoSeconds)
+        let seconds = spokenSeconds ?? rewindVideoSeconds
+        let command = requested.resolved(rewindSeconds: seconds)
         Diagnostics.shared.record("video.command.requested", info: ["action": command.rawValue,
             "bridge": videoBridge.availability.isAvailable ? "available" : "unavailable"])
-        videoBridge.sendIfAvailable(command, seconds: rewindVideoSeconds, shouldSend: { [weak self] in
+        videoBridge.sendIfAvailable(command, seconds: seconds, shouldSend: { [weak self] in
             guard let self, !self.quitting else { return false }
             guard let receipt, self.repetitions.root(for: receipt) != nil else { return true }
             return self.repetitions.shouldRun(receipt)
@@ -1752,6 +1863,7 @@ import SwiftUI
             customScriptPhrases = nil
             customScriptStatus = "Couldn't load custom commands. " + error.localizedDescription
         }
+        rebuildRewindOwnership()
         updateRecognitionWordHints()
     }
 
@@ -1803,11 +1915,14 @@ import SwiftUI
     }
 
     // Saved built-in phrases keep precedence even when their command is disabled.
-    private func reservesCustomPhrase(_ utterance: String, includeDisabledSpeakers: Bool = false, excluding slot: PhraseSlot? = nil) -> Bool {
+    func reservesCustomPhrase(_ utterance: String, includeDisabledSpeakers: Bool = false, excluding slot: PhraseSlot? = nil) -> Bool {
         let words = PhraseMatcher.words(utterance)
         let speakers = includeDisabledSpeakers ? configuredSpeakerCommands : activeSpeakerCommands
         return configuredPatterns.filter { $0.key != slot }.contains { entry in
-            entry.value.contains { !customOwnsNewStockPhrase($0, slot: entry.key) && !$0.matches(in: words, forReservation: true).isEmpty }
+            if entry.key == .showChatPhrase, customScriptPhrases?.command(for: utterance) != nil { return false }
+            return (entry.key == .rewindVideoPhrase ? configuredRewindPatterns : entry.value).contains {
+                !customOwnsNewStockPhrase($0, slot: entry.key) && !$0.matches(in: words, forReservation: true).isEmpty
+            }
         }
             || speakers.contains { !$0.pattern.matches(in: words).isEmpty }
     }
@@ -1861,6 +1976,7 @@ import SwiftUI
         nextTrackDetector.reset(); historyDetectors.reset()
         showVoiceDetector.reset()
         showTranscriptionDetector.reset()
+        showChatDetector.reset()
         spotifyVolumeDetector.reset()
         speedDetector.reset()
         outputVolumeDetector.reset()
@@ -1870,6 +1986,7 @@ import SwiftUI
         appCommandDetector.reset()
     }
     private func updatePhrases(cancelPendingApps: Bool = true) {
+        cancelShowChat()
         rebuildPhraseConfiguration()
         matchingDictionaries = PhraseDictionaries(savedByTrigger: phraseDictionaries, active: phraseConfiguration)
         // Disabled commands keep ownership of their saved phrases; only the derived recognition/highlight patterns disappear. — GPT-6.1 Sol
@@ -1879,6 +1996,7 @@ import SwiftUI
             })
         })
         compiledPatterns = configuredPatterns.filter { commandAvailability.isEnabled($0.key) }
+        rebuildRewindOwnership()
         rebuildSpeakerCommands()
         if cancelPendingApps { cancelAppCommands() }
         listener.contextualPhrases = PhraseSlot.allCases.flatMap { patterns(for: $0).map(\.text) } + activeSpeakerCommands.map { $0.pattern.text }
@@ -2582,26 +2700,33 @@ import SwiftUI
         }
         // The same words remain visible/archived under the existing preference, but reply content cannot execute ambient commands. — GPT-6.1 Sol
         guard !notificationReplies.interceptsSpeech else { return }
+        // The requested title can contain End/mute/video phrases. Preserve real
+        // transcription/startup capture while ambient detectors receive no title
+        // words to execute during this direct named-chat request. — GPT-6.1 Sol
+        showChatDetector.update(text, at: Diagnostics.now,
+            patterns: (configuredPatterns[.showChatPhrase] ?? []).filter { !customOwnsNewStockPhrase($0, slot: .showChatPhrase) }, timings: timings)
+        let ambientText = showChatDetector.protectsCommands ? "" : text
+        let ambientTimings = showChatDetector.protectsCommands ? [] : timings
         // Use the same phrase and mention rules while Agent Flow records. Its
         // microphone ownership must not pause H Chat's existing recognizer.
-        standaloneWake.update(text, at: Diagnostics.now, timings: timings)
-        for action in VoiceAudioAction.allCases { audioPhraseDetectors[action, default: StandaloneWake()].update(text, at: Diagnostics.now, timings: timings) }
-        videoPhraseDetectors.update(text, at: Diagnostics.now, timings: timings)
-        widthDetectors.update(text, at: Diagnostics.now, timings: timings)
-        zoomPhraseDetectors.update(text, at: Diagnostics.now, timings: timings)
-        musicPhraseDetector.update(text, at: Diagnostics.now, timings: timings)
-        nextTrackDetector.update(text, at: Diagnostics.now, timings: timings)
-        historyDetectors.update(text, at: Diagnostics.now, timings: timings)
-        showVoiceDetector.update(text, at: Diagnostics.now, timings: timings)
-        showTranscriptionDetector.update(text, at: Diagnostics.now, timings: timings)
-        spotifyVolumeDetector.update(text, at: Diagnostics.now, timings: timings)
-        speedDetector.update(text, at: Diagnostics.now, timings: timings)
-        outputVolumeDetector.update(text, at: Diagnostics.now, timings: timings)
-        youtubeVolumeDetector.update(text, at: Diagnostics.now, timings: timings)
-        dotPhraseDetectors.update(text, at: Diagnostics.now, timings: timings)
-        speakerOutputDetector.update(text, at: Diagnostics.now, timings: timings)
-        appCommandDetector.update(text, at: Diagnostics.now, timings: timings)
-        endPhrase.update(text, at: Diagnostics.now, timings: timings)
+        standaloneWake.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        for action in VoiceAudioAction.allCases { audioPhraseDetectors[action, default: StandaloneWake()].update(ambientText, at: Diagnostics.now, timings: ambientTimings) }
+        videoPhraseDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        widthDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        zoomPhraseDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        musicPhraseDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        nextTrackDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        historyDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        showVoiceDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        showTranscriptionDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        spotifyVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        speedDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        outputVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        youtubeVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        dotPhraseDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        speakerOutputDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        appCommandDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        endPhrase.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
         let repetitionText = CommandRepetition.tokens(text)
         repetitions.update(repetitionText.words, timings: timings, boundaries: repetitionText.boundaries)
         // Keep collecting while a keyword waits for its audio pause. An accepted
@@ -2628,6 +2753,13 @@ import SwiftUI
         guard enabled, detectionRunning, !notificationReplies.interceptsSpeech else { return }
         defer {
             if finalValueFrame { spotifyVolumeDetector.endUtterance(); outputVolumeDetector.endUtterance(); speedDetector.endUtterance(); youtubeVolumeDetector.endUtterance(); finalValueFrame = false }
+        }
+        if showChatDetector.protectsCommands {
+            if customScriptPhrases?.command(for: transcript) == nil, commandAvailability.isEnabled(.showChatPhrase),
+               let request = showChatDetector.poll(finalized: utteranceEnded, at: Diagnostics.now, words: PhraseMatcher.words(transcript)) {
+                requestShowChat(request)
+            }
+            return
         }
         // Every listed phrase for a command shares its detector, occurrence count and sound.
         // A phrase listed for different commands keeps its first owner in PhraseConfiguration.
@@ -2682,18 +2814,24 @@ import SwiftUI
         // Browser video commands: consumed whether or not the bridge is available, never busy-gated,
         // and never routed to beginVoice. Earlier wakes in the same transcript are consumed too.
         let videoCommands = videoPhraseDetectors.poll(at: Diagnostics.now, aliases: videoPatterns, directOnly: true,
-            embeddedCommands: [.pause, .play], onDecision: { command, decision in
+            embeddedCommands: [.pause, .play], utteranceEnded: utteranceEnded, onDecision: { command, decision in
                 Diagnostics.shared.record("video.phrase.evaluated", info: ["action": command.rawValue, "decision": decision])
             })
         let lastPlayback = videoCommands.lastIndex { $0.command.setsPlaybackState }
         for (index, accepted) in videoCommands.enumerated() {
+            // Freeze this occurrence's duration for every admitted repeat. A spoken
+            // amount does not edit the saved bare-phrase default. — GPT-6.1 Sol
+            let seconds = accepted.command == .rewind ? patterns(for: .rewindVideoPhrase).compactMap { pattern -> Int? in
+                if case .seconds(let value, _, _) = pattern.rewindArgument(in: PhraseMatcher.words(transcript), range: accepted.range) { return value }
+                return nil
+            }.first ?? rewindVideoSeconds : nil
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: patterns(for: accepted.command.slot))
-            guard let id = reserveSpeech(accepted.command.slot.rawValue, range: accepted.range,
-                repeatAction: { [weak self] id in self?.requestVideo(accepted.command, receipt: id) }) else { continue }
+            guard let id = reserveSpeech(accepted.command.slot.rawValue, target: seconds.map(String.init) ?? "", range: accepted.range,
+                repeatAction: { [weak self] id in self?.requestVideo(accepted.command, seconds: seconds, receipt: id) }) else { continue }
             if VideoCommand.isSuperseded(accepted.command, at: index, lastPlayback: lastPlayback) {
                 finishCommand(id, .superseded)
             } else {
-                requestVideo(accepted.command, receipt: id)
+                requestVideo(accepted.command, seconds: seconds, receipt: id)
             }
         }
         let nextPatterns = patterns(for: .nextTrackPhrase)
@@ -2866,7 +3004,8 @@ import SwiftUI
             requestSpeakerOutput(output, range: range)
         }
         // The same direct-command and mention rules apply while recording the opening.
-        for accepted in widthDetectors.poll(at: Diagnostics.now, aliases: widthPatterns, directOnly: true) {
+        for accepted in widthDetectors.poll(at: Diagnostics.now, aliases: widthPatterns, directOnly: true,
+                                            embeddedCommands: Set(CodexWidthPreset.allCases)) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: patterns(for: accepted.command.slot))
             requestCodexWidth(accepted.command, range: accepted.range)
         }
@@ -3044,6 +3183,7 @@ import SwiftUI
         outputVolumeCommands.stopAccepting()
         await notificationReplies.shutdown()
         showVoiceTask?.cancel()
+        cancelShowChat()
         let pendingSpeed = speedTail; pendingSpeed?.cancel()
         let pendingModelBar = modelBarLaunchTask
         modelBarLaunch.cancel(); pendingModelBar?.cancel(); modelBarLaunchExpiry?.cancel()

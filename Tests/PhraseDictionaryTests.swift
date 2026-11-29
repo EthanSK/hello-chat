@@ -26,15 +26,18 @@ import Foundation
         let stockRows = Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.map { ($0, [$0.defaultText] + (aliases[$0] ?? [])) })
         let active = PhraseConfiguration(rows: stockRows)
         let configured = PhraseDictionaries(savedByTrigger: [:], active: active)
+        // These commands ship a literal main phrase without guessed transcription variants.
+        // Empty optional spellings still preserve exact recognition and editable overrides. — GPT-6.1 Sol
+        let exactOnlyDefaults: Set<PhraseSlot> = [.codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase]
         for slot in PhraseSlot.allCases {
             let builtIn = slot.stockSpellings(for: slot.defaultText)
-            // Width presets ship their exact phrases, with optional spellings in the SAME
-            // editable store. Do not invent factory misrecognitions to satisfy a count. — GPT-6.1 Sol
-            if [.codexWidthHalfPhrase, .codexWidePhrase].contains(slot) {
-                check(builtIn.isEmpty && PhrasePattern(slot: slot, text: slot.defaultText, similar: true,
-                      dictionaries: configured).kind(for: slot.defaultText) == .exact,
-                      "Width defaults stay exact-only; saved optional spellings were checked above")
-            } else { check(!builtIn.isEmpty, "Every other primary command has a finite spelling list") }
+            if exactOnlyDefaults.contains(slot) {
+                check(builtIn.isEmpty, "Exact-only commands have no invented factory spellings")
+                check(PhrasePattern(slot: slot, text: slot.defaultText, similar: false, dictionaries: configured)
+                    .kind(for: slot.defaultText) == .exact, "An empty optional dictionary retains exact canonical recognition")
+            } else {
+                check(!builtIn.isEmpty, "Existing primary commands retain their finite spelling lists")
+            }
             for phrase in stockRows[slot] ?? [] {
                 let pattern = PhrasePattern(slot: slot, text: phrase, similar: true, dictionaries: configured)
                 for spelling in slot.stockSpellings(for: phrase) {
@@ -165,7 +168,12 @@ import Foundation
             var detector = StandaloneWake()
             detector.audio(level: 0.2, seconds: 0.1)
             detector.update(alias, at: 1)
-            check(detector.poll(at: 1, phrase: pattern.text, similar: true, rejectNegated: true, ending: slot.ending, patterns: [pattern]), "Explicit dictionary detection has no added pause")
+            let finalOnly = slot == .rewindVideoPhrase
+            if finalOnly {
+                check(!detector.poll(at: 1, phrase: pattern.text, similar: true, rejectNegated: true, patterns: [pattern]),
+                      "A bare variable rewind alias remains open for its spoken duration")
+            }
+            check(detector.poll(at: 1, phrase: pattern.text, similar: true, rejectNegated: true, ending: slot.ending, patterns: [pattern], utteranceEnded: finalOnly), "Explicit dictionary detection uses its command's existing completion rule: \(slot.rawValue)")
             check(!detector.poll(at: 2, phrase: pattern.text, similar: true, rejectNegated: true, ending: slot.ending, patterns: [pattern]), "One occurrence is consumed once")
             var mention = StandaloneWake()
             mention.audio(level: 0.2, seconds: 0.1); mention.update("I said custom lantern", at: 1)

@@ -50,6 +50,22 @@ enum CodexChatSpeed {
 
     static func physicalInputCounters() -> [UInt32] { NativePicker.inputCounters() }
 
+    // Shared read-only native sidebar proof for Ethan's Show chat. No menu,
+    // shortcut, focus or call action is performed by either reader. — GPT-6.1 Sol
+    static func pinnedChatTitles(pid: Int32, launched: Date, input: [UInt32], deadline: TimeInterval,
+                                 catalogueTitles: Set<String>? = nil) throws -> Set<String> {
+        try NativePicker.pinnedChatTitles(pid: pid, launched: launched, input: input, deadline: deadline, catalogueTitles: catalogueTitles)
+    }
+    // A current Pinned row must name exactly one complete catalogue title.
+    // Control labels and unreadable/ambiguous rows cannot become partial search results. — GPT-6.1 Sol
+    static func pinnedTitle(labels: [String], catalogueTitles: Set<String>) -> String? {
+        let names = Set(labels).intersection(catalogueTitles)
+        return names.count == 1 ? names.first : nil
+    }
+    static func confirmsShownChat(thread: UUID, title: String, pid: Int32, launched: Date, input: [UInt32]) -> Bool {
+        (try? NativePicker.confirmsShownChat(thread: thread, title: title, pid: pid, launched: launched, input: input)) == true
+    }
+
     static func perform(thread: UUID, speed: Speed?, picker: Picker) -> Result {
         var selected: Selection?
         do {
@@ -299,28 +315,8 @@ enum CodexChatSpeed {
         func pinned() throws -> Bool {
             let deadline = ProcessInfo.processInfo.systemUptime + 2
             try owned(deadline: deadline)
-            // Native proof: the current account's Pinned header is immediately
-            // followed by its AXContentList. Private account pin stores disagree.
-            var stack = [window], lists: [AXUIElement] = [], visited = 0
-            while let parent = stack.popLast() {
-                try Self.checkReadDeadline(deadline)
-                visited += 1; guard visited <= 2000 else { throw Failure.unavailable }
-                let children = Self.children(parent)
-                for index in children.indices {
-                    try Self.checkReadDeadline(deadline)
-                    guard Self.string(kAXRoleAttribute, children[index]) == kAXButtonRole,
-                          Self.label(children[index]) == "Pinned", index + 1 < children.count else { continue }
-                    let list = children[index + 1]
-                    guard Self.string(kAXRoleAttribute, list) == kAXListRole,
-                          Self.string(kAXSubroleAttribute, list) == "AXContentList" else { continue }
-                    lists.append(list)
-                }
-                if !Self.isPane(parent), ![kAXStaticTextRole, kAXImageRole, kAXButtonRole, kAXTextAreaRole].contains(Self.string(kAXRoleAttribute, parent)) {
-                    stack.append(contentsOf: children)
-                }
-            }
-            guard lists.count == 1 else { throw Failure.unavailable }
-            let groups = try Self.search(lists[0], deadline: deadline) { Self.string(kAXSubroleAttribute, $0) == "AXApplicationGroup" }
+            let list = try Self.pinnedList(in: window, deadline: deadline)
+            let groups = try Self.search(list, deadline: deadline) { Self.string(kAXSubroleAttribute, $0) == "AXApplicationGroup" }
             let matching = try groups.filter { group in
                 try Self.checkReadDeadline(deadline)
                 let entries = Self.children(group)
@@ -340,6 +336,133 @@ enum CodexChatSpeed {
                   labels.filter({ $0 == "Archive chat" }).count == 1, !labels.contains("Pin chat") else { throw Failure.unavailable }
             try Self.checkReadDeadline(deadline)
             return true
+        }
+
+        // Mechanical extraction of pinned()'s header/list traversal. Its existing
+        // single-title check above keeps the same row policy. — GPT-6.1 Sol
+        private static func pinnedList(in window: AXUIElement, deadline: TimeInterval) throws -> AXUIElement {
+            // Native proof: the current account's Pinned header is immediately
+            // followed by its AXContentList. Private account pin stores disagree.
+            var stack = [window], lists: [AXUIElement] = [], visited = 0
+            while let parent = stack.popLast() {
+                try Self.checkReadDeadline(deadline)
+                visited += 1; guard visited <= 2000 else { throw Failure.unavailable }
+                let children = Self.children(parent)
+                // Current Codex wraps the list beside its Pinned toggle/menu controls.
+                // Bind that exact native section; do not borrow a neighbouring Recent list.
+                // Older direct-header layouts below remain supported. — GPT-6.1 Sol
+                let classes = VoiceBridge.attribute("AXDOMClassList", parent) as? [String] ?? []
+                if classes.contains("group/nav-section") {
+                    let headers = children.filter {
+                        Self.string(kAXRoleAttribute, $0) == kAXButtonRole && Self.label($0) == "Pinned" &&
+                        (VoiceBridge.attribute("AXDOMClassList", $0) as? [String] ?? []).contains("group/section-toggle")
+                    }
+                    if headers.count == 1 {
+                        var pending = children, nested: [AXUIElement] = [], count = 0
+                        while let node = pending.popLast() {
+                            try Self.checkReadDeadline(deadline)
+                            count += 1; guard count <= 128 else { throw Failure.unavailable }
+                            if Self.string(kAXRoleAttribute, node) == kAXListRole && Self.string(kAXSubroleAttribute, node) == "AXContentList" {
+                                nested.append(node); continue
+                            }
+                            let nodeClasses = VoiceBridge.attribute("AXDOMClassList", node) as? [String] ?? []
+                            if nodeClasses.contains("group/nav-section") { continue }
+                            if ![kAXButtonRole, kAXPopUpButtonRole, kAXTextAreaRole, kAXStaticTextRole].contains(Self.string(kAXRoleAttribute, node)) {
+                                pending.append(contentsOf: Self.children(node))
+                            }
+                        }
+                        guard nested.count == 1 else { throw Failure.unavailable }
+                        lists.append(nested[0])
+                    }
+                }
+                for index in children.indices {
+                    try Self.checkReadDeadline(deadline)
+                    guard Self.string(kAXRoleAttribute, children[index]) == kAXButtonRole,
+                          Self.label(children[index]) == "Pinned", index + 1 < children.count else { continue }
+                    let list = children[index + 1]
+                    guard Self.string(kAXRoleAttribute, list) == kAXListRole,
+                          Self.string(kAXSubroleAttribute, list) == "AXContentList" else { continue }
+                    lists.append(list)
+                }
+                if !Self.isPane(parent), Self.string(kAXSubroleAttribute, parent) != "AXContentList",
+                   ![kAXStaticTextRole, kAXImageRole, kAXButtonRole, kAXTextAreaRole].contains(Self.string(kAXRoleAttribute, parent)) {
+                    stack.append(contentsOf: children)
+                }
+            }
+            var unique: [AXUIElement] = []
+            for list in lists where !unique.contains(where: { CFEqual($0, list) }) { unique.append(list) }
+            guard unique.count == 1 else { throw Failure.unavailable }
+            return unique[0]
+        }
+
+        private static func searchWindow(pid: Int32, launched: Date, input: [UInt32], deadline: TimeInterval) throws -> AXUIElement {
+            try checkReadDeadline(deadline)
+            guard AXIsProcessTrusted(), DesktopSessionState.current == .interactive, !Task.isCancelled,
+                  inputCounters() == input, let running = VoiceBridge.currentApplication(),
+                  running.processIdentifier == pid, running.launchDate == launched else { throw Failure.interrupted }
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.4)
+            guard let focused = VoiceBridge.attribute(kAXFocusedWindowAttribute, app),
+                  CFGetTypeID(focused) == AXUIElementGetTypeID() else { throw Failure.unavailable }
+            let window = unsafeBitCast(focused, to: AXUIElement.self)
+            guard string(kAXSubroleAttribute, window) == kAXStandardWindowSubrole,
+                  children(app, key: kAXWindowsAttribute).contains(where: { CFEqual($0, window) }),
+                  try menuItems(app, deadline: deadline).isEmpty else { throw Failure.unavailable }
+            return window
+        }
+
+        static func pinnedChatTitles(pid: Int32, launched: Date, input: [UInt32], deadline: TimeInterval,
+                                     catalogueTitles: Set<String>?) throws -> Set<String> {
+            let window = try searchWindow(pid: pid, launched: launched, input: input, deadline: deadline)
+            let list = try pinnedList(in: window, deadline: deadline)
+            if let catalogueTitles {
+                var names = Set<String>()
+                let rows = children(list)
+                guard rows.count <= 2000 else { throw Failure.unavailable }
+                for row in rows {
+                    try checkReadDeadline(deadline)
+                    let nodes = try search(row, deadline: deadline) {
+                        string(kAXRoleAttribute, $0) == kAXButtonRole || string(kAXSubroleAttribute, $0) == "AXApplicationGroup"
+                    }
+                    guard let title = CodexChatSpeed.pinnedTitle(labels: nodes.map(label), catalogueTitles: catalogueTitles) else { throw Failure.unavailable }
+                    names.insert(title)
+                }
+                guard CFEqual(window, try searchWindow(pid: pid, launched: launched, input: input, deadline: deadline)) else { throw Failure.interrupted }
+                return names
+            }
+            let groups = try search(list, deadline: deadline) { string(kAXSubroleAttribute, $0) == "AXApplicationGroup" }
+            var titles = Set<String>()
+            for group in groups {
+                try checkReadDeadline(deadline)
+                let entries = children(group)
+                guard entries.count <= 16 else { throw Failure.unavailable }
+                let labels = entries.filter { string(kAXRoleAttribute, $0) == kAXButtonRole }.map(label)
+                guard labels.filter({ $0 == "Unpin chat" }).count == 1,
+                      labels.filter({ $0 == "Archive chat" }).count == 1, !labels.contains("Pin chat") else { throw Failure.unavailable }
+                let names = labels.filter { $0 != "Unpin chat" && $0 != "Archive chat" }
+                guard names.count == 1, let name = names.first, !name.isEmpty,
+                      name.utf16.count <= 4096, titles.insert(name).inserted else { throw Failure.ambiguousChat }
+            }
+            guard CFEqual(window, try searchWindow(pid: pid, launched: launched, input: input, deadline: deadline)) else { throw Failure.interrupted }
+            return titles
+        }
+
+        static func confirmsShownChat(thread: UUID, title: String, pid: Int32, launched: Date, input: [UInt32]) throws -> Bool {
+            let deadline = ProcessInfo.processInfo.systemUptime + 2
+            return try wait {
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { throw Failure.interrupted }
+                let window = try searchWindow(pid: pid, launched: launched, input: input, deadline: deadline)
+                guard try uniqueTitle(thread: thread, database: VoiceTimeline.databaseURL()) == title else { throw Failure.wrongChat }
+                guard string(kAXTitleAttribute, window) == title else { return nil }
+                let panes = try search(window, stopAtPane: true, deadline: deadline) { isPane($0) }
+                guard panes.count <= 1 else { throw Failure.multiplePanes }
+                guard let pane = panes.first else { return nil }
+                let rows = try search(window, stopAtPane: true, deadline: deadline) { string(kAXRoleAttribute, $0) == kAXButtonRole && label($0) == title }
+                guard rows.count <= 1 else { throw Failure.wrongChat }
+                guard rows.count == 1, string("AXARIACurrent", rows[0]) == "page",
+                      try search(pane, deadline: deadline, matching: { string(kAXRoleAttribute, $0) == kAXTextAreaRole }).count == 1 else { return nil }
+                return true
+            }
         }
 
         func select(_ speed: Speed) throws {

@@ -114,6 +114,8 @@ write("Silent", voice(0.26, lambda t: (1050.0 / 4 ** (t / 0.085)) if t < 0.085 e
 write("ShowVoice", hits(0.31, (0.035, 0.09, 0.205), (1746, 1556, 2093), WOOD, 43, 0.06))
 # Separate command identity; keep every older cue byte-identical. — GPT-6.1 Sol
 write("ShowTranscription", hits(0.36, (0.0, 0.11, 0.24), (932.33, 1396.91, 622.25), SPRING, 29, 0.08))
+# Show chat owns a new cue; alternate titles/phrases share this command identity. — GPT-6.1 Sol
+write("ShowChat", hits(0.34, (0.0, 0.07, 0.21), (698.46, 1046.50, 830.61), BUBBLE, 24, 0.09))
 write("SpotifyVolume", hits(0.28, (0.0, 0.06, 0.15), (660, 880, 1100), BUBBLE, 35, 0.08))
 # Mac output volume has its own cue; no route, mute or live playback change. — GPT-6.1 Sol
 write("YouTubeVolume", hits(0.25, (0.0, 0.085), (659.25, 1318.5), WOOD, 30, 0.1))

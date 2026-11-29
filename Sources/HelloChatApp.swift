@@ -1192,13 +1192,14 @@ private extension PhraseSlot {
         case .unsilencePhrase: return "Turns sound back on in the current Codex Voice call."
         case .pauseVideoPhrase: return "Pauses the browser video through Agent Flow."
         case .playVideoPhrase: return "Resumes the browser video through Agent Flow."
-        case .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase: return "Jumps back in the browser video through Agent Flow. Choose how far in the gear."
+        case .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase: return "Jumps back in the browser video through Agent Flow. Say a phrase followed by a number of seconds."
         case .pauseMusicPhrase: return "Presses the Mac’s Play/Pause key. If the current media is already paused, it can resume."
         case .playMusicPhrase: return "Presses the Mac’s Play/Pause key. If the current media is already playing, it can pause."
         case .switchAppPhrase, .openAppPhrase: return "Say a phrase followed by an app name. H Chat opens it or brings it forward."
         case .zoomInPhrase: return "Sends Zoom In to the app you’re using."
         case .zoomOutPhrase: return "Sends Zoom Out to the app you’re using."
         case .showVoicePhrase: return "Opens the current Voice chat in Codex, or your last Voice chat if the call has ended."
+        case .showChatPhrase: return "Say a phrase followed by an approximate chat name. H Chat opens one clear match in Codex. Searches pinned chats by default; change the scope in the gear."
         case .showTranscriptionPhrase: return "Brings H Chat to the front and scrolls Home to Live transcription. The transcript and your Voice call stay as they are."
         case .codexWidthHalfPhrase, .codexWidePhrase: return "Resizes the Codex window on your chosen display, aligned to its right edge. Half uses 50% of usable width; Wide uses your saved size. Height and vertical position stay the same when they fit."
         case .setSpeedPhrase: return "Sets Standard, Fast or Ultrafast in the current Codex Voice chat through Model Bar. Your model, reasoning and ordinary new-chat defaults stay the same. Without a speed name, it does nothing."
@@ -1321,11 +1322,13 @@ struct PhraseFields: View, Equatable {
         lhs.configuration == rhs.configuration && lhs.slots == rhs.slots && lhs.rewindSeconds == rhs.rewindSeconds
             && lhs.origin == rhs.origin && lhs.visibleGroups == rhs.visibleGroups && lhs.editor == rhs.editor
     }
-    // The rewind amount appears once, in this explanation, rather than as a second caption line.
+    // Ethan's variable-seconds request; wording drafted by Claude Opus 5.5.
+    // Keep every configured caption phrase, including legacy fixed timings. — GPT-6.1 Sol
     private func help(for slot: PhraseSlot) -> String {
         guard slot.isRewind else { return slot.commandHelp }
-        let amount = rewindSeconds == 1 ? "1 second" : "\(rewindSeconds) seconds"
-        return "Jumps back \(amount) in the browser video through Agent Flow. Change the amount in the gear. Phrases that say 5 or 10 seconds always use that amount."
+        let phrase = configuration.phrases(for: .rewindVideoPhrase).first ?? PhraseSlot.rewindVideoPhrase.defaultText
+        return "Jumps back in the browser video through Agent Flow. " + RewindAmountField.help(phrase)
+            + " Without a number, it uses " + RewindAmountField.amount(rewindSeconds) + " when the phrase finishes. Add ‘now’ to use that amount immediately."
     }
     var body: some View {
         ForEach(visibleGroups) { command in
@@ -1388,8 +1391,8 @@ struct CommandPhrasesView: View {
     @State private var showingSound = false
     @State private var addedRow: UUID?
     @State private var showingExplicitRewinds = false
-    // Rewind is one configurable action. The existing 5- and 10-second phrases stay editable
-    // below it with their own sounds, but they aren't a second way to choose an amount.
+    // Rewind phrases take a spoken duration. Legacy fixed timings retain their own sounds
+    // and editable spellings below, without defining the supported durations. — Claude Opus 5.5
     private var listedSlots: [PhraseSlot] { slots.filter { !$0.isRewind || $0 == .rewindVideoPhrase } }
     private var explicitRewinds: [PhraseSlot] { slots.filter { $0 == .rewindFivePhrase || $0 == .rewindTenPhrase } }
     // The app cue follows the phrase's first word; new rows with any other verb join Open.
@@ -1414,7 +1417,7 @@ struct CommandPhrasesView: View {
                     set: { model.setCommandEnabled($0, command: command) }))
             }
             HStack {
-                if let first = slots.first, !first.isRewind {
+                if let first = slots.first {
                     // Switch and Open rows form one list. New rows join Open, whose short form
                     // and fallback suit any verb, such as “Launch app”.
                     Button("Add phrase") { add(to: first == .switchAppPhrase ? .openAppPhrase : first) }
@@ -1448,7 +1451,13 @@ struct CommandPhrasesView: View {
             }
             if !model.similarPhrases { AlternateSpellingsOffNote() }
             if slots.contains(.rewindVideoPhrase) {
-                RewindAmountField(seconds: $model.rewindVideoSeconds)
+                RewindAmountField(seconds: $model.rewindVideoSeconds, phrase: repeatExample(.rewindVideoPhrase))
+            }
+            if slots.contains(.showChatPhrase) {
+                Toggle("Search pinned chats only", isOn: $model.showChatPinnedOnly)
+                    .accessibilityIdentifier(ShowChatSettings.pinnedOnlyKey)
+                Text("On: searches the current Codex sidebar’s pinned chats. Off: includes other local Codex chats. Similar names need a clear best match. This opens the chat without starting Voice.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let slot = slots.first(where: { $0 == .switchAppPhrase || $0 == .spotifyVolumePhrase || $0 == .outputVolumePhrase || $0 == .youtubeVolumePhrase || $0 == .setSpeedPhrase }), let example = slot.example {
                 Text(example).font(.caption).foregroundStyle(.secondary)
@@ -1459,7 +1468,7 @@ struct CommandPhrasesView: View {
                         ForEach(listedSlots) { phraseRows(for: $0) }
                         if !explicitRewinds.isEmpty {
                             let count = explicitRewinds.reduce(0) { $0 + model.phraseConfiguration.phrases(for: $1).count }
-                            DisclosureGroup("Phrases that say how far (\(count))", isExpanded: $showingExplicitRewinds) {
+                            DisclosureGroup("Fixed timings (\(count))", isExpanded: $showingExplicitRewinds) {
                                 VStack(alignment: .leading, spacing: 12) {
                                     ForEach(explicitRewinds) { slot in
                                         HStack {
@@ -1569,20 +1578,31 @@ private struct CodexWidthSettingsView: View {
 
 // The one rewind amount. Type a duration or step one second at a time. Values are kept
 // within the range Agent Flow accepts.
+// Ethan's “any number of seconds” wording, from Claude Opus 5.5's first UX draft.
+// The saved amount applies only when no duration is spoken. — GPT-6.1 Sol
 private struct RewindAmountField: View {
     @Binding var seconds: Int
+    let phrase: String
+    static func help(_ phrase: String) -> String {
+        "Say a phrase followed by a number of seconds, such as “\(phrase) thirty seconds”. Up to \(VideoCommand.durationRange.upperBound.formatted()). Without a number, finish the phrase or add ‘now’ to use the saved amount."
+    }
+    static func amount(_ seconds: Int) -> String { seconds == 1 ? "1 second" : "\(seconds.formatted()) seconds" }
     var body: some View {
         let range = VideoCommand.durationRange
         let value = $seconds.changes(in: range)
-        HStack(spacing: 6) {
-            Text("Rewind by")
-            TextField("Seconds", value: value, format: .number)
-                .labelsHidden().textFieldStyle(.roundedBorder)
-                .multilineTextAlignment(.trailing).frame(width: 64)
-                .accessibilityLabel("Rewind seconds").accessibilityIdentifier("rewindVideoSeconds")
-            Stepper("Rewind seconds", value: value, in: range)
-                .labelsHidden()
-            Text(seconds == 1 ? "second" : "seconds")
+        VStack(alignment: .leading, spacing: 6) {
+            Text(Self.help(phrase)).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("rewindVideoSecondsHelp")
+            HStack(spacing: 6) {
+                Text("Without a number, rewind by")
+                TextField("Seconds", value: value, format: .number)
+                    .labelsHidden().textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing).frame(width: 64)
+                    .accessibilityLabel("Rewind seconds without a number").accessibilityIdentifier("rewindVideoSeconds")
+                Stepper("Rewind seconds without a number", value: value, in: range).labelsHidden()
+                Text(seconds == 1 ? "second" : "seconds")
+            }
         }
     }
 }
@@ -2480,7 +2500,10 @@ struct InitialWindowPlacement: NSViewRepresentable {
                 // callback. Restore the launch snapshot through AppKit, not that overwritten
                 // preference. Settings has no Home snapshot. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
                 if self.savedFrameName != nil, let frame = self.initialSavedFrame {
-                    window.setFrame(from: frame); return
+                    if let exact = SavedWindowFrame.exact(frame, visibleFrames: NSScreen.screens.map(\.visibleFrame)) {
+                        window.setFrame(exact, display: true)
+                    } else { window.setFrame(from: frame) } // Keep native disconnected/resized-display recovery.
+                    return
                 }
                 if let name = self.savedFrameName, window.setFrameUsingName(name) { return }
                 let bounds = screen.visibleFrame.insetBy(dx: screen.visibleFrame.width * 0.1, dy: screen.visibleFrame.height * 0.1)
