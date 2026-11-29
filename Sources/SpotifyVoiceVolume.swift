@@ -8,6 +8,7 @@ import Foundation
 
 enum SpotifyVolumeControl {
     private static let volumeProperty: OSType = 0x70566f6c // Spotify's own pVol, never system output.
+    private static let playerStateProperty: OSType = 0x70506c53 // pPlS, read only. — Claude Opus 5.5
 
     static func application() -> NSRunningApplication? {
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.spotify.client")
@@ -50,14 +51,31 @@ enum SpotifyVolumeControl {
         })
     }
 
-    private static func send(eventID: AEEventID, volume: Int? = nil, processIdentifier: pid_t? = nil) throws -> NSAppleEventDescriptor {
+    /// Voice Clarity's music check: Spotify's `player state` (pPlS) and `sound volume`, from
+    /// the same Spotify process, read without prompting. Read only. — Claude Opus 5.5
+    static func readPlayback(processIdentifier: pid_t) throws -> (state: OSType, volume: Int)? {
+        guard application()?.processIdentifier == processIdentifier else { return nil }
+        try authorize(ask: false)
+        let state = try send(eventID: AEEventID(kAEGetData), processIdentifier: processIdentifier, property: playerStateProperty, timeout: 0.5)
+        guard let code = state.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.enumCodeValue else {
+            throw SpotifyControlError.invalidReply
+        }
+        guard SpotifyPlayerState(code: code) == .playing else { return (code, 0) }
+        let volume = try send(eventID: AEEventID(kAEGetData), processIdentifier: processIdentifier, timeout: 0.5)
+        guard let level = volume.paramDescriptor(forKeyword: AEKeyword(keyDirectObject)).map({ Int($0.int32Value) }),
+              (0...100).contains(level) else { throw SpotifyControlError.invalidReply }
+        return (code, level)
+    }
+
+    private static func send(eventID: AEEventID, volume: Int? = nil, processIdentifier: pid_t? = nil,
+                             property propertyCode: OSType = volumeProperty, timeout: TimeInterval = 2) throws -> NSAppleEventDescriptor {
         // Address the existing process, so a quit race cannot launch Spotify.
         guard let app = application() else { throw SpotifyControlError.unavailable }
         guard processIdentifier == nil || processIdentifier == app.processIdentifier else { throw SpotifyControlError.volumeChanged }
         let property = NSAppleEventDescriptor.record()
         property.setDescriptor(NSAppleEventDescriptor(typeCode: OSType(typeProperty)), forKeyword: AEKeyword(keyAEDesiredClass))
         property.setDescriptor(NSAppleEventDescriptor(enumCode: OSType(formPropertyID)), forKeyword: AEKeyword(keyAEKeyForm))
-        property.setDescriptor(NSAppleEventDescriptor(typeCode: volumeProperty), forKeyword: AEKeyword(keyAEKeyData))
+        property.setDescriptor(NSAppleEventDescriptor(typeCode: propertyCode), forKeyword: AEKeyword(keyAEKeyData))
         property.setDescriptor(NSAppleEventDescriptor.null(), forKeyword: AEKeyword(keyAEContainer))
         guard let object = property.coerce(toDescriptorType: OSType(typeObjectSpecifier)) else {
             throw SpotifyControlError.invalidReply
@@ -67,7 +85,7 @@ enum SpotifyVolumeControl {
             returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
         event.setParam(object, forKeyword: AEKeyword(keyDirectObject))
         if let volume { event.setParam(NSAppleEventDescriptor(int32: Int32(volume)), forKeyword: AEKeyword(keyAEData)) }
-        let reply = try event.sendEvent(options: [.waitForReply, .neverInteract], timeout: 2)
+        let reply = try event.sendEvent(options: [.waitForReply, .neverInteract], timeout: timeout)
         if let error = reply.paramDescriptor(forKeyword: AEKeyword(keyErrorNumber)), error.int32Value != 0 {
             throw SpotifyControlError.appleEvent(error.int32Value)
         }

@@ -1,5 +1,9 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
+// Ethan: a custom command is a phrase first, and it runs a script. Home is the one place to add,
+// edit and remove them; CustomPhrases.json stays the only store, and its file controls live here
+// for hand edits and recovery. Settings no longer has a second copy. — Claude Opus 5.5
 struct CustomCommandsSection: View {
     @ObservedObject var model: GateModel
     @State private var edit: Edit?
@@ -10,26 +14,26 @@ struct CustomCommandsSection: View {
         let commands: [CustomScriptPhrases.Command]
 
         var command: CustomScriptPhrases.Command? { index.map { commands[$0] } }
+        // Phrases the other custom commands already own. The file allows each phrase once.
+        var otherOwners: [String: String] {
+            var owners: [String: String] = [:]
+            for (offset, other) in commands.enumerated() where offset != index {
+                for phrase in other.phrases { owners[PhraseList.key(phrase)] = other.name }
+            }
+            return owners
+        }
     }
 
     var body: some View {
-        Section("Custom Commands") {
+        Section {
             if let commands = model.customCommands {
+                if commands.isEmpty {
+                    Text("Add a phrase that runs a script.").foregroundStyle(.secondary)
+                        .accessibilityIdentifier("customCommandsEmpty")
+                }
                 ForEach(commands.indices, id: \.self) { index in
-                    let command = commands[index]
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(command.name)
-                            Text(command.phrases.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button {
-                            edit = Edit(index: index, commands: commands)
-                        } label: {
-                            Image(systemName: "gearshape")
-                        }
-                        .accessibilityLabel("Configure \(command.name)")
+                    CustomCommandRow(command: commands[index], number: index + 1) {
+                        edit = Edit(index: index, commands: commands)
                     }
                 }
                 Button {
@@ -38,103 +42,323 @@ struct CustomCommandsSection: View {
                     Label("Add", systemImage: "plus")
                 }
                 .accessibilityIdentifier("addCustomCommand")
+                if !model.customScriptStatus.isEmpty { problem(model.customScriptStatus) }
             } else {
-                Text(model.customScriptStatus).foregroundStyle(.secondary)
-                Button("Reload Custom Phrases") { model.loadCustomScriptPhrases() }
+                // An unreadable file is never rewritten. Adding stays unavailable until it loads again.
+                problem(model.customScriptStatus)
+                Text("Custom commands are off until CustomPhrases.json is fixed. H Chat doesn’t change the file.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Open CustomPhrases.json") { model.openCustomScriptPhrases() }
+                        .accessibilityIdentifier("openCustomCommandsFile")
+                    Button("Reload") { model.loadCustomScriptPhrases() }
+                        .accessibilityIdentifier("reloadCustomCommands")
+                }
             }
+        } header: {
+            HStack {
+                Text("Custom Commands")
+                Spacer()
+                if model.customCommands != nil {
+                    Menu {
+                        Button("Open CustomPhrases.json") { model.openCustomScriptPhrases() }
+                        Button("Reload CustomPhrases.json") { model.loadCustomScriptPhrases() }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("Open or reload CustomPhrases.json").accessibilityLabel("Custom commands file")
+                    .accessibilityIdentifier("customCommandsFileMenu")
+                }
+            }
+            .textCase(nil)
         }
         .sheet(item: $edit) { draft in
-            CustomCommandEditor(command: draft.command) { command in
-                try model.saveCustomCommand(command, at: draft.index, replacing: draft.commands)
+            let remove: (() throws -> Void)? = draft.index.map { index in
+                { try model.removeCustomCommand(at: index, replacing: draft.commands) }
             }
+            CustomCommandEditor(command: draft.command, otherOwners: draft.otherOwners,
+                save: { try model.saveCustomCommand($0, at: draft.index, replacing: draft.commands) },
+                delete: remove)
+        }
+    }
+
+    private func problem(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("customCommandsProblem")
+    }
+}
+
+// Same row shape as Home's built-in commands: the title, its info button, the saved phrases
+// in order underneath and a gear.
+struct CustomCommandRow: View {
+    let command: CustomScriptPhrases.Command
+    let number: Int
+    let open: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(command.name)
+                    CommandInfoButton(title: command.name, detail: command.runDescription)
+                }
+                Text(command.phrases.isEmpty ? "No phrases" : command.phrases.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("customCommand\(number)Phrases")
+            }
+            Spacer(minLength: 12)
+            CommandSettingsButton(title: command.name, open: open)
+                .accessibilityIdentifier("customCommand\(number)Settings")
         }
     }
 }
 
-private struct CustomCommandEditor: View {
+extension CustomScriptPhrases.Command {
+    // Each argument is shown in quotes, so a value with spaces reads as one value.
+    var runDescription: String {
+        var lines = ["Runs \(executable)"]
+        if let arguments, !arguments.isEmpty { lines.append("Arguments: " + arguments.map { "“\($0)”" }.joined(separator: " ")) }
+        if let workingDirectory { lines.append("Starts in \(workingDirectory)") }
+        return lines.joined(separator: "\n")
+    }
+}
+
+// One command's gear: its phrases first, then the script it runs. Done saves the whole draft and
+// stays off until it can run; Cancel always discards it. — Claude Opus 5.5
+struct CustomCommandEditor: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var name: String
-    @State private var phrases: [String]
-    @State private var executable: String
-    @State private var arguments: [String]
-    @State private var folder: String
+    @State private var draft: CustomCommandDraft
     @State private var error: String?
+    @State private var scriptCheck: CustomScriptCheck?
+    @State private var folderProblem: String?
+    @State private var importing = false
+    @State private var importTarget = ImportTarget.script
+    @State private var confirmingRemove = false
+    private enum ImportTarget { case script, folder }
 
     private let title: String
+    private let otherOwners: [String: String]
+    private let searchPath: String
     private let save: (CustomScriptPhrases.Command) throws -> Void
+    private let delete: (() throws -> Void)?
 
-    init(command: CustomScriptPhrases.Command?, save: @escaping (CustomScriptPhrases.Command) throws -> Void) {
-        title = command == nil ? "Add Custom Command" : "Edit Custom Command"
-        self.save = save
-        _name = State(initialValue: command?.name ?? "")
-        _phrases = State(initialValue: command?.phrases ?? [""])
-        _executable = State(initialValue: command?.executable ?? "")
-        _arguments = State(initialValue: command?.arguments ?? [])
-        _folder = State(initialValue: command?.workingDirectory ?? "")
+    init(command: CustomScriptPhrases.Command?, otherOwners: [String: String] = [:],
+         searchPath: String = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin",
+         save: @escaping (CustomScriptPhrases.Command) throws -> Void, delete: (() throws -> Void)? = nil) {
+        title = command?.name ?? "Add Custom Command"
+        _draft = State(initialValue: CustomCommandDraft(command))
+        self.otherOwners = otherOwners; self.searchPath = searchPath; self.save = save; self.delete = delete
+    }
+
+    private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var issues: [Int: CustomCommandDraft.PhraseIssue] { draft.phraseIssues(otherOwners: otherOwners) }
+    private var incomplete: Bool { draft.mainPhrase.isEmpty || Self.trimmed(draft.executable).isEmpty }
+    private var blocked: Bool {
+        incomplete || scriptCheck?.problem != nil || folderProblem != nil
+            || issues.values.contains { $0 != .repeated }
+    }
+    // The default sound belongs to the saved name and script definition, not to the phrases.
+    private var soundChanges: Bool {
+        guard let original = draft.original else { return false }
+        return original.soundIdentity != draft.command.soundIdentity
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Text(title).font(.headline).padding(.top, 14)
-            Form {
-                Section {
-                    TextField("Name", text: $name)
-                    TextField("Executable", text: $executable, prompt: Text("/full/path/to/script"))
-                    TextField("Working folder", text: $folder, prompt: Text("Optional"))
-                }
-                Section("Spellings") {
-                    rows($phrases, label: "Spelling", minimum: 1)
-                }
-                Section("Arguments") {
-                    rows($arguments, label: "Argument", minimum: 0)
-                }
-            }
-            .formStyle(.grouped)
-            if let error {
-                Text(error).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal).padding(.bottom, 8)
-                    .accessibilityIdentifier("customCommandError")
-            }
-            Divider()
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save", action: saveDraft).keyboardShortcut(.defaultAction)
-            }.padding()
-        }
-        .frame(minWidth: 420, idealWidth: 460, minHeight: 390, idealHeight: 500)
-    }
-
-    private func rows(_ values: Binding<[String]>, label: String, minimum: Int) -> some View {
-        Group {
-            ForEach(values.wrappedValue.indices, id: \.self) { index in
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    TextField("\(label) \(index + 1)", text: values[index])
-                    if values.wrappedValue.count > minimum {
-                        Button { values.wrappedValue.remove(at: index) } label: {
-                            Image(systemName: "minus.circle")
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("Remove \(label.lowercased()) \(index + 1)")
+                    Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("customCommandCancel")
+                    Button("Done", action: finish).keyboardShortcut(.defaultAction)
+                        .disabled(blocked).accessibilityIdentifier("customCommandSave")
+                }
+                if let error {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("customCommandError")
+                } else if incomplete {
+                    Text("Add a phrase and choose a script.").foregroundStyle(.secondary)
+                        .accessibilityIdentifier("customCommandError")
+                }
+                if soundChanges {
+                    Text("Saving gives this command a new sound, because its name or script changed.")
+                        .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("customCommandSoundChange")
+                }
+            }
+            .padding([.horizontal, .top], 20).padding(.bottom, 4)
+            Form {
+                phraseSection
+                Section {
+                    LabeledContent("Name") {
+                        TextField("Name", text: $draft.name, prompt: Text(draft.mainPhrase.isEmpty ? "Shown on Home" : draft.mainPhrase))
+                            .labelsHidden().textFieldStyle(.roundedBorder)
+                            .accessibilityIdentifier("customCommandName")
+                    }
+                } footer: {
+                    Text("Shown on Home. Leave empty to use the main phrase.").font(.caption).foregroundStyle(.secondary)
+                }
+                scriptSection
+                argumentSection
+                Section {
+                    HStack {
+                        TextField("Working folder", text: $draft.workingDirectory, prompt: Text("Optional"))
+                            .labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced())
+                            .accessibilityIdentifier("customCommandFolder")
+                        Button("Choose…") { importTarget = .folder; importing = true }
+                            .accessibilityIdentifier("customCommandChooseFolder")
+                    }
+                    if let folderProblem { problem(folderProblem, identifier: "customCommandFolderStatus") }
+                } header: {
+                    Text("Working folder")
+                } footer: {
+                    Text("The script starts in this folder.").font(.caption).foregroundStyle(.secondary)
+                }
+                if delete != nil {
+                    Section {
+                        Button("Remove command…", role: .destructive) { confirmingRemove = true }
+                            .accessibilityIdentifier("customCommandRemove")
                     }
                 }
             }
-            Button { values.wrappedValue.append("") } label: {
-                Label("Add \(label.lowercased())", systemImage: "plus")
+            .formStyle(.grouped)
+        }
+        .frame(minWidth: 480, idealWidth: 540, minHeight: 480, idealHeight: 640)
+        // Checks read only the chosen path's file type and first line. They never run it.
+        .onAppear { checkScript(); checkFolder() }
+        .onChange(of: draft.executable) { _, _ in checkScript() }
+        .onChange(of: draft.workingDirectory) { _, _ in checkFolder() }
+        .onChange(of: draft) { _, _ in error = nil }
+        .fileImporter(isPresented: $importing, allowedContentTypes: importTarget == .folder ? [.folder] : [.item]) { result in
+            switch result {
+            case .success(let url):
+                let path = url.standardizedFileURL.path
+                if importTarget == .folder { draft.workingDirectory = path } else { draft.executable = path }
+            case .failure(let failure): error = failure.localizedDescription
             }
+        }
+        .confirmationDialog("Remove “\(draft.original?.name ?? title)”?", isPresented: $confirmingRemove) {
+            Button("Remove", role: .destructive, action: remove)
+        } message: {
+            Text("Its phrases stop running the script. The script file stays on your Mac.")
         }
     }
 
-    private func saveDraft() {
-        let enteredFolder = folder.trimmingCharacters(in: .whitespacesAndNewlines)
-        let command = CustomScriptPhrases.Command(
-            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-            phrases: phrases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) },
-            executable: executable.trimmingCharacters(in: .whitespacesAndNewlines),
-            arguments: arguments.isEmpty ? nil : arguments,
-            workingDirectory: enteredFolder.isEmpty ? nil : enteredFolder)
+    private var phraseSection: some View {
+        Section {
+            ForEach(draft.phrases.indices, id: \.self) { index in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        TextField(index == 0 ? "Main phrase" : "Phrase \(index + 1)", text: row(\.phrases, index),
+                                  prompt: Text(index == 0 ? "Main phrase" : "Another phrase"))
+                            .labelsHidden().textFieldStyle(.roundedBorder)
+                            .accessibilityIdentifier("customCommandPhrase\(index + 1)")
+                        if draft.phrases.count > 1 { removeButton(\.phrases, index, label: "phrase") }
+                    }
+                    switch issues[index] {
+                    case .wordsNeeded: problem("Use words, not only punctuation.", identifier: "customCommandPhrase\(index + 1)Issue")
+                    case .usedBy(let owner): problem("Already used by “\(owner)”", identifier: "customCommandPhrase\(index + 1)Issue")
+                    case .repeated:
+                        Text("Already listed").font(.caption).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("customCommandPhrase\(index + 1)Issue")
+                    case nil: EmptyView()
+                    }
+                }
+            }
+            Button("Add phrase") { draft.phrases.append("") }.accessibilityIdentifier("customCommandAddPhrase")
+        } header: {
+            Text("Phrases")
+        } footer: {
+            Text("Say a phrase by itself to run the script. Phrases must match exactly. Capitalization, spaces and punctuation can differ.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var scriptSection: some View {
+        Section {
+            HStack {
+                TextField("Script", text: $draft.executable, prompt: Text("/full/path/to/script"))
+                    .labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced())
+                    .accessibilityIdentifier("customCommandScript")
+                Button("Choose…") { importTarget = .script; importing = true }
+                    .accessibilityIdentifier("customCommandChooseScript")
+            }
+            if let check = scriptCheck, !Self.trimmed(draft.executable).isEmpty {
+                if let message = check.problem {
+                    problem(message, identifier: "customCommandScriptStatus")
+                } else if let warning = check.warning {
+                    Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("customCommandScriptStatus")
+                } else if let interpreter = check.interpreter {
+                    Text("Runs with \(interpreter)").font(.caption).foregroundStyle(.secondary)
+                        .textSelection(.enabled).accessibilityIdentifier("customCommandScriptStatus")
+                }
+            }
+        } header: {
+            Text("Script")
+        } footer: {
+            Text("A script or other program. H Chat runs it directly, not in Terminal, so your shell profile isn’t loaded. It gets H Chat’s PATH: \(searchPath). Use full paths for other tools, or set PATH in the script.")
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        }
+    }
+
+    private var argumentSection: some View {
+        Section {
+            ForEach(draft.arguments.indices, id: \.self) { index in
+                HStack {
+                    TextField("Argument \(index + 1)", text: row(\.arguments, index), prompt: Text("Value"))
+                        .labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced())
+                        .accessibilityIdentifier("customCommandArgument\(index + 1)")
+                    removeButton(\.arguments, index, label: "argument")
+                }
+            }
+            Button("Add argument") { draft.arguments.append("") }.accessibilityIdentifier("customCommandAddArgument")
+        } header: {
+            Text("Arguments")
+        } footer: {
+            Text("Optional. Each row is one value given to the script exactly as typed, such as --quick or a path with spaces. Quotes, ~ and $ aren’t expanded.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    // Bounds-checked rows: a removed row's field can't write past the end while SwiftUI updates.
+    private func row(_ list: WritableKeyPath<CustomCommandDraft, [String]>, _ index: Int) -> Binding<String> {
+        Binding(get: { draft[keyPath: list].indices.contains(index) ? draft[keyPath: list][index] : "" },
+                set: { if draft[keyPath: list].indices.contains(index) { draft[keyPath: list][index] = $0 } })
+    }
+
+    private func removeButton(_ list: WritableKeyPath<CustomCommandDraft, [String]>, _ index: Int, label: String) -> some View {
+        Button {
+            if draft[keyPath: list].indices.contains(index) { draft[keyPath: list].remove(at: index) }
+        } label: { Image(systemName: "minus.circle") }
+            .buttonStyle(.plain).help("Remove \(label)")
+            .accessibilityLabel("Remove \(label) \(index + 1)")
+    }
+
+    private func problem(_ text: String, identifier: String) -> some View {
+        Label(text, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+            .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(identifier)
+    }
+
+    private func checkScript() { scriptCheck = CustomScriptCheck.script(Self.trimmed(draft.executable), searchPath: searchPath) }
+    private func checkFolder() { folderProblem = CustomScriptCheck.folder(Self.trimmed(draft.workingDirectory)) }
+
+    private func finish() {
         do {
-            try save(command)
+            try save(draft.command)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func remove() {
+        do {
+            try delete?()
             dismiss()
         } catch {
             self.error = error.localizedDescription

@@ -84,6 +84,10 @@ struct CustomScriptPhrases {
     // An editor may be open while the JSON file is changed or reloaded elsewhere.
     // Keep the old file intact if its current entries differ or fail to decode.
     func save(replacing expected: [Command], to file: URL = file) throws {
+        // Done on an untouched editor preserves hand formatting too. Validate
+        // the current file first, so a stale editor cannot silently succeed. — GPT-6.1 Sol
+        guard try Self.load(from: file).entries == expected else { throw ConfigError.changed }
+        if entries == expected { return }
         let directory = file.deletingLastPathComponent()
         let temporary = directory.appendingPathComponent(".custom-phrases-\(UUID().uuidString)")
         let manager = FileManager.default
@@ -113,7 +117,7 @@ struct CustomScriptPhrases {
         case invalidEntry, duplicatePhrase, changed
         var errorDescription: String? {
             switch self {
-            case .invalidEntry: return "Give each command a name, a phrase and a full executable path."
+            case .invalidEntry: return "Give each command a name, a phrase and a full script path starting with /."
             case .duplicatePhrase: return "Two custom commands use the same phrase."
             case .changed: return "Custom commands changed while you were editing. Close this editor and try again."
             }
@@ -133,6 +137,172 @@ extension CustomScriptPhrases.Command {
         process.terminationHandler = { onExit($0.terminationStatus) }
         try process.run()
         return process
+    }
+}
+
+// The Home editor's rows as a saved command. A command is its phrases first, then the script
+// it runs. Fields left as they were keep their saved text exactly, so opening and saving a
+// command never changes its name, script definition, sound identity or JSON. — Claude Opus 5.5
+struct CustomCommandDraft: Equatable {
+    var name: String
+    var phrases: [String] // The first row is the main phrase.
+    var executable: String
+    var arguments: [String]
+    var workingDirectory: String
+    let original: CustomScriptPhrases.Command?
+
+    init(_ command: CustomScriptPhrases.Command?) {
+        original = command
+        name = command?.name ?? ""
+        phrases = command?.phrases.isEmpty == false ? command!.phrases : [""]
+        executable = command?.executable ?? ""
+        arguments = command?.arguments ?? []
+        workingDirectory = command?.workingDirectory ?? ""
+    }
+
+    private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    // Nonempty phrases in typed order. A repeat such as “finger bot” beside “Fingerbot” matches the
+    // same speech; it is kept, like a repeated phrase on Home, and only marked.
+    var cleanedPhrases: [String] { phrases.map(Self.trimmed).filter { !$0.isEmpty } }
+    var mainPhrase: String { cleanedPhrases.first ?? "" }
+
+    enum PhraseIssue: Equatable { case wordsNeeded, repeated, usedBy(String) }
+    // Per-row issues: a repeat of an earlier row is only noted; punctuation alone or another
+    // command's phrase can't be saved.
+    func phraseIssues(otherOwners: [String: String]) -> [Int: PhraseIssue] {
+        var issues: [Int: PhraseIssue] = [:]
+        var seen = Set<String>()
+        for (index, phrase) in phrases.enumerated() where !Self.trimmed(phrase).isEmpty {
+            let key = PhraseList.key(phrase)
+            if key.isEmpty { issues[index] = .wordsNeeded }
+            else if let owner = otherOwners[key] { issues[index] = .usedBy(owner) }
+            else if !seen.insert(key).inserted { issues[index] = .repeated }
+        }
+        return issues
+    }
+
+    var command: CustomScriptPhrases.Command {
+        let finalName: String
+        if let original, Self.trimmed(name) == Self.trimmed(original.name) { finalName = original.name }
+        else { finalName = Self.trimmed(name).isEmpty ? mainPhrase : Self.trimmed(name) }
+        let finalPhrases = original.map(\.phrases) == phrases ? original!.phrases : cleanedPhrases
+        let finalExecutable: String
+        if let original, Self.trimmed(executable) == Self.trimmed(original.executable) { finalExecutable = original.executable }
+        else { finalExecutable = Self.trimmed(executable) }
+        // Arguments are literal values: never trimmed, split or expanded. Only rows left empty
+        // in a changed list are dropped; an untouched list keeps its saved form, nil or [].
+        let finalArguments: [String]?
+        if arguments == (original?.arguments ?? []) { finalArguments = original?.arguments }
+        else {
+            let values = arguments.filter { !$0.isEmpty }
+            finalArguments = values.isEmpty ? nil : values
+        }
+        let finalFolder: String?
+        if Self.trimmed(workingDirectory) == Self.trimmed(original?.workingDirectory ?? "") { finalFolder = original?.workingDirectory }
+        else { finalFolder = Self.trimmed(workingDirectory).isEmpty ? nil : Self.trimmed(workingDirectory) }
+        return .init(name: finalName, phrases: finalPhrases, executable: finalExecutable,
+                     arguments: finalArguments, workingDirectory: finalFolder)
+    }
+}
+
+// Why a saved script path can't run directly, using the same rules as the launcher: an absolute
+// path, used literally, with no shell, PATH search or ~ expansion. A script needs execute
+// permission and a #! first line; anything else must be a Mac program. — Claude Opus 5.5
+struct CustomScriptCheck: Equatable {
+    let problem: String?     // Blocks saving: the launch can't work.
+    let warning: String?     // Shown with the path; the script may still fail at its first line.
+    let interpreter: String? // A script's first line after #!, such as /bin/bash.
+
+    private static let machOMagic: Set<[UInt8]> = [
+        [0xcf, 0xfa, 0xed, 0xfe], [0xce, 0xfa, 0xed, 0xfe], [0xfe, 0xed, 0xfa, 0xcf], [0xfe, 0xed, 0xfa, 0xce],
+        [0xca, 0xfe, 0xba, 0xbe], [0xca, 0xfe, 0xba, 0xbf], [0xbe, 0xba, 0xfe, 0xca], [0xbf, 0xba, 0xfe, 0xca]]
+
+    static func script(_ path: String, searchPath: String? = ProcessInfo.processInfo.environment["PATH"],
+                       files: FileManager = .default) -> Self {
+        func problem(_ message: String) -> Self { .init(problem: message, warning: nil, interpreter: nil) }
+        if path.isEmpty { return problem("Choose the script to run.") }
+        if path.hasPrefix("~") { return problem("Use the full path, starting with /. ~ isn’t expanded.") }
+        if path.utf8.count >= Int(PATH_MAX) { return problem("This path is too long. Use Choose… to select the script.") }
+        var isDirectory = ObjCBool(false)
+        guard path.hasPrefix("/"), files.fileExists(atPath: path, isDirectory: &isDirectory) else {
+            if path.hasPrefix("\"") || path.hasPrefix("'") || path.contains("\\ ") {
+                return problem("Remove the quotes or backslashes. Spaces in a path work as typed.")
+            }
+            if !path.hasPrefix("/") { return problem("Use the full path, starting with /. H Chat doesn’t search PATH for it.") }
+            // “/usr/bin/say hello” is a program followed by an argument, not one file.
+            let programPrefix = path.indices.filter { path[$0] == " " }.contains { space in
+                var folder = ObjCBool(false)
+                let prefix = String(path[..<space])
+                return files.fileExists(atPath: prefix, isDirectory: &folder) && !folder.boolValue && files.isExecutableFile(atPath: prefix)
+            }
+            return problem(programPrefix ? "No file at this path. Add arguments below, one per row." : "No file at this path.")
+        }
+        if isDirectory.boolValue {
+            return problem(path.hasSuffix(".app") || path.hasSuffix(".app/")
+                ? "This is an app. Choose /usr/bin/open as the script, then add this app’s path as an argument."
+                : "Choose a file, not a folder.")
+        }
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let attributes = try? files.attributesOfItem(atPath: resolved.path)
+        guard attributes?[.type] as? FileAttributeType == .typeRegular else {
+            return problem("Choose a script or program file.")
+        }
+        guard files.isExecutableFile(atPath: path) else {
+            return problem("This file isn’t executable. Run chmod +x on it, or choose /bin/bash and add this file as the first argument.")
+        }
+        // A selected path may be a FIFO or change after the first check. Open
+        // without waiting, then inspect that exact descriptor before reading.
+        // Normal executable symlinks still work. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        let descriptor = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return .init(problem: nil, warning: nil, interpreter: nil) }
+        var opened = stat()
+        guard fstat(descriptor, &opened) == 0,
+              opened.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
+            Darwin.close(descriptor)
+            return problem("Choose a script or program file.")
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+        let head = [UInt8]((try? handle.read(upToCount: 512)) ?? Data())
+        if head.starts(with: [0x23, 0x21]) {
+            let line = String(decoding: head.dropFirst(2).prefix { $0 != 0x0a }, as: UTF8.self)
+            let interpreter = line.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+            return .init(problem: nil, warning: interpreterWarning(interpreter, searchPath: searchPath, files: files),
+                         interpreter: interpreter.isEmpty ? nil : interpreter)
+        }
+        if head.count >= 4, machOMagic.contains(Array(head.prefix(4))) { return .init(problem: nil, warning: nil, interpreter: nil) }
+        return problem("Add a first line such as #!/bin/bash, so macOS knows how to run this script.")
+    }
+
+    // The first line runs in H Chat's environment, not Terminal's: env searches H Chat's PATH.
+    private static func interpreterWarning(_ line: String, searchPath: String?, files: FileManager) -> String? {
+        if line.hasSuffix("\r") { return "Save this script with Unix line endings. Its first line ends with a Windows line break." }
+        let words = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        guard let program = words.first else { return "Add the program after #!, such as #!/bin/bash." }
+        func runnable(_ path: String) -> Bool {
+            var folder = ObjCBool(false)
+            return files.fileExists(atPath: path, isDirectory: &folder) && !folder.boolValue && files.isExecutableFile(atPath: path)
+        }
+        guard program == "/usr/bin/env" else {
+            if runnable(program) { return nil }
+            // macOS splits a #! line at its first space, so a spaced interpreter path can't work.
+            return line.contains(" ") && runnable(line) ? "A #! line can’t use a path with spaces. Move this program to a folder without spaces."
+                : "Its first line runs \(program), which isn’t on this Mac."
+        }
+        guard let tool = words.dropFirst().first(where: { !$0.hasPrefix("-") && !$0.contains("=") }) else { return nil }
+        if tool.contains("/") { return runnable(tool) ? nil : "Its first line runs \(tool), which isn’t on this Mac." }
+        let folders = (searchPath ?? "/usr/bin:/bin").split(separator: ":").map(String.init)
+        if folders.contains(where: { runnable(($0 as NSString).appendingPathComponent(tool)) }) { return nil }
+        return "H Chat’s PATH doesn’t include \(tool). Use its full path in the first line, such as #!/opt/homebrew/bin/\(tool)."
+    }
+
+    static func folder(_ path: String, files: FileManager = .default) -> String? {
+        if path.isEmpty { return nil }
+        if path.hasPrefix("~") { return "Use the full path, starting with /. ~ isn’t expanded." }
+        guard path.hasPrefix("/") else { return "Use the full path, starting with /." }
+        var isDirectory = ObjCBool(false)
+        guard files.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else { return "No folder at this path." }
+        return nil
     }
 }
 

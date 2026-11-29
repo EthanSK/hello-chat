@@ -9,13 +9,16 @@ import Foundation
             for checkingSpeech in [false, true] {
                 for capturingStartupSpeech in [false, true] {
                     for switchingSpeakerOutput in [false, true] {
-                        precondition(UpdateSafety.canRelaunch(busy: busy, checkingSpeech: checkingSpeech,
-                            capturingStartupSpeech: capturingStartupSpeech, switchingSpeakerOutput: switchingSpeakerOutput)
-                            == !(busy || checkingSpeech || capturingStartupSpeech || switchingSpeakerOutput))
+                        for transferringSpeechModel in [false, true] {
+                            precondition(UpdateSafety.canRelaunch(busy: busy, checkingSpeech: checkingSpeech,
+                                capturingStartupSpeech: capturingStartupSpeech, switchingSpeakerOutput: switchingSpeakerOutput,
+                                transferringSpeechModel: transferringSpeechModel)
+                                == !(busy || checkingSpeech || capturingStartupSpeech || switchingSpeakerOutput || transferringSpeechModel))
+                        }
                     }
                 }
             }
         }
-        print("Update relaunch safety: idle allowed; helper action, speech-check and startup capture protected")
+        print("Update relaunch safety: idle allowed; helper action, speech-check, startup capture and model transfer protected")
     }
 }

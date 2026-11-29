@@ -1,4 +1,8 @@
 {
+  "id": "parakeet320",
+  "bundled": [
+    "nemotron560"
+  ],
   "repository": "FluidInference/parakeet-realtime-eou-120m-coreml",
   "revision": "40a23f4c0b333aa17ad8c0f2ea47ec2347f2f355",
   "subdirectory": "320ms",
@@ -20,6 +24,25 @@
     "streaming_encoder.mlmodelc/weights/weight.bin": "ff553fcb4f4560cfce1e558e16bb9d856e4b4f6a4c08f800d5c126fce4196822",
     "streaming_encoder_metadata.json": "5bc435ecf1febff85d409f1b10f3e7be580f6765ca1f3d5b22049fbbcdcf96ca",
     "vocab.json": "83fd42ad33dae1bd3ceee6c0bb6c625f314cf0b2dc8430be441ac1e2643d5c36"
+  },
+  "sizes": {
+    "decoder.mlmodelc/analytics/coremldata.bin": 243,
+    "decoder.mlmodelc/coremldata.bin": 497,
+    "decoder.mlmodelc/metadata.json": 3283,
+    "decoder.mlmodelc/model.mil": 7409,
+    "decoder.mlmodelc/weights/weight.bin": 7873600,
+    "joint_decision.mlmodelc/analytics/coremldata.bin": 243,
+    "joint_decision.mlmodelc/coremldata.bin": 493,
+    "joint_decision.mlmodelc/metadata.json": 3181,
+    "joint_decision.mlmodelc/model.mil": 9608,
+    "joint_decision.mlmodelc/weights/weight.bin": 2794182,
+    "streaming_encoder.mlmodelc/analytics/coremldata.bin": 243,
+    "streaming_encoder.mlmodelc/coremldata.bin": 670,
+    "streaming_encoder.mlmodelc/metadata.json": 5327,
+    "streaming_encoder.mlmodelc/model.mil": 655998,
+    "streaming_encoder.mlmodelc/weights/weight.bin": 212865856,
+    "streaming_encoder_metadata.json": 263,
+    "vocab.json": 17437
   },
   "variants": {
     "parakeet160": {
@@ -43,6 +66,24 @@
         "streaming_encoder.mlmodelc/model.mil": "709f9280eb0bba1fd698cc252275ba802885c2c53cdb60d399277281dac09b5d",
         "streaming_encoder.mlmodelc/weights/weight.bin": "12cd781a4300b52b6687587b7d8e37e0ce5c8ccb1dbea036008275e6abf5070c",
         "vocab.json": "83fd42ad33dae1bd3ceee6c0bb6c625f314cf0b2dc8430be441ac1e2643d5c36"
+      },
+      "sizes": {
+        "decoder.mlmodelc/analytics/coremldata.bin": 243,
+        "decoder.mlmodelc/coremldata.bin": 497,
+        "decoder.mlmodelc/metadata.json": 3283,
+        "decoder.mlmodelc/model.mil": 7409,
+        "decoder.mlmodelc/weights/weight.bin": 7873600,
+        "joint_decision.mlmodelc/analytics/coremldata.bin": 243,
+        "joint_decision.mlmodelc/coremldata.bin": 493,
+        "joint_decision.mlmodelc/metadata.json": 3181,
+        "joint_decision.mlmodelc/model.mil": 9608,
+        "joint_decision.mlmodelc/weights/weight.bin": 2794182,
+        "streaming_encoder.mlmodelc/analytics/coremldata.bin": 243,
+        "streaming_encoder.mlmodelc/coremldata.bin": 670,
+        "streaming_encoder.mlmodelc/metadata.json": 5327,
+        "streaming_encoder.mlmodelc/model.mil": 639646,
+        "streaming_encoder.mlmodelc/weights/weight.bin": 212691776,
+        "vocab.json": 17437
       }
     },
     "nemotron560": {
@@ -71,6 +112,79 @@
         "joint.mlmodelc/weights/weight.bin": "d1d45514a91da39f24e264712a9f8b5a2a90e9cbce04bad3f3f74242bea106d5",
         "metadata.json": "e8d93e5afa1e5c87257f6e31a5c336058eeba7d6cacd36ba80fbf9758c3916dc",
         "tokenizer.json": "a87b5b8a0e0a989fa7db3121f279ce6af70e337feb55ab553b8d0658db70b9d3"
+      },
+      "sizes": {
+        "decoder.mlmodelc/analytics/coremldata.bin": 243,
+        "decoder.mlmodelc/coremldata.bin": 493,
+        "decoder.mlmodelc/model.mil": 13093,
+        "decoder.mlmodelc/weights/weight.bin": 14429952,
+        "decoder_joint.mlmodelc/analytics/coremldata.bin": 243,
+        "decoder_joint.mlmodelc/coremldata.bin": 514,
+        "decoder_joint.mlmodelc/model.mil": 17146,
+        "decoder_joint.mlmodelc/weights/weight.bin": 17876866,
+        "encoder/encoder_int8.mlmodelc/analytics/coremldata.bin": 243,
+        "encoder/encoder_int8.mlmodelc/coremldata.bin": 608,
+        "encoder/encoder_int8.mlmodelc/model.mil": 982983,
+        "encoder/encoder_int8.mlmodelc/weights/weight.bin": 589057600,
+        "joint.mlmodelc/analytics/coremldata.bin": 243,
+        "joint.mlmodelc/coremldata.bin": 401,
+        "joint.mlmodelc/model.mil": 5064,
+        "joint.mlmodelc/weights/weight.bin": 3446978,
+        "metadata.json": 438,
+        "tokenizer.json": 18374
+      }
+    },
+    "nemotron35Latin560": {
+      "repository": "FluidInference/Nemotron-3.5-ASR-Streaming-Multilingual-0.6b-CoreML",
+      "revision": "a70b9d1c33594f1f4cf3f4eca9b4a0a8f44a9f59",
+      "subdirectory": "latin/560ms",
+      "files": {
+        "decoder.mlmodelc/analytics/coremldata.bin": "55908585dbf2b684a9b8b51947317fb3f097664df47030c71f5751985e99c8a7",
+        "decoder.mlmodelc/coremldata.bin": "76a3ae4c7f2dcd6cd4bf3a1ccbe40ad0c0aecd693e1cdebd8cb85fa30f44a8b9",
+        "decoder.mlmodelc/model.mil": "1b64970c51b2509937d61816d5c647ec707f2e2d4a2d398f5819e31a325fa0f0",
+        "decoder.mlmodelc/weights/weight.bin": "923df635dad8f9688d46afdf1689c0913cc977f9944db30e35a78e5b41799903",
+        "decoder_joint.mlmodelc/analytics/coremldata.bin": "0908aa04510db0fde1188519ae0a067789a7826613e8f96c47832ded7d0de131",
+        "decoder_joint.mlmodelc/coremldata.bin": "e57d6034c1ff58fadcc4e89ab8ae708a153f4707a836cf7cea45b9f5daaeb77f",
+        "decoder_joint.mlmodelc/model.mil": "f77316ac52546c2cdd96aa56d53c51723ea09e4bc366467451bd62c78e7e48d5",
+        "decoder_joint.mlmodelc/weights/weight.bin": "5792bda2b88daae2ccb66689069da286e801f7bd168a95aa430590efa93e8e04",
+        "encoder.mlmodelc/analytics/coremldata.bin": "3409887ed9eadc8689bd4c64754d95e4119152dc0b9ee1650664d2a6a689c783",
+        "encoder.mlmodelc/coremldata.bin": "ea0651d7d9662d984039c554a2094ed07c281ffb127fba77a6f99847c64b0ca2",
+        "encoder.mlmodelc/model.mil": "990af9875f58889a98113a536801b7c121bed1eac1aa8421138c50018108d622",
+        "encoder.mlmodelc/weights/weight.bin": "0e994440ed6c936ac375d375eaab16eb445881ff2d9bc62384de991b411e234e",
+        "joint.mlmodelc/analytics/coremldata.bin": "80eab40693c0a7d60ee85044af620fdc20147ce8902086c91656ad13d04bf063",
+        "joint.mlmodelc/coremldata.bin": "b638d3d0cdd52c133da7ece37df5aa815182d41328edeaa87dfde1c306c05089",
+        "joint.mlmodelc/model.mil": "ab666e63d7bfc7d5641e387b80eb19ca3b97d9d790dc05b1aa1a8fdc8f1ca1a4",
+        "joint.mlmodelc/weights/weight.bin": "66b9d7405fad48fdd8413a7275c04d44933cb9beb80d318c158f80e52ff43fba",
+        "metadata.json": "f90b02856758edd458d62a59b68d346aa3486f026785e9b28829a54f1ac5162a",
+        "preprocessor.mlmodelc/analytics/coremldata.bin": "5d628a4c3b5a7f15375b09ae18a50d608ac0cce12de0e6d0749d7df2e51101e1",
+        "preprocessor.mlmodelc/coremldata.bin": "47a3f47d3034f2a3232ff6f98fecb85d44a011e47ffffb78f24b45407f5a2e16",
+        "preprocessor.mlmodelc/model.mil": "12637d7ddfabea2d58e6b7986699c1be7fe970dc589eeac52fcb9ad25ae06ec9",
+        "preprocessor.mlmodelc/weights/weight.bin": "297514e2b211d14b0e53cb97193d679bb89ead98d28e578f3f1d049ddbcc36b3",
+        "tokenizer.json": "6ab62f1a8c2352b0a8359e2f749eff49ea108e02fddb2606fc673678e6ffde06"
+      },
+      "sizes": {
+        "decoder.mlmodelc/analytics/coremldata.bin": 243,
+        "decoder.mlmodelc/coremldata.bin": 433,
+        "decoder.mlmodelc/model.mil": 11739,
+        "decoder.mlmodelc/weights/weight.bin": 16739072,
+        "decoder_joint.mlmodelc/analytics/coremldata.bin": 243,
+        "decoder_joint.mlmodelc/coremldata.bin": 454,
+        "decoder_joint.mlmodelc/model.mil": 15791,
+        "decoder_joint.mlmodelc/weights/weight.bin": 22498714,
+        "encoder.mlmodelc/analytics/coremldata.bin": 243,
+        "encoder.mlmodelc/coremldata.bin": 572,
+        "encoder.mlmodelc/model.mil": 991266,
+        "encoder.mlmodelc/weights/weight.bin": 564307200,
+        "joint.mlmodelc/analytics/coremldata.bin": 243,
+        "joint.mlmodelc/coremldata.bin": 341,
+        "joint.mlmodelc/model.mil": 5065,
+        "joint.mlmodelc/weights/weight.bin": 5759706,
+        "metadata.json": 3061,
+        "preprocessor.mlmodelc/analytics/coremldata.bin": 243,
+        "preprocessor.mlmodelc/coremldata.bin": 371,
+        "preprocessor.mlmodelc/model.mil": 18449,
+        "preprocessor.mlmodelc/weights/weight.bin": 592384,
+        "tokenizer.json": 47848
       }
     }
   }

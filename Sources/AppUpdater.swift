@@ -19,7 +19,8 @@ import Sparkle
         guard let model = self?.model else { return false }
         return UpdateSafety.canRelaunch(busy: model.busy || model.runningCustomScript || model.notificationReplies.hasOpenAttempt, checkingSpeech: model.checkingSpeech,
                                        capturingStartupSpeech: model.capturingStartupSpeech,
-                                       switchingSpeakerOutput: model.switchingSpeakerOutput)
+                                       switchingSpeakerOutput: model.switchingSpeakerOutput,
+                                       transferringSpeechModel: model.speechModels.isTransferring)
     }, prepare: { [weak self] in
         guard let prepare = self?.prepareToQuit else { return false }
         return await prepare()
@@ -57,6 +58,9 @@ import Sparkle
                     self?.resumeIfIdle()
                 }
             }.store(in: &observations)
+        model.speechModels.$statuses
+            .sink { [weak self] _ in Task { @MainActor [weak self] in await Task.yield(); self?.resumeIfIdle() } }
+            .store(in: &observations)
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
             .sink { [weak self] _ in self?.resumeIfIdle() }.store(in: &observations)
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)

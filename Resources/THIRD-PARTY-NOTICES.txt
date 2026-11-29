@@ -1,5 +1,5 @@
-FluidAudio v0.17.7, Fluid Inference
-https://github.com/FluidInference/FluidAudio/tree/v0.17.7
+FluidAudio v0.18.4, Fluid Inference
+https://github.com/FluidInference/FluidAudio/tree/v0.18.4
 Apache License 2.0; full license included as FluidAudio-LICENSE.txt.
 
 Parakeet Realtime EOU 120M, NVIDIA, Core ML conversion by Fluid Inference

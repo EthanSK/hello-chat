@@ -50,7 +50,7 @@ Speech recognition runs on your Mac, by default with the bundled Nemotron model 
 - macOS 15 or later. The optional Apple Speech model needs macOS 26.
 - The Codex desktop app, signed in, with Voice available on your account. Hello Chat finds Codex by its bundle identifier, so both `Codex.app` and older installs named `ChatGPT.app` work.
 - Internet for Codex Voice. Hello Chat's own detection doesn't need it.
-- To build: Xcode 26 or later (Swift 6.2 toolchain) and Python 3. The first build downloads the pinned speech models, so it needs internet too.
+- To build: Xcode 26 or later (Swift 6.2 toolchain) and Python 3. The first build downloads the pinned default speech model, so it needs internet too.
 
 ## Recommended Setup
 
@@ -91,8 +91,8 @@ Normal builds update through **Check for Updates…** or automatic updates.
 
 `scripts/build.sh`:
 
-- resolves FluidAudio 0.17.7, pinned exactly in `Package.swift`;
-- downloads each model file at its pinned Hugging Face revision, checks its SHA-256 against `Resources/SpeechModels.json` and bundles it, so the finished app is about 1.09 GB;
+- resolves FluidAudio 0.18.4, pinned exactly in `Package.swift`;
+- downloads the files of each model listed under `bundled` in `Resources/SpeechModels.json` (only Nemotron) at their pinned Hugging Face revision, checks each SHA-256 and bundles them with an exact copy of that catalog; the other models are downloaded in the app only when chosen;
 - renders `Resources/AppIcon.svg` at every required size with `scripts/make-icon.swift`, and, when they're missing, two short test recordings with macOS's `say` (Daniel voice);
 - copies the sounds, the FluidAudio licence and the third-party notices;
 - signs and verifies `.build.noindex/HelloChat.app`, then prints its path.
@@ -102,13 +102,14 @@ Normal builds update through **Check for Updates…** or automatic updates.
 | `HELLOCHAT_BUILD_DIR` | Absolute directory for all build output, models, recordings and test executables. Defaults to `.build.noindex` in the repository. |
 | `HELLOCHAT_SIGNING_IDENTITY` | Code-signing identity. Defaults to your first Developer ID Application certificate, otherwise ad-hoc. |
 | `HELLOCHAT_SPEECH_FIXTURES_DIR` | Directory containing existing `SpeechCheck.wav` and `SpeechNegative.wav` to reuse instead of generating new ones. |
+| `HELLOCHAT_BUNDLED_SPEECH_MODELS` | Models to bundle: `bundled` (default, the catalog's list), `all`, or comma-separated model IDs. Only for transitional or local test builds; releases bundle the default alone. |
 
 macOS ties Microphone and Accessibility permission to the app's signature, so with ad-hoc signing it may ask again after a rebuild. The bundle identifier stays `com.ethansk.HeyChat` from the app's earlier name, so existing permissions carry over.
 
 ### Checks
 
-- `zsh scripts/test.sh` compiles and runs unit tests for phrase matching, mention filtering, Codex discovery, Voice control logic, audio handling, the transcript archive and the backup script. They never use a microphone or start a Voice call.
-- `.build.noindex/HelloChat.app/Contents/MacOS/HelloChat --check-speech` runs the bundled recordings through the real model and matcher. Add `--model parakeet160`, `--model nemotron560` or `--model appleLocal` to try another model. **Settings → Recognition → Check speech recognition** does the same from the app.
+- `zsh scripts/test.sh` compiles and runs unit tests for phrase matching, mention filtering, Codex discovery, Voice control logic, audio handling, speech model packaging and downloads (with an injected transport), the transcript archive and the backup script. They never use a microphone or start a Voice call.
+- `.build.noindex/HelloChat.app/Contents/MacOS/HelloChat --check-speech` runs the bundled recordings through the real model and matcher. Add `--model parakeet160`, `--model nemotron560` or `--model appleLocal` to try another model; a Parakeet model must be downloaded first. **Settings → Recognition → Check speech recognition** does the same from the app.
 - The same executable with `--check-phrase-variants` runs text-only checks of the compiled phrase dictionary and mention filter. It never captures audio, writes a transcript or starts Voice.
 
 These checks use fixed recordings and text. They don't show how well Hello Chat hears you in your room, or prove Voice works end to end.
@@ -118,7 +119,7 @@ These checks use fixed recordings and text. They don't show how well Hello Chat 
 The Help menu links to setup instructions and issue reporting. The main window groups the transcript, settings and commands:
 
 - **Live transcription** comes first, with the configured wake or end phrase as its call button, Refresh and the local transcript. Last command below it shows the outcome; the history button opens recent command results. Its height stays bounded while the current recognition batch remains available to scroll back through. New batches replace old text using the existing recognition reset and quiet-period rules; the Heard panel does not accumulate the entire listening session. The panel follows new words while you are at the bottom and lets you scroll back without being pulled down. Exact matches are green and alternate spellings are orange. Highlighting identifies matching text, not proof an action ran.
-- **Settings** groups Listening enabled, preparation or waiting messages when needed, the command microphone and its level, and Speech model. The heading is a label, not another button.
+- **Settings** groups Listening enabled, preparation or waiting messages when needed, the command microphone and its level, and Speech model. Speech model's gear opens **Settings → Speech Models**. The heading is a label, not another button.
 - **Commands** groups the editable Voice, music, browser and desktop phrases. Home owns these phrase and microphone editors; the separate Settings window keeps advanced options and links back to Home. Mute and Unmute control the microphone; Silence Voice and Unsilence Voice control call playback. Repeating an audio command sends another toggle.
 
 The **Switch app** panel combines the saved Switch and Open rows. Its defaults include **Switch app**, **Open app**, **Switch up**, **Switch to**, **Switch**, **Show app**, **Show me**, **Show** and **Open**, followed by an app name. Existing custom rows and dictionaries stay saved. **Add phrase** in a command’s panel adds another trigger for that command. Typing phrases separated by **/**, such as “Open app / Launch app”, adds them as separate rows when you press Return or leave the field. Extra phrases match exactly and highlight like the main phrase. Default Wake rows include **Hey Chat**, and default End rows include **Goodbye Chat**. The new rows are added once to unchanged default sections; custom main phrases are preserved, and deleted extra rows are not added again. A phrase another command already uses is ignored for the new one, and its row says which command has it. Main phrases take priority, then extra rows in list order.
@@ -127,7 +128,7 @@ Say **Show voice** to open the current call’s chat in Codex. When no call is r
 
 **Show live transcription** is a separate local command. It opens Home if closed, brings that same window forward and scrolls to the words H Chat heard. It does not require a Codex call or account. If an existing custom script already owns its phrase, that script keeps it; Home explains the conflict so you can choose different words.
 
-For a fresh installation, command recognition, the transcription view, Mac output-volume changes and command cues run locally with the bundled models; H Chat does not charge for or call a transcription API. macOS microphone permission is needed to hear commands. Codex Voice requires the user’s own available Codex account and call; Spotify volume uses the installed Spotify app and macOS Automation permission, rather than a Spotify Web API account connection. Output devices without software volume report that limitation instead of switching devices. Physical speaker switching uses the Mac’s connected outputs directly on a fresh installation, without Python, Homebrew or a separate helper. Connect a Bluetooth speaker in macOS Sound settings first, then add its spoken name in Switch Output’s gear. An already installed optional reconnect helper keeps its existing path and favourites; H Chat never retries an uncertain helper request through another route. No private device names or accounts are needed for the bundled path.
+For a fresh installation, command recognition, the transcription view, Mac output-volume changes and command cues run locally with the bundled default model; H Chat does not charge for or call a transcription API. macOS microphone permission is needed to hear commands. Codex Voice requires the user’s own available Codex account and call; Spotify volume uses the installed Spotify app and macOS Automation permission, rather than a Spotify Web API account connection. Output devices without software volume report that limitation instead of switching devices. Physical speaker switching uses the Mac’s connected outputs directly on a fresh installation, without Python, Homebrew or a separate helper. Connect a Bluetooth speaker in macOS Sound settings first, then add its spoken name in Switch Output’s gear. An already installed optional reconnect helper keeps its existing path and favourites; H Chat never retries an uncertain helper request through another route. No private device names or accounts are needed for the bundled path.
 
 **Switch Output** on Home configures spoken prefixes and speaker names. Say a prefix followed by a saved name, such as “Switch output to Kitchen”. Switch output is the stock primary, including with alternate spellings off; Switch speakers, Switch speaker, Switch audio, Change audio and Switch back remain explicit prefixes. Edit or add lines in the editor. Existing custom prefixes, spellings and destination mappings are retained. Speaker names and prefixes match exactly, ignoring capitalization and punctuation. Conflicting commands are disabled rather than choosing an output ambiguously.
 
@@ -159,9 +160,11 @@ The menu bar has **Start listening** / **Stop listening** and the same Voice con
 
 | Section | Contents |
 | --- | --- |
-| Notification Replies | Optional spoken replies after Codex notifications. **Enabled** uses the existing speech model and microphone. Edit **Reply**, **End reply**, **Cancel reply** and **Shut up** spellings here. |
+| Voice Clarity | **Improve Codex Voice clarity**, off by default, gently lifts speech frequencies in Codex audio during Voice. Other Codex sounds can also be affected. **Only during music playback** starts on and needs Spotify on the same output. Turning Clarity off releases its audio path and shows any unconfirmed cleanup. |
+| Notification Replies | Optional spoken replies after Codex notifications. **Enabled** uses the existing speech model and microphone. **Reply**, **End reply**, **Cancel reply** and **Shut up** each have an info button and a gear for their alternate spellings, like commands on Home. |
 | Automatic Listening | **Listen automatically when docked**, off by default. Starts listening 2 minutes after connecting power and an external display. Unplug either to stop automatic listening. Turning listening on yourself works with any display setup and stays on across restarts. |
 | Recognition | **Alternate spellings for default phrases** and **Check speech recognition**. Phrase and microphone editors are on Home. |
+| Speech Models | Each model's state, size once recorded and progress. **Download**, **Cancel**, **Try Again** and **Remove…** apply to optional Nemotron 3.5 and Parakeet models. The English Nemotron default is included and can't be removed; a model that's selected, waiting to be used or in use can't be removed either. Apple Speech belongs to macOS. Choose the model on Home. |
 | Disabled Commands | Turn a Home command off with **Enabled** in its gear. It stops matching and leaves Home. Open the same gear here to turn it back on; phrases, spellings, sounds, repeat choices and values are kept. Commands are enabled by default. Menu actions, buttons and Shortcuts remain available. |
 | Resources | Hello Chat's own CPU and memory, and Core ML's estimated encoder placement. |
 | Sounds | **Sound effects** (on by default), **Volume**, and a preview button for each phrase's short sound. Volume changes only H Chat's cues. |
@@ -171,9 +174,18 @@ The menu bar has **Start listening** / **Stop listening** and the same Voice con
 | Diagnostics | Timing, errors and startup request/revision metadata, which exclude recognised words. |
 | Appearance | **Bring Home forward when a phrase is heard** is on by default. Detected commands raise Home without taking keyboard focus from the app you’re using. **Open H Chat windows on** remembers your display choice and uses an available display when disconnected. Zoom starts at 100%. **View → Zoom In / Zoom Out / Actual Size** works too. |
 
-## Custom script phrases
+## Custom commands
 
-In Settings → Custom Phrases, open the configuration file, save your edits, then choose **Reload Custom Phrases**. Each entry has a name, one or more phrases, and the full path to an executable.
+A custom command is a phrase you say that runs a script. Add and edit them under **Custom Commands** on Home: **Add**, or the gear beside a command. Its editor lists the main phrase first, then any other phrases for the same command, then the script.
+
+- **Phrases** match the whole utterance exactly; capitalization, spaces and punctuation can differ. A phrase inside longer speech or a quoted or negated mention doesn't run it. Saying the command twice in a row still runs it once. Each phrase belongs to one command, and built-in commands keep priority.
+- **Name** is shown on Home and defaults to the main phrase. The command's sound follows its name and script settings, so renaming it or changing its script, arguments or folder gives it a new sound; phrase edits keep it.
+- **Script** is the full path to a script or other program, used exactly as written: spaces are fine, and there is no shell, `~` or PATH lookup. A script needs execute permission (`chmod +x`) and a first line such as `#!/bin/bash`. Alternatively choose `/bin/bash` and add the script as the first argument. The editor checks the file before you can save.
+- H Chat runs the script directly, not in Terminal, so your shell profile isn't loaded. The script gets H Chat's own PATH; for an app opened from the Finder or at login this is normally `/usr/bin:/bin:/usr/sbin:/sbin`, without Homebrew. Use full paths for other tools, or set PATH in the script. The editor shows the PATH in use and warns when a `#!/usr/bin/env` tool isn't on it.
+- **Arguments** are optional. Each row is one value given to the script exactly as typed, such as `--quick` or a path with spaces. Quotes, `~` and `$` aren't expanded.
+- **Working folder** is optional; the script starts there.
+
+Commands are saved in `CustomPhrases.json` in H Chat's Application Support folder. To edit it by hand, use the **⋯** menu beside Custom Commands to open or reload the file. If the file can't be read, Home shows why, keeps custom commands off and never rewrites it; fix it, then choose **Reload**. The file format is unchanged:
 
 ```json
 [
@@ -187,7 +199,7 @@ In Settings → Custom Phrases, open the configuration file, save your edits, th
 ]
 ```
 
-Both `arguments` and `workingDirectory` are optional. H Chat runs the executable directly after a complete matching utterance. It passes the arguments as written. Phrases embedded in longer speech do not trigger a script. Built-in commands keep priority.
+Both `arguments` and `workingDirectory` are optional. H Chat starts the script once after a complete matching utterance and doesn't retry it. Removing a command in its gear leaves the script file in place.
 
 ## Notification replies
 
@@ -199,7 +211,7 @@ can still be used.
 
 Enable **Settings → Notification Replies** with the shared Codex notification-speech integration installed. After a notification finishes, say **Reply** within five seconds, then speak your answer. If intended speech is skipped by an Agent Flow check before audio starts or audio could not be prepared, the same five-second opportunity starts when **Say Reply** appears after confirmed notification delivery. Say **End reply** to send it to the exact chat that produced the notification, or **Cancel reply** to discard it. Once Reply is confirmed, ordinary pauses keep listening until End or Cancel; losing the listener, notification owner or eligible chat still cancels without sending. The compact floating display keeps the complete original notification in every displayed state and streams the reply words while composing. It shows a pending confirmation honestly and keeps End/Cancel hints visible after Reply starts. Short content fits without filling the maximum height. Drag its header to move it, or use its close button to cancel an unsent reply. Last command keeps the outcome. Starting delivery is separate from a reply appearing in that chat. Browser video resumes after notification speech finishes while Reply continues listening, subject to a newer recording or manual playback choice.
 
-Edit the notification controls’ alternate spellings in the same Settings section. **And reply** is a built-in alternate for **End reply**. An empty spelling list keeps only the main phrase; **Recognize alternate spellings** applies to these controls too. A send spelling must finish the command: ordinary wording such as “read that and reply tomorrow” stays in the answer.
+Edit each notification control’s alternate spellings from its gear in the same Settings section. **And reply** is a built-in alternate for **End reply**. An empty spelling list keeps only the main phrase; **Recognize alternate spellings** applies to these controls too. A send spelling must finish the command: ordinary wording such as “read that and reply tomorrow” stays in the answer.
 
 After Codex accepts the reply, H Chat brings its exact originating chat forward. A failed or cancelled reply does not open a chat. Opening failure never resends an accepted reply.
 
@@ -218,6 +230,18 @@ Say **Spotify volume** followed by a number from 0 to 100 to set Spotify directl
 The original slider value is saved privately before it changes and restored after confirmed call end. If you change the slider yourself, that value wins for that call. Saved call identifiers keep a previous call's override from following you into a fresh call, including when End and Start happen between checks. Normal Hello Chat Quit restores immediately without ending the Codex call; an updater carries the saved value into the replacement app. After a crash, the next launch uses that receipt to recover. A helper that is no longer running cannot restore at a later call end.
 
 Detection uses native Accessibility notifications and fresh call controls, including calls started or stopped directly in Codex and temporary chats. Saved call-boundary metadata is supplementary evidence during reconnects; Hello Chat does not subscribe to Codex's private server, read transcripts, or write its database. Incomplete control reads remain unknown. The private metadata format and UI can change across Codex versions; live manual-end and temporary-chat acceptance must be checked against the installed version.
+
+## Codex Voice Clarity
+
+Turn on **Settings → Voice Clarity → Improve Codex Voice clarity** to hear speech more clearly over music. The curve adds up to 3 dB around 2.8 kHz, cuts 1 dB around 300 Hz, and rolls off rumble below 80 Hz. In two synthetic speech samples over generated backing, it improved speech presence around 2–4 kHz by about 2.4–2.7 dB. Integrated loudness changed by 0.0–0.1 LUFS. The filter limits sample peaks to −1 dBFS.
+
+**Only during music playback** starts on. It uses a read-only check for local Spotify playback at nonzero volume on the same output as Voice. **Allow Spotify control** grants the existing macOS Automation permission for that check. Turn the music condition off to use Clarity throughout verified Voice calls.
+
+H Chat verifies the live call, Codex's audio-service helper, and its single output stream. A private Core Audio tap equalizes that helper's output and plays it through the same device at the original sample rate and channel count. Other Codex sounds from the same helper can also be affected during the call.
+
+Turning off Clarity, quitting, ending the call, changing the output, or losing current playback evidence starts release. If Core Audio cannot confirm release, Settings shows that uncertainty and H Chat retries before creating another tap. Quit waits briefly for confirmation and can still exit if Core Audio stalls.
+
+macOS may request system audio recording permission the first time a call qualifies. Each engagement starts with an unmuted check. H Chat starts processing after it receives actual samples from that route. A silent or denied check leaves native playback available. Manage access in **System Settings → Privacy & Security → Screen & System Audio Recording**.
 
 ## Paired Macs and Codex Voice
 
@@ -252,24 +276,32 @@ Missing microphone and Voice audio bindings use Command–Control–Shift–M an
 
 | Model | Notes |
 | --- | --- |
-| Nemotron · 560 ms | Default. NVIDIA's larger Nemotron Speech Streaming EN 0.6B. |
+| Nemotron Speech EN 0.6B · 560 ms | Included default. NVIDIA’s original English streaming model. |
+| Nemotron 3.5 Latin 0.6B (supports word hints) · 560 ms | Optional multilingual Core ML model, used in English. Receives recognition-time hints from enabled commands’ main phrases. |
 | Parakeet EOU · 320 ms | NVIDIA's Parakeet Realtime EOU 120M, converted to Core ML by Fluid Inference. |
 | Parakeet EOU · 160 ms | Lower latency, with more recognition mistakes in recorded checks, including a false wake on a phrase mention and a missed end phrase. Prefer 320 ms or Nemotron for reliability. |
 | Apple Speech · local | macOS 26 only, using English speech assets already installed on your Mac. If they're missing, Hello Chat shows an error instead of downloading them. |
 
-New installations select Nemotron first. Existing saved model choices are preserved.
+New installations select the original English Nemotron first. Existing saved model choices are preserved. A local comparison of 21 synthetic clips found no overall command-accuracy gain from 3.5 or Unified over that default; it is not a physical-microphone accuracy benchmark. Nemotron 3.5 is offered for its recognition-time word hints. Unified is not exposed in this release.
 
-The three Core ML models run with `cpuAndNeuralEngine`, so GPU is excluded. Before listening, Hello Chat requires a Neural Engine and checks that Core ML's compute plan puts most of the encoder there. That's a compiler estimate, not measured utilisation: the CPU still handles audio, decoding and part of the model, and there's no Neural Engine-only mode. Apple doesn't expose where Apple Speech runs, so its Neural Engine use is unverified, and its work happens in a system service outside Hello Chat's own CPU and memory figures.
+**Word hints** use only the main phrases of applicable enabled commands, including custom commands and notification controls. They exclude alternate phrases, spelling dictionaries and variable arguments. Hints affect recognition; the usual command matching and safety checks still apply afterward. The dropdown labels word-hint support only on the model that consumes it.
+
+Only Nemotron is included in the app, so listening works offline from the first launch. Choosing an optional Nemotron 3.5 or Parakeet model that isn't downloaded asks first, then downloads its files from Hugging Face at the exact revision this release pins in `Resources/SpeechModels.json`. Progress, Cancel and Try Again appear on Home and in **Settings → Speech Models**. Recognition keeps using the current model until every file's SHA-256 matches; the choice is saved and the switch happens only then, after any current action finishes. A wrong, damaged, linked or incomplete file is never used. Offline, unreachable, full-disk and server errors are shown as such and leave the current model running. Downloads go to `~/Library/Application Support/HelloChat/SpeechModels/<model>/<revision>/`. **Remove…** deletes a downloaded model that isn't selected, waiting to be used or in use; Nemotron can't be removed. Apple Speech uses the English assets macOS already has and is never downloaded by H Chat.
+
+After updating from a version that bundled every model, a saved Parakeet choice stays saved. H Chat uses Nemotron and says so on Home until you download the saved model; it never downloads one without being asked.
+
+All four Core ML choices run with `cpuAndNeuralEngine`, so GPU is excluded. Before listening, Hello Chat requires a Neural Engine and checks that Core ML's compute plan puts most of the encoder there. That's a compiler estimate, not measured utilisation: the CPU still handles audio, decoding and part of the model, and there's no Neural Engine-only mode. Apple doesn't expose where Apple Speech runs, so its Neural Engine use is unverified, and its work happens in a system service outside Hello Chat's own CPU and memory figures.
 
 ## Privacy and Data
 
-- **Audio** is never saved. Hello Chat captures input only from the microphone you choose, without changing system audio routing, gain or volume.
+- **Audio** is never saved. Command recognition uses the microphone you choose. Optional Voice Clarity processes the verified Codex helper’s output locally and plays it through the same device.
 - **Transcripts** are saved locally by default in `~/Library/Application Support/HelloChat/Transcripts/YYYY-MM-DD/`, one JSON file per recognition context with the latest text, model, microphone name and rough phrase timestamps. Files are `0600` and folders `0700`. Turn off **Save transcripts** to stop; existing files stay.
 - Hello Chat keeps listening while Voice is on, so it can hear Bye Chat. Transcripts can include your side of the conversation and anything else the microphone picks up.
 - **Logs** in `~/Library/Logs/HelloChat/` (`events.jsonl` and `events.previous.jsonl`, each capped at 512 KiB) contain timings and errors, never recognised words.
-- **Network**: listening makes no network requests, and models are never downloaded at runtime. The build, Sparkle update checks/downloads and the optional backup script use the network. Update checks do not include saved transcripts or audio.
+- **Network**: listening makes no network requests. An optional speech model is downloaded only after you ask for it, from public Hugging Face files at a pinned revision, without cookies, credentials, audio or transcripts. The build, Sparkle update checks/downloads and the optional backup script also use the network. Update checks do not include saved transcripts or audio.
 - **Codex controls and call monitoring**: Hello Chat reads Codex's shortcuts in `~/.codex/keybindings.json` and fills missing Voice control bindings, preserving custom choices. It inspects native call controls for commands and observes call changes and saved call-start/end metadata for exact command-receipt ownership, including when optional sound effects and Spotify control are off. This supports the End cue when a call closes directly in Codex. It does not read conversation text or subscribe to a private server. Optional sound and Spotify settings do not disable the call-identity checks used by command receipts. Startup speech is handed to the local Voice skill through the private file above; Hello Chat does not navigate to a chat or submit a message. Start uses the global native shortcut without first activating Codex. The conversation, its audio, network connection and sign-in all belong to Codex.
 - **Optional Spotify control**: when enabled, native window/control notifications trigger read-only call checks in the background. A confirmed muted microphone or silenced Voice output restores the saved pre-reduction Spotify level; the conversation limit returns only when both controls are clear. H Chat's corresponding commands use the same volume owner. Manual volume changes take precedence. Hello Chat also reads only saved call-start/end metadata from Codex's local timeline. Its private `SpotifyVolume/restore.json` receipt stores the original/applied volume, both mute reasons and an opaque call identifier. macOS Automation permission permits Spotify volume access; tracks and library contents are not read.
+- **Optional Voice Clarity** (off by default): during a confirmed Voice chat, reads only Codex's audio-service helper through a private Core Audio process tap. It equalizes that audio in memory and plays it to the same output. Audio is never saved, logged or uploaded; logs record only timings, formats, device transport and outcomes. With **Only during music playback** on, it also reads Spotify's player state and volume through the Spotify Automation permission, never track details. macOS may ask for system audio recording permission when a call first qualifies.
 - **Optional notification replies**: separately reads the specified chat's saved message boundary and open-question state, then sends the completed spoken reply only to that chat. Private status files contain no speech text. The existing transcript-saving choice still applies. This feature requires the shared notification-speech integration and is off by default for new installations.
 
 ### Optional Google Drive Backup
@@ -337,6 +369,7 @@ The app's shortcut editor can also look different between presentations. The sav
 - Matching leans towards waking, so it can hear a phrase nobody said, or miss one.
 - Listening always uses some CPU. Resources in Settings shows Hello Chat's share; Neural Engine use isn't measured.
 - Detection is local, but Hello Chat isn't an offline assistant: Codex Voice needs internet.
+- Voice Clarity detects music only from Spotify. A playing output stream alone isn't proof of audible music, so Spotify's own state and volume are required too. During a Voice chat, the curve also applies to Codex's other sounds. Tap latency, acoustic echo on speakers, and listener preference still need hardware testing.
 - So far it's been used on Ethan's own Mac, not tested across a range of fresh setups.
 
 ## Upgrading From Hey Chat

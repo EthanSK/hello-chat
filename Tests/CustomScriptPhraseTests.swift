@@ -149,6 +149,180 @@ import Foundation
         let clause = [("finger", 0.2, 0.4), ("but", 0.4, 0.6), ("i", 1.5, 1.6), ("paused", 1.6, 1.9)]
         continuation.update("Finger but I paused", timings: clause)
         precondition(continuation.completed(through: 5, quietFinals: [.init("Finger but I paused")], matches: matches).isEmpty)
-        print("Custom phrases: exact forms, mentions, collisions, duplicate finals and one local fixture process passed")
+        try editorDrafts(in: directory)
+        try scriptChecksAndLiteralLaunches(in: directory)
+        print("Custom phrases: exact forms, mentions, collisions, duplicate finals, editor drafts, script checks and fixture processes passed")
+    }
+
+    // Home's editor rows become the same saved schema. Untouched fields keep their exact saved
+    // text, so the name/script sound identity and file bytes survive an open-and-save. — Claude Opus 5.5
+    static func editorDrafts(in directory: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let saved = CustomScriptPhrases.Command(name: "Fingerbot ", phrases: ["Fingerbot", "finger bot"], executable: "/bin/sh",
+                                                arguments: [], workingDirectory: nil)
+        precondition(CustomCommandDraft(saved).command == saved, "An untouched command saves exactly as loaded")
+        let reencoded = try encoder.encode(CustomCommandDraft(saved).command), original = try encoder.encode(saved)
+        precondition(reencoded == original, "Including [] arguments and the saved name")
+        var phrasesOnly = CustomCommandDraft(saved)
+        phrasesOnly.phrases.append("  finger bots ")
+        let withVariant = phrasesOnly.command
+        precondition(withVariant.phrases == ["Fingerbot", "finger bot", "finger bots"], "Saved order; a same-speech repeat is kept")
+        precondition(withVariant.name == "Fingerbot " && withVariant.arguments == [] && withVariant.workingDirectory == nil,
+                     "A phrase edit leaves the name and script definition alone")
+        let emptyArgument = CustomScriptPhrases.Command(name: "Blank", phrases: ["Blank value"], executable: "/bin/sh",
+                                                        arguments: [""], workingDirectory: "/")
+        precondition(CustomCommandDraft(emptyArgument).command == emptyArgument, "An untouched saved empty argument stays")
+
+        var fresh = CustomCommandDraft(nil)
+        precondition(fresh.phrases == [""] && fresh.command.name.isEmpty, "A new command starts with one empty main phrase")
+        fresh.phrases = ["  Lamp on ", "", "lamp on!", "Lights on", "   "]
+        fresh.executable = "  /bin/echo "
+        fresh.arguments = ["--quick", "", "two words", " spaced ", "$HOME", "~", "'quoted'", "a;b"]
+        fresh.workingDirectory = "   "
+        let created = fresh.command
+        precondition(created.name == "Lamp on", "An empty name uses the main phrase")
+        precondition(created.phrases == ["Lamp on", "lamp on!", "Lights on"], "Main phrase first, then variants in order; only blank rows are dropped")
+        precondition(created.executable == "/bin/echo" && created.workingDirectory == nil)
+        precondition(created.arguments == ["--quick", "two words", " spaced ", "$HOME", "~", "'quoted'", "a;b"],
+                     "Arguments stay literal and untrimmed; only blank rows are dropped")
+        var renamed = CustomCommandDraft(saved)
+        renamed.name = "Desk button"
+        precondition(renamed.command.name == "Desk button" && renamed.command.executable == "/bin/sh")
+
+        let blue = CustomScriptPhrases.Command(name: "Different", phrases: ["Blue lamp"], executable: "/usr/bin/true", arguments: nil, workingDirectory: nil)
+        var issues = CustomCommandDraft(nil)
+        issues.phrases = ["Lamp on", "lamp on.", "!!!", "Blue lamp", ""]
+        let found = issues.phraseIssues(otherOwners: [PhraseList.key("Blue lamp"): blue.name])
+        precondition(found == [1: .repeated, 2: .wordsNeeded, 3: .usedBy("Different")], "Row issues: repeat, punctuation only, another command's phrase")
+        do {
+            _ = try CustomScriptPhrases(entries: [created, .init(name: "Other", phrases: ["LIGHTS ON"], executable: "/bin/echo", arguments: nil, workingDirectory: nil)])
+            preconditionFailure("Two commands cannot own one phrase")
+        } catch CustomScriptPhrases.ConfigError.duplicatePhrase {}
+
+        // The configured variants load from the one file and match only as whole utterances.
+        let file = directory.appendingPathComponent("DraftPhrases.json")
+        try CustomScriptPhrases(entries: [created, blue]).save(replacing: [], to: file)
+        let loaded = try CustomScriptPhrases.load(from: file)
+        precondition(loaded.entries == [created, blue], "Order and every saved field are retained")
+        let handFormatted = Data(" \n".utf8) + (try Data(contentsOf: file)) + Data("\n ".utf8)
+        try handFormatted.write(to: file)
+        try loaded.save(replacing: loaded.entries, to: file)
+        let unchangedBytes = try Data(contentsOf: file)
+        precondition(unchangedBytes == handFormatted, "An untouched editor preserves hand formatting")
+        for spoken in ["Lamp on", "lamp on.", "LIGHTS ON", "lights-on"] { precondition(loaded.command(for: spoken) == created, spoken) }
+        for mention in ["turn the lights on", "lamp on please", "I said lamp on", "lights"] { precondition(loaded.command(for: mention) == nil, mention) }
+        precondition(loaded.command(for: "blue lamp") == blue)
+    }
+
+    // The launcher's direct-exec rules, checked against task-owned fixtures only. — Claude Opus 5.5
+    static func scriptChecksAndLiteralLaunches(in directory: URL) throws {
+        let files = FileManager.default
+        let folder = directory.appendingPathComponent("Script folder with spaces")
+        let tools = directory.appendingPathComponent("fixture-tools")
+        let spacedTools = directory.appendingPathComponent("fixture tools")
+        for path in [folder, tools, spacedTools] { try files.createDirectory(at: path, withIntermediateDirectories: true) }
+        func write(_ name: String, in parent: URL? = nil, _ text: String, mode: Int = 0o755) throws -> String {
+            let url = (parent ?? folder).appendingPathComponent(name)
+            try Data(text.utf8).write(to: url)
+            try files.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+            return url.path
+        }
+        // Outputs are relative, so they land in the command's working folder.
+        let bash = try write("run fixture.sh", "#!/bin/bash\nfor value in \"$@\"; do printf '[%s]\\n' \"$value\"; done >> arguments.txt\n")
+        let envBash = try write("env bash.sh", "#!/usr/bin/env bash\nexit 0\n")
+        _ = try write("hchat-fixture-tool", in: tools, "#!/bin/sh\nprintf 'tool\\n' >> tool.txt\n")
+        let spacedTool = try write("hchat-fixture-tool", in: spacedTools, "#!/bin/sh\nexit 0\n")
+        let envTool = try write("env tool.sh", "#!/usr/bin/env hchat-fixture-tool\n")
+        // Darwin requires a native interpreter in #!; another shell script is
+        // not a valid interpreter. Keep this PATH-independent fixture native. — GPT-6.1 Sol
+        let absoluteTool = try write("absolute tool.sh", "#!/bin/sh\nprintf 'absolute\\n' >> tool.txt\n")
+        let spacedInterpreter = try write("spaced interpreter.sh", "#!\(spacedTool)\n")
+        let noFirstLine = try write("no first line.sh", "printf 'ran\\n' >> ran.txt\n")
+        let empty = try write("empty.sh", "")
+        let notExecutable = try write("not executable.sh", "#!/bin/bash\nexit 0\n", mode: 0o644)
+        let missingInterpreter = try write("missing interpreter.sh", "#!/no/such/interpreter\n")
+        let windows = try write("windows.sh", "#!/bin/bash\r\nexit 0\r\n")
+        let app = folder.appendingPathComponent("Fixture.app")
+        try files.createDirectory(at: app, withIntermediateDirectories: true)
+        let guiPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+        func check(_ path: String, searchPath: String = guiPath) -> CustomScriptCheck { .script(path, searchPath: searchPath) }
+
+        let fifo = folder.appendingPathComponent("not-a-program.fifo")
+        precondition(mkfifo(fifo.path, 0o700) == 0)
+        precondition(check(fifo.path).problem?.contains("script or program file") == true, "A FIFO must not wait for a writer")
+        let linkedPipe = folder.appendingPathComponent("linked-fifo")
+        try files.createSymbolicLink(at: linkedPipe, withDestinationURL: fifo)
+        precondition(check(linkedPipe.path).problem != nil, "A link to a special file is also rejected")
+        let linkedScript = folder.appendingPathComponent("linked-valid-script")
+        try files.createSymbolicLink(atPath: linkedScript.path, withDestinationPath: bash)
+        precondition(check(linkedScript.path).problem == nil, "A normal executable link stays valid")
+        precondition(check("/" + String(repeating: "x ", count: Int(PATH_MAX))).problem?.contains("too long") == true)
+
+        let problems: [(String, String)] = [
+            ("", "Choose the script"), ("~/bin/run.sh", "~ isn’t expanded"), ("run fixture.sh", "doesn’t search PATH"),
+            ("\"\(bash)\"", "Remove the quotes"), (bash.replacingOccurrences(of: " ", with: "\\ "), "Remove the quotes"),
+            (folder.appendingPathComponent("missing.sh").path, "No file at this path."), ("/bin/sh -c true", "Add arguments below"),
+            (folder.path, "not a folder"), (app.path, "/usr/bin/open"), (notExecutable, "chmod +x"),
+            (noFirstLine, "#!/bin/bash"), (empty, "#!/bin/bash")]
+        for (path, expected) in problems {
+            let result = check(path)
+            precondition(result.problem?.contains(expected) == true, "\(path): \(result)")
+        }
+        for (path, interpreter) in [(bash, "/bin/bash"), (envBash, "/usr/bin/env bash"), (absoluteTool, "/bin/sh")] {
+            precondition(check(path) == .init(problem: nil, warning: nil, interpreter: interpreter), path)
+        }
+        precondition(check("/bin/sh") == .init(problem: nil, warning: nil, interpreter: nil), "A Mac program runs directly")
+        precondition(check(envTool).warning?.contains("H Chat’s PATH doesn’t include hchat-fixture-tool") == true, "Finder-launched PATH lacks the tool")
+        precondition(check(envTool, searchPath: guiPath + ":" + tools.path).warning == nil, "The same PATH lookup succeeds when H Chat's PATH has it")
+        precondition(check(missingInterpreter).warning?.contains("/no/such/interpreter") == true)
+        precondition(check(spacedInterpreter).warning?.contains("can’t use a path with spaces") == true, "#! splits at the first space")
+        precondition(check(windows).warning?.contains("Unix line endings") == true)
+        for (path, problem) in [("", nil), ("~/work", "~"), ("work", "starting with /"), (bash, "No folder"),
+                                (folder.appendingPathComponent("missing").path, "No folder"), (folder.path, nil)] as [(String, String?)] {
+            let result = CustomScriptCheck.folder(path)
+            precondition(problem.map { result?.contains($0) == true } ?? (result == nil), path)
+        }
+
+        // One launch: spaces, quotes, $, ~, ; and * are each one literal value, never shell syntax.
+        func run(_ executable: String, _ arguments: [String]?) throws -> Int32 {
+            let command = CustomScriptPhrases.Command(name: "Fixture", phrases: ["Fixture"], executable: executable,
+                                                      arguments: arguments, workingDirectory: folder.path)
+            let process = try command.launch { _ in }
+            process.waitUntilExit()
+            return process.terminationStatus
+        }
+        let literal = ["--flag", "two words", "$HOME", "~", "'quoted'", "a;b", "*", ""]
+        func output(_ name: String) throws -> String { try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8) }
+        let literalStatus = try run(bash, literal)
+        precondition(literalStatus == 0)
+        let received = try output("arguments.txt")
+        precondition(received == literal.map { "[\($0)]\n" }.joined(), "Exactly one run, each argument literal: \(received)")
+        let viaBash = try run("/bin/bash", [bash, "via bash"])
+        precondition(viaBash == 0, "/bin/bash plus the script as the first argument")
+        let afterBash = try output("arguments.txt")
+        precondition(afterBash == received + "[via bash]\n")
+
+        // No shell runs a file without #!, and a file without execute permission can't start.
+        for path in [noFirstLine, notExecutable] {
+            if let status = try? run(path, nil) { precondition(status != 0, path) }
+        }
+        precondition(!files.fileExists(atPath: folder.appendingPathComponent("ran.txt").path), "A file without #! is never run by a shell")
+
+        // The script inherits H Chat's PATH. A Finder-like PATH can't find the fixture tool; the
+        // check above predicted that. Adding its folder to the same PATH makes env find it.
+        let originalPath = ProcessInfo.processInfo.environment["PATH"]
+        defer { if let originalPath { setenv("PATH", originalPath, 1) } else { unsetenv("PATH") } }
+        setenv("PATH", guiPath, 1)
+        let missingTool = try run(envTool, nil)
+        precondition(missingTool != 0, "env can't find a tool outside H Chat's PATH")
+        precondition(!files.fileExists(atPath: folder.appendingPathComponent("tool.txt").path))
+        let fullPath = try run(absoluteTool, nil)
+        precondition(fullPath == 0, "A full interpreter path doesn't depend on PATH")
+        setenv("PATH", guiPath + ":" + tools.path, 1)
+        let foundTool = try run(envTool, nil)
+        precondition(foundTool == 0)
+        let toolRuns = try output("tool.txt")
+        precondition(toolRuns == "absolute\ntool\n", "Each launch ran once")
     }
 }

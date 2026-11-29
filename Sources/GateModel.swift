@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import AVFoundation
+import Combine
 import SwiftUI
 
 @MainActor final class GateModel: ObservableObject {
@@ -374,6 +375,8 @@ import SwiftUI
     private let voicePeerPriority = VoicePeerPriority()
     private let voicePeerMailbox = VoicePeerMailbox(handler: VoicePeerControl.respond)
     let spotifyVolume: SpotifyVoiceVolume
+    // Owns its settings and status; started only with normal Voice ownership. — Claude Opus 5.5
+    let voiceClarity = VoiceClarity()
     @Published var spotifyVolumeLimit = SpotifyVolumePolicy.limit() {
         didSet {
             UserDefaults.standard.set(spotifyVolumeLimit, forKey: SpotifyVolumePolicy.preferenceKey)
@@ -429,13 +432,19 @@ import SwiftUI
             dockDelay.invalidateStartup(); policy.resume(); applyAutomaticListening()
         }
     }
-    @Published var speechModel = SpeechModel.saved() {
-        didSet {
-            guard speechModel != oldValue else { return }
-            UserDefaults.standard.set(speechModel.rawValue, forKey: "speechModel")
-            selectSpeechModel()
-        }
-    }
+    // The saved choice, a choice still downloading and the model recognition uses are
+    // separate (SpeechModelSelection), so a download never interrupts working
+    // recognition and a missing saved model keeps its preference. Only
+    // requestSpeechModel and a verified, still-current download write the preference.
+    // — Claude Opus 5.5
+    let speechModels: SpeechModelLibrary
+    @Published private(set) var speechSelection: SpeechModelSelection
+    var speechModel: SpeechModel { speechSelection.saved }
+    var runningSpeechModel: SpeechModel { speechSelection.running }
+    var pendingSpeechModel: SpeechModel? { speechSelection.pending }
+    @Published private(set) var speechModelSwitchWaiting = false
+    private var speechModelSwitchTask: Task<Void, Never>?
+    private var speechModelSwitchObservations: [AnyCancellable] = []
     @Published private(set) var changingModel = false
     @Published var wakePhrase = PhraseSlot.wakePhrase.savedValue() {
         didSet { UserDefaults.standard.set(wakePhrase, forKey: "wakePhrase"); updatePhrases() }
@@ -934,7 +943,11 @@ import SwiftUI
 
     // The meter diagnostic constructs this model before normal app ownership;
     // it must not start the optional Spotify side effect.
-    init(enableSpotifyControl: Bool = true, voice: NativeVoice? = nil) {
+    init(enableSpotifyControl: Bool = true, voice: NativeVoice? = nil,
+         speechModels suppliedSpeechModels: SpeechModelLibrary? = nil) {
+        let speechModels = suppliedSpeechModels ?? SpeechModelLibrary()
+        self.speechModels = speechModels
+        speechSelection = SpeechModelSelection(saved: .saved(), canRun: speechModels.canRun)
         self.voice = voice ?? NativeVoice(diagnostics: .shared)
         spotifyVolume = SpotifyVoiceVolume(monitor: voiceCalls)
         repetitions.onProgress = { [weak self] progress in
@@ -1002,7 +1015,7 @@ import SwiftUI
             self.startupSpeech = capture
             if complete { self.finishStartupSpeech(preserveRequested: true, boundary: .utterance) }
         }
-        listener.onWaiting = { [weak self] in self?.repetitions.cancelPending(); self?.archive.boundary(); self?.standaloneWake.reset(); self?.resetAudioPhrases(); self?.detectionRunning = false }
+        listener.onWaiting = { [weak self] in self?.repetitions.cancelPending(); self?.archive.boundary(); self?.standaloneWake.reset(); self?.resetAudioPhrases(); self?.detectionRunning = false; self?.meter.reset() }
         listener.onAudioActivity = { [weak self] level, seconds, audioTime in
             self?.latestAudioTime = audioTime
             self?.standaloneWake.audio(level: level, seconds: seconds, at: audioTime)
@@ -1029,7 +1042,7 @@ import SwiftUI
         listener.onFrame = { [weak self] utteranceEnded in
             self?.speechRecovery.processed(at: Diagnostics.now)
             // Apple finals close repeat/value bookkeeping, without changing its separate startup-capture boundary. — GPT-6.1 Sol
-            if utteranceEnded, self?.speechModel == .appleLocal {
+            if utteranceEnded, self?.runningSpeechModel == .appleLocal {
                 self?.repetitions.endUtterance()
                 self?.finalValueFrame = true
             }
@@ -1049,7 +1062,7 @@ import SwiftUI
         listener.onCompletedCommandUtterance = { [weak self] utterance in
             self?.runCustomScript(for: utterance)
         }
-        listener.onLevel = { [weak self] in self?.meter.level = $0 }
+        listener.onLevel = { [weak self] in self?.meter.show($0) }
         listener.onError = { [weak self] error in
             guard let self else { return }
             if SpeechRecovery.isTransient(error) { self.recoverSpeech(error) }
@@ -1086,6 +1099,11 @@ import SwiftUI
                          stopSpeakingSpellings: self.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey],
                          alternateSpellings: self.similarPhrases)
         }
+        let notificationSettingsChanged = notificationReplies.settings.changed
+        notificationReplies.settings.changed = { [weak self] in
+            notificationSettingsChanged?()
+            self?.updateRecognitionWordHints()
+        }
         notificationReplies.resetRecognition = { [weak self] in
             guard let self else { return }
             self.repetitions.cancelPending(); self.endPhrase.reset(); self.standaloneWake.reset(); self.resetAudioPhrases()
@@ -1111,7 +1129,7 @@ import SwiftUI
         listener.onReplyInterruption = { [weak self] in self?.notificationReplies.interrupted($0) }
         listener.onComputePlan = { [weak self] share in
             guard let self else { return }
-            guard self.speechModel.neuralPlacementKnown else {
+            guard self.runningSpeechModel.neuralPlacementKnown else {
                 self.computeDetail = "Apple runs recognition locally and manages processor placement. Neural Engine use isn't verified. App CPU and memory exclude Apple's speech service."
                 return
             }
@@ -1140,7 +1158,17 @@ import SwiftUI
             self.retrySpeechAfterEnvironmentChange()
         }
         dock.onWake = { [weak self] in self?.retrySpeechAfterEnvironmentChange() }
-        listener.model = speechModel
+        speechModels.onEvent = { name, numbers, info in Diagnostics.shared.record(name, numbers: numbers, info: info) }
+        speechModels.onInstalled = { [weak self] in self?.speechModelInstalled($0) }
+        speechModelSwitchObservations = [
+            objectWillChange.sink { [weak self] _ in self?.schedulePendingSpeechModelSwitch() },
+            notificationReplies.objectWillChange.sink { [weak self] _ in self?.schedulePendingSpeechModelSwitch() }
+        ]
+        if speechModel != runningSpeechModel {
+            // Typically an older full bundle replaced by a default-only update. Nothing is downloaded.
+            Diagnostics.shared.record("speech.model.saved_unavailable", info: ["saved": speechModel.rawValue, "running": runningSpeechModel.rawValue])
+        }
+        listener.model = runningSpeechModel
         updateComputeLabel()
         appCommandDetector.usesEditableShortForms = UserDefaults.standard.bool(forKey: PhraseList.editableShortFormsKey)
         updatePhrases()
@@ -1185,6 +1213,7 @@ import SwiftUI
                     }
                 }
                 self.spotifyVolume.observe(state)
+                self.voiceClarity.observe(state)
                 self.voicePeerPriority.observe(state)
                 self.voiceStatusRefresh.observe(state.presence, at: state.observedAt)
                 self.scheduleObservedVoiceEnd()
@@ -1195,6 +1224,7 @@ import SwiftUI
             }
             voiceCalls.onMetadataChanged = { [weak self] in self?.applyPendingModelBarSpeed() }
             spotifyVolume.setEnabled(lowerSpotifyDuringChat)
+            voiceClarity.start()
             if voicePeerPriority.enabled { voicePeerMailbox.start() }
             updateVoiceCallMonitoring()
         }
@@ -1420,12 +1450,93 @@ import SwiftUI
         dockDelay.cancel()
     }
     private func updateComputeLabel() {
-        computeText = speechModel.neuralPlacementKnown ? "Local speech · Neural Engine + CPU" : "Apple local speech"
-        computeDetail = speechModel.neuralPlacementKnown ? "Checking local model…" : "Apple manages processor placement. Neural Engine use isn't verified. App CPU and memory exclude Apple's speech service."
+        computeText = runningSpeechModel.neuralPlacementKnown ? "Local speech · Neural Engine + CPU" : "Apple local speech"
+        computeDetail = runningSpeechModel.neuralPlacementKnown ? "Checking local model…" : "Apple manages processor placement. Neural Engine use isn't verified. App CPU and memory exclude Apple's speech service."
+    }
+    // Home's picker and agent control. A usable model commits and restarts listening
+    // at once, as before. A missing one returns needsDownload; the caller asks the user
+    // first, and the preference changes only once that download is verified.
+    @discardableResult
+    func requestSpeechModel(_ model: SpeechModel) -> SpeechModelSelection.Request {
+        guard speechModels.status(model).unavailableReason == nil else { return .unchanged }
+        var selection = speechSelection
+        let outcome = selection.request(model, canRun: speechModels.canRun)
+        guard outcome == .committed else { return outcome }
+        speechSelection = selection
+        UserDefaults.standard.set(speechModel.rawValue, forKey: "speechModel")
+        applyRunningSpeechModel(immediately: true)
+        return outcome
+    }
+    // After an explicit Download. `select` records it as the requested model.
+    func downloadSpeechModel(_ model: SpeechModel, select: Bool) {
+        guard speechModels.needsDownload(model) else { return }
+        if select {
+            var selection = speechSelection
+            selection.awaitDownload(model)
+            speechSelection = selection
+        }
+        speechModels.download(model)
+    }
+    func cancelSpeechModelDownload(_ model: SpeechModel) {
+        speechModels.cancel(model)
+        speechModels.dismissFailure(model)
+        if pendingSpeechModel == model {
+            var selection = speechSelection
+            selection.cancelPending()
+            speechSelection = selection
+        }
+    }
+    // Downloaded models only; never the saved, requested or running one, or the bundled default.
+    func removeSpeechModel(_ model: SpeechModel) throws {
+        try speechModels.remove(model, protected: speechSelection.protects(model))
+    }
+    private func speechModelInstalled(_ model: SpeechModel) {
+        var selection = speechSelection
+        if selection.installed(model) {
+            speechSelection = selection
+            UserDefaults.standard.set(speechModel.rawValue, forKey: "speechModel")
+            Diagnostics.shared.record("speech.model.selected_after_download", info: ["model": model.rawValue])
+        }
+        applyRunningSpeechModel(immediately: false)
+    }
+    // A finished download can arrive during a Voice start, the opening capture, a reply
+    // or a speech check. Recognition keeps its current model until that finishes.
+    private var speechModelSwitchAllowed: Bool {
+        !busy && !checkingSpeech && !changingModel && !capturingStartupSpeech && !notificationReplies.hasOpenAttempt && !quitting
+    }
+    private func applyRunningSpeechModel(immediately: Bool) {
+        guard SpeechModelSelection.runnable(speechModel, speechModels.canRun) != runningSpeechModel else {
+            speechModelSwitchTask?.cancel(); speechModelSwitchTask = nil; speechModelSwitchWaiting = false
+            return
+        }
+        guard immediately || speechModelSwitchAllowed else {
+            if !speechModelSwitchWaiting { speechModelSwitchWaiting = true }
+            return
+        }
+        speechModelSwitchTask?.cancel(); speechModelSwitchTask = nil; speechModelSwitchWaiting = false
+        var selection = speechSelection
+        guard selection.resolveRunning(canRun: speechModels.canRun) else { return }
+        speechSelection = selection
+        Diagnostics.shared.record("speech.model.running", info: ["model": runningSpeechModel.rawValue])
+        selectSpeechModel()
+    }
+    // A published completion wakes the pending switch. Yield only past the
+    // publisher's will-change callback, so it reads the committed state;
+    // there is no periodic check or added timed pause. Found and fixed by
+    // GPT-6.1 Sol. — GPT-6.1 Sol
+    private func schedulePendingSpeechModelSwitch() {
+        guard speechModelSwitchWaiting, speechModelSwitchTask == nil else { return }
+        speechModelSwitchTask = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard !Task.isCancelled, let self else { return }
+            self.speechModelSwitchTask = nil
+            guard self.speechModelSwitchWaiting, self.speechModelSwitchAllowed else { return }
+            self.applyRunningSpeechModel(immediately: true)
+        }
     }
     private func selectSpeechModel() {
         phraseUpdateTask?.cancel()
-        listener.model = speechModel
+        listener.model = runningSpeechModel
         updateComputeLabel()
         transcript = ""; endPhrase.reset(); error = nil
         if enabled, !checkingSpeech {
@@ -1517,23 +1628,25 @@ import SwiftUI
         Diagnostics.shared.record("speech.recovery.environment_changed")
         restartMicrophone(settle: true)
     }
+    // Home's Custom Commands owns CustomPhrases.json. The status is empty while the file loads;
+    // otherwise it explains a load or open failure beside that section's file controls.
     func loadCustomScriptPhrases() {
         do {
-            let phrases = try CustomScriptPhrases.load()
-            customScriptPhrases = phrases
-            customScriptStatus = phrases.count == 1 ? "1 custom command loaded." : "\(phrases.count) custom commands loaded."
+            customScriptPhrases = try CustomScriptPhrases.load()
+            customScriptStatus = ""
         } catch {
             customScriptPhrases = nil
-            customScriptStatus = "Couldn't load custom phrases. " + error.localizedDescription
+            customScriptStatus = "Couldn't load custom commands. " + error.localizedDescription
         }
+        updateRecognitionWordHints()
     }
 
     func openCustomScriptPhrases() {
         do {
             let file = try CustomScriptPhrases.openableFile()
-            if !NSWorkspace.shared.open(file) { customScriptStatus = "Couldn't open the custom phrases file." }
+            if !NSWorkspace.shared.open(file) { customScriptStatus = "Couldn't open CustomPhrases.json." }
         } catch {
-            customScriptStatus = "Couldn't open the custom phrases file."
+            customScriptStatus = "Couldn't open CustomPhrases.json."
         }
     }
 
@@ -1547,23 +1660,27 @@ import SwiftUI
         } else {
             updated.append(command)
         }
+        // The editor shows the same checks; this rejects a launch that can't work. — Claude Opus 5.5
+        if let problem = CustomScriptCheck.script(command.executable).problem { throw BridgeError.message(problem) }
+        if let problem = CustomScriptCheck.folder(command.workingDirectory ?? "") { throw BridgeError.message(problem) }
         let validated = try CustomScriptPhrases(entries: updated)
         if let conflict = command.phrases.first(where: { reservesCustomPhrase($0, includeDisabledSpeakers: true) }) {
             throw BridgeError.message("Another command already uses “\(conflict)”.")
         }
-        let files = FileManager.default
-        var executableIsDirectory = ObjCBool(false)
-        guard files.fileExists(atPath: command.executable, isDirectory: &executableIsDirectory),
-              !executableIsDirectory.boolValue, files.isExecutableFile(atPath: command.executable) else {
-            throw BridgeError.message("Choose an executable file.")
-        }
-        if let folder = command.workingDirectory {
-            var isDirectory = ObjCBool(false)
-            guard files.fileExists(atPath: folder, isDirectory: &isDirectory), isDirectory.boolValue else {
-                throw BridgeError.message("Choose an existing working folder.")
-            }
-        }
         do { try validated.save(replacing: expected) }
+        catch {
+            loadCustomScriptPhrases()
+            throw error
+        }
+        loadCustomScriptPhrases()
+    }
+
+    // Removes one saved command after the same stale-editor check. Its script file is untouched.
+    func removeCustomCommand(at index: Int, replacing expected: [CustomScriptPhrases.Command]) throws {
+        guard customCommands == expected, expected.indices.contains(index) else { throw CustomScriptPhrases.ConfigError.changed }
+        var updated = expected
+        updated.remove(at: index)
+        do { try CustomScriptPhrases(entries: updated).save(replacing: expected) }
         catch {
             loadCustomScriptPhrases()
             throw error
@@ -1610,7 +1727,7 @@ import SwiftUI
             feedback.play(custom: command.soundIdentity, valid: { [weak self] in self?.quitting == false })
             Diagnostics.shared.record("custom_script.started")
         } catch {
-            lastEvent = "Couldn't run \(command.name). Check the executable and its working folder."
+            lastEvent = "Couldn't run \(command.name). Check its script and working folder in Custom Commands."
             Diagnostics.shared.failure("custom_script.launch_failed", error)
         }
     }
@@ -1651,20 +1768,34 @@ import SwiftUI
         if cancelPendingApps { cancelAppCommands() }
         listener.contextualPhrases = PhraseSlot.allCases.flatMap { patterns(for: $0).map(\.text) } + activeSpeakerCommands.map { $0.pattern.text }
             + [NotificationReplyCore.Commands.replyPhrase, NotificationReplyCore.Commands.endReplyPhrase, NotificationReplyCore.Commands.cancelReplyPhrase, NotificationReplyCore.Commands.stopSpeakingPhrase]
+        updateRecognitionWordHints()
         endPhrase.reset()
         standaloneWake.reset()
         resetAudioPhrases()
         if enabled { listener.discardPendingRecognition() } // Apply edited phrases to fresh audio; resetting counters must not replay a keyword from the old transcript.
         if status == "Listening" || status == "Off" { showListening() }
         phraseUpdateTask?.cancel()
-        if speechModel == .appleLocal, enabled {
+        if runningSpeechModel == .appleLocal, enabled {
             phraseUpdateTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 guard !Task.isCancelled, let self, self.enabled,
-                      self.speechModel == .appleLocal else { return }
+                      self.runningSpeechModel == .appleLocal else { return }
                 self.restartMicrophone()
             }
         }
+    }
+    private func updateRecognitionWordHints() {
+        let mainCustomPhrases = (customScriptPhrases?.entries ?? []).compactMap { command -> String? in
+            guard let main = command.phrases.first, !reservesCustomPhrase(main) else { return nil }
+            return main
+        }
+        let notificationPhrases = notificationReplies.settings.enabled
+            ? [NotificationReplyCore.Commands.replyPhrase, NotificationReplyCore.Commands.endReplyPhrase,
+               NotificationReplyCore.Commands.cancelReplyPhrase, NotificationReplyCore.Commands.stopSpeakingPhrase] : []
+        listener.recognitionWordHints = RecognitionWordHints.phrases(configuration: phraseConfiguration,
+            enabledSlots: Set(PhraseSlot.allCases.filter { commandAvailability.isEnabled($0) }),
+            speakerPrefix: activeSpeakerCommands.isEmpty ? nil : SpeakerOutputSettings.lines(speakerOutputSettings.prefixes).first,
+            customMainPhrases: mainCustomPhrases, notificationPhrases: notificationPhrases)
     }
     func refreshPermissions() {
         shortcutNotice = VoiceBridge.shortcutSetupMessage() // A Codex restart can apply the saved keys while H Chat stays running.
@@ -1718,11 +1849,11 @@ import SwiftUI
                       let negativeURL = Bundle.main.url(forResource: "SpeechNegative", withExtension: "wav") else {
                     throw BridgeError.message("The speech sample is missing. Reinstall Hello Chat.")
                 }
-                let normalized = await SpeechCheck().run(url: url, channels: 20, similar: similarPhrases, model: speechModel)
-                let negative = await SpeechCheck().run(url: negativeURL, channels: 20, similar: similarPhrases, model: speechModel)
+                let normalized = await SpeechCheck().run(url: url, channels: 20, similar: similarPhrases, model: runningSpeechModel)
+                let negative = await SpeechCheck().run(url: negativeURL, channels: 20, similar: similarPhrases, model: runningSpeechModel)
                 let wake = normalized.commands.contains(.wake), mute = normalized.commands.contains(.sleep)
                 let ignored = negative.commands.isEmpty && PhraseMatcher.words(negative.text).contains("weather")
-                let placement = speechModel.neuralPlacementKnown ? "Encoder plan: \(Int((normalized.neuralShare * 100).rounded()))% Neural Engine; CPU also used" : "Apple manages processor placement; Neural Engine use isn't verified."
+                let placement = runningSpeechModel.neuralPlacementKnown ? "Encoder plan: \(Int((normalized.neuralShare * 100).rounded()))% Neural Engine; CPU also used" : "Apple manages processor placement; Neural Engine use isn't verified."
                 speechCheckText = "Sample: \(normalized.text)\nRecorded wake phrase: \(wake ? "detected" : "not detected")\nRecorded end phrase: \(mute ? "detected" : "not detected")\nOther speech: \(negative.text)\nFalse activation: \(ignored ? "none" : "check failed")\n\(placement)"
             } catch { speechCheckText = error.localizedDescription }
             checkingSpeech = false
@@ -1800,7 +1931,7 @@ import SwiftUI
         phraseUpdateTask?.cancel(); phraseUpdateTask = nil
         generation = UUID(); listeningTask?.cancel(); listeningTask = nil
         voiceTask?.cancel()
-        listener.stop(); enabled = false; detectionRunning = false; changingModel = false; meter.level = 0
+        listener.stop(); enabled = false; detectionRunning = false; changingModel = false; meter.reset()
     }
     func turnOff(preservingCall: Bool = false) {
         let previous = voiceTask
@@ -2239,7 +2370,7 @@ import SwiftUI
         // A rewritten transcript can have a different token layout from its timing hypothesis.
         // Never attribute its command to an unrelated word in the previous timing batch.
         receiptWordEnds = timings.map(\.word) == PhraseMatcher.words(text) ? timings.map(\.end) : []
-        if saveTranscripts { archive.update(text, model: speechModel.rawValue, microphone: inputs.selectedName) }
+        if saveTranscripts { archive.update(text, model: runningSpeechModel.rawValue, microphone: inputs.selectedName) }
         let changed = transcript != text
         if changed {
             transcript = text
@@ -2676,6 +2807,7 @@ import SwiftUI
         quitting = false; busy = false; voiceTask = nil
         outputVolumeCommands.resume()
         spotifyVolume.setEnabled(lowerSpotifyDuringChat)
+        voiceClarity.start()
         if voicePeerPriority.enabled { voicePeerMailbox.start() }
         updateVoiceCallMonitoring()
         microphone = await voice.reattachAfterFailedUpdate()
@@ -2690,6 +2822,9 @@ import SwiftUI
         updateListeningDelay = dockDelay
         if enabled { updateListeningDelay?.resumeActiveSession() }
         quitting = true
+        // Begin releasing H Chat's Voice audio path before other quit work. — Claude Opus 5.5; GPT-6.2 Sol
+        voiceClarity.stop()
+        speechModelSwitchTask?.cancel(); speechModelSwitchTask = nil
         outputVolumeCommands.stopAccepting()
         await notificationReplies.shutdown()
         showVoiceTask?.cancel()
@@ -2719,6 +2854,10 @@ import SwiftUI
         archive.flush()
         await startupSpeechFile.flush()
         await spotifyVolume.shutdown(preservingVolume: preservingSpotify)
+        // Updates wait for model transfers (UpdateSafety); normal Quit stops them and
+        // their staging folders are removed. Installed models are untouched.
+        await speechModels.cancelAll()
+        await voiceClarity.shutdown()
         return true
     }
 }

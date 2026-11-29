@@ -3,7 +3,7 @@ import PackageDescription
 let package = Package(
     name: "HelloChat",
     platforms: [.macOS(.v15)],
-    dependencies: [.package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.17.7", traits: []),
+    dependencies: [.package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.4", traits: []),
                    .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.10.1")],
     targets: [.executableTarget(name: "HelloChat", dependencies: [.product(name: "FluidAudio", package: "FluidAudio"),
                                                                   .product(name: "Sparkle", package: "Sparkle")],

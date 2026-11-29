@@ -17,6 +17,56 @@ extension NotificationReplyCoordinator.Readiness {
     }
 }
 
+/// The four real notification controls, in their existing order. Each phrase is fixed; its saved
+/// alternate spellings are the only per-control setting. — Claude Opus 5.5
+enum NotificationReplyControl: String, CaseIterable, Identifiable {
+    case reply, end, cancel, stop
+    var id: String { rawValue }
+    var phrase: String {
+        switch self {
+        case .reply: return NotificationReplyCore.Commands.replyPhrase
+        case .end: return NotificationReplyCore.Commands.endReplyPhrase
+        case .cancel: return NotificationReplyCore.Commands.cancelReplyPhrase
+        case .stop: return NotificationReplyCore.Commands.stopSpeakingPhrase
+        }
+    }
+    // Rows keep the existing names; the caption below shows the configured phrase, as on Home.
+    var title: String { phrase }
+    var builtIn: [String] {
+        switch self {
+        case .reply: return NotificationReplyCore.Commands.defaultReplySpellings
+        case .end: return NotificationReplyCore.Commands.defaultEndReplySpellings
+        case .cancel: return NotificationReplyCore.Commands.defaultCancelReplySpellings
+        case .stop: return NotificationReplyCore.Commands.defaultStopSpeakingSpellings
+        }
+    }
+    // Existing spelling-button identifiers, kept on the same button inside each gear.
+    var identifier: String {
+        switch self {
+        case .reply: return "notificationReplySpellings"
+        case .end: return "notificationEndReplySpellings"
+        case .cancel: return "notificationCancelReplySpellings"
+        case .stop: return "notificationStopSpeakingSpellings"
+        }
+    }
+    var settingsIdentifier: String {
+        switch self {
+        case .reply: return "notificationReplySettings"
+        case .end: return "notificationEndReplySettings"
+        case .cancel: return "notificationCancelReplySettings"
+        case .stop: return "notificationStopSpeakingSettings"
+        }
+    }
+    func help(commandSeconds: Double) -> String {
+        switch self {
+        case .reply: return "Starts your reply. Say it within \(Int(commandSeconds)) seconds after a notification finishes, or when Say Reply appears if speech was skipped. Pauses keep listening."
+        case .end: return "Sends your reply to the original chat."
+        case .cancel: return "Discards your reply. Nothing is sent."
+        case .stop: return "Stops the notification that’s speaking and cancels its reply."
+        }
+    }
+}
+
 struct NotificationReplySettingsSection: View {
     @ObservedObject var settings: NotificationReplySettings
     @Binding var replySpellings: [String]?
@@ -25,54 +75,51 @@ struct NotificationReplySettingsSection: View {
     @Binding var stopSpeakingSpellings: [String]?
     let similar: Bool
     let readiness: () -> NotificationReplyCoordinator.Readiness
-    private enum Control: CaseIterable { case reply, end, cancel, stop
-        var phrase: String {
-            switch self {
-            case .reply: return NotificationReplyCore.Commands.replyPhrase
-            case .end: return NotificationReplyCore.Commands.endReplyPhrase
-            case .cancel: return NotificationReplyCore.Commands.cancelReplyPhrase
-            case .stop: return NotificationReplyCore.Commands.stopSpeakingPhrase
-            }
-        }
-        var builtIn: [String] {
-            switch self {
-            case .reply: return NotificationReplyCore.Commands.defaultReplySpellings
-            case .end: return NotificationReplyCore.Commands.defaultEndReplySpellings
-            case .cancel: return NotificationReplyCore.Commands.defaultCancelReplySpellings
-            case .stop: return NotificationReplyCore.Commands.defaultStopSpeakingSpellings
-            }
-        }
-        var identifier: String {
-            switch self {
-            case .reply: return "notificationReplySpellings"
-            case .end: return "notificationEndReplySpellings"
-            case .cancel: return "notificationCancelReplySpellings"
-            case .stop: return "notificationStopSpeakingSpellings"
-            }
-        }
-    }
-    @State private var editing: Control?
+    // Owned by the section, which stays in place, rather than by the row it edits.
+    @State private var editing: NotificationReplyControl?
+    // Ethan asked for settings gears here, like Home: a title with its info button, the phrase
+    // underneath and a gear for each control. The spelling count moved into each gear. — Claude Opus 5.5
     var body: some View {
         Section("Notification Replies") {
-            Toggle("Enabled", isOn: $settings.enabled).accessibilityIdentifier("notificationRepliesEnabled")
-            Text("Say Reply within \(Int(settings.limits.commandSeconds)) seconds after a notification finishes, or when Say Reply appears if speech was skipped. \(NotificationReplyCore.Commands.finishHint) Pauses keep listening.")
-                .foregroundStyle(.secondary)
-            Text("Say \(NotificationReplyCore.Commands.stopSpeakingPhrase) while a notification is speaking to stop it.")
-                .foregroundStyle(.secondary)
-            ForEach(Control.allCases, id: \.self) { spellingRow($0) }
+            Toggle(isOn: $settings.enabled) {
+                HStack(spacing: 6) {
+                    Text("Enabled")
+                    CommandInfoButton(title: "Notification Replies", detail: "When on, you can answer a Codex notification by saying the phrases below. Uses the command microphone. Speech is recognized on this Mac.")
+                }
+            }.accessibilityIdentifier("notificationRepliesEnabled")
+            ForEach(NotificationReplyControl.allCases) { row($0) }
             Text(readiness().message).foregroundStyle(.secondary).accessibilityIdentifier("notificationReplyReadiness")
         }
-        .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
-            if let control = editing {
-                PhraseDictionaryEditor(slot: nil, phrase: control.phrase, dictionary: dictionary(control),
-                    builtIn: control.builtIn, similar: similar, validate: { spellingConflict($0, control: control) })
-            }
+        .sheet(item: $editing) { control in
+            let spellings = spellingCount(control)
+            NotificationReplyControlEditor(control: control, commandSeconds: settings.limits.commandSeconds,
+                dictionary: dictionary(control), listed: spellings.listed, unused: spellings.unused, similar: similar,
+                validate: { spellingConflict($0, control: control) })
         }
     }
-    private func dictionary(_ control: Control) -> Binding<[String]?> {
+    private func row(_ control: NotificationReplyControl) -> some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(control.title)
+                    CommandInfoButton(title: control.title, detail: control.help(commandSeconds: settings.limits.commandSeconds))
+                }
+                Text(control.phrase)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(control.rawValue + "NotificationPhrases")
+            }
+            Spacer(minLength: 12)
+            CommandSettingsButton(title: control.title) { editing = control }
+                .disabled(editing != nil)
+                .accessibilityIdentifier(control.settingsIdentifier)
+        }
+    }
+    private func dictionary(_ control: NotificationReplyControl) -> Binding<[String]?> {
         switch control { case .reply: return $replySpellings; case .end: return $endReplySpellings; case .cancel: return $cancelReplySpellings; case .stop: return $stopSpeakingSpellings }
     }
-    private func spellingRow(_ control: Control) -> some View {
+    // The same list the editor opens with, and the entries recognition can't use right now.
+    private func spellingCount(_ control: NotificationReplyControl) -> (listed: Int, unused: Int) {
         let listed = dictionary(control).wrappedValue ?? control.builtIn
         let forms = NotificationReplyCore.Commands(replySpellings: replySpellings, endReplySpellings: endReplySpellings,
             cancelReplySpellings: cancelReplySpellings, stopSpeakingSpellings: stopSpeakingSpellings, alternateSpellings: similar)
@@ -80,13 +127,9 @@ struct NotificationReplySettingsSection: View {
         let main = PhraseMatcher.words(control.phrase).joined(separator: " ")
         let recognized = Set(used.map { $0.joined(separator: " ") }).subtracting([main])
         let unused = similar ? listed.filter { !recognized.contains(PhraseMatcher.words($0).joined(separator: " ")) }.count : 0
-        return HStack {
-            Text(control.phrase)
-            Spacer()
-            SpellingCountButton(count: listed.count, unused: unused, identifier: control.identifier) { editing = control }
-        }
+        return (listed.count, unused)
     }
-    private func spellingConflict(_ entries: [String], control: Control) -> String? {
+    private func spellingConflict(_ entries: [String], control: NotificationReplyControl) -> String? {
         let forms = NotificationReplyCore.Commands(replySpellings: control == .reply ? entries : replySpellings,
             endReplySpellings: control == .end ? entries : endReplySpellings,
             cancelReplySpellings: control == .cancel ? entries : cancelReplySpellings,
@@ -101,6 +144,46 @@ struct NotificationReplySettingsSection: View {
             return "One Reply spelling can’t start with another."
         }
         return nil
+    }
+}
+
+/// One notification control's gear. Its phrase is fixed, so the panel shows it and opens the existing
+/// spelling editor, which saves on its own Done. Like Home's phrase panels, Done here only closes. — Claude Opus 5.5
+struct NotificationReplyControlEditor: View {
+    let control: NotificationReplyControl
+    let commandSeconds: Double
+    @Binding var dictionary: [String]?
+    let listed: Int
+    let unused: Int
+    let similar: Bool
+    let validate: ([String]) -> String?
+    @Environment(\.dismiss) private var dismiss
+    @State private var showingDictionary = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(control.title).font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier(control.settingsIdentifier + "Done")
+            }
+            Text(control.help(commandSeconds: commandSeconds)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            // Same note as Home's phrase panels when Recognition's alternate spellings are off.
+            if !similar { Text("Alternate spellings are off in Settings.").font(.caption).foregroundStyle(.secondary) }
+            VStack(alignment: .leading, spacing: 8) {
+                LabeledContent("Phrase") { Text(control.phrase).textSelection(.enabled) }
+                    .accessibilityIdentifier(control.rawValue + "NotificationPhrase")
+                SpellingCountButton(count: listed, unused: unused, identifier: control.identifier) { showingDictionary = true }
+            }
+            .padding(12).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+            Spacer(minLength: 0)
+        }
+        .padding(20).frame(minWidth: 420, idealWidth: 460, minHeight: 230, idealHeight: 250, alignment: .topLeading)
+        .sheet(isPresented: $showingDictionary) {
+            PhraseDictionaryEditor(slot: nil, phrase: control.phrase, dictionary: $dictionary,
+                builtIn: control.builtIn, similar: similar, validate: validate)
+        }
     }
 }
 

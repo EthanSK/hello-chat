@@ -3,13 +3,15 @@ import CoreML
 import FluidAudio
 import Foundation
 
-// Local recognition only. Model download belongs to the build, never listening.
+// Local recognition only. Files come from the bundle or a verified, user-requested
+// download (SpeechModelStore); listening itself never uses the network.
 // Core ML permits CPU and ANE; it has no public ANE-only execution mode. Refuse
 // a CPU-only / CPU-majority encoder plan rather than silently ignoring ANE.
 actor NeuralSpeech: SpeechBackend {
     private let configuration: MLModelConfiguration
     private let manager: StreamingEouAsrManager?
     private let nemotron: StreamingNemotronAsrManager?
+    private let multilingual: StreamingNemotronMultilingualAsrManager?
     private let model: SpeechModel
     private let resampler = SpeechResampler()
     private var rollover = SpeechRollover()
@@ -27,10 +29,11 @@ actor NeuralSpeech: SpeechBackend {
         let configuration = MLModelConfiguration()
         configuration.computeUnits = .cpuAndNeuralEngine
         self.configuration = configuration
-        manager = model == .nemotron560 ? nil : StreamingEouAsrManager(configuration: configuration,
+        manager = model.hasNativeUtteranceEnd ? StreamingEouAsrManager(configuration: configuration,
             chunkSize: model == .parakeet160 ? .ms160 : .ms320,
-            eouDebounceMs: .max)
+            eouDebounceMs: .max) : nil
         nemotron = model == .nemotron560 ? StreamingNemotronAsrManager(configuration: configuration, requestedChunkSize: .ms560) : nil
+        multilingual = model == .nemotron35Latin560 ? StreamingNemotronMultilingualAsrManager(configuration: configuration) : nil
     }
 
     func prepare(directory: URL) async throws -> Double {
@@ -47,6 +50,10 @@ actor NeuralSpeech: SpeechBackend {
         try Task.checkCancellation()
         if let manager { try await manager.loadModels(from: directory) }
         if let nemotron { try await nemotron.loadModels(from: directory) }
+        if let multilingual {
+            try await multilingual.loadModels(from: directory)
+            await multilingual.setLanguage("en-GB")
+        }
         try Task.checkCancellation()
         try await prime()
         try Task.checkCancellation()
@@ -108,7 +115,7 @@ actor NeuralSpeech: SpeechBackend {
         // utterance. Report it now too, so startup speech can become ready
         // without waiting for another spoken command. This does not gate Start
         // or alter the existing onset/reset threshold.
-        if nemotron != nil, !completedUtterance, !text.isEmpty, onset.reachedPause {
+        if model.usesTimedCommandGrouping, !completedUtterance, !text.isEmpty, onset.reachedPause {
             completedUtterance = true; ended = true
         }
         let changed = !text.isEmpty && text != previousText
@@ -122,6 +129,7 @@ actor NeuralSpeech: SpeechBackend {
     private func currentWordTimings() async -> [(word: String, start: Double, end: Double)] {
         let tokens: [TokenTiming]
         if let nemotron { tokens = await nemotron.getTokenTimings() }
+        else if let multilingual { tokens = await multilingual.getTokenTimings() }
         else if let manager {
             let pieces = await manager.getRawTokenStrings()
             let times = await manager.getTokenTimestampsMs()
@@ -135,7 +143,9 @@ actor NeuralSpeech: SpeechBackend {
     func finish() async throws -> String {
         try await prime()
         if let manager { return try await manager.finish() }
-        return try await nemotron!.finish()
+        if let multilingual { return try await multilingual.finish() }
+        if let nemotron { return try await nemotron.finish() }
+        throw BridgeError.message("Local speech model isn't available.")
     }
     // Notification command finalization (formerly finalizeNotificationEnd) now also confirms initial Reply.
     // Neither explicit control depends on a whole-room quiet gap.
@@ -150,6 +160,12 @@ actor NeuralSpeech: SpeechBackend {
         let timings: [(word: String, start: Double, end: Double)]
         if let nemotron {
             let result = try await nemotron.finishWithTokenTimings()
+            text = result.text
+            timings = buildWordTimings(from: result.timings).flatMap { span in
+                PhraseMatcher.words(span.word).map { (word: $0, start: span.startTime, end: span.endTime) }
+            }
+        } else if let multilingual {
+            let result = try await multilingual.finishWithTokenTimings()
             text = result.text
             timings = buildWordTimings(from: result.timings).flatMap { span in
                 PhraseMatcher.words(span.word).map { (word: $0, start: span.startTime, end: span.endTime) }
@@ -170,6 +186,7 @@ actor NeuralSpeech: SpeechBackend {
         try Task.checkCancellation()
         if let manager { await manager.reset() }
         if let nemotron { await nemotron.reset() }
+        if let multilingual { await multilingual.reset() }
         resampler.reset()
         fedSamples = 0
         resetAfterNotificationCommand = false
@@ -184,6 +201,7 @@ actor NeuralSpeech: SpeechBackend {
         resetAfterNotificationCommand = false
         if let manager { await manager.cleanup() }
         if let nemotron { await nemotron.cleanup() }
+        if let multilingual { await multilingual.cleanup() }
         recentAudio.removeAll(); recentSeconds = 0; previousText = ""
         rollover = SpeechRollover(); onset = SpeechOnset(); completedUtterance = false; utteranceHasText = false
     }
@@ -192,12 +210,17 @@ actor NeuralSpeech: SpeechBackend {
         guard let buffer = try resampler.convert(input) else { return }
         if let manager { _ = try await manager.process(audioBuffer: buffer) }
         if let nemotron { _ = try await nemotron.process(audioBuffer: buffer) }
+        if let multilingual { _ = try await multilingual.process(audioBuffer: buffer) }
         fedSamples += Int(buffer.frameLength)
     }
     private func currentAudioTime() async -> Double {
         if let nemotron {
             let chunk = await nemotron.config.chunkSamples
             return Double(fedSamples / chunk * chunk) / 16000 // Pending SDK input is not yet decoded and must not count toward the speech pause.
+        }
+        if let multilingual {
+            let chunk = await multilingual.config.chunkSamples
+            return Double(fedSamples / chunk * chunk) / 16000
         }
         if let manager {
             let chunk = await manager.chunkSize
@@ -208,9 +231,14 @@ actor NeuralSpeech: SpeechBackend {
     }
     private func partial() async -> String {
         if let manager { return await manager.getPartialTranscript() }
-        return await nemotron!.getPartialTranscript()
+        if let multilingual { return await multilingual.getPartialTranscript() }
+        if let nemotron { return await nemotron.getPartialTranscript() }
+        return ""
     }
-    static var modelDirectory: URL? { Bundle.main.resourceURL?.appendingPathComponent("LocalSpeech", isDirectory: true) }
+    func setWordHints(_ phrases: [String]) async {
+        guard let multilingual else { return }
+        await multilingual.setCustomVocabulary(phrases.map { CustomVocabularyTerm(text: $0) })
+    }
 }
 
 // Isolated configuration keeps the SDK actor's public setting on its actor.
@@ -219,7 +247,8 @@ private extension StreamingEouAsrManager {
 }
 
 // Keep only the checked scalar result, not a second loaded model/plan. It is
-// valid for this process's signed model bundle and fixed compute configuration.
+// valid for this process's pinned model files (bundled or a verified download,
+// whose folder is per revision) and fixed compute configuration.
 private actor NeuralPlan {
     static let shared = NeuralPlan()
     private var shares: [URL: Double] = [:]

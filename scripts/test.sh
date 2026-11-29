@@ -56,8 +56,14 @@ swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources
 "$build_dir/VoicePeerPriorityTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StartupSpeech.swift Tests/StartupSpeechTests.swift -o "$build_dir/StartupSpeechTests"
 "$build_dir/StartupSpeechTests" "$build_dir/StartupSpeechChecks.noindex"
-swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/SpeechPreparationGate.swift Sources/CustomScriptPhrases.swift Sources/SpeechModel.swift Tests/SpeechModelTests.swift -o "$build_dir/SpeechModelTests" -framework AVFoundation
+speech_model_sources=(Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/SpeechPreparationGate.swift Sources/CustomScriptPhrases.swift Sources/SpeechModel.swift Sources/SpeechModelCatalog.swift Sources/SpeechModelStore.swift)
+swiftc -swift-version 5 -parse-as-library $speech_model_sources Tests/SpeechModelTests.swift -o "$build_dir/SpeechModelTests" -framework AVFoundation
 "$build_dir/SpeechModelTests"
+swiftc -swift-version 5 -parse-as-library Sources/GateCore.swift Sources/CommandRepetition.swift Sources/NotificationReplyCore.swift Sources/RecognitionWordHints.swift Tests/RecognitionWordHintsTests.swift -o "$build_dir/RecognitionWordHintsTests"
+"$build_dir/RecognitionWordHintsTests"
+# Optional model downloads use an injected transport and temporary folders only.
+swiftc -swift-version 5 -parse-as-library $speech_model_sources Sources/SpeechModelDownloader.swift Sources/SpeechModelLibrary.swift Tests/SpeechModelStoreTests.swift -o "$build_dir/SpeechModelStoreTests" -framework AVFoundation -framework Combine
+"$build_dir/SpeechModelStoreTests" "$build_dir/SpeechModelChecks.noindex" Resources/SpeechModels.json
 swiftc -swift-version 5 -parse-as-library Sources/TranscriptViewport.swift Tests/TranscriptViewportTests.swift -o "$build_dir/TranscriptViewportTests"
 "$build_dir/TranscriptViewportTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Sources/AgentFlowRecordingMonitor.swift Tests/AgentFlowRecordingTests.swift -o "$build_dir/AgentFlowRecordingTests" -framework AppKit -framework ApplicationServices -framework CoreAudio
@@ -149,3 +155,9 @@ swiftc -swift-version 5 -parse-as-library Sources/GateCore.swift Sources/Command
 "$build_dir/FinalizedEndSpellingTests"
 swiftc -swift-version 5 -parse-as-library Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Tests/ShowTranscriptionPhraseTests.swift -o "$build_dir/ShowTranscriptionPhraseTests"
 "$build_dir/ShowTranscriptionPhraseTests"
+# Voice Clarity: shipped EQ, renderer and tap session engine on synthetic audio and injected
+# hardware, then the main-actor owner and Settings lines. No tap, device or prompt. — Claude Opus 5.5
+swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/SettingsNumberBinding.swift Sources/SpotifyVolumeSession.swift Sources/VoiceClarityEqualizer.swift Sources/VoiceClarityPolicy.swift Sources/VoiceClarityAudio.swift Tests/VoiceClarityTests.swift -o "$build_dir/VoiceClarityTests" -framework CoreAudio -framework AudioToolbox
+"$build_dir/VoiceClarityTests"
+swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/SettingsNumberBinding.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Sources/SpotifyVolumeSession.swift Sources/VoiceCallMonitor.swift Sources/VoiceObserverRegistration.swift Sources/SpotifyVoiceVolume.swift Sources/VoiceClarityEqualizer.swift Sources/VoiceClarityPolicy.swift Sources/VoiceClarityAudio.swift Sources/VoiceClarity.swift Tests/VoiceClaritySettingsTests.swift -o "$build_dir/VoiceClaritySettingsTests" -framework AppKit -framework ApplicationServices -framework CoreAudio -framework AudioToolbox -framework SwiftUI -lsqlite3
+"$build_dir/VoiceClaritySettingsTests"

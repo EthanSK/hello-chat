@@ -192,9 +192,11 @@
           <p>Open Settings with the gear button or Command-comma. Resize either window normally; View → Zoom In, Zoom Out and Actual Size control the interface size.</p>
 <!-- README:settings:start -->
 <div class="reference-scroll"><table class="reference-table"><thead><tr><th scope="col">Section</th><th scope="col">Contents</th></tr></thead><tbody>
-<tr><td>Notification Replies</td><td>Optional spoken replies after Codex notifications. <strong>Enabled</strong> uses the existing speech model and microphone. Edit <strong>Reply</strong>, <strong>End reply</strong>, <strong>Cancel reply</strong> and <strong>Shut up</strong> spellings here.</td></tr>
+<tr><td>Voice Clarity</td><td><strong>Improve Codex Voice clarity</strong>, off by default, gently lifts speech frequencies in Codex audio during Voice. Other Codex sounds can also be affected. <strong>Only during music playback</strong> starts on and needs Spotify on the same output. Turning Clarity off releases its audio path and shows any unconfirmed cleanup.</td></tr>
+<tr><td>Notification Replies</td><td>Optional spoken replies after Codex notifications. <strong>Enabled</strong> uses the existing speech model and microphone. <strong>Reply</strong>, <strong>End reply</strong>, <strong>Cancel reply</strong> and <strong>Shut up</strong> each have an info button and a gear for their alternate spellings, like commands on Home.</td></tr>
 <tr><td>Automatic Listening</td><td><strong>Listen automatically when docked</strong>, off by default. Starts listening 2 minutes after connecting power and an external display. Unplug either to stop automatic listening. Turning listening on yourself works with any display setup and stays on across restarts.</td></tr>
 <tr><td>Recognition</td><td><strong>Alternate spellings for default phrases</strong> and <strong>Check speech recognition</strong>. Phrase and microphone editors are on Home.</td></tr>
+<tr><td>Speech Models</td><td>Each model&#x27;s state, size once recorded and progress. <strong>Download</strong>, <strong>Cancel</strong>, <strong>Try Again</strong> and <strong>Remove…</strong> apply to optional Nemotron 3.5 and Parakeet models. The English Nemotron default is included and can&#x27;t be removed; a model that&#x27;s selected, waiting to be used or in use can&#x27;t be removed either. Apple Speech belongs to macOS. Choose the model on Home.</td></tr>
 <tr><td>Disabled Commands</td><td>Turn a Home command off with <strong>Enabled</strong> in its gear. It stops matching and leaves Home. Open the same gear here to turn it back on; phrases, spellings, sounds, repeat choices and values are kept. Commands are enabled by default. Menu actions, buttons and Shortcuts remain available.</td></tr>
 <tr><td>Resources</td><td>Hello Chat&#x27;s own CPU and memory, and Core ML&#x27;s estimated encoder placement.</td></tr>
 <tr><td>Sounds</td><td><strong>Sound effects</strong> (on by default), <strong>Volume</strong>, and a preview button for each phrase&#x27;s short sound. Volume changes only H Chat&#x27;s cues.</td></tr>
@@ -236,7 +238,7 @@
             <li>Each command has a short sound. Settings → Sounds controls their volume without changing your system volume or speakers.</li>
             <li>Sound effects, optional Spotify control and paired-Mac priority observe Codex’s native call controls and read saved call-start/end metadata. This enables the End sound when you close Voice directly in Codex. No conversation text is read. Turn all three features off to stop background call monitoring.</li>
             <li>Optional Spotify control lowers its own volume during chat and restores it afterward, unless changed manually. It reads call controls and saved call-boundary metadata, never tracks or transcripts. This is off by default and needs macOS Automation permission.</li>
-            <li>Never downloads models while listening. The Core ML models are bundled and pinned by SHA-256.</li>
+            <li>Recognition never uses the network. The English default is included; optional models download only when requested and every file is checked against its pinned SHA-256.</li>
           </ul>
         </div>
         <span class="pair-rule" aria-hidden="true"></span>
@@ -264,10 +266,12 @@
       <details class="more">
         <summary>Speech Models</summary>
         <div class="more-body">
-          <p>Choose one with Speech model in the main window. All four run on your Mac. The three Core ML models are bundled, so the app is about 1.09 GB.</p>
+          <p>Choose one with Speech model on Home. All five choices run on your Mac. The English Nemotron default is included, so listening works offline from the first launch. Nemotron 3.5 and Parakeet download from Hugging Face only when requested; Settings → Speech Models shows their sizes and can remove downloaded models.</p>
           <dl class="models">
-            <dt>Nemotron · 560 ms</dt>
-            <dd>The default: NVIDIA’s larger Nemotron Speech Streaming 0.6B model, run locally through Core ML and FluidAudio 0.17.7.</dd>
+            <dt>Nemotron Speech EN 0.6B · 560 ms</dt>
+            <dd>The included default: NVIDIA’s original English streaming model, run locally through Core ML and FluidAudio 0.18.4.</dd>
+            <dt>Nemotron 3.5 Latin 0.6B (supports word hints) · 560 ms</dt>
+            <dd>Optional English recognition with decode-time hints from enabled commands’ main phrases. Alternate phrases and spelling dictionaries are checked afterward. Local synthetic checks found no overall command-accuracy gain over the English default, so the default stays unchanged.</dd>
             <dt>Parakeet EOU · 320 ms</dt>
             <dd>NVIDIA’s Parakeet Realtime EOU 120M, converted to Core ML by Fluid Inference.</dd>
             <dt>Parakeet EOU · 160 ms</dt>

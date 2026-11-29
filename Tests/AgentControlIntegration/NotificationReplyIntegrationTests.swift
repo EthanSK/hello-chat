@@ -1,5 +1,6 @@
 // Exercise the real app coordinator with fixture origins, a simulated clock and injected delivery; never capture or queue live speech. — GPT-6.1 Sol
 import Foundation
+import CryptoKit
 import AppKit
 import SQLite3
 import XCTest
@@ -7,6 +8,64 @@ import SwiftUI
 @testable import HelloChat
 
 @MainActor final class NotificationReplyIntegrationTests: XCTestCase {
+    // A real verified download must wait through a reply's held media lease,
+    // then switch on its completion publication, without a polling delay.
+    // Only one-byte fixture assets are installed; listening stays off. — GPT-6.1 Sol
+    func testDownloadedSpeechModelWaitsForReplyReleaseThenSwitchesWithoutPolling() async throws {
+        guard ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"] != nil else {
+            throw XCTSkip("Requires the isolated control fixture profile")
+        }
+        let previous = UserDefaults.standard.object(forKey: "speechModel")
+        defer { UserDefaults.standard.set(previous, forKey: "speechModel") }
+        UserDefaults.standard.set(SpeechModel.nemotron560.rawValue, forKey: "speechModel")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("HChatModelSwitch-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let data = Data([42]), hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        func asset(_ subdirectory: String) -> [String: Any] {
+            ["repository": "FluidInference/fixture-model", "revision": String(repeating: "a", count: 40),
+             "subdirectory": subdirectory, "files": ["model.bin": hash], "sizes": ["model.bin": 1]]
+        }
+        var json = asset("default")
+        json["id"] = "nemotron560"; json["bundled"] = ["nemotron560"]
+        json["variants"] = ["parakeet160": asset("optional")]
+        let catalog = try SpeechModelCatalog(data: JSONSerialization.data(withJSONObject: json))
+        let bundle = root.appendingPathComponent("bundle")
+        try FileManager.default.createDirectory(at: bundle.appendingPathComponent("nemotron560"), withIntermediateDirectories: true)
+        try data.write(to: bundle.appendingPathComponent("nemotron560/model.bin"))
+        var store = SpeechModelStore(catalog: catalog, bundleRoot: bundle, cacheRoot: root.appendingPathComponent("cache"))
+        store.availableCapacity = { _ in 1 << 40 }
+        struct Transport: SpeechModelTransport {
+            func send(_ request: URLRequest) async throws -> SpeechModelHTTPResponse {
+                .init(status: 200, headers: ["content-length": "1"], body: AsyncThrowingStream { continuation in
+                    continuation.yield(Data([42])); continuation.finish()
+                })
+            }
+        }
+        let library = SpeechModelLibrary(store: store, downloader: .init(transport: Transport()), cleanUp: false)
+        let model = GateModel(enableSpotifyControl: false, speechModels: library)
+        let f = try fixture(coordinator: model.notificationReplies), event = UUID()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        _ = try await prepare(f, event: event)
+        XCTAssertTrue(model.notificationReplies.hasOpenAttempt)
+        let installed = expectation(description: "verified fixture install delivered")
+        let callback = library.onInstalled
+        library.onInstalled = { value in callback?(value); installed.fulfill() }
+        model.downloadSpeechModel(.parakeet160, select: true)
+        await fulfillment(of: [installed], timeout: 3)
+        XCTAssertEqual(model.speechModel, .parakeet160)
+        XCTAssertEqual(model.runningSpeechModel, .nemotron560)
+        XCTAssertTrue(model.speechModelSwitchWaiting)
+        _ = try f.coordinator.cancel(event: event, instance: f.coordinator.instance, reason: "fixture")
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertEqual(model.runningSpeechModel, .nemotron560, "Cancel alone does not release the owned media lease")
+        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        for _ in 0..<100 where model.speechModelSwitchWaiting { await Task.yield() }
+        XCTAssertEqual(model.runningSpeechModel, .parakeet160)
+        XCTAssertFalse(model.speechModelSwitchWaiting)
+        XCTAssertFalse(model.enabled, "A model selection check must never capture audio")
+        await library.cancelAll()
+        await model.notificationReplies.shutdown()
+    }
     private final class Clock { var time = 100.0; let wallBase = 1_795_500_000.0 }
     private final class Calls: @unchecked Sendable {
         let lock = NSLock(); private var values: [[String]] = []

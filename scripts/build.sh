@@ -57,9 +57,13 @@ mkdir -p "$app/Contents/Frameworks"
 rm -rf "$app/Contents/Frameworks/Sparkle.framework"
 ditto "$framework" "$app/Contents/Frameworks/Sparkle.framework"
 install -m 644 "$build_dir/checkouts/Sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
-python3 scripts/fetch-speech-models.py --output "$build_dir/models"
-mkdir -p "$app/Contents/Resources/LocalSpeech"
-cp -R "$build_dir/models/." "$app/Contents/Resources/LocalSpeech/"
+# Ship only SpeechModels.json's bundled (default) model so listening works offline at
+# first launch. The script replaces LocalSpeech with exactly those pinned files, so a
+# reused build folder cannot leave older optional models behind. The app downloads
+# the others on request from the same catalog, which it reads from its Resources.
+python3 scripts/fetch-speech-models.py --output "$build_dir/models" \
+  --models "${HELLOCHAT_BUNDLED_SPEECH_MODELS:-bundled}" --bundle "$app/Contents/Resources/LocalSpeech"
+install -m 644 Resources/SpeechModels.json "$app/Contents/Resources/SpeechModels.json"
 # SwiftPM marks some resource files read-only. Replace this owned bundle as a
 # unit so a second build works and removed upstream resources cannot linger.
 resource_bundle="$app/Contents/Resources/FluidAudio_FluidAudio.bundle"

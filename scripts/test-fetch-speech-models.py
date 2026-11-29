@@ -5,6 +5,7 @@ import hashlib
 import http.client
 import importlib.util
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -210,6 +211,117 @@ class Downloads(unittest.TestCase):
             root = Path(temp); self.run_fetch(root, response)
             self.assertEqual(requested, [0, 4, 4, 8, 12, 16])
             self.assertEqual((root / 'encoder/weight.bin').read_bytes(), GOOD)
+
+
+    def test_pinned_size_mismatch_is_rejected_without_retry(self):
+        sized = dict(MANIFEST, sizes={'encoder/weight.bin': len(GOOD) + 1})
+        for response in [lambda: Response(), lambda: Response(GOOD, status=206, content_range=f'bytes 0-{len(GOOD) - 1}/{len(GOOD)}')]:
+            with self.subTest(response=response), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                with patch.object(models.urllib.request, 'urlopen', side_effect=[response() for _ in range(3)]) as request, contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit): models.fetch(sized, root)
+                self.assertEqual(request.call_count, 1)
+                self.assertFalse((root / 'encoder/weight.bin').exists())
+                self.assertFalse(list(root.rglob('*.download')))
+
+    def test_matching_pinned_size_downloads_and_verified_cache_checks_size(self):
+        sized = dict(MANIFEST, sizes={'encoder/weight.bin': len(GOOD)})
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with patch.object(models.urllib.request, 'urlopen', return_value=Response()):
+                models.fetch(sized, root)
+            self.assertEqual((root / 'encoder/weight.bin').read_bytes(), GOOD)
+            with self.assertRaises(SystemExit):
+                models.fetch(dict(MANIFEST, sizes={'encoder/weight.bin': 3}), root, download_missing=False)
+
+    def test_verify_only_never_downloads(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(models.urllib.request, 'urlopen') as request:
+            with self.assertRaises(SystemExit): models.fetch(MANIFEST, Path(temp), download_missing=False)
+            request.assert_not_called()
+
+    def test_symlinked_cache_file_is_not_trusted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); outside = root / 'outside.bin'; outside.write_bytes(GOOD)
+            (root / 'encoder').mkdir(); (root / 'encoder/weight.bin').symlink_to(outside)
+            with patch.object(models.urllib.request, 'urlopen') as request:
+                with self.assertRaises(SystemExit): models.fetch(MANIFEST, root, download_missing=False)
+                request.assert_not_called()
+
+
+def catalog(**changes):
+    manifest = {'id': 'first', 'bundled': ['second'], **MANIFEST,
+                'variants': {'second': dict(MANIFEST, subdirectory='other')}}
+    manifest.update(changes)
+    return manifest
+
+
+class Catalog(unittest.TestCase):
+    def test_real_manifest_bundles_only_the_default_and_round_trips(self):
+        text = models.MANIFEST_PATH.read_text()
+        manifest = json.loads(text)
+        self.assertEqual(json.dumps(manifest, indent=2) + '\n', text, 'Keep SpeechModels.json in its generated format')
+        names = models.validate(manifest)
+        self.assertEqual(set(names), {'parakeet320', 'parakeet160', 'nemotron560'})
+        self.assertEqual(manifest['bundled'], ['nemotron560'])
+        self.assertEqual(models.select(manifest, 'bundled'), ['nemotron560'])
+        self.assertEqual(set(models.select(manifest, 'all')), set(names))
+
+    def test_invalid_catalogs_are_rejected(self):
+        bad_files = [{'../weight.bin': DIGEST}, {'/weight.bin': DIGEST}, {'a//b': DIGEST}, {'a\\b': DIGEST},
+                     {'./a': DIGEST}, {'a': 'A' * 64}, {'a': DIGEST[:-1]}]
+        cases = [catalog(bundled=[]), catalog(bundled=['missing']), catalog(bundled=['second', 'second']),
+                 catalog(revision='main'), catalog(repository='owner/../x'), catalog(subdirectory='../up'),
+                 catalog(sizes={'encoder/weight.bin': 0}), catalog(sizes={'encoder/weight.bin': True}),
+                 catalog(sizes={'other.bin': 4}), catalog(sourcePaths={'unknown.bin': 'x'}),
+                 catalog(sourcePaths={'encoder/weight.bin': '../x'}), catalog(size={'encoder/weight.bin': 4}),
+                 catalog(id=None), catalog(variants={'first': MANIFEST})] + [catalog(files=files) for files in bad_files]
+        for manifest in cases:
+            with self.subTest(manifest=manifest):
+                with self.assertRaises(ValueError): models.validate(manifest)
+
+    def test_bundle_copies_only_pinned_files_and_replaces_stale_models(self):
+        manifest = catalog()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); cache = root / 'cache'
+            (cache / 'second/encoder').mkdir(parents=True)
+            (cache / 'second/encoder/weight.bin').write_bytes(GOOD)
+            (cache / 'second/encoder/weight.bin.download').write_bytes(b'partial')
+            destination = root / 'App.app/Contents/Resources/LocalSpeech'
+            (destination / 'first').mkdir(parents=True); (destination / 'stale.bin').write_bytes(b'old')
+            models.bundle(manifest, ['second'], cache, destination)
+            self.assertEqual(sorted(str(path.relative_to(destination)) for path in destination.rglob('*') if path.is_file()),
+                             ['second/encoder/weight.bin'])
+            self.assertEqual((destination / 'second/encoder/weight.bin').read_bytes(), GOOD)
+            with self.assertRaises(SystemExit): models.bundle(manifest, ['second'], cache, root / 'Other')
+
+    def test_recorded_sizes_follow_files_and_keep_unmeasured_entries(self):
+        manifest = catalog(variants={'second': dict(MANIFEST, subdirectory='other', sizes={'encoder/weight.bin': 7})})
+        updated = models.with_sizes(manifest, {'first': {'encoder/weight.bin': len(GOOD)}})
+        self.assertEqual(list(updated)[list(updated).index('files') + 1], 'sizes')
+        self.assertEqual(updated['sizes'], {'encoder/weight.bin': len(GOOD)})
+        self.assertEqual(updated['variants']['second']['sizes'], {'encoder/weight.bin': 7})
+        remeasured = models.with_sizes(updated, {'second': {'encoder/weight.bin': 9}})
+        self.assertEqual(remeasured['variants']['second']['sizes'], {'encoder/weight.bin': 9})
+        self.assertEqual(remeasured['sizes'], {'encoder/weight.bin': len(GOOD)})
+
+    def test_record_sizes_reads_a_legacy_bundle_without_writing_it(self):
+        manifest = catalog(bundled=['first'])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); legacy = root / 'LocalSpeech'
+            for folder in (legacy, legacy / 'second'):
+                (folder / 'encoder').mkdir(parents=True); (folder / 'encoder/weight.bin').write_bytes(GOOD)
+            manifest_path = root / 'SpeechModels.json'; manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+            before = sorted(path.name for path in legacy.rglob('*'))
+            with patch.object(models, 'MANIFEST_PATH', manifest_path), patch.object(models.urllib.request, 'urlopen') as request, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                models.main(['--output', str(legacy), '--models', 'all', '--verify-only', '--legacy-layout', '--record-sizes'])
+                request.assert_not_called()
+            recorded = json.loads(manifest_path.read_text())
+            self.assertEqual(recorded['sizes'], {'encoder/weight.bin': len(GOOD)})
+            self.assertEqual(recorded['variants']['second']['sizes'], {'encoder/weight.bin': len(GOOD)})
+            self.assertEqual(sorted(path.name for path in legacy.rglob('*')), before)
+            with self.assertRaises(SystemExit):
+                models.main(['--output', str(legacy), '--legacy-layout'])
 
 
 if __name__ == '__main__':

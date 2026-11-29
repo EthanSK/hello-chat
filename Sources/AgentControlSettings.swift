@@ -43,7 +43,11 @@ extension HAgentControl {
         write("settings.rewindVideoSeconds", ["value": .integer(VideoCommand.durationRange)]) { [model] request in model.rewindVideoSeconds = request.integer("value") }
         write("settings.speechModel", ["value": .oneOf(SpeechModel.allCases.map(\.rawValue))]) { [model] request in
             guard let selected = SpeechModel(rawValue: request.string("value")) else { throw HControlFailure.invalid("Unknown speech model.") }
-            model.speechModel = selected
+            if let reason = model.speechModels.status(selected).unavailableReason { throw HControlFailure.unavailable(reason) }
+            // Agents choose among usable models. A download starts only from the user's own request in H Chat.
+            guard model.requestSpeechModel(selected) != .needsDownload else {
+                throw HControlFailure.unavailable("\(selected.title) isn't downloaded. Download it in H Chat Settings first.")
+            }
         }
         write("settings.microphone", ["uid": .text]) { [model] request in
             let uid = request.string("uid")

@@ -23,6 +23,10 @@ import CoreAudio
     var onComputePlan: ((Double) -> Void)?
     var model: SpeechModel = .defaultModel
     var contextualPhrases = ["Hello Chat", "Bye Chat"]
+    var recognitionWordHints: [String] = [] {
+        didSet { if oldValue != recognitionWordHints { wordHintsRevision &+= 1 } }
+    }
+    private var wordHintsRevision: UInt64 = 0
     var inputDevice: (() throws -> AudioDeviceID)?
     var onConfigurationChange: (() -> Void)?
     var onDelay: (() -> Void)?
@@ -140,17 +144,26 @@ import CoreAudio
         self.captureCursor = captureCursor
         contextBoundary = SpeechContextBoundary()
         // Recorded checks may use the same checksum-qualified installed models without
-        // copying them into the test host. Live capture always uses the bundle's model.
-        guard let directory = recording != nil ? recordedModelDirectory ?? selectedModel.directory : selectedModel.directory else { throw BridgeError.message("Local speech model is missing. Reinstall Hello Chat.") }
+        // copying them into the test host. Live capture uses the bundled default or a
+        // verified download, through SpeechModel.directory.
+        guard let directory = recording != nil ? recordedModelDirectory ?? selectedModel.directory : selectedModel.directory else { throw BridgeError.message(selectedModel.missingFilesMessage) }
         let worker: any SpeechBackend
         if selectedModel == .appleLocal {
             if #available(macOS 26.0, *) { worker = AppleLocalSpeech(phrases: contextualPhrases) }
             else { throw BridgeError.message("Apple local speech needs macOS 26 or later.") }
         } else { worker = NeuralSpeech(model: selectedModel) }
         let preparing = Diagnostics.now
+        var appliedWordHintsRevision = wordHintsRevision
         do {
             let share = try await worker.prepare(directory: directory)
             guard session == token else { throw CancellationError() }
+            if selectedModel.supportsWordHints {
+                let phrases = recognitionWordHints
+                appliedWordHintsRevision = wordHintsRevision
+                await worker.setWordHints(phrases)
+                guard session == token else { throw CancellationError() }
+                diagnostics?.record("speech.word_hints.applied", numbers: ["phrases": Double(phrases.count)], info: ["model": selectedModel.rawValue])
+            }
             onComputePlan?(share)
             if recoverBeforeAudio { try await worker.resetForDiscontinuity() }
             guard session == token else { throw CancellationError() }
@@ -263,6 +276,14 @@ import CoreAudio
                         continue
                     }
                     let gap = admission.audioGap, boundaryReset = admission.contextReset
+                    if selectedModel.supportsWordHints, appliedWordHintsRevision != self.wordHintsRevision {
+                        let phrases = self.recognitionWordHints, revision = self.wordHintsRevision
+                        await worker.setWordHints(phrases)
+                        guard self.session == token else { break }
+                        guard self.contextBoundary.accepts(sequence: frame.sequence, capturedAt: frame.capturedAt) else { continue }
+                        appliedWordHintsRevision = revision
+                        self.diagnostics?.record("speech.word_hints.applied", numbers: ["phrases": Double(phrases.count)], info: ["model": selectedModel.rawValue])
+                    }
                     if boundaryReset || gap {
                         if gap {
                             gaps += 1
@@ -383,7 +404,7 @@ import CoreAudio
                     let observeCommand = recording == nil ? self.onCompletedCommandUtterance : self.onRecordedCommandUtterance
                     if let observeCommand, let matches = self.matchesCustomCommandPhrase {
                         var completed = result.completedCommandUtterances
-                        if selectedModel == .nemotron560 {
+                        if selectedModel.usesTimedCommandGrouping {
                             let repeats = self.repeatedCustomCommandAttempt ?? { _ in nil }
                             if let text = result.text { customSpeech.update(text, timings: result.wordTimings, matches: matches, repeats: repeats) }
                             completed = customSpeech.completed(through: result.audioTime, quietFinals: completed, matches: matches, repeats: repeats)

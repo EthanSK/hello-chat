@@ -166,6 +166,26 @@ import Darwin
                 print("{\"status\":\"\(status)\"}"); exit(1)
             }
         }
+        if arguments.count == 2, arguments[0] == "--import-speech-models" {
+            // For an installer, before it replaces an older H Chat whose bundle still has
+            // every model: copies (never moves) the pinned files from the named LocalSpeech
+            // folder into this H Chat's model cache, hashing each copy. No capture, network,
+            // UI or instance lock; the bundled default is skipped. — Claude Opus 5.5
+            guard let store = SpeechModelStore.live else { print("{\"status\":\"catalog_unavailable\"}"); exit(2) }
+            let source = URL(fileURLWithPath: arguments[1], isDirectory: true)
+            var report: [String: String] = [:], rejected = false
+            for id in store.catalog.assets.keys.sorted() where !store.catalog.bundled.contains(id) {
+                do { report[id] = try store.importModel(id, from: source).rawValue }
+                catch { report[id] = "rejected"; rejected = true; fputs("\(id): \(error.localizedDescription)\n", stderr) }
+            }
+            store.removeAbandonedItems()
+            print(String(decoding: try! JSONSerialization.data(withJSONObject: report, options: .sortedKeys), as: UTF8.self))
+            exit(rejected ? 1 : 0)
+        }
+        if CommandLine.arguments.contains("--preview-speech-models") {
+            // Fixture states only: no GateModel, model store, download, capture or saved preferences.
+            SpeechModelsPreviewApp.main(); return
+        }
         if CommandLine.arguments.contains("--preview-speaker-settings") {
             SpeakerOutputPreviewApp.main(); return // Isolated editor: no listening, routing or saved preferences.
         }
@@ -351,10 +371,18 @@ import Darwin
                 let model = GateModel(enableSpotifyControl: false)
                 var wholeWindowUpdates = 0
                 let observation = model.objectWillChange.sink { wholeWindowUpdates += 1 }
-                for index in 0..<100 { model.meter.level = Double(index) / 100 }
+                for index in 0..<100 { model.meter.show(Double(index) / 100) }
+                model.meter.reset()
+                model.meter.show(0.87)
+                let softened = model.meter.level > 0 && model.meter.level < 0.87
+                for _ in 0..<10 { model.meter.show(0.87) }
+                let settled = model.meter.level == 0.87
+                for _ in 0..<12 { model.meter.show(0) }
+                let silent = model.meter.level == 0
+                model.meter.show(1); model.meter.reset()
                 withExtendedLifetime(observation) {}
                 print("100 meter updates; \(wholeWindowUpdates) whole-window updates")
-                exit(wholeWindowUpdates == 0 ? 0 : 1)
+                exit(wholeWindowUpdates == 0 && softened && settled && silent && model.meter.level == 0 ? 0 : 1)
             }
             RunLoop.main.run()
             return
@@ -382,6 +410,8 @@ import Darwin
             var info = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(state))) as? [String: Any] ?? [:]
             let savedModel = SpeechModel.saved()
             info["recognition"] = savedModel.title
+            // A saved model that isn't downloaded keeps its preference; listening uses the default.
+            info["recognitionInUse"] = (savedModel == .appleLocal || savedModel.directory != nil ? savedModel : .defaultModel).title
             info["neuralEngineAvailable"] = MLComputeDevice.allComputeDevices.contains { if case .neuralEngine = $0 { return true }; return false }
             info["microphonePermission"] = AVCaptureDevice.authorizationStatus(for: .audio).rawValue
             info["postEventAllowed"] = CGPreflightPostEventAccess()
@@ -571,6 +601,7 @@ struct MainView: View {
     @ObservedObject var updater: AppUpdater
     @Environment(\.openWindow) private var openWindow
     @State private var editingMicrophonePriority = false
+    @State private var speechModelDownload: SpeechModel?
     private var preparing: Bool { (model.busy && model.status == "Starting") || model.changingModel }
     private var connecting: Bool { model.status == "Connecting" }
     var body: some View {
@@ -663,18 +694,20 @@ struct MainView: View {
                         editingMicrophonePriority = true
                     }
                     NativeMeter(meter: model.meter, active: model.detectionRunning)
-                    Picker(selection: $model.speechModel) {
-                        ForEach(SpeechModel.allCases) { choice in
-                            Text(choice.title).tag(choice)
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text("Speech model")
-                            CommandInfoButton(title: "Speech model", detail: "Turns command microphone audio into text on this Mac. \(model.speechModel.detail)")
-                        }
-                    }
-                    .disabled(model.busy || model.checkingSpeech || model.changingModel)
-                    .accessibilityIdentifier("speechModelPicker")
+                    // The only speech model selector. Its gear opens Settings → Speech Models.
+                    SpeechModelPicker(library: model.speechModels, selection: model.speechSelection,
+                                      switchWaiting: model.speechModelSwitchWaiting,
+                                      disabled: model.busy || model.checkingSpeech || model.changingModel,
+                                      request: { choice in
+                                          if model.requestSpeechModel(choice) == .needsDownload { speechModelDownload = choice }
+                                      },
+                                      askToDownload: { speechModelDownload = $0 },
+                                      retry: { model.downloadSpeechModel($0, select: true) },
+                                      cancel: { model.cancelSpeechModelDownload($0) },
+                                      openLibrary: {
+                                          model.speechModels.revealRequest = UUID()
+                                          openWindow(id: "settings")
+                                      })
                 }
                 Section("Commands") {
                     // Rows take value snapshots, so live transcript updates don't rebuild every command row.
@@ -705,6 +738,16 @@ struct MainView: View {
             .coordinateSpace(name: TranscriptPane.coordinateSpace)
             // Presented from the whole Form, not its row, so live layout changes can't dismiss it. — Claude Opus 5.5
             .sheet(isPresented: $editingMicrophonePriority) { MicrophonePriorityEditor(inputs: model.inputs) }
+            // A model that isn't downloaded is fetched only after this explicit confirmation.
+            .confirmationDialog(Text(speechModelDownload.map { "Download \($0.title)?" } ?? "Download speech model?"),
+                                isPresented: Binding(get: { speechModelDownload != nil }, set: { if !$0 { speechModelDownload = nil } }),
+                                titleVisibility: .visible, presenting: speechModelDownload) { choice in
+                Button("Download") { model.downloadSpeechModel(choice, select: true) }
+                    .accessibilityIdentifier("speechModelConfirmDownload")
+                Button("Cancel", role: .cancel) {}
+            } message: { choice in
+                Text(SpeechModelText.downloadMessage(choice, bytes: model.speechModels.status(choice).bytes, running: model.runningSpeechModel))
+            }
             .onAppear { revealTranscription(using: scroll) }
             .onChange(of: model.liveTranscriptionRequest) { _ in revealTranscription(using: scroll) }
             }
@@ -1878,11 +1921,15 @@ struct SettingsView: View {
     @State private var settingUltrafast = false
     @State private var ultrafastResult: (message: String, failed: Bool)?
     @State private var showRepeatHelp = false
+    @State private var removingSpeechModel: SpeechModel?
+    @State private var speechModelRemovalError: String?
     var body: some View {
+        ScrollViewReader { scroll in
         Form {
             Section("About") {
                 LabeledContent("Version", value: AppVersion.display).accessibilityIdentifier("appVersion")
             }
+            VoiceClaritySettingsSection(clarity: model.voiceClarity)
             Section("Voice chats") {
                 Button(settingUltrafast ? "Setting Ultrafast…" : "Set Voice to Ultrafast") { setUltrafast() }
                     .disabled(model.busy || settingUltrafast).accessibilityIdentifier("setVoiceUltrafast")
@@ -1892,8 +1939,7 @@ struct SettingsView: View {
                 }
                 Toggle("Set new Voice chats to Ultrafast", isOn: $ultrafastForNewVoiceChats)
                     .accessibilityIdentifier("ultrafastForNewVoiceChats")
-                Text("After Voice opens, H Chat sets its speed through Model Bar. Model and reasoning stay the same. The first response may start before the speed is set.")
-                    .foregroundStyle(.secondary)
+                VoiceSpeedExplanation()
             }
             NotificationReplySettingsSection(settings: model.notificationReplies.settings,
                 replySpellings: Binding(get: { model.phraseDictionaries[NotificationReplyCore.Commands.replySpellingKey] },
@@ -1905,11 +1951,7 @@ struct SettingsView: View {
                 stopSpeakingSpellings: Binding(get: { model.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey] },
                     set: { model.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey] = $0 }),
                 similar: model.similarPhrases, readiness: { model.notificationReplies.readiness })
-            Section("Custom Phrases") {
-                Button("Open Custom Phrases File…") { model.openCustomScriptPhrases() }
-                Button("Reload Custom Phrases") { model.loadCustomScriptPhrases() }
-                Text(model.customScriptStatus).foregroundStyle(.secondary)
-            }
+            // Custom commands, including their file and recovery controls, are edited only on Home.
             Section("Automatic Listening") {
                 Toggle("Listen automatically when docked", isOn: $model.automaticListening)
                     .accessibilityIdentifier("automaticListening")
@@ -1951,6 +1993,12 @@ struct SettingsView: View {
                         .accessibilityIdentifier("speechCheckResult")
                 }
             }
+            // Ethan's page for downloading and removing models. Choosing one stays on Home.
+            SpeechModelLibrarySection(library: model.speechModels, selection: model.speechSelection, error: speechModelRemovalError,
+                download: { model.downloadSpeechModel($0, select: model.pendingSpeechModel == $0) },
+                cancel: { model.cancelSpeechModelDownload($0) },
+                remove: { speechModelRemovalError = nil; removingSpeechModel = $0 },
+                chooseOnHome: { openWindow(id: "main") })
             DisabledCommandsSection(model: model)
             Section("Resources") {
                 ResourceStatus()
@@ -2011,6 +2059,26 @@ struct SettingsView: View {
         .controlSize(zoom.scale >= 1.3 ? .large : .regular)
         .frame(minWidth: 440, idealWidth: 560, maxWidth: .infinity,
                minHeight: 420, idealHeight: 660, maxHeight: .infinity)
+        // Presented from the Form, so live download progress can't dismiss it.
+        .confirmationDialog(Text(removingSpeechModel.map { "Remove \($0.title)?" } ?? "Remove speech model?"),
+                            isPresented: Binding(get: { removingSpeechModel != nil }, set: { if !$0 { removingSpeechModel = nil } }),
+                            titleVisibility: .visible, presenting: removingSpeechModel) { choice in
+            Button("Remove", role: .destructive) {
+                do { try model.removeSpeechModel(choice) } catch { speechModelRemovalError = error.localizedDescription }
+            }.accessibilityIdentifier("speechModelConfirmRemove")
+            Button("Cancel", role: .cancel) {}
+        } message: { choice in
+            Text("Deletes its downloaded files\(model.speechModels.status(choice).bytes.map { " (\(SpeechModelText.size($0)))" } ?? ""). You can download it again here later.")
+        }
+        // Home's Speech model gear opens this window at Speech Models.
+        .onReceive(model.speechModels.$revealRequest) { request in
+            guard request != nil else { return }
+            DispatchQueue.main.async {
+                withAnimation { scroll.scrollTo(SpeechModelLibrarySection.anchor, anchor: .top) }
+                model.speechModels.revealRequest = nil
+            }
+        }
+        }
         .modifier(CommandSettingsHost(model: model, origin: .settings))
     }
     // Same action as the menu and Shortcuts; only the shown result differs. Result messages come
