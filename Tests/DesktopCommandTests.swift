@@ -753,7 +753,11 @@ private final class Probe {
 
         var spellingScans = 0
         var spellingActivations: [String] = []
+        // These fixtures test spelling/catalog behavior, not the host's current lock state.
+        // Keep session safety injected like the neighboring execution/lock cases.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
         let spellingCommands = DesktopCommands(environment: .init(
+            session: { .interactive },
             running: { [code] },
             activate: { spellingActivations.append($0.id); return true },
             isFrontmost: { _ in true },
@@ -769,7 +773,7 @@ private final class Probe {
         check(spellingScans == 1, "The editor and commands share one bounded app catalog cache")
 
         var discoveryScans = 0, discoveryLoaded = 0, discoveryActions = 0
-        let discovered = DesktopCommands(environment: .init(running: { [code] }, activate: { _ in discoveryActions += 1; return true }, installed: { discoveryScans += 1; return [safari] }))
+        let discovered = DesktopCommands(environment: .init(session: { .interactive }, running: { [code] }, activate: { _ in discoveryActions += 1; return true }, installed: { discoveryScans += 1; return [safari] }))
         let initialNames = discovered.commandNames(spellings: customNames) { discoveryLoaded += 1 }
         check(initialNames.contains { AppResolver.key($0) == "codingroom" } && discoveryScans == 0, "Running app names and existing overrides are available before catalog work")
         _ = discovered.commandNames(spellings: customNames) { discoveryLoaded += 1 }
