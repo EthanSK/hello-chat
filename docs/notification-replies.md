@@ -44,6 +44,17 @@ No new listener/poller is introduced. End/Cancel/guard decisions stop renewal an
 seven-second cleanup allowance from that first decision, followed by actual FIFO finalization.
 Legacy/no-feature deadlines and the finite five-second initial opportunity stay unchanged.
 
+An accepted manual Reply also owns a separate browser-video pause through Agent Flow Bridge.
+The initial Say Reply window still lets the original speaker resume video after TTS. At confirmed
+composing, the app requires a fresh `replyVideoPauseLeaseV1` capability before acquiring one named
+share, for either an audio or visual opportunity. Only the existing confirmed status heartbeat
+renews that share; no additional poller or microphone is started. End, Cancel, guard cancellation
+and shutdown release that owner once. Other recorders and newer manual playback retain ownership.
+An unavailable/older bridge before any acquire does not block an ordinary reply. After an acquire
+attempt, exact correlated `leaseConfirmed:true`, `leaseReleased:true`, `leaseActive:false` proof is
+required before dispatch. A lease is not proof that playback is currently paused or has resumed.
+The bridge's fifteen-second orphan expiry abandons only that share and never starts a video.
+
 Clients may also opt into `stopSpeaking:true` when the app advertises that optional Boolean and
 the calling queue, client and native speaker all support the exact-instance stop receipt. The first
 supported client requires negotiated manual composition as well, so an old speaker cannot promise
@@ -106,6 +117,8 @@ Operations, all scoped to one notification UUID:
 - `notificationReply.cancel`: `eventID`, `reason`. Idempotent cancellation never sends.
 - `notificationReply.mediaReleased`: `eventID`, `released`. Call only after the original speaker
   has actually completed its balanced media/FIFO cleanup. A false/unknown release cancels.
+  H Chat also waits for its named composing-video owner to finish; this never extends the original
+  callback expiry. Missing cleanup or expiry cannot send later when a delayed receipt arrives.
   This acknowledges release; it is not permission to submit arbitrary text. Only an app-owned,
   nonempty capture finished by End reply can proceed to dispatch.
 - `notificationReply.status`: `eventID`. Metadata only; no recognized reply body.
@@ -204,11 +217,22 @@ empty-list behavior is documented in [Notification replies](../README.md#notific
 
 Native nonactivating feedback is visible throughout preparation, announcement, waiting and
 composition on every display/Space. The live reply words derive from the same capture state and appear while composing. The exact original spoken text remains available beneath them; neither is added to metadata status files.
+A heard Reply, End reply or Cancel reply that isn't natively final yet shows Confirming… until the
+session accepts or refuses it. Manual composition says pauses keep listening. Sending shows the
+exact words being sent. An accepted reply's first outcome stays on the panel that showed it, even
+after the speaker releases: Reply sent, Delivery unconfirmed or Reply interrupted with its cause.
+Endings name the reason the session recorded; an unknown reason names none. Nothing sent appears
+only when no send was claimed; after a claim the panel says to check the original chat.
+An interrupted or unconfirmed reply keeps its last shown words in the panel's memory only. An
+accepted Cancel or dismissal discards them. Failed Cancel confirmation remains an interruption.
+The panel names a paused video only from the corresponding playback receipt; a renewal confirms
+ownership rather than physical playback, so it removes that historical paused label.
 The native header can be dragged without taking keyboard focus. Each display remembers its own
 position; phase/text updates preserve that placement. Short content fits its actual size; longer reply and original text scroll inside a compact panel
 instead of growing across the working screen. The visible close control cancels an unsent attempt
 and releases its hold, hiding every panel for that event; it cannot retract a queued message.
-Cancelled/unavailable feedback clears after three seconds, with its outcome retained in Last command.
+Cancelled/unavailable feedback clears after three seconds, or ten for an interrupted or
+unconfirmed reply; Reply sent clears after four. Its outcome stays in Last command.
 Display-only previews are confined to the built-in display and clear every owned panel on window
 close or their finite expiry. They start no recognizer, microphone, audio or queue message.
 Each control has its own quiet cue and a Sound choice in its gear. Reply acknowledges acceptance;
@@ -242,7 +266,8 @@ Metadata contains no notification or reply body. The two-second wording in old r
 current app-owned `limits.commandSeconds` is 5, with unchanged initial confirmation/drain and End-only
 allowance. Settings and the visible prompt compose that same bound. Maximum hold is 194.6 seconds.
 
-A visual-only session owns no audio child or media pause. Its explicit initial refusal receipt and
+A visual-only notification owns no audio child or initial speaker pause. Its accepted manual Reply
+uses the same separate composing-video owner as an audio reply. The explicit initial refusal receipt and
 balanced `no-media` cleanup preserve the ordinary speech failure result; they do not fabricate spoken
 success. The metadata client retains its original FIFO turn through the app decision, then acknowledges
 `mediaReleased` only from actual FIFO finalization. All normal origin, instance, final native End,

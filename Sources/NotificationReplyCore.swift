@@ -158,6 +158,12 @@ struct NotificationReplyCore {
     }
     var releaseRequested: Bool { [.releasing, .cancelled, .unavailable, .queued, .delivered].contains(phase) }
     var confirmingReply: Bool { phase == .waiting && startCandidate != nil }
+    // The panel's pending End/Cancel: a timed finish control heard but not yet natively final.
+    // Read-only; only evaluate() accepts or refuses it. — Claude Opus 5.5
+    var confirmingFinish: NotificationReplyControl? {
+        guard phase == .composing, endCandidate != nil else { return nil }
+        return cancelCandidate ? .cancel : .end
+    }
     // The HUD must not promise a command that this event's own-text guard refuses. — GPT-6.1 Sol
     var canSayStopSpeaking: Bool {
         phase == .announcing && stopSpeaking && !echoStopSpeakingForms.contains(Commands.canonicalStopSpeakingForm)

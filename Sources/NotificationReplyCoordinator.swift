@@ -35,7 +35,23 @@ import Foundation
 @MainActor final class NotificationReplyCoordinator: ObservableObject {
     enum Readiness: String { case ready, disabled, listeningOff, listenerUnavailable, voiceActive, voiceUnknown, desktopUnavailable, codexUnavailable }
     enum Failure: String, Error { case invalidEvent, busy, differentInstance, unavailable }
-    struct Presentation { let event: UUID; let phase: NotificationReplyCore.Phase; let reason: String; let spokenText: String; var replyText = ""; var commandSeconds = NotificationReplyCore.Limits().commandSeconds; var confirmingReply = false; var canSayStopSpeaking = false; var deliveryPending = false; var deliveryCommitted = false }
+    struct Presentation {
+        let event: UUID; let phase: NotificationReplyCore.Phase; let reason: String
+        // var so the panel can keep this event's exact reference after the coordinator retires it. — Claude Opus 5.5
+        var spokenText: String
+        var replyText = ""; var commandSeconds = NotificationReplyCore.Limits().commandSeconds; var confirmingReply = false; var canSayStopSpeaking = false; var deliveryPending = false; var deliveryCommitted = false
+        // Display-only facts, added last with defaults so existing callers stay valid. replyAccepted
+        // separates an interrupted reply from one that never started; confirmingFinish is a heard
+        // End/Cancel still awaiting its native final. Neither grants any send or cancel. — Claude Opus 5.5
+        var replyAccepted = false
+        var manualFinish = false
+        var confirmingFinish: NotificationReplyControl?
+        var media: MediaHold = .none
+    }
+    /// What the panel may say about the browser video during an accepted reply. Ethan asked for the
+    /// video to stay paused while he replies. Only an owner holding Agent Flow Bridge's actual receipt
+    /// may set this; the composing owner supplies correlated bridge facts. — Claude Opus 5.5; GPT-6.1 Sol
+    enum MediaHold: Equatable { case none, paused, unconfirmed }
     let settings: NotificationReplySettings
     let instance = UUID()
     @Published private(set) var lastPhase: NotificationReplyCore.Phase?
@@ -48,16 +64,31 @@ import Foundation
     // This does not turn guard/API cancellation reasons into spoken commands. — GPT-6.1 Sol
     var acceptedControl: ((NotificationReplyControl) -> Void)?
     var showPresentation: ((Presentation?) -> Void)?
+    var compositionVideo: NotificationReplyVideoHolding = NotificationReplyVideoHold()
     var outcome: ((UUID, NotificationReplyCore.Phase, String, Bool) -> Void)?
     var currentDesktop: () -> (executable: URL, pid: Int32)? = {
         guard let app = VoiceBridge.currentApplication(), let executable = try? CodexVoiceSpeed.executable(pid: app.processIdentifier) else { return nil }
         return (executable, app.processIdentifier)
     }
+    struct DesktopProcess {
+        let bundleIdentifier: String?, bundle: URL?, reportedExecutable: String?, actualExecutable: String?
+        let launched: Date?
+        let terminated: Bool
+    }
+    var readDesktopProcess: (Int32) -> DesktopProcess? = { pid in
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+        return .init(bundleIdentifier: app.bundleIdentifier, bundle: app.bundleURL,
+                     reportedExecutable: app.executableURL?.path, actualExecutable: VoiceBridge.executable(pid),
+                     launched: app.launchDate, terminated: app.isTerminated)
+    }
+    var configurationExecutable: (URL) throws -> URL = CodexVoiceSpeed.executable(inBundle:)
     private let files: NotificationReplyFiles
     private var sessions: [UUID: Session] = [:]
     private var active: UUID?
     private var timer: Timer?
     private var shown: UUID?
+    // The event whose accepted-reply outcome was presented last. Display gating only. — Claude Opus 5.5
+    private var lastOutcome: UUID?
     private var originTasks: [UUID: Task<Void, Never>] = [:]
     private var originAgain: Set<UUID> = []
     private var deliveryTasks: [UUID: Task<Void, Never>] = [:]
@@ -117,6 +148,10 @@ import Foundation
         prune()
         let session = Session(event: event, thread: thread, turn: turn, question: question, spokenText: spokenText, at: now, limits: settings.limits, commands: commandForms(), manualFinish: manualFinish, stopSpeaking: stopSpeaking)
         let admitted = readiness
+        if admitted == .ready, let desktop = currentDesktop(),
+           let launched = desktopLaunchDate(desktop.executable, desktop.pid) {
+            session.boundDesktop = (desktop.executable, desktop.pid, launched)
+        }
         sessions[event] = session; startTimer()
         if admitted == .ready, session.core.phase == .preparing { active = event; resetRecognition?() }
         if admitted != .ready { session.core.cancel(admitted.rawValue, unavailable: true) }
@@ -191,22 +226,49 @@ import Foundation
     }
     func status(event: UUID, instance: UUID) throws -> [String: Any] {
         let session = try selected(event, instance)
-        if session.core.interceptsSpeech, readiness != .ready { cancelSession(session, reason: readiness.rawValue) }
+        let capture = captureReadiness(session)
+        if session.core.interceptsSpeech, capture != .ready { cancelSession(session, reason: capture.rawValue) }
         session.core.ownerSeen(at: now)
+        if session.core.phase == .composing, session.core.manualFinish,
+           session.core.ownerLeaseExpiresUptime.map({ now < $0 }) == true, let owner = session.videoOwner {
+            compositionVideo.renew(owner)
+        }
         publish(session)
         return snapshot(session)
     }
 
-    func mediaReleased(event: UUID, instance: UUID, released: Bool, expiresAt: Double = .infinity) throws -> [String: Any] {
+    func mediaReleased(event: UUID, instance: UUID, released: Bool, expiresAt: Double = .infinity) async throws -> [String: Any] {
         let session = try selected(event, instance)
         guard !session.releaseAcknowledged else { return snapshot(session) }
+        if let owner = session.videoOwner {
+            if !session.core.releaseRequested { cancelSession(session, reason: "media-release-before-dispatch") }
+            let clean = await withCheckedContinuation { continuation in
+                compositionVideo.release(owner) { continuation.resume(returning: $0) }
+            }
+            guard sessions[event] === session, !session.releaseAcknowledged else { return snapshot(session) }
+            if clean, wallClock() >= expiresAt, session.core.canDispatch {
+                cancelSession(session, reason: "media-release-request-expired")
+            }
+            if !clean || wallClock() >= expiresAt {
+                return try finishMediaRelease(session, released: false, expiresAt: expiresAt)
+            }
+        }
+        return try finishMediaRelease(session, released: released, expiresAt: expiresAt)
+    }
+    // Extraction of the existing post-FIFO admission. The named composing pause
+    // must now finish too; origin, expiry and once-only dispatch stay here. — GPT-6.1 Sol
+    private func finishMediaRelease(_ session: Session, released: Bool, expiresAt: Double) throws -> [String: Any] {
+        let event = session.event
         session.releaseAcknowledged = true
         // A stop cue acknowledges this speaker's confirmed cleanup, never merely the
         // command text or an uncertain release. The existing stop signal stays immediate. — GPT-6.1 Sol
         if released, wallClock() < expiresAt, readiness == .ready, active == nil || active == session.event {
             acknowledge(.stop, in: session)
         }
-        if shown == event, !released || !session.core.canDispatch { shown = nil; showPresentation?(nil) }
+        // A reply Ethan started that this release ends shows its cancellation first; publish below
+        // still hides it. Anything else hides here as before. Display only. — Claude Opus 5.5
+        let endsAcceptedReply = session.core.acceptedControls.contains(.reply) && session.core.interceptsSpeech
+        if shown == event, !released || !session.core.canDispatch, !endsAcceptedReply { shown = nil; showPresentation?(nil) }
         guard released, session.core.canDispatch, readiness == .ready, let origin = session.origin,
               let body = session.core.body, let desktop = currentDesktop() else {
             if session.core.interceptsSpeech { session.core.cancel(released ? "media-release-before-dispatch" : "media-release-unconfirmed") }
@@ -299,7 +361,8 @@ import Foundation
 
     func recognized(_ recognition: NotificationReplyCore.Recognition) {
         guard let id = active, let session = sessions[id] else { return }
-        guard readiness == .ready else { cancelAll(readiness.rawValue); return }
+        let capture = captureReadiness(session)
+        guard capture == .ready else { cancelAll(capture.rawValue); return }
         session.core.observe(recognition, now: now)
         if let requested = session.core.finalizeThrough { finalizeRecognition?(requested) }
         publish(session)
@@ -323,6 +386,13 @@ import Foundation
     }
     func shutdown() async {
         cancelAll("app-closing")
+        for session in sessions.values {
+            if let owner = session.videoOwner {
+                _ = await withCheckedContinuation { continuation in
+                    compositionVideo.release(owner) { continuation.resume(returning: $0) }
+                }
+            }
+        }
         timer?.invalidate(); timer = nil
         for task in originTasks.values { task.cancel() }; originTasks.removeAll()
         for task in deliveryTasks.values { await task.value }
@@ -347,6 +417,10 @@ import Foundation
         let spokenFingerprint: Data
         var core: NotificationReplyCore
         var origin: NotificationReplyOrigin?
+        var boundDesktop: (executable: URL, pid: Int32, launched: Date)?
+        var videoOwner: UUID?
+        var videoReleaseStarted = false
+        var media: MediaHold = .none
         var started: Double?
         var fallback: Fallback?
         var releaseAcknowledged = false
@@ -385,6 +459,24 @@ import Foundation
         guard let session = sessions[event] else { throw Failure.invalidEvent }
         return session
     }
+    private func captureReadiness(_ session: Session) -> Readiness {
+        let value = readiness
+        if value == .codexUnavailable, session.core.manualFinish, session.core.phase == .composing,
+           let desktop = session.boundDesktop, desktopLaunchDate(desktop.executable, desktop.pid) == desktop.launched {
+            return .ready
+        }
+        return value
+    }
+    // Verify the already-bound process directly: CodexVoiceSpeed.executable(pid:)
+    // re-enters global discovery and cannot prove continuity during its failure.
+    // PID reuse and missing native identity stay closed. Found and fixed by GPT-6.1 Sol.
+    private func desktopLaunchDate(_ executable: URL, _ pid: Int32) -> Date? {
+        guard let process = readDesktopProcess(pid), !process.terminated, let bundle = process.bundle,
+              VoiceBridge.isCodexApplication(bundleIdentifier: process.bundleIdentifier, bundlePath: bundle.path,
+                  reportedExecutable: process.reportedExecutable, actualExecutable: process.actualExecutable),
+              let launched = process.launched, (try? configurationExecutable(bundle)) == executable else { return nil }
+        return launched
+    }
     private func validClock(_ uptime: Double, _ wall: Double, maxAge: Double) -> Bool {
         uptime.isFinite && wall.isFinite && now - uptime >= -0.05 && now - uptime <= maxAge &&
             abs((wallClock() - wall) - (now - uptime)) <= 0.5
@@ -415,7 +507,8 @@ import Foundation
         if session.core.releaseRequested, active == session.event {
             active = nil; resetRecognition?()
         }
-        let signature = session.core.phase.rawValue + ":" + session.core.reason + ":" + String(session.core.confirmingReply) + ":" + String(session.releaseAcknowledged) + ":" + String(session.relay?.sendClaimed ?? false)
+        updateVideoOwnership(session)
+        let signature = session.core.phase.rawValue + ":" + session.core.reason + ":" + String(session.core.confirmingReply) + ":" + String(session.releaseAcknowledged) + ":" + String(session.relay?.sendClaimed ?? false) + ":" + String(describing: session.media)
         guard session.signature != signature else {
             if session.core.phase == .composing, session.presentedTextRevision != session.core.textRevision {
                 present(session)
@@ -443,13 +536,49 @@ import Foundation
         guard session.core.acceptedControls.contains(control), session.cuedControls.insert(control).inserted else { return }
         acceptedControl?(control)
     }
+    // Initial Say Reply still resumes after TTS. Only an accepted manual reply gets
+    // a separate named share, including visual replies after the speaker exited. — GPT-6.1 Sol
+    private func updateVideoOwnership(_ session: Session) {
+        if session.core.phase == .composing, session.core.manualFinish, session.videoOwner == nil {
+            let owner = UUID(); session.videoOwner = owner
+            Diagnostics.shared.record("notification.reply.video_owner", info: ["notification_event": session.event.uuidString, "owner": owner.uuidString])
+            compositionVideo.acquire(owner) { [weak self, weak session] media in
+                guard let self, let session, self.sessions[session.event] === session,
+                      !session.core.releaseRequested, session.media != media else { return }
+                session.media = media
+                Diagnostics.shared.record("notification.reply.video_state", info: ["notification_event": session.event.uuidString,
+                    "owner": owner.uuidString, "state": String(describing: media)])
+                self.publish(session)
+            }
+        }
+        if session.core.releaseRequested, let owner = session.videoOwner, !session.videoReleaseStarted {
+            session.videoReleaseStarted = true
+            compositionVideo.release(owner) { [weak self, weak session] clean in
+                guard let self, let session, self.sessions[session.event] === session else { return }
+                session.media = clean ? .none : .unconfirmed
+                if !clean, session.core.canDispatch { self.cancelSession(session, reason: "media-release-unconfirmed") }
+            }
+        }
+    }
     private func present(_ session: Session) {
-        guard (!session.releaseAcknowledged || session.core.canDispatch), !session.presentationDismissed, active == nil || active == session.event else { return }
+        // After release, a reply Ethan accepted used to vanish with no outcome: sent, unconfirmed and
+        // failed all looked the same. Show this event's FIRST outcome on the panel already showing it;
+        // the hide below still follows, and the panel owns its finite read time. Display only. — Claude Opus 5.5
+        let accepted = session.core.acceptedControls.contains(.reply)
+        // A claimed send that arrives after its unconfirmed outcome may still say Reply sent, but
+        // only on the panel that last showed this event's outcome. — Claude Opus 5.5
+        let outcome = accepted && !session.core.interceptsSpeech
+            && (shown == session.event || (session.core.phase == .delivered && lastOutcome == session.event))
+        guard (!session.releaseAcknowledged || session.core.canDispatch || outcome), !session.presentationDismissed, active == nil || active == session.event else { return }
+        lastOutcome = accepted && [.cancelled, .unavailable, .delivered].contains(session.core.phase) ? session.event : nil
         session.presentedTextRevision = session.core.textRevision; shown = session.event
+        // Releasing shows the exact End-finished body being sent, from the same core state. — Claude Opus 5.5
+        let draft = [.composing, .releasing].contains(session.core.phase) ? session.core.draftText : ""
         showPresentation?(.init(event: session.event, phase: session.core.phase, reason: session.core.reason,
-            spokenText: session.spokenText, replyText: session.core.phase == .composing ? session.core.draftText : "", commandSeconds: session.core.limits.commandSeconds,
+            spokenText: session.spokenText, replyText: draft, commandSeconds: session.core.limits.commandSeconds,
             confirmingReply: session.core.confirmingReply, canSayStopSpeaking: session.core.canSayStopSpeaking,
-            deliveryPending: session.releaseAcknowledged && session.core.canDispatch, deliveryCommitted: session.relay?.sendClaimed ?? false))
+            deliveryPending: session.releaseAcknowledged && session.core.canDispatch, deliveryCommitted: session.relay?.sendClaimed ?? false,
+            replyAccepted: accepted, manualFinish: session.core.manualFinish, confirmingFinish: session.core.confirmingFinish, media: session.media))
     }
     private func startTimer() {
         guard timer == nil else { return }
@@ -458,7 +587,8 @@ import Foundation
     }
     func checkBounds() {
         for session in sessions.values {
-            if session.core.interceptsSpeech, readiness != .ready { cancelSession(session, reason: readiness.rawValue) }
+            let capture = captureReadiness(session)
+            if session.core.interceptsSpeech, capture != .ready { cancelSession(session, reason: capture.rawValue) }
             session.core.tick(now: now); publish(session)
             if let relay = session.relay, wallClock() >= relay.expires {
                 if session.core.canDispatch { cancelSession(session, reason: "relay-send-unconfirmed") }
@@ -477,7 +607,16 @@ import Foundation
             if session.core.releaseRequested, !session.releaseAcknowledged,
                now - audioBound > releaseBound {
                 session.releaseAcknowledged = true; session.lease.cancel()
-                if shown == session.event { shown = nil; showPresentation?(nil) }
+                // Finish the existing cleanup timeout as an unsent outcome, rather
+                // than hiding a releasing session with its draft/watchers retained.
+                // Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
+                if session.core.phase == .releasing {
+                    session.core.cancel("media-release-unconfirmed")
+                }
+                // A late cleanup timeout must preserve a prior Cancel or genuine
+                // interruption reason in status/history as well as on the panel.
+                // Found and fixed by GPT-6.1 Sol.
+                publish(session)
             }
         }
         let observingArrival = sessions.values.contains { session in

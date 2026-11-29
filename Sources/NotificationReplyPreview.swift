@@ -26,7 +26,7 @@ import SwiftUI
             }
             hud.onDismiss = { _ in record("dismissed"); defaults.removePersistentDomain(forName: name); app.terminate(nil) }
             let expiry = Timer(timeInterval: 30, repeats: false) { _ in
-                Task { @MainActor in record("expired"); hud.show(nil); defaults.removePersistentDomain(forName: name); app.terminate(nil) }
+                Task { @MainActor in record("expired"); hud.clear(); defaults.removePersistentDomain(forName: name); app.terminate(nil) }
             }
             RunLoop.main.add(expiry, forMode: .common)
             let text = Bundle.main.object(forInfoDictionaryKey: "HChatNotificationReplySmokeText") as? String
@@ -34,7 +34,7 @@ import SwiftUI
             hud.show(.init(event: UUID(), phase: .composing, reason: "", spokenText: String(text.prefix(2048))))
             if let frame = hud.panels.values.first?.frame { initial = [frame.minX, frame.maxY] }
             withExtendedLifetime((hud, settings, expiry)) { app.run() }
-            hud.show(nil); defaults.removePersistentDomain(forName: name)
+            hud.clear(); defaults.removePersistentDomain(forName: name)
             return
         }
         let area = screen.visibleFrame
@@ -53,24 +53,31 @@ import SwiftUI
         }
         // A finite preview cannot become another background session. — GPT-6.1 Sol
         let expiry = Timer(timeInterval: 120, repeats: false) { _ in
-            Task { @MainActor in hud.show(nil); UserDefaults(suiteName: name)?.removePersistentDomain(forName: name); window.close(); app.terminate(nil) }
+            Task { @MainActor in hud.clear(); UserDefaults(suiteName: name)?.removePersistentDomain(forName: name); window.close(); app.terminate(nil) }
         }
         RunLoop.main.add(expiry, forMode: .common)
         withExtendedLifetime((window, hud, settings, expiry, closeHandler)) { app.run() }
-        hud.show(nil); defaults.removePersistentDomain(forName: name)
+        hud.clear(); defaults.removePersistentDomain(forName: name)
     }
     private final class CloseHandler: NSObject, NSWindowDelegate {
         let hud: NotificationReplyHUD
         init(hud: NotificationReplyHUD) { self.hud = hud }
         func windowWillClose(_ notification: Notification) {
-            hud.show(nil); NSApplication.shared.terminate(nil)
+            hud.clear(); NSApplication.shared.terminate(nil)
         }
     }
     private struct Controls: View {
         @ObservedObject var settings: NotificationReplySettings
         let hud: NotificationReplyHUD
-        private let event = UUID()
         private let text = "This is a preview notification. No microphone, sound or message is running in this preview."
+        private let words = "Yes, ship the fix after the tests pass"
+        // Each button is its own fixture event: the panel keeps an event's first outcome, and an
+        // expired one can't reopen. Hide and Close clear at once. Display only. — Claude Opus 5.5
+        @MainActor private func preview(_ phase: NotificationReplyCore.Phase, reason: String = "", replyText: String = "",
+                             configure: (inout NotificationReplyCoordinator.Presentation) -> Void = { _ in }) {
+            var value = NotificationReplyCoordinator.Presentation(event: UUID(), phase: phase, reason: reason, spokenText: text, replyText: replyText)
+            configure(&value); hud.show(value)
+        }
         var body: some View {
             Form {
                 NotificationReplySettingsSection(settings: settings, replySpellings: .constant(nil), endReplySpellings: .constant(nil), cancelReplySpellings: .constant(nil), stopSpeakingSpellings: .constant(nil),
@@ -78,13 +85,30 @@ import SwiftUI
                 Section("Display Preview") {
                     Text("Display only. No microphone, sound or message.").foregroundStyle(.secondary)
                     ForEach([NotificationReplyCore.Phase.preparing, .announcing, .waiting, .composing, .unavailable], id: \.rawValue) { phase in
-                        Button(phase.rawValue.capitalized) { hud.show(.init(event: event, phase: phase, reason: phase == .unavailable ? "voiceActive" : "", spokenText: text)) }
+                        Button(phase.rawValue.capitalized) { preview(phase, reason: phase == .unavailable ? "voiceActive" : "") }
                     }
                     Button("Long notification") {
-                        hud.show(.init(event: event, phase: .composing, reason: "", spokenText: String(repeating: "The original notification stays visible while you speak. ", count: 36)))
+                        hud.show(.init(event: UUID(), phase: .composing, reason: "", spokenText: String(repeating: "The original notification stays visible while you speak. ", count: 36)))
                     }
-                    Button("Hide") { hud.show(nil) }
-                    Button("Close preview") { hud.show(nil); NSApplication.shared.terminate(nil) }
+                    // Later states, display only. The video line is the wording a confirmed pause owner would use. — Claude Opus 5.5
+                    Button("Reply with words") {
+                        preview(.composing, replyText: words) { $0.replyAccepted = true; $0.manualFinish = true; $0.media = .paused }
+                    }
+                    Button("Confirming End reply") {
+                        preview(.composing, replyText: words) { $0.replyAccepted = true; $0.manualFinish = true; $0.confirmingFinish = .end }
+                    }
+                    Button("Sending") {
+                        preview(.releasing, reason: "end-reply", replyText: words) { $0.replyAccepted = true; $0.deliveryPending = true }
+                    }
+                    Button("Interrupted") {
+                        preview(.cancelled, reason: "recognition-audio-gap", replyText: words) { $0.replyAccepted = true }
+                    }
+                    Button("Sent") { preview(.delivered, reason: "delivered", replyText: words) { $0.replyAccepted = true } }
+                    Button("Delivery unconfirmed") {
+                        preview(.unavailable, reason: "relay-send-unconfirmed", replyText: words) { $0.replyAccepted = true; $0.deliveryCommitted = true }
+                    }
+                    Button("Hide") { hud.clear() }
+                    Button("Close preview") { hud.clear(); NSApplication.shared.terminate(nil) }
                 }
             }.formStyle(.grouped)
         }

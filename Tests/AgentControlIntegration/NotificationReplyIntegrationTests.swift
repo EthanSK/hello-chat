@@ -58,7 +58,7 @@ import SwiftUI
         _ = try f.coordinator.cancel(event: event, instance: f.coordinator.instance, reason: "fixture")
         for _ in 0..<10 { await Task.yield() }
         XCTAssertEqual(model.runningSpeechModel, .nemotron560, "Cancel alone does not release the owned media lease")
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         for _ in 0..<100 where model.speechModelSwitchWaiting { await Task.yield() }
         XCTAssertEqual(model.runningSpeechModel, .parakeet160)
         XCTAssertFalse(model.speechModelSwitchWaiting)
@@ -80,6 +80,28 @@ import SwiftUI
         func set(_ relay: NotificationReplyRelay) { lock.lock(); value = relay; all[relay.thread] = relay; lock.unlock() }
         var latest: NotificationReplyRelay? { lock.lock(); defer { lock.unlock() }; return value }
         func get(_ id: UUID) -> NotificationReplyRelay? { lock.lock(); defer { lock.unlock() }; return all[id] }
+    }
+    private final class ReplyVideo: NotificationReplyVideoHolding {
+        var state: NotificationReplyCoordinator.MediaHold = .none
+        var automaticRelease = true
+        var acquired: [UUID] = [], renewed: [UUID] = [], released: [UUID] = []
+        private var outcomes: [UUID: Bool] = [:]
+        private var waiters: [(UUID, (Bool) -> Void)] = []
+        var waitingCount: Int { waiters.count }
+        func acquire(_ owner: UUID, changed: @escaping (NotificationReplyCoordinator.MediaHold) -> Void) {
+            acquired.append(owner); changed(state)
+        }
+        func renew(_ owner: UUID) { renewed.append(owner) }
+        func release(_ owner: UUID, completion: @escaping (Bool) -> Void) {
+            if let outcome = outcomes[owner] { completion(outcome); return }
+            if !released.contains(owner) { released.append(owner) }
+            if automaticRelease { outcomes[owner] = true; completion(true) }
+            else { waiters.append((owner, completion)) }
+        }
+        func complete(_ clean: Bool) {
+            let callbacks = waiters; waiters.removeAll()
+            for (owner, callback) in callbacks { outcomes[owner] = clean; callback(clean) }
+        }
     }
     private struct Fixture {
         let coordinator: NotificationReplyCoordinator
@@ -105,6 +127,7 @@ import SwiftUI
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         let settings = NotificationReplySettings(defaults: defaults); settings.enabled = true
         let coordinator = supplied ?? NotificationReplyCoordinator(settings: settings, directory: root.appendingPathComponent("status"))
+        coordinator.compositionVideo = ReplyVideo()
         coordinator.settings.enabled = true
         let clock = Clock(), calls = Calls(), relays = Relays()
         calls.didQueue = { command in
@@ -180,6 +203,95 @@ import SwiftUI
             deliveredUptime: delivery, deliveredWall: f.clock.wallBase + delivery,
             skipReason: "agent-flow-speech-denied", expiresAt: f.clock.wallBase + f.clock.time + 3)
     }
+    private func composing(_ f: Fixture, event: UUID, visual: Bool) async throws {
+        let m = f.coordinator, start = f.clock.time
+        _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+            spokenText: "Original fixture.", manualFinish: true)
+        if visual { _ = try await fallback(f, event: event) }
+        else {
+            f.clock.time += 0.1
+            _ = try m.audioStarted(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
+            f.clock.time += 0.1
+            _ = try m.audioEnded(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time, completed: true)
+        }
+        f.clock.time = start + 1.5
+        m.recognized(.init(batch: UUID(), text: "Reply yes", words: [
+            .init(text: "reply", start: start + 1, end: start + 1.1), .init(text: "yes", start: start + 1.2, end: start + 1.3)], stableWords: 2))
+        XCTAssertTrue(m.isComposing)
+    }
+    func testAcceptedAudioAndVisualRepliesOwnVideoUntilTheirTerminalCleanup() async throws {
+        for visual in [false, true] {
+            for terminal in ["end", "cancel", "guard", "close", "native-unconfirmed"] {
+                for clean in [true, false] {
+                    let f = try fixture(), m = f.coordinator, event = UUID(), video = ReplyVideo()
+                    video.state = .paused; video.automaticRelease = false; m.compositionVideo = video
+                    var shown: [NotificationReplyCoordinator.Presentation] = []
+                    m.showPresentation = { if let value = $0 { shown.append(value) } }
+                    _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                        spokenText: "Original fixture.", manualFinish: true)
+                    XCTAssertTrue(video.acquired.isEmpty, "Preparing never pauses for a Reply")
+                    try await composing(f, event: event, visual: visual)
+                    XCTAssertEqual(video.acquired.count, 1)
+                    XCTAssertEqual(shown.last?.media, .paused)
+                    _ = try m.status(event: event, instance: m.instance)
+                    XCTAssertEqual(video.renewed.count, 1, "Only the existing status heartbeat renews ownership")
+                    f.clock.time = 102.5
+                    if terminal == "guard" { m.interrupted("recognition-audio-gap") }
+                    else if terminal == "close" { m.dismiss(event: event) }
+                    else {
+                        let word = terminal == "cancel" ? "Cancel" : "End"
+                        m.recognized(.init(batch: UUID(), text: word + " reply", words: [
+                            .init(text: word.lowercased(), start: 102, end: 102.1), .init(text: "reply", start: 102.2, end: 102.3)], stableWords: 2))
+                    }
+                    XCTAssertEqual(video.released.count, 1)
+                    let expiry = f.clock.wallBase + f.clock.time + 3
+                    let acknowledgement = Task { try await m.mediaReleased(event: event, instance: m.instance,
+                        released: terminal != "native-unconfirmed", expiresAt: expiry) }
+                    for _ in 0..<100 where video.waitingCount < 2 { await Task.yield() }
+                    XCTAssertEqual(f.calls.count, 0, "Literal FIFO proof cannot bypass the composing video owner")
+                    XCTAssertTrue(m.hasOpenAttempt)
+                    video.complete(clean)
+                    _ = try await acknowledgement.value
+                    await m.waitForPendingDelivery()
+                    XCTAssertEqual(f.calls.count, terminal == "end" && clean ? 1 : 0)
+                    XCTAssertEqual(video.acquired.count, 1)
+                    XCTAssertEqual(video.released.count, 1)
+                    if terminal == "guard" { XCTAssertEqual(m.lastReason, "recognition-audio-gap") }
+                    if terminal == "cancel" { XCTAssertEqual(m.lastReason, "cancel-reply") }
+                    if terminal == "close" { XCTAssertEqual(m.lastReason, "user-dismissed") }
+                    await m.shutdown()
+                }
+            }
+        }
+    }
+    func testVideoCleanupCannotExtendTheOriginalReleaseRequestOrOutliveShutdown() async throws {
+        for shutdown in [false, true] {
+            let f = try fixture(), m = f.coordinator, event = UUID(), video = ReplyVideo()
+            video.automaticRelease = false; m.compositionVideo = video
+            try await composing(f, event: event, visual: true)
+            if shutdown {
+                let closing = Task { await m.shutdown() }
+                for _ in 0..<100 where video.waitingCount < 2 { await Task.yield() }
+                XCTAssertEqual(video.released.count, 1)
+                video.complete(true); await closing.value
+                XCTAssertEqual(f.calls.count, 0)
+            } else {
+                f.clock.time = 102.5
+                m.recognized(.init(batch: UUID(), text: "End reply", words: [
+                    .init(text: "end", start: 102, end: 102.1), .init(text: "reply", start: 102.2, end: 102.3)], stableWords: 2))
+                let expiry = f.clock.wallBase + f.clock.time + 3
+                let releasing = Task { try await m.mediaReleased(event: event, instance: m.instance, released: true, expiresAt: expiry) }
+                for _ in 0..<100 where video.waitingCount < 2 { await Task.yield() }
+                f.clock.time += 3.1; video.complete(true)
+                _ = try await releasing.value
+                await m.waitForPendingDelivery()
+                XCTAssertEqual(f.calls.count, 0)
+                XCTAssertEqual(m.lastReason, "media-release-request-expired")
+                XCTAssertFalse(m.hasOpenAttempt)
+                await m.shutdown()
+            }
+        }
+    }
 
     // Real file-watcher notifications retain the audio-end boundary while the writer
     // finishes a row. Found by Claude Opus 5.5. Regression by GPT-6.1 Sol.
@@ -244,7 +356,7 @@ import SwiftUI
     func testClaimedArrivalWaitsForItsTrailingAppendWithoutResending() async throws {
         let f = try fixture(), event = UUID(), m = f.coordinator
         _ = try await prepare(f, event: event); try finish(f, event: event)
-        _ = try m.mediaReleased(event: event, instance: m.instance, released: true)
+        _ = try await m.mediaReleased(event: event, instance: m.instance, released: true)
         await m.waitForPendingDelivery()
         let envelope = try await claim(f, event: event), relay = try XCTUnwrap(f.relays.latest)
         let message = try XCTUnwrap(envelope["message"] as? String)
@@ -295,9 +407,9 @@ import SwiftUI
             XCTAssertEqual(result["reason"] as? String, supported ? "user-stop-speaking" : "")
             XCTAssertTrue(cues.isEmpty, "A stop cue must wait for actual cleanup")
             if supported {
-                _ = try m.mediaReleased(event: event, instance: m.instance, released: true)
+                _ = try await m.mediaReleased(event: event, instance: m.instance, released: true)
                 XCTAssertEqual(cues, [.stop])
-                _ = try m.mediaReleased(event: event, instance: m.instance, released: true)
+                _ = try await m.mediaReleased(event: event, instance: m.instance, released: true)
                 XCTAssertEqual(cues, [.stop], "Repeated lifecycle facts cannot replay the cue")
                 f.clock.time = 101.2
                 let late = try m.audioEnded(event: event, instance: m.instance, uptime: f.clock.time,
@@ -337,7 +449,7 @@ import SwiftUI
             .init(text: "cancel", start: 101.5, end: 101.6), .init(text: "reply", start: 101.7, end: 101.8)], stableWords: 4))
         XCTAssertEqual(cancelCues, [.reply, .cancel])
         _ = try c.status(event: cancelEvent, instance: c.instance)
-        _ = try c.mediaReleased(event: cancelEvent, instance: c.instance, released: true)
+        _ = try await c.mediaReleased(event: cancelEvent, instance: c.instance, released: true)
         XCTAssertEqual(cancelCues, [.reply, .cancel])
         XCTAssertEqual(cancel.calls.count, 0)
         await c.shutdown()
@@ -358,9 +470,9 @@ import SwiftUI
             if boundary == "newer-attempt" { _ = try await prepare(f, event: UUID()) }
             if boundary == "voice-active" { m.currentReadiness = { .voiceActive } }
             let expires = boundary == "expired" ? f.clock.wallBase + f.clock.time - 1 : .infinity
-            _ = try m.mediaReleased(event: event, instance: m.instance, released: boundary != "unknown", expiresAt: expires)
+            _ = try await m.mediaReleased(event: event, instance: m.instance, released: boundary != "unknown", expiresAt: expires)
             XCTAssertTrue(cues.isEmpty, boundary)
-            _ = try m.mediaReleased(event: event, instance: m.instance, released: true)
+            _ = try await m.mediaReleased(event: event, instance: m.instance, released: true)
             XCTAssertTrue(cues.isEmpty, "An old/uncertain first acknowledgement is never retried as a cue")
             XCTAssertEqual(f.calls.count, 0)
             await m.shutdown()
@@ -431,7 +543,7 @@ import SwiftUI
         m.recognized(.init(batch: UUID(), text: "Shut up", words: [
             .init(text: "shut", start: 100.5, end: 100.65), .init(text: "up", start: 100.7, end: 100.85)], stableWords: 2))
         XCTAssertEqual(try m.status(event: event, instance: m.instance)["reason"] as? String, "originStale")
-        _ = try m.mediaReleased(event: event, instance: m.instance, released: true)
+        _ = try await m.mediaReleased(event: event, instance: m.instance, released: true)
         await m.waitForPendingDelivery()
         XCTAssertEqual(f.calls.count, 0)
         await m.shutdown()
@@ -457,9 +569,130 @@ import SwiftUI
         XCTAssertEqual(try m.status(event: event, instance: m.instance)["phase"] as? String, "releasing")
         f.clock.time = 1909; m.checkBounds()
         XCTAssertTrue(m.hasOpenAttempt, "Cleanup uses the first decision, not an expired initial audio anchor")
-        _ = try m.mediaReleased(event: event, instance: m.instance, released: true)
+        _ = try await m.mediaReleased(event: event, instance: m.instance, released: true)
         await m.waitForPendingDelivery()
         XCTAssertEqual(f.calls.count, 1)
+        await m.shutdown()
+    }
+    func testMissingManualCleanupEndsUnconfirmedAndCannotSendLate() async throws {
+        let f = try fixture(), event = UUID(), m = f.coordinator
+        _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+            spokenText: "Fixture notification ready.", manualFinish: true)
+        try finish(f, event: event)
+        XCTAssertEqual(m.lastPhase, .releasing)
+        XCTAssertEqual(f.calls.count, 0)
+        f.clock.time += 7.1
+        m.checkBounds()
+        let expired = try m.status(event: event, instance: m.instance)
+        XCTAssertTrue(["cancelled", "unavailable"].contains(expired["phase"] as? String ?? ""),
+            "Missing cleanup must record a terminal outcome")
+        XCTAssertEqual(expired["reason"] as? String, "media-release-unconfirmed")
+        XCTAssertEqual(m.lifecycleCounts.textBytes, 0)
+        XCTAssertEqual(m.lifecycleCounts.watchers, 0)
+        XCTAssertFalse(m.lifecycleCounts.checkingBounds)
+        XCTAssertFalse(m.hasOpenAttempt)
+        _ = try await m.mediaReleased(event: event, instance: m.instance, released: true,
+            expiresAt: f.clock.wallBase + f.clock.time + 3)
+        await m.waitForPendingDelivery()
+        XCTAssertEqual(f.calls.count, 0, "A late cleanup acknowledgement cannot send the expired reply")
+        XCTAssertEqual(m.lastReason, "media-release-unconfirmed")
+        await m.shutdown()
+    }
+    func testAcceptedManualReplySurvivesDiscoveryGapOnlyWhileBoundDesktopLives() async throws {
+        for replacement in ["same", "missing", "new-start", "unknown-at-admission", "wrong-bundle", "wrong-executable", "terminated", "missing-process", "missing-tool"] {
+            let f = try fixture(), event = UUID(), m = f.coordinator
+            let original = Date(timeIntervalSince1970: 1000)
+            let bundle = f.root.appendingPathComponent("Codex.app")
+            let executable = bundle.appendingPathComponent("Contents/MacOS/Codex").path
+            let tool = bundle.appendingPathComponent("Contents/Resources/codex")
+            try FileManager.default.createDirectory(at: tool.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: tool)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+            var epoch: Date? = replacement == "unknown-at-admission" ? nil : original
+            var current = false
+            m.currentDesktop = { (tool, getpid()) }
+            m.readDesktopProcess = { _ in
+                if current && replacement == "missing-process" { return nil }
+                return .init(bundleIdentifier: current && replacement == "wrong-bundle" ? "another.app" : "com.openai.codex",
+                    bundle: bundle, reportedExecutable: executable,
+                    actualExecutable: current && replacement == "wrong-executable" ? "/another/executable" : executable,
+                    launched: epoch, terminated: current && replacement == "terminated")
+            }
+            // Use the REAL bundle-relative executable resolver, not a replaced lifetime callback.
+            // An accidental global lookup fails for this fixture's non-Codex PID. — GPT-6.1 Sol
+            _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "Original fixture.", manualFinish: true)
+            _ = try await fallback(f, event: event)
+            f.clock.time = 101.5
+            m.recognized(.init(batch: UUID(), text: "Reply yes", words: [
+                .init(text: "reply", start: 101, end: 101.1), .init(text: "yes", start: 101.2, end: 101.3)], stableWords: 2))
+            XCTAssertTrue(m.isComposing)
+            current = true
+            epoch = replacement == "missing" ? nil : replacement == "new-start" ? original.addingTimeInterval(1) : original
+            if replacement == "missing-tool" { try FileManager.default.removeItem(at: tool) }
+            m.currentDesktop = { XCTFail("Local capture must not rediscover Codex globally"); return nil }
+            let live = replacement == "same"
+            m.currentReadiness = { .codexUnavailable }
+            f.clock.time = 102
+            _ = try m.status(event: event, instance: m.instance)
+            m.checkBounds()
+            XCTAssertEqual(m.isComposing, live, replacement)
+            XCTAssertEqual(f.calls.count, 0)
+            if live {
+                m.recognized(.init(batch: UUID(), text: "more words", words: [
+                    .init(text: "more", start: 101.6, end: 101.7), .init(text: "words", start: 101.8, end: 101.9)], stableWords: 2))
+                XCTAssertTrue(m.isComposing)
+                m.currentReadiness = { .voiceUnknown }
+                _ = try m.status(event: event, instance: m.instance)
+                XCTAssertFalse(m.isComposing, "Unknown Voice remains a genuine capture guard")
+            }
+            _ = try await m.mediaReleased(event: event, instance: m.instance, released: true)
+            XCTAssertEqual(f.calls.count, 0)
+            await m.shutdown()
+        }
+    }
+    func testCleanupTimeoutPreservesAnExistingTerminalCauseAndCannotSendLate() async throws {
+        for reason in ["recognition-audio-gap", "cancel-reply"] {
+            let f = try fixture(), event = UUID(), m = f.coordinator
+            _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "Original fixture.", manualFinish: true)
+            _ = try await fallback(f, event: event)
+            f.clock.time = 101.5
+            m.recognized(.init(batch: UUID(), text: "Reply yes", words: [
+                .init(text: "reply", start: 101, end: 101.1), .init(text: "yes", start: 101.2, end: 101.3)], stableWords: 2))
+            f.clock.time = 102
+            if reason == "cancel-reply" {
+                m.recognized(.init(batch: UUID(), text: "Cancel reply", words: [
+                    .init(text: "cancel", start: 101.6, end: 101.7), .init(text: "reply", start: 101.8, end: 101.9)], stableWords: 2))
+            } else { m.interrupted(reason) }
+            XCTAssertEqual(m.lastReason, reason)
+            f.clock.time += 7.1
+            m.checkBounds()
+            XCTAssertEqual(try m.status(event: event, instance: m.instance)["reason"] as? String, reason)
+            XCTAssertEqual(m.lifecycleCounts.textBytes, 0)
+            XCTAssertEqual(m.lifecycleCounts.watchers, 0)
+            XCTAssertFalse(m.lifecycleCounts.checkingBounds)
+            XCTAssertFalse(m.hasOpenAttempt)
+            _ = try await m.mediaReleased(event: event, instance: m.instance, released: true)
+            await m.waitForPendingDelivery()
+            XCTAssertEqual(m.lastReason, reason)
+            XCTAssertEqual(f.calls.count, 0)
+            await m.shutdown()
+        }
+    }
+    func testDiscoveryGapStillBlocksUnacceptedReplyAndFinalSend() async throws {
+        let f = try fixture(), event = UUID(), m = f.coordinator
+        _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+            spokenText: "Original fixture.", manualFinish: true)
+        try finish(f, event: event)
+        m.currentReadiness = { .codexUnavailable }
+        _ = try await m.mediaReleased(event: event, instance: m.instance, released: true)
+        await m.waitForPendingDelivery()
+        XCTAssertEqual(f.calls.count, 0, "Local draft continuity never grants send authority")
+        let next = UUID()
+        _ = try await m.prepare(event: next, thread: f.origin.thread, turn: nil, question: "", spokenText: "Next.", manualFinish: true)
+        XCTAssertEqual(m.lastReason, "codexUnavailable")
+        XCTAssertFalse(m.isComposing)
         await m.shutdown()
     }
     func testExpiredManualOwnerAndSpokenCancelStayUnsent() async throws {
@@ -477,7 +710,7 @@ import SwiftUI
             let result = try m.status(event: event, instance: m.instance)
             XCTAssertEqual(result["reason"] as? String, expired ? "owner-lost" : "cancel-reply")
             XCTAssertTrue(result["ownerLeaseExpiresUptime"] is NSNull)
-            _ = try m.mediaReleased(event: event, instance: m.instance, released: true)
+            _ = try await m.mediaReleased(event: event, instance: m.instance, released: true)
             await m.waitForPendingDelivery()
             XCTAssertEqual(f.calls.count, 0)
             await m.shutdown()
@@ -544,7 +777,7 @@ import SwiftUI
             XCTAssertEqual((result.result as? [String: Any])?["manualFinish"] as? Bool, flag ?? false)
             XCTAssertEqual((result.result as? [String: Any])?["stopSpeaking"] as? Bool, stopFlag ?? false)
             _ = try f.coordinator.cancel(event: event, instance: f.coordinator.instance, reason: "fixture")
-            _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: false)
+            _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: false)
             for bad in [1, "true"] as [Any] {
                 for key in ["manualFinish", "stopSpeaking"] {
                     var invalid = args; invalid[key] = bad
@@ -565,7 +798,7 @@ import SwiftUI
         var opened: [(Int32, UUID)] = []
         f.coordinator.openOrigin = { opened.append(($0, $1)); return true }
         _ = try await prepare(f, event: event); try finish(f, event: event)
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         await f.coordinator.waitForPendingDelivery()
         XCTAssertEqual(f.calls.count, 1); XCTAssertTrue(opened.isEmpty)
         XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["phase"] as? String, "releasing")
@@ -575,7 +808,7 @@ import SwiftUI
         XCTAssertEqual(opened.count, 1)
         XCTAssertEqual(opened.first?.0, getpid()); XCTAssertEqual(opened.first?.1, f.origin.thread)
         XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["phase"] as? String, "delivered")
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         XCTAssertEqual(opened.count, 1); XCTAssertEqual(f.calls.count, 1)
         await f.coordinator.shutdown()
     }
@@ -589,7 +822,7 @@ import SwiftUI
             return release.wait(timeout: .now() + 5) == .success ? 0 : 1
         }
         _ = try await prepare(f, event: event); try finish(f, event: event)
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         let running = await Task.detached { entered.wait(timeout: .now() + 3) == .success }.value
         XCTAssertTrue(running)
         let envelope = try await claim(f, event: event)
@@ -604,12 +837,12 @@ import SwiftUI
         var opens = 0
         f.coordinator.openOrigin = { _, _ in opens += 1; return false }
         _ = try await prepare(f, event: event); try finish(f, event: event)
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         await f.coordinator.waitForPendingDelivery()
         try await arrive(f, event: event, envelope: claim(f, event: event))
         XCTAssertEqual(opens, 1); XCTAssertEqual(f.calls.count, 1)
         XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["phase"] as? String, "delivered")
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         XCTAssertEqual(opens, 1); XCTAssertEqual(f.calls.count, 1)
         await f.coordinator.shutdown()
     }
@@ -619,7 +852,7 @@ import SwiftUI
             var opens = 0
             f.coordinator.openOrigin = { _, _ in opens += 1; return true }
             _ = try await prepare(f, event: event); try finish(f, event: event)
-            _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+            _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
             await f.coordinator.waitForPendingDelivery()
             if reason == "new-user-input" {
                 let handle = try FileHandle(forWritingTo: f.origin.rollout); defer { try? handle.close() }
@@ -631,7 +864,7 @@ import SwiftUI
             else { f.coordinator.interrupted(reason) }
             do { _ = try await claim(f, event: event); XCTFail("A cancelled/stale relay must not obtain the body: " + reason) } catch {}
             XCTAssertEqual(opens, 0); XCTAssertEqual(f.calls.count, 1)
-            _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+            _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
             XCTAssertEqual(f.calls.count, 1, "No original-queue or second-relay fallback")
             await f.coordinator.shutdown()
         }
@@ -639,7 +872,7 @@ import SwiftUI
     func testCancellationDuringRelayClaimValidationPreventsBodyDisclosure() async throws {
         let f = try fixture(), event = UUID()
         _ = try await prepare(f, event: event); try finish(f, event: event)
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         await f.coordinator.waitForPendingDelivery()
         let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
         f.coordinator.validateSubmittedOrigin = { origin, reply in
@@ -659,7 +892,7 @@ import SwiftUI
         var opens = 0
         f.coordinator.openOrigin = { _, _ in opens += 1; return true }
         _ = try await prepare(f, event: event); try finish(f, event: event)
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         await f.coordinator.waitForPendingDelivery()
         let envelope = try await claim(f, event: event)
         do { _ = try await claim(f, event: event); XCTFail("A new request ID cannot reclaim the same event") } catch {}
@@ -680,7 +913,7 @@ import SwiftUI
             return relay
         }
         _ = try await prepare(f, event: event); try finish(f, event: event)
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true, expiresAt: f.clock.wallBase + f.clock.time + 1)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true, expiresAt: f.clock.wallBase + f.clock.time + 1)
         let reserved = await Task.detached { entered.wait(timeout: .now() + 2) == .success }.value
         XCTAssertTrue(reserved)
         f.clock.time += 4; release.signal(); await f.coordinator.waitForPendingDelivery()
@@ -704,7 +937,7 @@ import SwiftUI
             XCTFail("No body before final FIFO acknowledgement")
         } catch {}
         XCTAssertEqual(f.calls.count, 0); XCTAssertNil(f.relays.latest)
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         await f.coordinator.waitForPendingDelivery()
         let relay = try XCTUnwrap(f.relays.latest)
         for (instance, target) in [(UUID(), relay.thread), (f.coordinator.instance, UUID())] {
@@ -725,7 +958,7 @@ import SwiftUI
             archived.fulfill()
         }
         _ = try await prepare(f, event: event); try finish(f, event: event)
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         await f.coordinator.waitForPendingDelivery()
         if claimed { _ = try await claim(f, event: event) }
         let relay = try XCTUnwrap(f.relays.latest), handle = try FileHandle(forWritingTo: relay.rollout)
@@ -775,9 +1008,9 @@ import SwiftUI
             .init(text: "reply", start: 104.5, end: 104.6), .init(text: "yes", start: 104.7, end: 104.8),
             .init(text: "end", start: 105, end: 105.1), .init(text: "reply", start: 105.2, end: 105.3)], stableWords: 4))
         XCTAssertEqual(f.calls.count, 0, "Capture cannot submit before actual no-media/FIFO cleanup")
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         await f.coordinator.waitForPendingDelivery()
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         XCTAssertEqual(f.calls.count, 1)
         await f.coordinator.shutdown()
     }
@@ -787,7 +1020,7 @@ import SwiftUI
         _ = try f.coordinator.audioStarted(event: event, instance: f.coordinator.instance, uptime: 100, wall: f.clock.wallBase + 100)
         do { _ = try await fallback(f, event: event); XCTFail("Started audio cannot become visual fallback") } catch {}
         _ = try f.coordinator.cancel(event: event, instance: f.coordinator.instance, reason: "done")
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: false)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: false)
         let stale = UUID(); _ = try await prepare(f, event: stale)
         let handle = try FileHandle(forWritingTo: f.origin.rollout)
         try handle.seekToEnd()
@@ -881,13 +1114,13 @@ import SwiftUI
         XCTAssertEqual(f.calls.count, 0)
         XCTAssertFalse(f.coordinator.interceptsSpeech)
         _ = try await prepare(f, event: second)
-        _ = try f.coordinator.mediaReleased(event: first, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: first, instance: f.coordinator.instance, released: true)
         await f.coordinator.waitForPendingDelivery()
         XCTAssertEqual(f.calls.count, 1)
         XCTAssertEqual(try f.coordinator.status(event: first, instance: f.coordinator.instance)["phase"] as? String, "releasing")
         XCTAssertEqual(try f.coordinator.status(event: second, instance: f.coordinator.instance)["phase"] as? String, "preparing")
         XCTAssertEqual(latest, second, "An older pending delivery must not take over the newest command outcome")
-        _ = try f.coordinator.mediaReleased(event: first, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: first, instance: f.coordinator.instance, released: true)
         XCTAssertEqual(f.calls.count, 1)
         await f.coordinator.shutdown()
     }
@@ -918,7 +1151,7 @@ import SwiftUI
     func testExpiredUnclaimedRelayRetiresItsObserverWithoutAnotherNotification() async throws {
         let f = try fixture(), event = UUID()
         _ = try await prepare(f, event: event); try finish(f, event: event)
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         await f.coordinator.waitForPendingDelivery()
         XCTAssertGreaterThan(f.coordinator.lifecycleCounts.textBytes, 0, "Body stays app-owned until the relay claims or expires")
         XCTAssertGreaterThan(f.coordinator.lifecycleCounts.watchers, 0)
@@ -963,12 +1196,12 @@ import SwiftUI
         XCTAssertEqual(try f.coordinator.status(event: first, instance: f.coordinator.instance)["phase"] as? String, "preparing")
         model.phraseDictionaries[NotificationReplyCore.Commands.endReplySpellingKey] = ["Finish response"]
         XCTAssertEqual(try f.coordinator.status(event: first, instance: f.coordinator.instance)["reason"] as? String, "settings-changed")
-        _ = try f.coordinator.mediaReleased(event: first, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: first, instance: f.coordinator.instance, released: true)
         _ = try await prepare(f, event: second)
         model.similarPhrases = false
         XCTAssertEqual(try f.coordinator.status(event: second, instance: f.coordinator.instance)["reason"] as? String, "settings-changed")
         XCTAssertEqual(f.calls.count, 0)
-        _ = try f.coordinator.mediaReleased(event: second, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: second, instance: f.coordinator.instance, released: true)
         await f.coordinator.shutdown()
     }
     func testIntentionalCaptureCutKeepsReplyHUDUntilGenuinePostCutLoss() async throws {
@@ -1013,7 +1246,7 @@ import SwiftUI
         XCTAssertEqual(status["phase"] as? String, "cancelled")
         XCTAssertEqual(status["reason"] as? String, "recognition-audio-gap")
         XCTAssertFalse(f.coordinator.interceptsSpeech); XCTAssertEqual(f.calls.count, 0)
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         await f.coordinator.shutdown()
     }
     func testFirstMissingPostCutBufferStillCancelsBeforeAnnouncement() async throws {
@@ -1040,7 +1273,7 @@ import SwiftUI
         settings.enabled = false
         XCTAssertEqual(f.coordinator.readiness, .disabled)
         XCTAssertEqual(f.calls.count, 0)
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: false)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: false)
         await f.coordinator.shutdown()
     }
     func testNativeHUDIsCompactKeepsPlacementAndDismissesUnsentWithoutShowingWindows() async throws {
@@ -1080,8 +1313,9 @@ import SwiftUI
         hud.show(.init(event: event, phase: .waiting, reason: "", spokenText: "Ready."))
         XCTAssertLessThanOrEqual(panel.host.fittingSize.height, panel.frame.height + 1)
         try captureInertPanel(panel, name: "waiting-five-seconds")
+        // Each phase is its own fixture event: the panel keeps an event's first outcome. — Claude Opus 5.5
         for phase in [NotificationReplyCore.Phase.preparing, .announcing, .waiting, .composing, .releasing, .cancelled, .unavailable, .queued, .delivered] {
-            hud.show(.init(event: event, phase: phase, reason: "", spokenText: "Exact original notification remains readable.", replyText: phase == .composing ? "Reply draft." : ""))
+            hud.show(.init(event: UUID(), phase: phase, reason: "", spokenText: "Exact original notification remains readable.", replyText: phase == .composing ? "Reply draft." : ""))
             XCTAssertLessThanOrEqual(panel.host.fittingSize.height, panel.frame.height + 1)
             try captureInertPanel(panel, name: "reference-" + phase.rawValue)
         }
@@ -1097,7 +1331,7 @@ import SwiftUI
         try captureInertPanel(panel, name: "delivery-pending")
         let unconfirmed = NotificationReplyCoordinator.Presentation(event: event, phase: .unavailable, reason: "relay-send-unconfirmed", spokenText: "Exact original notification remains readable.")
         XCTAssertEqual(NotificationReplyHUDContent.statusTitle(unconfirmed.phase, reason: unconfirmed.reason), "Delivery unconfirmed")
-        XCTAssertEqual(NotificationReplyHUDContent(presentation: unconfirmed).detail, "Delivery is unconfirmed. It won't be sent again.")
+        XCTAssertEqual(NotificationReplyHUDContent(presentation: unconfirmed).detail, "Check the original chat. It won't be sent again.")
         hud.show(unconfirmed)
         try captureInertPanel(panel, name: "relay-delivery-unconfirmed")
         XCTAssertFalse(panel.isVisible)
@@ -1113,6 +1347,244 @@ import SwiftUI
         XCTAssertEqual(NSWorkspace.shared.frontmostApplication?.processIdentifier, front)
         XCTAssertEqual(NSApplication.shared.isActive, active)
         await f.coordinator.shutdown()
+    }
+    // Ethan was mid-reply and only saw "Reply cancelled". Endings now say why, from the recorded
+    // reason, and Nothing sent appears only where the send was never claimed. — Claude Opus 5.5
+    func testReplyOutcomeWordingNamesCauseAndNeverClaimsUnsentAfterClaim() {
+        typealias P = NotificationReplyCoordinator.Presentation
+        func text(_ value: P) -> (String, String) {
+            let content = NotificationReplyHUDContent(presentation: value)
+            return (content.title, content.detail)
+        }
+        let reference = "Exact original notification remains readable."
+        let cases: [(P, String, String)] = [
+            (P(event: UUID(), phase: .cancelled, reason: "recognition-audio-gap", spokenText: reference, replyAccepted: true),
+             "Reply interrupted", "Microphone audio was interrupted. Nothing sent."),
+            (P(event: UUID(), phase: .cancelled, reason: "idle-safety-limit", spokenText: reference, replyAccepted: true),
+             "Reply interrupted", "Stopped after a long pause. Nothing sent."),
+            (P(event: UUID(), phase: .cancelled, reason: "end-command-unconfirmed", spokenText: reference, replyAccepted: true),
+             "Reply interrupted", "End reply wasn't confirmed. Nothing sent."),
+            (P(event: UUID(), phase: .cancelled, reason: "cancel-reply", spokenText: reference, replyAccepted: true),
+             "Reply cancelled", "Nothing sent."),
+            (P(event: UUID(), phase: .cancelled, reason: "reply-command-unconfirmed", spokenText: reference),
+             "Reply not started", "Reply wasn't confirmed. Nothing sent."),
+            (P(event: UUID(), phase: .cancelled, reason: "no-command", spokenText: reference), "No reply", "Nothing sent."),
+            (P(event: UUID(), phase: .unavailable, reason: "voiceActive", spokenText: reference), "Reply unavailable", "Available after Codex Voice ends."),
+            (P(event: UUID(), phase: .cancelled, reason: "voiceActive", spokenText: reference, replyAccepted: true),
+             "Reply interrupted", "Codex Voice took priority. Nothing sent."),
+            (P(event: UUID(), phase: .cancelled, reason: "an-unlisted-reason", spokenText: reference, replyAccepted: true), "Reply interrupted", "Nothing sent."),
+            (P(event: UUID(), phase: .cancelled, reason: "codexUnavailable", spokenText: reference, replyAccepted: true),
+             "Reply interrupted", "Couldn't verify Codex. Nothing sent."),
+            (P(event: UUID(), phase: .unavailable, reason: "codexUnavailable", spokenText: reference),
+             "Reply unavailable", "Couldn't verify Codex."),
+            (P(event: UUID(), phase: .cancelled, reason: "owner-lost", spokenText: reference, deliveryCommitted: true, replyAccepted: true),
+             "Delivery unconfirmed", "Check the original chat. It won't be sent again."),
+            (P(event: UUID(), phase: .releasing, reason: "end-reply", spokenText: reference, replyAccepted: true), "Sending reply…", "Getting ready to send."),
+            (P(event: UUID(), phase: .releasing, reason: "end-reply", spokenText: reference, deliveryPending: true, replyAccepted: true),
+             "Sending reply…", "Sending to the original chat."),
+            (P(event: UUID(), phase: .composing, reason: "", spokenText: reference, replyAccepted: true, manualFinish: true),
+             "Listening to your reply", "Pauses keep listening."),
+            (P(event: UUID(), phase: .composing, reason: "", spokenText: reference, replyAccepted: true, media: .unconfirmed),
+             "Listening to your reply", "Couldn't confirm the browser video paused."),
+            (P(event: UUID(), phase: .cancelled, reason: "recognition-audio-gap", spokenText: reference),
+             "Reply unavailable", "Microphone audio was interrupted. Nothing sent."),
+            (P(event: UUID(), phase: .cancelled, reason: "media-release-before-dispatch", spokenText: reference, replyAccepted: true),
+             "Reply interrupted", "The reply connection ended early. Nothing sent."),
+            (P(event: UUID(), phase: .cancelled, reason: "cancel-command-unconfirmed", spokenText: reference, replyAccepted: true),
+             "Reply interrupted", "Cancel reply wasn't confirmed. Nothing sent."),
+        ]
+        for (value, title, detail) in cases {
+            XCTAssertEqual(text(value).0, title, value.reason)
+            XCTAssertEqual(text(value).1, detail, value.reason)
+        }
+        XCTAssertEqual(NotificationReplyHUDContent.statusTitle(.cancelled, reason: "recognition-audio-gap"), "Reply interrupted",
+            "Last command never calls an unrequested ending Reply cancelled")
+        XCTAssertEqual(NotificationReplyHUDContent.statusTitle(.releasing, reason: "end-reply"), "Sending reply…")
+        XCTAssertEqual(NotificationReplyCoordinator.Readiness.codexUnavailable.message, "Couldn't verify Codex.")
+        let pending = P(event: UUID(), phase: .composing, reason: "", spokenText: reference, replyText: "yes", replyAccepted: true, confirmingFinish: .end)
+        XCTAssertEqual(NotificationReplyHUDContent(presentation: pending).title, "Confirming End reply…")
+        XCTAssertEqual(NotificationReplyHUDContent(presentation: pending).detail, "", "A pending End reply shows no other note")
+        XCTAssertEqual(NotificationReplyHUD.readSeconds(cases[0].0), 10, "An interrupted reply gets time to read")
+        XCTAssertEqual(NotificationReplyHUD.readSeconds(cases[3].0), 3, "A chosen Cancel reply keeps the old read time")
+        XCTAssertEqual(NotificationReplyHUD.readSeconds(cases[6].0), 3, "A reply that never started keeps the old read time")
+        XCTAssertEqual(NotificationReplyHUD.readSeconds(cases[4].0), 10, "A Reply that was heard but not confirmed is a warning")
+    }
+    func testPendingFinishAndVideoReceiptLayoutWithoutShowingWindows() throws {
+        guard !NSScreen.screens.isEmpty else { throw XCTSkip("No native displays for inert layout") }
+        let name = "HChatPendingControls." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let hud = NotificationReplyHUD(defaults: defaults, showsWindows: false)
+        defer { hud.clear() }
+        let reference = "The exact original notification remains readable."
+        for finish in [NotificationReplyControl.end, .cancel] {
+            let value = NotificationReplyCoordinator.Presentation(event: UUID(), phase: .composing, reason: "",
+                spokenText: reference, replyText: "Keep these reply words visible.", replyAccepted: true,
+                manualFinish: true, confirmingFinish: finish)
+            XCTAssertEqual(NotificationReplyHUDContent(presentation: value).title, "Confirming \(finish.phrase)…")
+            hud.show(value)
+            let panel = try XCTUnwrap(hud.panels.values.first)
+            XCTAssertLessThanOrEqual(panel.host.fittingSize.height, panel.frame.height + 1)
+            try captureInertPanel(panel, name: "pending-" + finish.rawValue)
+        }
+        for media in [NotificationReplyCoordinator.MediaHold.paused, .unconfirmed] {
+            let value = NotificationReplyCoordinator.Presentation(event: UUID(), phase: .composing, reason: "",
+                spokenText: reference, replyText: "Keep these reply words visible.", replyAccepted: true,
+                manualFinish: true, media: media)
+            hud.show(value)
+            let panel = try XCTUnwrap(hud.panels.values.first)
+            XCTAssertLessThanOrEqual(panel.host.fittingSize.height, panel.frame.height + 1)
+            try captureInertPanel(panel, name: media == .paused ? "video-paused-receipt" : "video-pause-unconfirmed")
+        }
+        let unfinished = UUID()
+        hud.show(.init(event: unfinished, phase: .composing, reason: "", spokenText: reference,
+            replyText: "These words were not deliberately discarded.", replyAccepted: true))
+        hud.show(.init(event: unfinished, phase: .cancelled, reason: "cancel-command-unconfirmed", spokenText: "", replyAccepted: true))
+        XCTAssertEqual(hud.presentation?.replyText, "These words were not deliberately discarded.")
+        XCTAssertEqual(NotificationReplyHUD.readSeconds(try XCTUnwrap(hud.presentation)), 10)
+        let panel = try XCTUnwrap(hud.panels.values.first)
+        XCTAssertLessThanOrEqual(panel.host.fittingSize.height, panel.frame.height + 1)
+        try captureInertPanel(panel, name: "cancel-unconfirmed")
+    }
+    // The panel keeps the first outcome, the exact reference and the words that didn't go, for its own
+    // finite read time, even though the coordinator hides at release. Display only. — Claude Opus 5.5
+    func testInterruptedReplyStaysReadableAfterReleaseHide() throws {
+        guard !NSScreen.screens.isEmpty else { throw XCTSkip("No native displays available for inert panel layout") }
+        let name = "HChatHUDOutcomeTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let hud = NotificationReplyHUD(defaults: defaults, showsWindows: false)
+        let event = UUID(), reference = "Exact original notification remains readable."
+        // Manual composition adds a detail line; the words, reference and hint must still fit.
+        hud.show(.init(event: UUID(), phase: .composing, reason: "", spokenText: String(repeating: "Original notification stays complete. ", count: 55),
+            replyText: String(repeating: "These are the live reply words. ", count: 30), replyAccepted: true, manualFinish: true))
+        if let panel = hud.panels.values.first {
+            XCTAssertLessThanOrEqual(panel.host.fittingSize.height, panel.frame.height + 1, "Manual composition must not crop the hint")
+            try captureInertPanel(panel, name: "manual-long-reply")
+        }
+        hud.show(.init(event: UUID(), phase: .cancelled, reason: "finalized-recognition-changed", spokenText: String(repeating: "Original notification stays complete. ", count: 55),
+            replyText: String(repeating: "These are the live reply words. ", count: 30), replyAccepted: true))
+        if let panel = hud.panels.values.first {
+            XCTAssertLessThanOrEqual(panel.host.fittingSize.height, panel.frame.height + 1, "An outcome's cause and kept words must not crop the reference")
+        }
+        hud.show(.init(event: event, phase: .composing, reason: "", spokenText: reference, replyText: "Ship it after the", replyAccepted: true))
+        hud.show(.init(event: event, phase: .cancelled, reason: "recognition-audio-gap", spokenText: "", replyAccepted: true))
+        hud.show(nil)
+        XCTAssertFalse(hud.panels.isEmpty, "An interrupted reply outlives the release hide")
+        XCTAssertEqual(hud.presentation?.reason, "recognition-audio-gap")
+        XCTAssertEqual(hud.presentation?.spokenText, reference, "The exact reference stays readable after retirement")
+        XCTAssertEqual(hud.presentation?.replyText, "Ship it after the", "The words that didn't go stay visible")
+        if let panel = hud.panels.values.first {
+            XCTAssertLessThanOrEqual(panel.host.fittingSize.height, panel.frame.height + 1)
+            try captureInertPanel(panel, name: "reply-interrupted")
+        }
+        hud.show(.init(event: event, phase: .cancelled, reason: "owner-lost", spokenText: "", replyAccepted: true))
+        XCTAssertEqual(hud.presentation?.reason, "recognition-audio-gap", "A later re-cancel can't replace the actual cause")
+        hud.clear()
+        XCTAssertTrue(hud.panels.isEmpty)
+        let cancelled = UUID()
+        hud.show(.init(event: cancelled, phase: .composing, reason: "", spokenText: reference, replyText: "Never mind", replyAccepted: true))
+        hud.show(.init(event: cancelled, phase: .cancelled, reason: "cancel-reply", spokenText: "", replyAccepted: true))
+        XCTAssertEqual(hud.presentation?.replyText, "", "A reply Ethan cancelled doesn't show its discarded words")
+        XCTAssertEqual(hud.presentation?.spokenText, reference)
+        let missed = UUID()
+        hud.show(.init(event: missed, phase: .waiting, reason: "", spokenText: reference))
+        hud.show(.init(event: missed, phase: .cancelled, reason: "no-command", spokenText: ""))
+        hud.show(nil)
+        XCTAssertTrue(hud.panels.isEmpty, "An unanswered notification still hides at release")
+        let sent = UUID()
+        hud.show(.init(event: sent, phase: .unavailable, reason: "relay-send-unconfirmed", spokenText: reference, replyText: "yes", deliveryCommitted: true, replyAccepted: true))
+        hud.show(.init(event: sent, phase: .delivered, reason: "end-reply", spokenText: "", replyAccepted: true))
+        XCTAssertEqual(hud.presentation?.phase, .delivered, "An actual arrival may replace Delivery unconfirmed")
+        XCTAssertEqual(hud.presentation?.replyText, "yes")
+        hud.show(nil)
+        XCTAssertFalse(hud.panels.isEmpty, "Reply sent stays for its own read time")
+        hud.clear()
+    }
+    // Ethan's accepted reply used to vanish at release: sent, unconfirmed and failed looked alike.
+    // Its first outcome now reaches the panel that showed it; the coordinator still hides after. — Claude Opus 5.5
+    func testAcceptedReplyOutcomeReachesItsPanelAfterRelease() async throws {
+        for delivered in [true, false] {
+            let f = try fixture(), event = UUID()
+            var shown: [NotificationReplyCoordinator.Presentation?] = []
+            f.coordinator.showPresentation = { shown.append($0) }
+            _ = try await prepare(f, event: event); try finish(f, event: event)
+            XCTAssertEqual(shown.compactMap { $0 }.last?.phase, .releasing)
+            XCTAssertEqual(shown.compactMap { $0 }.last?.replyText, "yes", "Releasing shows the exact words being sent")
+            _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+            await f.coordinator.waitForPendingDelivery()
+            XCTAssertEqual(shown.compactMap { $0 }.last?.deliveryPending, true)
+            if delivered { try await arrive(f, event: event, envelope: claim(f, event: event)) }
+            else { f.coordinator.interrupted("recognition-audio-gap") }
+            let last = try XCTUnwrap(shown.compactMap { $0 }.last)
+            XCTAssertEqual(last.phase, delivered ? .delivered : .cancelled)
+            XCTAssertTrue(last.replyAccepted)
+            XCTAssertEqual(last.spokenText, "Fixture notification ready.")
+            if delivered { XCTAssertTrue(last.deliveryCommitted) }
+            else { XCTAssertEqual(NotificationReplyHUDContent(presentation: last).detail, "Microphone audio was interrupted. Nothing sent.") }
+            if case .some(.none) = shown.last {} else { XCTFail("The coordinator still hides at release; the panel owns the read time") }
+            XCTAssertEqual(f.calls.count, 1)
+            await f.coordinator.shutdown()
+        }
+    }
+    // A speaker that releases mid-reply used to hide the panel before its cancellation, so Ethan
+    // saw it vanish with no cause. The cancellation now shows before the usual hide. — Claude Opus 5.5
+    func testSpeakerReleaseDuringAcceptedReplyShowsItsCause() async throws {
+        for released in [true, false] {
+            let f = try fixture(), event = UUID(), m = f.coordinator
+            var shown: [NotificationReplyCoordinator.Presentation?] = []
+            m.showPresentation = { shown.append($0) }
+            _ = try await prepare(f, event: event)
+            let start = f.clock.time
+            f.clock.time = start + 0.1
+            _ = try m.audioStarted(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
+            f.clock.time = start + 0.2
+            _ = try m.audioEnded(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time, completed: true)
+            f.clock.time = start + 2
+            m.recognized(.init(batch: UUID(), text: "Reply yes", words: [
+                .init(text: "reply", start: start + 1, end: start + 1.1), .init(text: "yes", start: start + 1.2, end: start + 1.3)], stableWords: 2))
+            XCTAssertEqual(shown.compactMap { $0 }.last?.phase, .composing)
+            _ = try await m.mediaReleased(event: event, instance: m.instance, released: released)
+            let last = try XCTUnwrap(shown.compactMap { $0 }.last)
+            XCTAssertEqual(last.phase, .cancelled)
+            XCTAssertEqual(last.reason, released ? "media-release-before-dispatch" : "media-release-unconfirmed")
+            XCTAssertTrue(last.replyAccepted)
+            XCTAssertEqual(last.spokenText, "Fixture notification ready.")
+            if case .some(.none) = shown.last {} else { XCTFail("The coordinator still hides after showing the cause") }
+            XCTAssertEqual(f.calls.count, 0)
+            await m.shutdown()
+        }
+    }
+    // A heard End reply stays visibly pending until its native final; nothing shows as sending early. — Claude Opus 5.5
+    func testPendingEndReplyShowsConfirmingUntilNativeFinal() async throws {
+        let f = try fixture(), event = UUID(), batch = UUID(), m = f.coordinator
+        var shown: [NotificationReplyCoordinator.Presentation] = []
+        m.showPresentation = { if let value = $0 { shown.append(value) } }
+        _ = try await prepare(f, event: event)
+        let start = f.clock.time
+        f.clock.time = start + 0.1
+        _ = try m.audioStarted(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
+        f.clock.time = start + 0.2
+        _ = try m.audioEnded(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time, completed: true)
+        f.clock.time = start + 2
+        let words: [NotificationReplyCore.Word] = [.init(text: "reply", start: start + 1, end: start + 1.1), .init(text: "yes", start: start + 1.2, end: start + 1.3),
+            .init(text: "end", start: start + 1.5, end: start + 1.6), .init(text: "reply", start: start + 1.7, end: start + 1.8)]
+        m.recognized(.init(batch: batch, text: "Reply yes", words: Array(words.prefix(2)), stableWords: 2))
+        XCTAssertEqual(shown.last?.phase, .composing)
+        XCTAssertNil(shown.last?.confirmingFinish)
+        m.recognized(.init(batch: batch, text: "Reply yes End reply", words: words, stableWords: 2))
+        let pending = try XCTUnwrap(shown.last)
+        XCTAssertEqual(pending.phase, .composing)
+        XCTAssertEqual(pending.confirmingFinish, .end)
+        XCTAssertEqual(pending.replyText, "yes")
+        XCTAssertTrue(pending.replyAccepted)
+        m.recognized(.init(batch: batch, text: "Reply yes End reply", words: words, stableWords: 4))
+        XCTAssertEqual(shown.last?.phase, .releasing)
+        XCTAssertEqual(shown.last?.replyText, "yes")
+        XCTAssertNil(shown.last?.confirmingFinish)
+        XCTAssertEqual(f.calls.count, 0)
+        _ = try await m.mediaReleased(event: event, instance: m.instance, released: false)
+        await m.shutdown()
     }
     func testNotificationSpellingSettingsRenderWithoutShowingWindows() throws {
         let name = "HChatSpellingSettingsTests." + UUID().uuidString
@@ -1159,7 +1631,7 @@ import SwiftUI
     func testEarlyMediaReleaseAndStaleOriginNeverSend() async throws {
         let f = try fixture(), early = UUID()
         _ = try await prepare(f, event: early)
-        _ = try f.coordinator.mediaReleased(event: early, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: early, instance: f.coordinator.instance, released: true)
         XCTAssertFalse(f.coordinator.interceptsSpeech)
         XCTAssertEqual(f.calls.count, 0)
         let event = UUID(); _ = try await prepare(f, event: event); try finish(f, event: event)
@@ -1167,7 +1639,7 @@ import SwiftUI
         try handle.seekToEnd()
         try handle.write(contentsOf: Data("{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"newer typed input\"}}\n".utf8))
         try handle.close()
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         await f.coordinator.waitForPendingDelivery()
         XCTAssertEqual(f.calls.count, 0)
         await f.coordinator.shutdown()
@@ -1177,7 +1649,7 @@ import SwiftUI
         for _ in 0..<125 {
             let event = UUID(); _ = try await prepare(f, event: event)
             _ = try f.coordinator.cancel(event: event, instance: f.coordinator.instance, reason: "fixture")
-            _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: false)
+            _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: false)
         }
         XCTAssertLessThanOrEqual(f.coordinator.lifecycleCounts.sessions, 97)
         XCTAssertEqual(f.coordinator.lifecycleCounts.watchers, 0)
@@ -1189,7 +1661,7 @@ import SwiftUI
         let f = try fixture(), event = UUID()
         _ = try await prepare(f, event: event)
         f.coordinator.interrupted("recognition-audio-gap")
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         await f.coordinator.waitForPendingDelivery()
         XCTAssertEqual(f.calls.count, 0)
         XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["reason"] as? String, "recognition-audio-gap")
@@ -1204,7 +1676,7 @@ import SwiftUI
             return release.wait(timeout: .now() + 5) == .success ? 0 : 1
         }
         _ = try await prepare(f, event: event); try finish(f, event: event)
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         let running = await Task.detached { entered.wait(timeout: .now() + 3) == .success }.value
         XCTAssertTrue(running)
         f.coordinator.interrupted("voiceActive")
@@ -1212,7 +1684,7 @@ import SwiftUI
         release.signal()
         await f.coordinator.waitForPendingDelivery()
         XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["phase"] as? String, "unavailable")
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         XCTAssertEqual(f.calls.count, 1)
         await f.coordinator.shutdown()
     }
@@ -1235,7 +1707,7 @@ import SwiftUI
         }
         _ = try await prepare(f, event: event); try finish(f, event: event)
         let expiry = f.clock.wallBase + f.clock.time + 1
-        _ = try f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true, expiresAt: expiry)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true, expiresAt: expiry)
         let validating = await Task.detached { entered.wait(timeout: .now() + 3) == .success }.value
         XCTAssertTrue(validating)
         f.clock.time += 2; release.signal()
@@ -1278,7 +1750,7 @@ import SwiftUI
         model.recognized(.init(batch: UUID(), text: "Reply yes End reply", words: [
             .init(text: "reply", start: 116, end: 116.1), .init(text: "yes", start: 116.2, end: 116.3),
             .init(text: "end", start: 117, end: 117.1), .init(text: "reply", start: 117.2, end: 117.3)], stableWords: 4))
-        _ = try model.mediaReleased(event: event, instance: model.instance, released: true)
+        _ = try await model.mediaReleased(event: event, instance: model.instance, released: true)
         await model.waitForPendingDelivery()
         XCTAssertEqual(f.calls.count, 1)
         XCTAssertEqual(try model.status(event: event, instance: model.instance)["phase"] as? String, "releasing")

@@ -49,7 +49,7 @@ extension HAgentControl {
         }
         add("mediaReleased", fields: event.merging(["released": .bool]) { $1 }) { request in
             let ids = try request.notificationReplyIDs()
-            return try replies.mediaReleased(event: ids.event, instance: ids.instance, released: request.flag("released"), expiresAt: request.expires)
+            return try await replies.mediaReleased(event: ids.event, instance: ids.instance, released: request.flag("released"), expiresAt: request.expires)
         }
         add("status", fields: event) { request in
             let ids = try request.notificationReplyIDs()

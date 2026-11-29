@@ -83,7 +83,13 @@ actor CodexVoiceSpeed {
             else { throw BridgeError.message("Codex closed while opening Voice.") }
             url = bundle
         } else { url = try VoiceBridge.applicationURL() }
-        let resources = url.appendingPathComponent("Contents/Resources")
+        return try executable(inBundle: url)
+    }
+
+    // Extraction of the existing executable(pid:) bundle-relative lookup. A known,
+    // separately verified process can reuse it without global rediscovery. — GPT-6.1 Sol
+    static func executable(inBundle bundle: URL) throws -> URL {
+        let resources = bundle.appendingPathComponent("Contents/Resources")
         let paths = ["codex-cli/CodexCLI.app/Contents/MacOS/codex", "codex-cli/bin/codex", "codex"]
         guard let exe = paths.map({ resources.appendingPathComponent($0) }).first(where: { FileManager.default.isExecutableFile(atPath: $0.path) })
         else { throw BridgeError.message("Couldn't find the Codex configuration tool.") }
