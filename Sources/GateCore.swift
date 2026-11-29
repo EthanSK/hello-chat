@@ -173,6 +173,11 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     static let videoSlots = allCases.filter(\.controlsVideo)
     static let musicSlots = allCases.filter(\.controlsMusic)
     static let desktopSlots = allCases.filter(\.controlsDesktop)
+    // Ethan asked for Show Voice near the top and Dot lower down. These are Home
+    // display groups only; matching order, saved slots and sound identities stay put. — GPT-6.1 Sol
+    static let homeVoiceSlots: [PhraseSlot] = [.wakePhrase, .sleepPhrase, .showVoicePhrase]
+        + voiceSlots.filter { $0 != .wakePhrase && $0 != .sleepPhrase }
+    static let homeDesktopSlots = desktopSlots.filter { $0 != .showVoicePhrase }
     // Refactor of fieldGroups: Ethan’s “one setting” for Switch/Open now applies to
     // every command, retaining all saved slots, dictionaries and sounds. — GPT-6.1 Sol
     static func settingsGroups(_ slots: [PhraseSlot]) -> [[PhraseSlot]] {
@@ -362,8 +367,11 @@ struct HomeCommand: Identifiable, Equatable {
     }
     static let speakerOutput = HomeCommand(id: "speakerOutput", slots: [])
     static let all: [HomeCommand] = PhraseSlot.settingsGroups(
-        PhraseSlot.voiceSlots + PhraseSlot.dotSlots + PhraseSlot.videoSlots + PhraseSlot.musicSlots + PhraseSlot.desktopSlots
+        PhraseSlot.homeVoiceSlots + PhraseSlot.videoSlots + PhraseSlot.musicSlots + PhraseSlot.homeDesktopSlots
     ).compactMap { slots in slots.first.map { HomeCommand(id: $0.rawValue, slots: slots) } } + [speakerOutput]
+        + PhraseSlot.settingsGroups(PhraseSlot.dotSlots).compactMap { slots in
+            slots.first.map { HomeCommand(id: $0.rawValue, slots: slots) }
+        }
     static func containing(_ slot: PhraseSlot) -> HomeCommand? { all.first { $0.slots.contains(slot) } }
     static func forAction(_ action: String) -> HomeCommand? {
         if action == speakerOutput.id { return speakerOutput }

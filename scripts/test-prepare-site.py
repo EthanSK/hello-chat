@@ -47,6 +47,16 @@ class ReferenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             site.reference_table(self.table + "| a | b | c |\n", self.header)
 
+    def test_tagline_has_one_editable_original(self):
+        source = "<!-- tagline:start -->\nHands-free AGI.\n<!-- tagline:end -->"
+        self.assertEqual(site.reference_tagline(source), '<p class="tagline">Hands-free AGI.</p>')
+        self.assertEqual(site.reference_tagline(source.replace("Hands-free AGI.", "Speech & <text>")),
+                         '<p class="tagline">Speech &amp; &lt;text&gt;</p>')
+        for invalid in ["", source + source, source.replace("Hands-free AGI.", " "),
+                        source.replace("Hands-free AGI.", "two\nlines"), source + "<!-- tagline:start -->"]:
+            with self.subTest(source=invalid), self.assertRaises(ValueError):
+                site.reference_tagline(invalid)
+
 
 if __name__ == "__main__":
     unittest.main()

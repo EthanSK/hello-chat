@@ -716,12 +716,11 @@ struct MainView: View {
                 }
                 Section("Commands") {
                     // Rows take value snapshots, so live transcript updates don't rebuild every command row.
-                    PhraseFields(model: model, configuration: model.phraseConfiguration).equatable()
-                    PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.dotSlots).equatable()
+                    PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.homeVoiceSlots).equatable()
                     VideoControls(model: model, bridge: model.videoBridge, configuration: model.phraseConfiguration,
                                   rewindSeconds: model.rewindVideoSeconds).equatable()
                     PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.musicSlots).equatable()
-                    PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.desktopSlots).equatable()
+                    PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.homeDesktopSlots).equatable()
                     if model.transcriptionPhraseConflict {
                         Text("A custom command already uses a Show live transcription phrase. Change that phrase in its gear to use both commands.")
                             .foregroundStyle(.orange).accessibilityIdentifier("transcriptionPhraseConflict")
@@ -734,6 +733,7 @@ struct MainView: View {
                         Label("Switch Output is off because another command already uses “\(phrase)”.", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red).accessibilityIdentifier("speakerOutputConflict")
                     }
+                    PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.dotSlots).equatable()
                 }.id(GateModel.HomeSection.commands.rawValue)
                 CustomCommandsSection(model: model)
             }

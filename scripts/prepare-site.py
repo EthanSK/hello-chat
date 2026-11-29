@@ -52,6 +52,14 @@ def reference_table(readme: str, header: str) -> str:
     body = "\n".join("<tr>" + "".join(f"<td>{inline_markdown(cell)}</td>" for cell in row) + "</tr>" for row in rows[2:])
     return f'<div class="reference-scroll"><table class="reference-table"><thead><tr>{heading}</tr></thead><tbody>\n{body}\n</tbody></table></div>'
 
+def reference_tagline(readme: str) -> str:
+    """README owns Ethan's requested tagline; the website is a derived copy. — GPT-6.1 Sol"""
+    matches = re.findall(r"<!-- tagline:start -->\n([^\n]+)\n<!-- tagline:end -->", readme)
+    if (readme.count("<!-- tagline:start -->") != 1 or readme.count("<!-- tagline:end -->") != 1
+            or len(matches) != 1 or not matches[0].strip()):
+        raise ValueError("Expected one nonempty single-line README tagline")
+    return f'<p class="tagline">{html.escape(matches[0].strip())}</p>'
+
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
     docs = root / "docs"
@@ -76,11 +84,13 @@ def main() -> None:
         text = source.read_text()
         updated = text
         if source.name == "index.html":
-            for name, header in references.items():
+            blocks = {name: reference_table(readme, header) for name, header in references.items()}
+            blocks["tagline"] = reference_tagline(readme)
+            for name, content in blocks.items():
                 marker = re.compile(rf"(<!-- README:{name}:start -->)\n.*?\n(<!-- README:{name}:end -->)", re.DOTALL)
                 if len(marker.findall(updated)) != 1:
                     raise ValueError(f"Expected one {name} reference block in index.html")
-                updated = marker.sub(lambda match: match[1] + "\n" + reference_table(readme, header) + "\n" + match[2], updated)
+                updated = marker.sub(lambda match: match[1] + "\n" + content + "\n" + match[2], updated)
         def replace(match: re.Match) -> str:
             digest = hashlib.sha256((docs / match["asset"]).read_bytes()).hexdigest()[:12]
             return f'{match["base"]}{match["asset"]}?v={digest}'

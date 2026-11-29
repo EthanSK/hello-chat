@@ -52,6 +52,55 @@ import Foundation
         let navPatterns = [PhraseSlot.backPhrase, .forwardPhrase].map {
             PhrasePattern(slot: $0, text: $0.defaultText, similar: true, dictionaries: navDictionary)
         }
+        // The incident archive contained “um forward”. A hesitation may lead a direct
+        // navigation request, but cannot erase a preceding quotation or negation. — GPT-6.1 Sol
+        for pattern in navPatterns {
+            func heard(_ text: String, gapBeforeHesitation: Bool = false, gapAfterHesitation: Bool = false) -> Bool {
+                let words = PhraseMatcher.words(text)
+                let hesitation = words.firstIndex(of: "um")
+                let split = gapBeforeHesitation ? hesitation : gapAfterHesitation ? hesitation.map { $0 + 1 } : nil
+                let timings = words.enumerated().map { index, word in
+                    let start = Double(index) * 0.1 + (split.map { index >= $0 ? 1.0 : 0.0 } ?? 0)
+                    return (word: word, start: start, end: start + 0.08)
+                }
+                var detector = StandaloneWake()
+                detector.audio(level: 0.2, seconds: 0.1)
+                detector.update(text, at: 3, timings: timings)
+                let result = detector.poll(at: 3, phrase: pattern.text, similar: true,
+                    rejectNegated: true, patterns: [pattern], directOnly: true)
+                check(!detector.poll(at: 4, phrase: pattern.text, similar: true,
+                    rejectNegated: true, patterns: [pattern], directOnly: true), "A hesitation never replays navigation")
+                return result
+            }
+            for prefix in ["um ", "uh ", "erm ", "er ", "please um ", "okay uh "] {
+                check(heard(prefix + pattern.text), "Direct navigation accepts a leading hesitation: " + prefix)
+            }
+            for text in ["I said um " + pattern.text, "Don't um " + pattern.text,
+                         "do not um " + pattern.text, "the command um " + pattern.text,
+                         "when I say um " + pattern.text, "um " + pattern.text + " home you can continue",
+                         "um " + pattern.text + " tomorrow"] {
+                check(!heard(text), "Hesitation preserves ordinary-speech and mention boundaries: " + text)
+                check(!heard(text, gapBeforeHesitation: true), "A timed gap cannot turn the same mention into navigation: " + text)
+                check(!heard(text, gapAfterHesitation: true), "A gap after the hesitation cannot erase the mention: " + text)
+            }
+            check(heard("um " + pattern.text, gapBeforeHesitation: true), "The real hesitation has no post-keyword wait")
+            check(heard("um " + pattern.text, gapAfterHesitation: true), "A direct hesitation can include a real speech gap")
+        }
+        var sharedNavigation = CommandPhraseDetectors<HistoryNavigation.Direction>()
+        sharedNavigation.audio(level: 0.2, seconds: 0.1)
+        sharedNavigation.update("um Back. uh Forward", at: 1)
+        let sharedPatterns = Dictionary(uniqueKeysWithValues: HistoryNavigation.Direction.allCases.map { direction in
+            (direction, [navPatterns[direction == .back ? 0 : 1]])
+        })
+        check(sharedNavigation.poll(at: 1, aliases: sharedPatterns, directOnly: true).map(\.command) == [.back, .forward],
+              "The normal shared command path accepts both directions in spoken order")
+        check(sharedNavigation.poll(at: 2, aliases: sharedPatterns, directOnly: true).isEmpty,
+              "The shared occurrence owner never repeats the same navigation")
+        var otherCommand = StandaloneWake()
+        otherCommand.audio(level: 0.2, seconds: 0.1); otherCommand.update("um Next track", at: 1)
+        let nextPattern = PhrasePattern(slot: .nextTrackPhrase, text: "Next track", similar: true, dictionaries: .init())
+        check(!otherCommand.poll(at: 1, phrase: nextPattern.text, similar: true, rejectNegated: true,
+              patterns: [nextPattern], directOnly: true), "The hesitation change is limited to history navigation")
         var speaker = SpeakerOutputSettings(); speaker.destinations = [.init(names: "Kitchen", output: "Fixture")]
         check(speaker.conflictingPhrase(with: navPatterns) == nil, "Back cannot disable existing Switch back speaker routes")
         for prefix in ["Back", "Please go back", "Forward"] {

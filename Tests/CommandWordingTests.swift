@@ -39,6 +39,12 @@ import Foundation
         }
         let voice = PhraseSlot.settingsGroups(PhraseSlot.voiceSlots).compactMap { $0.first?.action }
         check(voice == [.wake, .end, .muteMicrophone, .unmuteMicrophone, .silenceSpeakers, .unsilenceSpeakers], "The pair is adjacent; other rows retain relative order")
+        let home = HomeCommand.all.compactMap { $0.slots.first?.action }
+        check(Array(home.prefix(3)) == [.wake, .end, .showVoice], "Show Voice follows Start and End near the top of Home")
+        check(Array(home.suffix(2)) == [.callDot, .hangUpDot], "Dot's commands appear lower on Home")
+        let homeSlots = HomeCommand.all.flatMap(\.slots)
+        check(homeSlots.count == PhraseSlot.allCases.count && Set(homeSlots) == Set(PhraseSlot.allCases),
+              "Display ordering neither duplicates nor drops a saved command slot")
         check(PhraseSlot.wakePhrase.label == "Start Voice Phrase" && PhraseSlot.sleepPhrase.label == "End Voice Phrase", "Only field names change")
         check(PhraseAction.silenceSpeakers.settingsTitle == "Silence Voice" && PhraseAction.unsilenceSpeakers.settingsTitle == "Unsilence Voice", "Shared titles use the exact requested words")
         check(PhraseAction.wake.settingsTitle == "Start Voice Phrase" && PhraseAction.end.settingsTitle == "End Voice Phrase", "Wake/end command titles also use the exact requested words")

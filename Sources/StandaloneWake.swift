@@ -223,13 +223,15 @@ struct StandaloneWake {
                 if bareSpeakerHush || bareNavigation, case .value(_, let used) = CommandRepetition.count(in: trailing, after: 0) {
                     trailing.removeFirst(used)
                 }
-                if !isDirectCommand(start: match.start, end: match.end, allowEmbedded: embeddedCommand) || !trailing.allSatisfy({ $0 == "please" || $0 == "now" }) {
+                if !isDirectCommand(start: match.start, end: match.end, allowEmbedded: embeddedCommand,
+                                    allowLeadingHesitation: bareNavigation) || !trailing.allSatisfy({ $0 == "please" || $0 == "now" }) {
                     consumed = index + 1
                     rememberConsumed(audioRanges[index])
                     continue
                 }
             }
-            if directOnly && !isDirectCommand(start: match.start, end: match.end, allowEmbedded: embeddedCommand) {
+            if directOnly && !isDirectCommand(start: match.start, end: match.end, allowEmbedded: embeddedCommand,
+                                              allowLeadingHesitation: bareNavigation) {
                 rejection = "rejected_context"
                 consumed = index + 1
                 rememberConsumed(audioRanges[index])
@@ -366,7 +368,8 @@ struct StandaloneWake {
         return false
     }
 
-    private func isDirectCommand(start: Int, end: Int, allowEmbedded: Bool = false) -> Bool {
+    private func isDirectCommand(start: Int, end: Int, allowEmbedded: Bool = false,
+                                 allowLeadingHesitation: Bool = false) -> Bool {
         let (sentenceStart, sentenceEnd) = contextBounds(start: start, end: end, directOnly: true)
         // A hesitation inside a command cannot erase its preceding negation/reference.
         // Preserve the established non-direct wake/End rules. Found by Claude Opus 5.5.
@@ -382,6 +385,16 @@ struct StandaloneWake {
         guard !(right.first.map(deferredOrQualified.contains) ?? false) else { return false }
         if allowEmbedded, let first = right.first,
            ["never", "did", "didn", "didnt", "won", "wont"].contains(first) { return false }
+        // The incident's “um Forward” is still a direct navigation request. Use the
+        // complete sentence prefix so a timed/audio gap cannot erase “I said” or “don't”.
+        // This is navigation-only; wake, End, music and value commands keep their rules. — GPT-6.1 Sol
+        if allowLeadingHesitation {
+            let prefix = context[(sentenceStarts.last(where: { $0 <= start }) ?? 0)..<start]
+            let hesitations: Set<String> = ["um", "uh", "erm", "er"]
+            if prefix.contains(where: hesitations.contains) {
+                return prefix.allSatisfy({ politeOpeners.contains($0) || hesitations.contains($0) })
+            }
+        }
         if left.allSatisfy(politeOpeners.contains) { return true }
         // Ethan's "also switch speaker kitchen" and "but switch audio kitchen" arrived
         // inside a single recognition segment with other speech. A conjunction can start a

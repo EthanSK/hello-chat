@@ -2,6 +2,10 @@
 
 # Hello Chat
 
+<!-- tagline:start -->
+Hands-free AGI.
+<!-- tagline:end -->
+
 Say **Hello Chat** to start Codex Voice, and **Bye Chat** to end it.
 
 Hello Chat is a native macOS app that listens for both phrases with a local speech model, then opens or ends Voice in the Codex desktop app. Codex still runs the conversation.
