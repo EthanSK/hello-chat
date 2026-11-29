@@ -28,6 +28,18 @@ import SQLite3
         check(sqlite3_exec(db, "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, archived INTEGER NOT NULL DEFAULT 0);", nil, nil, nil) == SQLITE_OK, "fixture table")
         check(sqlite3_exec(db, "INSERT INTO threads(id,rollout_path) VALUES ('\(thread.uuidString.lowercased())','\(file.path)');", nil, nil, nil) == SQLITE_OK, "fixture row")
         let origin = try NotificationReplyOrigin.capture(thread: thread, turn: turn, question: "", home: home)
+        let approvalEvent = UUID()
+        let approvalQuestion = "May I update this app on the Mac Mini?"
+        let approvalBody = "Yes, you may."
+        let approvalEnvelope = try origin.candidateMessage(event: approvalEvent, spokenText: approvalQuestion, body: approvalBody)
+        guard let approvalJSON = try JSONSerialization.jsonObject(with: Data(approvalEnvelope.components(separatedBy: "\n").last!.utf8)) as? [String: String] else { fatalError("Approval context must be a JSON object of exact strings") }
+        check(approvalJSON["originThreadID"] == thread.uuidString.lowercased() && approvalJSON["originTurnID"] == turn.uuidString.lowercased(), "Approval keeps its exact originating chat and turn")
+        check(approvalJSON["eventID"] == approvalEvent.uuidString.lowercased() && approvalJSON["questionID"] == "", "Approval keeps its exact event and question identity")
+        check(approvalJSON["spokenMessage"] == approvalQuestion && approvalJSON["observedReply"] == approvalBody, "Clear spoken approval and quoted question retain their exact words")
+        check(approvalEnvelope.contains("can supply explicit approval or permission for the exact quoted question"), "Spoken approvals are eligible for the same receiving authorization rules")
+        check(approvalEnvelope.contains("Required tool confirmations and physical handoffs still use their mandated process"), "Spoken approval does not bypass required tool or physical confirmation")
+        check(approvalEnvelope.contains("background speech, an echo, ambiguous, or superseded by newer user input"), "Unrelated and uncertain speech protections remain")
+        check(!approvalEnvelope.contains("not typed text or formal permission") && !approvalEnvelope.contains("purchase, deletion, credential, permission"), "No blanket prohibition of related spoken approvals remains")
         try origin.validate(); checks += 1
         fails("unknown thread cannot select latest") { _ = try NotificationReplyOrigin.capture(thread: UUID(), turn: nil, question: "", home: home) }
         fails("different source turn is stale") { _ = try NotificationReplyOrigin.capture(thread: thread, turn: UUID(), question: "", home: home) }
