@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.9.15</string>
+	<string>1.9.16</string>
 	<key>CFBundleVersion</key>
-	<string>1144</string>
+	<string>1145</string>
 	<key>HChatAgentControlProtocol</key>
 	<integer>1</integer>
 	<key>HChatCommandReceiptVersion</key>
