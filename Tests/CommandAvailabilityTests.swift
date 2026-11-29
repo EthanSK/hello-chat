@@ -7,7 +7,10 @@ import Foundation
         precondition(commands.count == 26)
         precondition(Set(commands.map(\.id)).count == commands.count)
         precondition(Set(commands.flatMap(\.slots)) == Set(PhraseSlot.allCases), "Every current phrase slot inherits a command switch")
-        precondition(commands.last == .speakerOutput)
+        // Ethan moved Dot below the ordinary commands; availability still covers
+        // the same identities and keeps Switch Output before that final pair.
+        precondition(commands.suffix(2).map(\.id) == [PhraseSlot.callDotPhrase.rawValue, PhraseSlot.hangUpDotPhrase.rawValue])
+        precondition(commands.dropLast(2).last == .speakerOutput)
         precondition(HomeCommand.containing(.openAppPhrase) == HomeCommand.containing(.switchAppPhrase))
         precondition(HomeCommand.containing(.rewindFivePhrase) == HomeCommand.containing(.rewindVideoPhrase))
         precondition(HomeCommand.containing(.rewindTenPhrase) == HomeCommand.containing(.rewindVideoPhrase))
