@@ -19,21 +19,33 @@ import SwiftUI
         let model = GateModel(enableSpotifyControl: false)
         let transcript = model.transcript
         XCTAssertFalse(model.revealLiveTranscription(), "An absent Home opener reports unavailable without losing state")
-        XCTAssertNil(model.liveTranscriptionRequest)
+        XCTAssertNil(model.homeRevealRequest)
         var openings = 0
         model.openHome = { openings += 1 }
         XCTAssertTrue(model.revealLiveTranscription())
-        let first = try XCTUnwrap(model.liveTranscriptionRequest)
+        let first = try XCTUnwrap(model.homeRevealRequest)
+        XCTAssertEqual(first.section, .liveTranscription)
         XCTAssertEqual(openings, 1)
         XCTAssertTrue(model.revealLiveTranscription())
-        let second = try XCTUnwrap(model.liveTranscriptionRequest)
+        let second = try XCTUnwrap(model.homeRevealRequest)
         XCTAssertNotEqual(first, second, "A repeated explicit request can scroll an already-open Home again")
-        model.didRevealLiveTranscription(first)
-        XCTAssertEqual(model.liveTranscriptionRequest, second, "An older view update cannot consume the next request")
-        model.didRevealLiveTranscription(second)
-        XCTAssertNil(model.liveTranscriptionRequest)
+        model.didRevealHome(first)
+        XCTAssertEqual(model.homeRevealRequest, second, "An older view update cannot consume the next request")
+        model.didRevealHome(second)
+        XCTAssertNil(model.homeRevealRequest)
         XCTAssertEqual(model.transcript, transcript, "Showing transcription never clears it")
         XCTAssertEqual(openings, 2)
+        XCTAssertTrue(model.revealHome(.speechModel))
+        let destination = try XCTUnwrap(model.homeRevealRequest)
+        XCTAssertEqual(destination.section, .speechModel)
+        model.didRevealHome(second)
+        XCTAssertEqual(model.homeRevealRequest, destination, "An old transcription acknowledgement cannot consume Settings navigation")
+        XCTAssertTrue(model.revealHome(.commands))
+        let newerDestination = try XCTUnwrap(model.homeRevealRequest)
+        model.didRevealHome(destination)
+        XCTAssertEqual(model.homeRevealRequest, newerDestination, "Only the matching destination request can be consumed")
+        model.didRevealHome(newerDestination)
+        XCTAssertNil(model.homeRevealRequest)
         await model.notificationReplies.shutdown()
     }
 
@@ -104,10 +116,28 @@ import SwiftUI
         let before = scroll.contentView.bounds.minY
         model.openHome = {} // Keep the physical user window and focus untouched.
         XCTAssertTrue(model.revealLiveTranscription())
-        for _ in 0..<30 { try await Task.sleep(nanoseconds: 10_000_000); view.layoutSubtreeIfNeeded(); if model.liveTranscriptionRequest == nil { break } }
-        XCTAssertNil(model.liveTranscriptionRequest)
+        for _ in 0..<30 { try await Task.sleep(nanoseconds: 10_000_000); view.layoutSubtreeIfNeeded(); if model.homeRevealRequest == nil { break } }
+        XCTAssertNil(model.homeRevealRequest)
         XCTAssertLessThan(scroll.contentView.bounds.minY, before)
         XCTAssertLessThanOrEqual(scroll.contentView.bounds.minY, 50, "Live transcription is at the top")
+        // Exercise the real Home anchors from the same retained request used by Settings.
+        // No physical window is shown and no model or command is selected. — GPT-6.1 Sol
+        var targetPositions: [CGFloat] = []
+        for section in [GateModel.HomeSection.speechModel, .commands] {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom)); scroll.reflectScrolledClipView(scroll.contentView)
+            XCTAssertTrue(model.revealHome(section))
+            for _ in 0..<30 {
+                try await Task.sleep(nanoseconds: 10_000_000); view.layoutSubtreeIfNeeded()
+                if model.homeRevealRequest == nil { break }
+            }
+            XCTAssertNil(model.homeRevealRequest)
+            XCTAssertLessThan(scroll.contentView.bounds.minY, before - 100, "Settings must reveal \(section), not retain the bottom position")
+            XCTAssertGreaterThan(scroll.contentView.bounds.minY, 50, "The requested lower section must not silently use Live transcription")
+            targetPositions.append(scroll.contentView.bounds.minY)
+        }
+        XCTAssertGreaterThan(targetPositions[1], targetPositions[0], "Commands and Speech model are distinct destinations")
+        XCTAssertTrue(model.revealLiveTranscription())
+        for _ in 0..<30 { try await Task.sleep(nanoseconds: 10_000_000); view.layoutSubtreeIfNeeded(); if model.homeRevealRequest == nil { break } }
         if let directory = ProcessInfo.processInfo.environment["HCHAT_COMMAND_SETTINGS_CAPTURE_DIR"] {
             let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
             view.cacheDisplay(in: view.bounds, to: bitmap)

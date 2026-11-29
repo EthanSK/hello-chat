@@ -6,15 +6,18 @@ import Foundation
     let call = VoicePeerCall(token: "\(UUID()):\(UUID()):123")!
     var selected = CodexChatSpeed.Speed.standard
     var model = "GPT-6.1 Sol Extra high"
-    var current = true, openAllowed = true, restoreWorks = true
-    var badReply = "", reads = 0, transactions = 0, requests: [ModelBarVoiceSpeed.Request] = []
+    var current = true, openAllowed = true, restoreWorks = true, barAvailable = true
+    var quitOnRead = false
+    var badReply = "", reads = 0, opens = 0, transactions = 0, requests: [ModelBarVoiceSpeed.Request] = []
     var environment: ModelBarVoiceSpeed.Environment {
         var e = ModelBarVoiceSpeed.Environment()
+        e.available = { _ in self.barAvailable }
         e.current = { self.current ? .init(status: .active, call: self.call) : .init(status: .inactive) }
         e.title = { _ in "Exact test Voice" }
-        e.open = { _ in self.openAllowed }
+        e.open = { _ in self.opens += 1; return self.openAllowed }
         e.read = { _ in
             self.reads += 1
+            if self.quitOnRead { self.barAvailable = false }
             return .init(status: "observed", thread: self.call.thread, speed: self.selected,
                          model: self.badReply == "changed-model" && self.reads > 1 ? "Another model" : self.model)
         }
@@ -50,6 +53,15 @@ import Foundation
         check(!good.requests[0].verifyOnly && good.requests[1].verifyOnly && good.requests[0].requestId != good.requests[1].requestId,
               "Post-restore observation is explicitly read-only, never a mutation replay")
         check(good.requests.allSatisfy { VoicePeerCall(token: $0.callToken) == good.call && $0.chatTitle == "Exact test Voice" }, "Both operations retain exact call and composer title")
+        let absent = Fixture(); absent.barAvailable = false
+        let unavailable = await ModelBarVoiceSpeed.perform(call: absent.call, environment: absent.environment)
+        check(unavailable.status == "modelBarUnavailable" && absent.opens == 0 && absent.reads == 0
+              && absent.transactions == 0 && absent.requests.isEmpty,
+              "Missing Model Bar makes no speed navigation, read, temporary draft or request")
+        let quit = Fixture(); quit.quitOnRead = true
+        let stopped = await ModelBarVoiceSpeed.perform(call: quit.call, environment: quit.environment)
+        check(stopped.status == "modelBarUnavailable" && quit.transactions == 0 && quit.requests.isEmpty,
+              "A bar that quits during the initial read cannot begin the defaults transaction")
         for speed in CodexSpeed.allCases {
             let f = Fixture(); f.selected = speed == .standard ? .fast : .standard
             let result = await ModelBarVoiceSpeed.perform(call: f.call, speed: speed, environment: f.environment)

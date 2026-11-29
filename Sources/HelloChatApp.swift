@@ -639,7 +639,7 @@ struct MainView: View {
                         .disabled(model.busy).accessibilityIdentifier("voiceRefreshButton")
                     }
                     .textCase(nil)
-                }.id("liveTranscription")
+                }.id(GateModel.HomeSection.liveTranscription.rawValue)
                 if updater.waitingToInstall {
                     Section {
                         Text("Update ready.")
@@ -712,7 +712,7 @@ struct MainView: View {
                                       openLibrary: {
                                           model.speechModels.revealRequest = UUID()
                                           openWindow(id: "settings")
-                                      })
+                                      }).id(GateModel.HomeSection.speechModel.rawValue)
                 }
                 Section("Commands") {
                     // Rows take value snapshots, so live transcript updates don't rebuild every command row.
@@ -734,7 +734,7 @@ struct MainView: View {
                         Label("Switch Output is off because another command already uses “\(phrase)”.", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red).accessibilityIdentifier("speakerOutputConflict")
                     }
-                }
+                }.id(GateModel.HomeSection.commands.rawValue)
                 CustomCommandsSection(model: model)
             }
             .formStyle(.grouped)
@@ -753,8 +753,8 @@ struct MainView: View {
             } message: { choice in
                 Text(SpeechModelText.downloadMessage(choice, bytes: model.speechModels.status(choice).bytes, running: model.runningSpeechModel))
             }
-            .onAppear { revealTranscription(using: scroll) }
-            .onChange(of: model.liveTranscriptionRequest) { _ in revealTranscription(using: scroll) }
+            .onAppear { revealHome(using: scroll) }
+            .onChange(of: model.homeRevealRequest) { _ in revealHome(using: scroll) }
             }
         }
         .frame(minWidth: 380, minHeight: 380)
@@ -768,10 +768,10 @@ struct MainView: View {
             model.refreshPermissions(); model.refreshVideoBridge() // A status check only; no playback change.
         }
     }
-    private func revealTranscription(using scroll: ScrollViewProxy) {
-        guard let request = model.liveTranscriptionRequest else { return }
-        scroll.scrollTo("liveTranscription", anchor: .top)
-        model.didRevealLiveTranscription(request)
+    private func revealHome(using scroll: ScrollViewProxy) {
+        guard let request = model.homeRevealRequest else { return }
+        scroll.scrollTo(request.section.rawValue, anchor: .top)
+        model.didRevealHome(request)
     }
 }
 
@@ -1989,7 +1989,7 @@ struct SettingsView: View {
                             }.padding().frame(width: 350)
                         }
                 }.accessibilityIdentifier("repeatCountHelp")
-                Button("Edit phrases on Home") { openWindow(id: "main") }
+                Button("Edit phrases on Home") { model.revealHome(.commands) }
                     .accessibilityIdentifier("phraseSettingsHome")
                 Button(model.checkingSpeech ? "Checking speech…" : "Check speech recognition") { model.checkSpeech() }
                     .disabled(model.speechCheckUnavailableReason != nil)
@@ -2006,7 +2006,7 @@ struct SettingsView: View {
                 download: { model.downloadSpeechModel($0, select: model.pendingSpeechModel == $0) },
                 cancel: { model.cancelSpeechModelDownload($0) },
                 remove: { speechModelRemovalError = nil; removingSpeechModel = $0 },
-                chooseOnHome: { openWindow(id: "main") })
+                chooseOnHome: { model.revealHome(.speechModel) })
             DisabledCommandsSection(model: model)
             Section("Resources") {
                 ResourceStatus()
@@ -2344,7 +2344,9 @@ struct MenuView: View {
         Button("Set Voice to Ultrafast") { Task { _ = try? await model.performShortcut(.ultrafast) } }
             .disabled(model.busy)
         Divider()
-        Button("Hello Chat") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
+        // The Voice action keeps its configured phrase; this item only opens Home.
+        // Found by Claude Opus 5.5; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        Button("Open Home") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
         // The history opens in the default text editor, so H Chat doesn't take focus back.
         Button("Show Command History") { model.openCommandHistory() }
         Button("Settings…") { openWindow(id: "settings"); NSApp.activate(ignoringOtherApps: true) }

@@ -581,20 +581,27 @@ import SwiftUI
     @Published var showTranscriptionPhrase = PhraseSlot.showTranscriptionPhrase.savedValue() {
         didSet { UserDefaults.standard.set(showTranscriptionPhrase, forKey: "showTranscriptionPhrase"); updatePhrases() }
     }
-    @Published private(set) var liveTranscriptionRequest: UUID?
+    enum HomeSection: String { case liveTranscription, speechModel, commands }
+    struct HomeRevealRequest: Equatable {
+        let id: UUID
+        let section: HomeSection
+    }
+    @Published private(set) var homeRevealRequest: HomeRevealRequest?
     var openHome: (() -> Void)?
 
-    // Explicit Show live transcription is independent of passive phrase feedback.
-    // Reuse the singleton Home opener and retain the scroll request until it appears. — GPT-6.1 Sol
-    @discardableResult func revealLiveTranscription() -> Bool {
+    // Generalization of the existing retained Show live transcription request: Settings links
+    // name their destination too, instead of reopening Home at its previous scroll position.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    @discardableResult func revealHome(_ section: HomeSection) -> Bool {
         guard !quitting, let openHome else { return false }
-        liveTranscriptionRequest = UUID()
+        homeRevealRequest = .init(id: UUID(), section: section)
         openHome()
         phraseWindow.show() // Also unminimize the existing Home, without moving it.
         return true
     }
-    func didRevealLiveTranscription(_ request: UUID) {
-        if liveTranscriptionRequest == request { liveTranscriptionRequest = nil }
+    @discardableResult func revealLiveTranscription() -> Bool { revealHome(.liveTranscription) }
+    func didRevealHome(_ request: HomeRevealRequest) {
+        if homeRevealRequest == request { homeRevealRequest = nil }
     }
     private func requestLiveTranscription(receipt: UUID) {
         guard !quitting, repetitions.shouldRun(receipt) else { finishCommand(receipt, .superseded); return }
@@ -913,6 +920,17 @@ import SwiftUI
     private let desktopSession = DesktopSessionMonitor()
     private let feedback = FeedbackSounds()
     private let listener = SpeechListener()
+    // Initial-listening dependencies stay injectable so permission transitions can be checked
+    // without requesting TCC, opening a microphone or touching a real call. — GPT-6.1 Sol
+    struct ListeningAccess {
+        var permission: () -> AVAuthorizationStatus = { AVCaptureDevice.authorizationStatus(for: .audio) }
+        var authorize: () async throws -> Void = { try await SpeechListener.authorize() }
+        var start: (() async throws -> Void)?
+    }
+    private let listeningAccess: ListeningAccess
+    private var permissionBlockedListening = false
+    private var permissionRecoveryPending = false
+    private var permissionRecoveryTask: Task<Void, Never>?
     let notificationReplies = NotificationReplyCoordinator()
     private var endPhrase = StandaloneWake() // End shares the direct-address filter; discussion must not hang up.
     private var standaloneWake = StandaloneWake()
@@ -948,7 +966,12 @@ import SwiftUI
     // The meter diagnostic constructs this model before normal app ownership;
     // it must not start the optional Spotify side effect.
     init(enableSpotifyControl: Bool = true, voice: NativeVoice? = nil,
-         speechModels suppliedSpeechModels: SpeechModelLibrary? = nil) {
+         speechModels suppliedSpeechModels: SpeechModelLibrary? = nil,
+         listeningAccess: ListeningAccess = .init()) {
+        self.listeningAccess = listeningAccess
+        let permission = listeningAccess.permission()
+        micAllowed = permission == .authorized
+        micPermissionDenied = [.denied, .restricted].contains(permission)
         let speechModels = suppliedSpeechModels ?? SpeechModelLibrary()
         self.speechModels = speechModels
         speechSelection = SpeechModelSelection(saved: .saved(), canRun: speechModels.canRun)
@@ -1165,8 +1188,12 @@ import SwiftUI
         speechModels.onEvent = { name, numbers, info in Diagnostics.shared.record(name, numbers: numbers, info: info) }
         speechModels.onInstalled = { [weak self] in self?.speechModelInstalled($0) }
         speechModelSwitchObservations = [
-            objectWillChange.sink { [weak self] _ in self?.schedulePendingSpeechModelSwitch() },
-            notificationReplies.objectWillChange.sink { [weak self] _ in self?.schedulePendingSpeechModelSwitch() }
+            objectWillChange.sink { [weak self] _ in
+                self?.schedulePendingSpeechModelSwitch(); self?.schedulePermissionRecovery()
+            },
+            notificationReplies.objectWillChange.sink { [weak self] _ in
+                self?.schedulePendingSpeechModelSwitch(); self?.schedulePermissionRecovery()
+            }
         ]
         if speechModel != runningSpeechModel {
             // Typically an older full bundle replaced by a default-only update. Nothing is downloaded.
@@ -1822,13 +1849,38 @@ import SwiftUI
     }
     func refreshPermissions() {
         shortcutNotice = VoiceBridge.shortcutSetupMessage() // A Codex restart can apply the saved keys while H Chat stays running.
-        micAllowed = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        micPermissionDenied = [.denied, .restricted].contains(AVCaptureDevice.authorizationStatus(for: .audio))
+        let wasDenied = micPermissionDenied, permission = listeningAccess.permission()
+        micAllowed = permission == .authorized
+        micPermissionDenied = [.denied, .restricted].contains(permission)
         accessibilityAllowed = AXIsProcessTrusted()
+        // A denied start retains the user's On intent. An observed grant consumes one local
+        // recovery, after existing work releases ownership; ordinary refreshes never retry it.
+        // Found by Claude Opus 5.5; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        if wasDenied, micAllowed, permissionBlockedListening { permissionRecoveryPending = true }
+        schedulePermissionRecovery()
+    }
+    private func schedulePermissionRecovery() {
+        guard permissionRecoveryPending, permissionRecoveryTask == nil else { return }
+        permissionRecoveryTask = Task { @MainActor [weak self] in
+            await Task.yield() // Observe completed @Published assignments, not their will-change values.
+            guard let self else { return }
+            self.permissionRecoveryTask = nil
+            guard !Task.isCancelled, !self.quitting, self.permissionRecoveryPending else { return }
+            let wanted = self.policy.shouldListen(automatic: self.automaticListening,
+                onPower: self.dock.onPower, externalDisplay: self.dock.externalDisplays > 0,
+                manualEnabled: self.manualListeningEnabled)
+            guard wanted, !self.enabled else {
+                self.permissionRecoveryPending = false; self.permissionBlockedListening = false
+                return
+            }
+            guard self.micAllowed, self.speechModelSwitchAllowed else { return }
+            self.permissionRecoveryPending = false; self.permissionBlockedListening = false
+            self.listeningTask = Task { await self.turnOn(preservingCallOnFailure: true) }
+        }
     }
     func requestAudioPermissions() {
         Task {
-            do { try await SpeechListener.authorize(); refreshPermissions() }
+            do { try await listeningAccess.authorize(); refreshPermissions() }
             catch { self.error = error.localizedDescription; refreshPermissions() }
         }
     }
@@ -1898,8 +1950,12 @@ import SwiftUI
 
     // Starting wake detection is local only. Do not open a remote Voice call
     // until the user explicitly wakes it or presses its Voice control.
-    func turnOn(preservingTranscript: Bool = false) async {
-        guard !enabled, !busy, !quitting else { return }
+    func turnOn(preservingTranscript: Bool = false, preservingCallOnFailure: Bool = false) async {
+        // Off/Quit can cancel this task before its first execution. Reject it before the
+        // permission request or UI changes, as capture already does at its own boundary.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        guard !enabled, !busy, !quitting, !Task.isCancelled else { return }
+        permissionRecoveryPending = false; permissionBlockedListening = false
         cancelAutomaticStart(reason: "starting")
         busy = true; error = nil; status = "Starting"; detail = "Preparing local speech recognition."
         let token = UUID(); generation = token
@@ -1912,22 +1968,25 @@ import SwiftUI
                   (!commandAvailability.isEnabled(.sleepPhrase) || !phraseConfiguration.phrases(for: .sleepPhrase).isEmpty) else {
                 throw BridgeError.message("Use different wake and end phrases.")
             }
-            try await SpeechListener.authorize()
+            try await listeningAccess.authorize()
             guard generation == token, !quitting else { return }
             refreshPermissions(); updatePhrases(); endPhrase.reset()
             if !preservingTranscript { transcript = "" } // A diagnostic can keep the current batch visible until fresh recognition replaces it, without accumulating older batches.
             transcriptBatchID = UUID()
             lastEvent = ""
-            try await listener.start()
+            if let start = listeningAccess.start { try await start() }
+            else { try await listener.start() }
             guard generation == token, !quitting else { listener.stop(); return }
             enabled = true; detectionRunning = true
             showListening()
         } catch { if generation == token {
+            refreshPermissions()
+            permissionBlockedListening = micPermissionDenied
             Diagnostics.shared.failure("speech.start.failed", error)
             if SpeechRecovery.isTransient(error), !(error is CancellationError), !quitting {
                 enabled = true
                 recoverSpeech(error)
-            } else { failListening(error.localizedDescription) }
+            } else { failListening(error.localizedDescription, preservingCall: preservingCallOnFailure || micPermissionDenied) }
         } }
     }
     private func showListening() {
@@ -1957,6 +2016,8 @@ import SwiftUI
         listener.stop(); enabled = false; detectionRunning = false; changingModel = false; meter.reset()
     }
     func turnOff(preservingCall: Bool = false) {
+        permissionRecoveryPending = false; permissionBlockedListening = false
+        permissionRecoveryTask?.cancel(); permissionRecoveryTask = nil
         let previous = voiceTask
         stopLocal(preservingCall: preservingCall); busy = true; error = nil
         status = "Off"; detail = "Start listening for \(spokenWakePhrase)."; lastEvent = "Listening stopped"
@@ -1971,13 +2032,14 @@ import SwiftUI
             busy = false; voiceTask = nil
         }
     }
-    private func failListening(_ text: String) {
+    private func failListening(_ text: String, preservingCall: Bool = false) {
         let previous = voiceTask
-        stopLocal(); busy = true
+        stopLocal(preservingCall: preservingCall); busy = true
         status = "Needs attention"; detail = "Wake detection stopped."; error = text
         let token = generation
         Task {
-            await voice.stop(); await previous?.value
+            if !preservingCall { await voice.stop() }
+            await previous?.value
             guard generation == token else { return }
             if !voice.connected { microphone = .muted }
             voiceText = voice.connected ? "Check chat" : "Chat is off"
@@ -2904,6 +2966,7 @@ import SwiftUI
         updateListeningDelay = dockDelay
         if enabled { updateListeningDelay?.resumeActiveSession() }
         quitting = true
+        permissionRecoveryPending = false; permissionRecoveryTask?.cancel(); permissionRecoveryTask = nil
         // Begin releasing H Chat's Voice audio path before other quit work. — Claude Opus 5.5; GPT-6.2 Sol
         voiceClarity.stop()
         speechModelSwitchTask?.cancel(); speechModelSwitchTask = nil

@@ -61,6 +61,8 @@ Speech recognition runs on your Mac, by default with the bundled Nemotron model 
 5. Turn on **Listening enabled**. Hello Chat prepares the local model, then shows the live microphone level. Listening status is also in the menu bar.
 6. Say **Hello Chat**. When you're done, say **Bye Chat**.
 
+If Microphone access was denied, use **Microphone settings…** on Home. After allowing access in macOS, return to H Chat: it resumes the retained Listening On choice once. Turning Listening Off cancels that recovery. The menu's **Open Home** item opens the window; the separate Voice item keeps your configured start or end phrase.
+
 ## Agent Bridge
 
 A paired agent can discover H Chat's native actions and edit its settings on the receiving Mac. Read the [agent control protocol](docs/agent-control.md) for discovery, arguments, call identities and receipts.
@@ -70,6 +72,8 @@ A paired agent can discover H Chat's native actions and edit its settings on the
 Hello Chat provides ten native actions in Apple's Shortcuts app: Start chat, End chat, Mute chat microphone, Unmute chat microphone, Silence chat speakers, Restore chat speakers, Set Voice to Ultrafast, Get chat status, Call Dot and Hang up Dot. They use the same controls as the app. Dot actions target Your dot; the other call actions target Codex Voice. Start can work while local listening is off; it does not turn the local speech model on. Get chat status only reads the current state.
 
 **Set Voice to Ultrafast**, also in Settings and the menu bar, opens the current local Voice chat and selects Ultrafast in Codex’s native Speed menu. It keeps that chat’s model, reasoning and draft. The selection applies to its next turn; it does not change a running turn or the realtime speaking voice. If Voice is off, the chat name is ambiguous, more than one chat pane is open or you start interacting during selection, the action refuses rather than guessing. This control does not change new-chat defaults.
+
+Install and open [Model Bar](https://ethansk.github.io/codex-model-bar/) before setting Voice speed. H Chat checks that the required Model Bar is running before starting speed work. A missing or outdated bar leaves speed and ordinary new-chat defaults alone. Settings links to Home reveal the requested Speech model or Commands section in the existing window.
 
 On a supported Mac, **System Settings → Accessibility → Vocal Shortcuts** can map a personally trained phrase to one of those actions or a saved shortcut containing it. Apple processes Vocal Shortcuts audio on the device. Train it with your own voice; this app cannot supply your enrollment. Siri is another way to invoke the preconfigured app shortcuts.
 
@@ -325,7 +329,9 @@ The job runs daily at 05:45 local time, only while the Mac is on power; it does 
 
 ### Start at Login
 
-After copying Hello Chat to `/Applications`, quit it and run:
+For ordinary login launch, add Hello Chat in **System Settings → General → Login Items & Extensions → Open at Login** ([Apple's guide](https://support.apple.com/en-gb/guide/mac-help/mtusr003/mac)). No source checkout or Terminal is needed.
+
+For the optional source-based crash-recovery job instead, copy Hello Chat to `/Applications`, quit it and run from the repository:
 
 ```sh
 python3 scripts/install-startup.py

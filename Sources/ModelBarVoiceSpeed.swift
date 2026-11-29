@@ -33,6 +33,7 @@ enum ModelBarVoiceSpeed {
     }
 
     @MainActor struct Environment {
+        var available: (CodexChatSpeed.Speed) -> Bool = { endpoint(speed: $0.relayValue) != nil }
         var current: () async -> VoicePeerReceipt = { await Task.detached { VoicePeerControl.localStatus() }.value }
         var title: (UUID) throws -> String = { try CodexChatSpeed.uniqueTitle(thread: $0, database: VoiceTimeline.databaseURL()) }
         var open: (VoicePeerCall) async -> Bool = { call in
@@ -67,7 +68,12 @@ enum ModelBarVoiceSpeed {
             let state = await e.current()
             return valid() && !Task.isCancelled && state.status == .active && state.call == call
         }
-        guard await current(), await e.open(call), await current(), let title = try? e.title(call.thread) else { return failed("changed") }
+        guard await current() else { return failed("changed") }
+        // Check the existing bar endpoint before opening a speed transaction or its temporary
+        // draft. The independent Show Voice handoff remains owned by GateModel.
+        // Found by Claude Opus 5.5; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        guard e.available(speed) else { return failed("modelBarUnavailable") }
+        guard await e.open(call), await current(), let title = try? e.title(call.thread) else { return failed("changed") }
         let before = await e.read(call)
         guard before.succeeded, let originalModel = before.model, await current() else {
             return failed(before.succeeded ? "unconfirmed" : before.status)
@@ -81,7 +87,9 @@ enum ModelBarVoiceSpeed {
         let apply: @Sendable () async -> CodexChatSpeed.Result = { @MainActor in
             // The defaults owner can temporarily hold an empty window. Bind the bar to this
             // call again before asking it to operate; never use whichever composer is focused. — GPT-6.1 Sol
-            guard await current(), await e.open(call), await current(), (try? e.title(call.thread)) == title else { return failed("changed") }
+            guard await current() else { return failed("changed") }
+            guard e.available(speed) else { return failed("modelBarUnavailable") }
+            guard await e.open(call), await current(), (try? e.title(call.thread)) == title else { return failed("changed") }
             let input = request(verifyOnly: before.speed == speed)
             guard let receipt = await e.relay(input) else { return failed("modelBarUnavailable") }
             guard receipt.confirms(input, at: e.now()), await current() else { return failed("modelBarUnconfirmed") }
@@ -93,7 +101,10 @@ enum ModelBarVoiceSpeed {
             // An already-selected native state needs bar confirmation, but no temporary
             // defaults mutation or extra draft window. — GPT-6.1 Sol
             applied = await apply()
-        } else { applied = await e.transact(call, speed, apply) }
+        } else {
+            guard e.available(speed) else { return failed("modelBarUnavailable") }
+            applied = await e.transact(call, speed, apply)
+        }
         guard applied.succeeded, await current(), await e.open(call), await current() else {
             return applied.succeeded ? failed("changed") : applied
         }
@@ -107,16 +118,24 @@ enum ModelBarVoiceSpeed {
         return .init(status: "confirmed", thread: call.thread, speed: speed, model: originalModel)
     }
 
-    // The bar's versioned CLI relays to its already running signed desktop process. A bounded
-    // failure never launches another bar, selects a different chat or retries. — GPT-6.1 Sol
-    private static func send(_ request: Request) -> Receipt? {
+    // Extraction of the existing send endpoint guards, now also used before the speed
+    // transaction. Keep the same unique process, executable and minimum-build checks.
+    // This is not a call or selected-composer identity receipt. — GPT-6.1 Sol
+    private static func endpoint(speed: String) -> (app: NSRunningApplication, executable: URL)? {
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.ethansk.codex-model-bar")
             .filter { !$0.isTerminated }
         guard running.count == 1, let app = running.first, let bundleURL = app.bundleURL,
               let bundle = Bundle(url: bundleURL), bundle.bundleIdentifier == "com.ethansk.codex-model-bar",
               let version = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
-              let build = Int(version), build >= (request.speed == "ultrafast" ? 60 : 61),
-              let executable = bundle.executableURL, app.executableURL == executable,
+              let build = Int(version), build >= (speed == "ultrafast" ? 60 : 61),
+              let executable = bundle.executableURL, app.executableURL == executable else { return nil }
+        return (app, executable)
+    }
+
+    // The bar's versioned CLI relays to its already running signed desktop process. A bounded
+    // failure never launches another bar, selects a different chat or retries. — GPT-6.1 Sol
+    private static func send(_ request: Request) -> Receipt? {
+        guard let (app, executable) = endpoint(speed: request.speed),
               let data = try? JSONEncoder().encode(request), data.count <= 4096 else { return nil }
         let process = Process(), input = Pipe(), output = Pipe()
         let finished = DispatchSemaphore(value: 0)

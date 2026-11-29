@@ -34,6 +34,7 @@ enum CodexChatSpeed {
             case "unsupported": return "That speed isn’t available for this model."
             case "interrupted": return "Stopped because the Codex selection changed."
             case "defaultsUnconfirmed": return "Couldn’t restore the previous new-chat defaults."
+            case "modelBarUnavailable": return "Install or open the latest Model Bar, then try again."
             default: return "Codex didn’t confirm the speed. Try again after the Voice chat loads."
             }
         }
