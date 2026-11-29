@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // Ethan's model flow (28 Nov 2026): Home keeps the one speech model selector; its gear
@@ -167,6 +168,9 @@ struct SpeechModelLibrarySection: View {
             Text("\(SpeechModel.defaultModel.modelName) is included, so listening works offline from the start. Other models download from Hugging Face only when you ask, and recognition always runs on this Mac.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 .id(Self.anchor)
+                .background(SpeechModelRevealAnchor(request: library.revealRequest) { request in
+                    if library.revealRequest == request { library.revealRequest = nil }
+                })
             ForEach(SpeechModel.allCases) { row($0) }
             if let used = library.downloadedBytes, used > 0 {
                 Text("Downloaded models use \(SpeechModelText.size(used)) on this Mac.").foregroundStyle(.secondary)
@@ -213,6 +217,57 @@ struct SpeechModelLibrarySection: View {
                 .disabled(protected)
                 .help(protected ? "Cannot remove model while selected or in use. Choose another speech model on Home first." : "Delete this model's downloaded files")
                 .accessibilityLabel("Remove \(model.title)").accessibilityIdentifier("speechModelRemove-\(model.rawValue)")
+        }
+    }
+}
+
+// Home's gear can open a new Settings scene before SwiftUI has laid out its Form.
+// Keep the one pending request until this real destination is visible in its native
+// scroll view; no timed retry, second window or model selection is needed.
+// Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+struct SpeechModelRevealAnchor: NSViewRepresentable {
+    let request: UUID?
+    let revealed: (UUID) -> Void
+
+    func makeNSView(context: Context) -> Host { Host() }
+    func updateNSView(_ view: Host, context: Context) {
+        view.request = request
+        view.revealed = revealed
+        view.needsLayout = true
+    }
+
+    final class Host: NSView {
+        var request: UUID?
+        var revealed: ((UUID) -> Void)?
+        private var confirming: UUID?
+
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); needsLayout = true }
+        override func layout() {
+            super.layout()
+            guard let request, confirming != request, window != nil,
+                  bounds.width > 0, bounds.height > 0,
+                  let scroll = enclosingScrollView, let document = scroll.documentView,
+                  scroll.contentView.bounds.height > 0,
+                  document.bounds.height > scroll.contentView.bounds.height else { return }
+            let destination = convert(bounds, to: document)
+            guard document.bounds.contains(destination) else { return }
+            let clip = scroll.contentView
+            let y = document.isFlipped ? destination.minY : destination.maxY - clip.bounds.height
+            let target = clip.constrainBoundsRect(NSRect(x: clip.bounds.minX, y: y,
+                                                        width: clip.bounds.width, height: clip.bounds.height))
+            clip.scroll(to: target.origin)
+            scroll.reflectScrolledClipView(clip)
+            guard scroll.documentVisibleRect.contains(destination) else { return }
+            confirming = request
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.confirming == request { self.confirming = nil }
+                guard self.request == request, self.window != nil,
+                      let currentScroll = self.enclosingScrollView,
+                      let currentDocument = currentScroll.documentView,
+                      currentScroll.documentVisibleRect.contains(self.convert(self.bounds, to: currentDocument)) else { return }
+                self.revealed?(request)
+            }
         }
     }
 }

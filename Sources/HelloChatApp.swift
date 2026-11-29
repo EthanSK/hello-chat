@@ -1932,7 +1932,6 @@ struct SettingsView: View {
     @State private var removingSpeechModel: SpeechModel?
     @State private var speechModelRemovalError: String?
     var body: some View {
-        ScrollViewReader { scroll in
         Form {
             Section("About") {
                 LabeledContent("Version", value: AppVersion.display).accessibilityIdentifier("appVersion")
@@ -2078,15 +2077,6 @@ struct SettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: { choice in
             Text("Deletes its downloaded files\(model.speechModels.status(choice).bytes.map { " (\(SpeechModelText.size($0)))" } ?? ""). You can download it again here later.")
-        }
-        // Home's Speech model gear opens this window at Speech Models.
-        .onReceive(model.speechModels.$revealRequest) { request in
-            guard request != nil else { return }
-            DispatchQueue.main.async {
-                withAnimation { scroll.scrollTo(SpeechModelLibrarySection.anchor, anchor: .top) }
-                model.speechModels.revealRequest = nil
-            }
-        }
         }
         .modifier(CommandSettingsHost(model: model, origin: .settings))
     }
