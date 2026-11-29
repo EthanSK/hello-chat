@@ -123,6 +123,15 @@ struct SpeechFrameFreshness {
     static func spokenAt(capturedAt: Double?, hostNow: Double, wallNow: Double, modelAge: Double) -> Double {
         wallNow - max(0, capturedAt.map { hostNow - $0 } ?? 0) - max(0, modelAge)
     }
+    // Extracted from GateModel.reserveSpeech's dispatchBefore calculation so the
+    // real speech-admission clock can be exercised without capture or dispatch. — GPT-6.1 Sol
+    static func commandDeadline(frameDeadline: Double?, modelAge: Double, finalizationPause: Double = 0) -> Double? {
+        guard modelAge.isFinite, finalizationPause.isFinite, finalizationPause >= 0 else { return -.infinity }
+        // Argument-taking commands wait for the model's existing finalization pause.
+        // Account for that deliberate pause, while retaining BOTH the captured frame's
+        // original queue horizon and a bounded word age. A long stall stays expired.
+        return frameDeadline.map { $0 - max(0, modelAge - finalizationPause) }
+    }
 }
 
 // Retain the last KNOWN call through an unknown read. A proven End/replacement

@@ -138,6 +138,7 @@ import SwiftUI
     // Every speech action supplies its normal replay route here. New actions cannot opt out
     // accidentally: the callback is required, while the user's per-command toggle defaults on. — GPT-6.1 Sol
     func reserveSpeech(_ action: String, target: String = "", range: Range<Int>?, discard: Bool = false,
+                               finalizedArgument: Bool = false,
                                onReserved: (UUID) -> Void = { _ in },
                                repeatAction: @escaping (UUID) -> Void) -> UUID? {
         guard let range else { return nil }
@@ -153,8 +154,17 @@ import SwiftUI
         guard age.isFinite else { return nil }
         let spokenAt = SpeechFrameFreshness.spokenAt(capturedAt: listener.resultCapturedAt,
             hostNow: Diagnostics.now, wallNow: now, modelAge: age)
-        let dispatchBefore = listener.liveFrameDeadline.map { $0 - age }
-        guard dispatchBefore.map({ Diagnostics.now <= $0 }) != false else { return nil }
+        // A title/duration deliberately waits for Nemotron's existing two-second model
+        // pause. Do not expire it merely for that pause, or extend a stale queued frame.
+        // Ordinary commands and other recognition backends keep their previous clock. — GPT-6.1 Sol
+        let finalizationPause = finalizedArgument && finalValueFrame && runningSpeechModel.usesTimedCommandGrouping ? SpeechOnset.pauseSeconds : 0
+        let dispatchBefore = SpeechFrameFreshness.commandDeadline(frameDeadline: listener.liveFrameDeadline,
+            modelAge: age, finalizationPause: finalizationPause)
+        guard dispatchBefore.map({ Diagnostics.now <= $0 }) != false else {
+            Diagnostics.shared.record("command.admission.expired", numbers: ["model_age_ms": age * 1000,
+                "finalization_pause_ms": finalizationPause * 1000], info: ["action": action])
+            return nil
+        }
         do {
             switch try receipts.begin(action, target: target, session: receiptSession, at: spokenAt) {
             case .run(let id):
@@ -623,7 +633,7 @@ import SwiftUI
     private func requestShowChat(_ request: ShowChatPhrase.Request) {
         guard !quitting else { return }
         guard showChatTask == nil else {
-            if let id = reserveSpeech(PhraseSlot.showChatPhrase.rawValue, target: request.query, range: request.range,
+            if let id = reserveSpeech(PhraseSlot.showChatPhrase.rawValue, target: request.query, range: request.range, finalizedArgument: true,
                 repeatAction: { _ in }) {
                 finishCommand(id, .failedBeforeDispatch, detail: "A chat search is already running. Try again when it finishes.")
             }
@@ -634,7 +644,7 @@ import SwiftUI
         // Claim at the real accepted speech frame, before asynchronous catalogue work.
         // The existing app-command argument adjustment handles a later count resolution
         // even after recognition has reset its text. — GPT-6.1 Sol
-        guard let id = reserveSpeech(PhraseSlot.showChatPhrase.rawValue, target: request.query, range: request.range,
+        guard let id = reserveSpeech(PhraseSlot.showChatPhrase.rawValue, target: request.query, range: request.range, finalizedArgument: true,
             repeatAction: { [weak self] step in
                 guard let self, let root = self.repetitions.root(for: step), let target = self.showChatTargets[root] else { return }
                 self.repeatShowChat(target, receipt: step)
@@ -2827,6 +2837,7 @@ import SwiftUI
             }.first ?? rewindVideoSeconds : nil
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: patterns(for: accepted.command.slot))
             guard let id = reserveSpeech(accepted.command.slot.rawValue, target: seconds.map(String.init) ?? "", range: accepted.range,
+                finalizedArgument: utteranceEnded && accepted.command == .rewind,
                 repeatAction: { [weak self] id in self?.requestVideo(accepted.command, seconds: seconds, receipt: id) }) else { continue }
             if VideoCommand.isSuperseded(accepted.command, at: index, lastPlayback: lastPlayback) {
                 finishCommand(id, .superseded)

@@ -90,6 +90,8 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCor
 "$build_dir/InputPolicyTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/SpeechContinuity.swift Tests/SpeechContinuityTests.swift -o "$build_dir/SpeechContinuityTests"
 "$build_dir/SpeechContinuityTests"
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/SpeechContinuity.swift Tests/SpeechCommandAdmissionTests.swift -o "$build_dir/SpeechCommandAdmissionTests"
+"$build_dir/SpeechCommandAdmissionTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/SpeechPreparationGate.swift Tests/SpeechPreparationTests.swift -o "$build_dir/SpeechPreparationTests"
 "$build_dir/SpeechPreparationTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/Diagnostics.swift Tests/DiagnosticsTests.swift -o "$build_dir/DiagnosticsTests"
