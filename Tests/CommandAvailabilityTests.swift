@@ -4,7 +4,7 @@ import Foundation
 @main enum CommandAvailabilityTests {
     static func main() {
         let commands = HomeCommand.all
-        precondition(commands.count == 26)
+        precondition(commands.count == 27)
         precondition(Set(commands.map(\.id)).count == commands.count)
         precondition(Set(commands.flatMap(\.slots)) == Set(PhraseSlot.allCases), "Every current phrase slot inherits a command switch")
         // Ethan moved Dot below the ordinary commands; availability still covers
