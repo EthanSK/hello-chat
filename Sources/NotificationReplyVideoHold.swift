@@ -42,7 +42,8 @@ import Foundation
     private enum Action: String { case status, acquire = "replyHoldAcquire", renew = "replyHoldRenew", release = "replyHoldRelease" }
     private final class Hold {
         let changed: (NotificationReplyCoordinator.MediaHold) -> Void
-        var attempted = false, owned = false, ending = false, renewalPending = false
+        var attempted = false, ending = false, renewalPending = false
+        var acquirePending = false, closed = false
         var expiry: Int?
         var waiters: [(Bool) -> Void] = []
         init(changed: @escaping (NotificationReplyCoordinator.MediaHold) -> Void) { self.changed = changed }
@@ -77,16 +78,20 @@ import Foundation
                 // No acquire was sent: an older or absent bridge cannot break an ordinary reply.
                 hold.changed(.none); return
             }
-            hold.attempted = true
+            hold.attempted = true; hold.acquirePending = true
             Diagnostics.shared.record("notification.reply.video_acquire", info: ["owner": owner.uuidString])
             self.request(.acquire, owner: owner, timeout: VideoBridge.commandTimeout) { [weak self, weak hold] receipt in
                 guard let self, let hold, self.holds[owner] === hold, !hold.ending else { return }
+                hold.acquirePending = false
                 self.applyLease(receipt, to: hold)
             }
         }
     }
     func renew(_ owner: UUID) {
-        guard let hold = holds[owner], hold.owned, !hold.ending, !hold.renewalPending else { return }
+        // A lost acquire receipt is uncertain ownership, not absence. The SAME owner
+        // heartbeat may renew after that attempt resolves; it never reacquires. — GPT-6.1 Sol
+        guard let hold = holds[owner], hold.attempted, !hold.acquirePending, !hold.closed,
+              !hold.ending, !hold.renewalPending else { return }
         if let expiry = hold.expiry, expiry <= now() { hold.changed(.unconfirmed) }
         hold.renewalPending = true
         request(.renew, owner: owner, timeout: VideoBridge.commandTimeout) { [weak self, weak hold] receipt in
@@ -122,10 +127,10 @@ import Foundation
             // A lost renewal receipt cannot revoke a previously confirmed owner.
             // Keep renewing from the same live app heartbeat; never acquire again. — GPT-6.1 Sol
             if let receipt, Self.boolean(receipt["leaseConfirmed"]) == true,
-               Self.boolean(receipt["leaseActive"]) == false { hold.owned = false; hold.expiry = nil }
+               Self.boolean(receipt["leaseActive"]) == false { hold.closed = true; hold.expiry = nil }
             hold.changed(.unconfirmed); return
         }
-        hold.owned = true; hold.expiry = expiry
+        hold.expiry = expiry
         // Lease ownership and physical playback are separate facts, including manual takeover.
         if Self.boolean(receipt["confirmed"]) == true, let paused = Self.boolean(receipt["paused"]) {
             hold.changed(paused ? .paused : .none)

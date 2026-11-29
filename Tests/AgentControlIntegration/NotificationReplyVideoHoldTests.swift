@@ -118,4 +118,36 @@ import XCTest
         let count = transport.sent.count; video.renew(owner)
         XCTAssertEqual(transport.sent.count, count, "A confirmed closed owner cannot renew or reacquire")
     }
+    func testLostAcquireReceiptRenewsOnlyThatOwnerAndCannotReopenAfterEnd() {
+        for ending in [false, true] {
+            let transport = Transport(), clock = Clock(), owner = UUID()
+            let video = NotificationReplyVideoHold(transport: transport, now: { clock.value }, schedule: clock.schedule)
+            var shown: [NotificationReplyCoordinator.MediaHold] = [], clean: Bool?
+            video.acquire(owner) { shown.append($0) }
+            transport.answer(["state": "available", "capabilities": [NotificationReplyVideoHold.capability]])
+            video.renew(owner)
+            XCTAssertEqual(transport.sent.count, 2, "No renewal while initial acquire is still in flight")
+            clock.advance(5.1); video.renew(owner)
+            XCTAssertEqual(shown.last, .unconfirmed)
+            XCTAssertEqual(transport.sent.last?["action"] as? String, "replyHoldRenew")
+            XCTAssertEqual(transport.sent.last?["replyLeaseId"] as? String, owner.uuidString)
+            let renewal = transport.sent.count - 1
+            if ending {
+                video.release(owner) { clean = $0 }
+                transport.answer(["state": "done", "leaseConfirmed": true, "leaseActive": false, "leaseReleased": true])
+                XCTAssertEqual(clean, true)
+            }
+            transport.answer(["state": "done", "leaseConfirmed": true, "leaseActive": true,
+                              "leaseExpiresAt": clock.value + 15_000, "confirmed": false], index: renewal)
+            if !ending {
+                XCTAssertEqual(shown.last, NotificationReplyCoordinator.MediaHold.none, "Renewed ownership alone does not prove physical pause")
+                video.renew(owner)
+                transport.answer(["state": "done", "leaseConfirmed": true, "leaseActive": false, "leaseReleased": true])
+            }
+            let count = transport.sent.count; video.renew(owner)
+            video.acquire(owner) { shown.append($0) }
+            XCTAssertEqual(transport.sent.count, count, "Confirmed closed or Ended owners cannot reopen")
+            XCTAssertEqual(transport.sent.filter { $0["action"] as? String == "replyHoldAcquire" }.count, 1)
+        }
+    }
 }
