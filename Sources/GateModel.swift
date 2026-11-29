@@ -1139,7 +1139,7 @@ import SwiftUI
         notificationReplies.finalizeRecognition = { [weak self] time in self?.listener.finalizeReplyRecognition(through: time) }
         notificationReplies.showPresentation = { [weak self] in self?.notificationHUD.show($0) }
         notificationHUD.onDismiss = { [weak self] in self?.notificationReplies.dismiss(event: $0) }
-        notificationReplies.acceptedReply = { [weak self] in self?.feedback.play(.notificationReplyAccepted) }
+        notificationReplies.acceptedControl = { [weak self] in self?.feedback.play(command: $0.feedbackCommand) }
         notificationReplies.outcome = { [weak self] event, phase, reason, first in
             guard let self else { return }
             if first { self.latestCommandID = event }

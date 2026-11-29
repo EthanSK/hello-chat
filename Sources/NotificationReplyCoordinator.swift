@@ -44,7 +44,9 @@ import Foundation
     var commandForms: () -> NotificationReplyCore.Commands = { .init() }
     var resetRecognition: (() -> Void)?
     var finalizeRecognition: ((Double) -> Void)?
-    var acceptedReply: (() -> Void)?
+    // Generalized from acceptedReply: one typed cue per accepted notification control.
+    // This does not turn guard/API cancellation reasons into spoken commands. — GPT-6.1 Sol
+    var acceptedControl: ((NotificationReplyControl) -> Void)?
     var showPresentation: ((Presentation?) -> Void)?
     var outcome: ((UUID, NotificationReplyCore.Phase, String, Bool) -> Void)?
     var currentDesktop: () -> (executable: URL, pid: Int32)? = {
@@ -199,6 +201,11 @@ import Foundation
         let session = try selected(event, instance)
         guard !session.releaseAcknowledged else { return snapshot(session) }
         session.releaseAcknowledged = true
+        // A stop cue acknowledges this speaker's confirmed cleanup, never merely the
+        // command text or an uncertain release. The existing stop signal stays immediate. — GPT-6.1 Sol
+        if released, wallClock() < expiresAt, readiness == .ready, active == nil || active == session.event {
+            acknowledge(.stop, in: session)
+        }
         if shown == event, !released || !session.core.canDispatch { shown = nil; showPresentation?(nil) }
         guard released, session.core.canDispatch, readiness == .ready, let origin = session.origin,
               let body = session.core.body, let desktop = currentDesktop() else {
@@ -344,7 +351,7 @@ import Foundation
         var fallback: Fallback?
         var releaseAcknowledged = false
         var presentationDismissed = false
-        var cuePlayed = false
+        var cuedControls: Set<NotificationReplyControl> = []
         var queuedAt: Double?
         var releaseRequestedAt: Double?
         var replyIdentity: NotificationReplyOrigin.ReplyIdentity?
@@ -404,7 +411,7 @@ import Foundation
     }
     private func publish(_ session: Session) {
         if session.core.releaseRequested, session.releaseRequestedAt == nil { session.releaseRequestedAt = now }
-        if session.core.acceptedCount > 0, !session.cuePlayed { session.cuePlayed = true; acceptedReply?() }
+        for control in NotificationReplyControl.allCases where control != .stop { acknowledge(control, in: session) }
         if session.core.releaseRequested, active == session.event {
             active = nil; resetRecognition?()
         }
@@ -431,6 +438,10 @@ import Foundation
             if session.releaseAcknowledged { session.spokenText = "" }
         }
         if [.cancelled, .unavailable, .delivered].contains(session.core.phase) { retireHeavyState(session) }
+    }
+    private func acknowledge(_ control: NotificationReplyControl, in session: Session) {
+        guard session.core.acceptedControls.contains(control), session.cuedControls.insert(control).inserted else { return }
+        acceptedControl?(control)
     }
     private func present(_ session: Session) {
         guard (!session.releaseAcknowledged || session.core.canDispatch), !session.presentationDismissed, active == nil || active == session.event else { return }

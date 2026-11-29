@@ -9,6 +9,13 @@
  ============================================================ */
 import Foundation
 
+// Moved from NotificationReplyView: the detector, cue and gear share the same four
+// NotificationReplyControl identities. No command wording or matching change. — GPT-6.1 Sol
+enum NotificationReplyControl: String, CaseIterable, Identifiable {
+    case reply, end, cancel, stop
+    var id: String { rawValue }
+}
+
 /// One notification's owner-bound reply, driven only by the existing listener. — GPT-6.1 Sol
 struct NotificationReplyCore {
     /// Frozen configured spellings for one attempt; nil uses built-ins, empty uses only the main phrase. — GPT-6.1 Sol
@@ -106,7 +113,11 @@ struct NotificationReplyCore {
     private(set) var opportunityAt: Double?
     private(set) var acceptedAt: Double?
     private(set) var finalizeThrough: Double?
-    private(set) var acceptedCount = 0
+    // Only genuinely accepted controls enter this finite set. Guard/API cancellation and
+    // partial recognition must not manufacture a command cue. — GPT-6.1 Sol
+    private(set) var acceptedControls: Set<NotificationReplyControl> = []
+    // Preserve the existing acceptedCount readback without a second acceptance store.
+    var acceptedCount: Int { acceptedControls.contains(.reply) ? 1 : 0 }
     private(set) var textRevision = 0
     private var batches: [Recognition] = []
     private var activation: CommandSpan?
@@ -303,7 +314,7 @@ struct NotificationReplyCore {
                     if cancelling.first.word.start > candidate.last.word.end, cancelling.contiguous,
                        commands.matchesCancel(cancelling.tokens.map({ $0.word.text })), cancelling.tokens.allSatisfy(\.stable),
                        finishContextAllowed(cancelling, in: all) {
-                        cancel("cancel-reply"); return
+                        cancelReplyCommand(); return
                     }
                 }
             }
@@ -315,7 +326,8 @@ struct NotificationReplyCore {
                 guard standalone else { continue }
                 guard let span = replySpan(in: all, at: index) else { continue }
                 if span.tokens.allSatisfy({ $0.stable || $0.confirmedStart }) {
-                    activation = span; acceptedAt = span.last.word.end; acceptedCount += 1
+                    activation = span; acceptedAt = span.last.word.end
+                    acceptedControls.insert(.reply)
                     phase = .composing; finalizeThrough = nil
                     if manualFinish { ownerSeenAt = now }
                     startCandidate = nil; startCandidatePrefix.removeAll(); startCandidateSeenAt = nil
@@ -346,7 +358,7 @@ struct NotificationReplyCore {
                let current = currentSpan(candidate, in: content), current.contiguous {
                 if current.tokens.allSatisfy(\.stable), let through = finalizeThrough,
                    current.last.word.end <= through {
-                    if cancelCandidate { cancel("cancel-reply") }
+                    if cancelCandidate { cancelReplyCommand() }
                     else { finishReply(at: current.first.position) }
                 }
                 return
@@ -364,7 +376,7 @@ struct NotificationReplyCore {
                   manualFinish || first.word.start <= accepted + limits.replySeconds else { continue }
             guard finishContextAllowed(span, in: content) else { continue }
             if span.tokens.allSatisfy(\.stable) {
-                if cancelling { cancel("cancel-reply") }
+                if cancelling { cancelReplyCommand() }
                 else { finishReply(at: first.position) }
                 return
             }
@@ -394,7 +406,7 @@ struct NotificationReplyCore {
                 stopSpeakingCandidate = nil; stopSpeakingPrefix.removeAll(); finalizeThrough = nil
                 return
             }
-            if current.tokens.allSatisfy(\.stable) { cancel("user-stop-speaking") }
+            if current.tokens.allSatisfy(\.stable) { stopSpeakingCommand() }
             return
         }
         for length in commands.stopSpeakingWordCounts where length <= all.count {
@@ -405,7 +417,7 @@ struct NotificationReplyCore {
                   span.contiguous, zip(span.tokens, span.tokens.dropFirst()).allSatisfy({ $1.word.start >= $0.word.start }),
                   commands.matchesStopSpeaking(words), !echoStopSpeakingForms.contains(words),
                   stopSpeakingContextAllowed(span, in: all) else { continue }
-            if span.tokens.allSatisfy(\.stable) { cancel("user-stop-speaking"); return }
+            if span.tokens.allSatisfy(\.stable) { stopSpeakingCommand(); return }
             stopSpeakingCandidate = span
             stopSpeakingPrefix = startPrefix(through: span, in: all, since: started - 0.05)
             finalizeThrough = span.last.word.end + 0.15
@@ -491,11 +503,20 @@ struct NotificationReplyCore {
         }
     }
 
+    private mutating func cancelReplyCommand() {
+        acceptedControls.insert(.cancel)
+        cancel("cancel-reply")
+    }
+    private mutating func stopSpeakingCommand() {
+        acceptedControls.insert(.stop)
+        cancel("user-stop-speaking")
+    }
     private mutating func finishReply(at end: Position) {
         let text = renderBody(endingAt: end)
         guard Self.tokens(text).contains(where: { !Self.hesitations.contains($0.word) }) else {
             cancel("no-reply-content"); return
         }
+        acceptedControls.insert(.end)
         body = text; phase = .releasing; reason = "end-reply"; finalizeThrough = nil
         endCandidatePrefix.removeAll()
     }

@@ -211,7 +211,12 @@ and releases its hold, hiding every panel for that event; it cannot retract a qu
 Cancelled/unavailable feedback clears after three seconds, with its outcome retained in Last command.
 Display-only previews are confined to the built-in display and clear every owned panel on window
 close or their finite expiry. They start no recognizer, microphone, audio or queue message.
-Only accepted Reply plays the quiet cue. Closing H Chat cancels unsent work and releases the existing
+Each control has its own quiet cue and a Sound choice in its gear. Reply acknowledges acceptance;
+End reply acknowledges a nonempty reply accepted for sending, and Cancel reply acknowledges discard.
+The notification stop cue waits for confirmed cleanup of that speaker. Unknown cleanup, partial
+controls, guard cancellations and ordinary pauses stay silent. A cue acknowledges the control;
+the delivery status reports whether the original chat received the reply.
+Closing H Chat cancels unsent work and releases the existing
 speaker's hold; it never ends an external Voice call or stops Agent Flow.
 
 ## Reuse and verification boundary

@@ -1267,14 +1267,15 @@ private struct RepeatCountToggle: View {
     }
 }
 
-private struct CommandSoundPicker: View {
+// Shared by Home and Notification Replies; display-only fixtures can disable preview. — GPT-6.1 Sol
+struct CommandSoundPicker: View {
     let control: String
     let title: String
     let defaultCue: FeedbackSounds.Cue?
-    let preview: (FeedbackSounds.Cue) -> Void
+    let preview: ((FeedbackSounds.Cue) -> Void)?
     @AppStorage private var choice: String
     let draft: Binding<String>?
-    init(control: String, title: String, defaultCue: FeedbackSounds.Cue?, draft: Binding<String>? = nil, preview: @escaping (FeedbackSounds.Cue) -> Void) {
+    init(control: String, title: String, defaultCue: FeedbackSounds.Cue?, draft: Binding<String>? = nil, preview: ((FeedbackSounds.Cue) -> Void)?) {
         self.control = control; self.title = title; self.defaultCue = defaultCue; self.preview = preview; self.draft = draft
         _choice = AppStorage(wrappedValue: "default", FeedbackSounds.preferenceKey(control))
     }
@@ -1289,9 +1290,9 @@ private struct CommandSoundPicker: View {
                 Text("Microphone command heard").tag(FeedbackSounds.Cue.microphoneDetected.rawValue)
             }.accessibilityIdentifier(control + "SoundPicker")
             Button {
-                if let selected { preview(selected) }
+                if let selected { preview?(selected) }
             } label: { Image(systemName: "play.fill") }
-                .disabled(!enabled || selected == nil)
+                .disabled(!enabled || selected == nil || preview == nil)
                 .accessibilityLabel("Preview " + title).help("Preview sound")
         }
     }
@@ -1958,7 +1959,7 @@ struct SettingsView: View {
                     set: { model.phraseDictionaries[NotificationReplyCore.Commands.cancelReplySpellingKey] = $0 }),
                 stopSpeakingSpellings: Binding(get: { model.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey] },
                     set: { model.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey] = $0 }),
-                similar: model.similarPhrases, readiness: { model.notificationReplies.readiness })
+                similar: model.similarPhrases, readiness: { model.notificationReplies.readiness }, preview: model.previewSound)
             // Custom commands, including their file and recovery controls, are edited only on Home.
             Section("Automatic Listening") {
                 Toggle("Listen automatically when docked", isOn: $model.automaticListening)

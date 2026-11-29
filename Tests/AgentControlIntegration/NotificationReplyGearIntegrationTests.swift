@@ -52,7 +52,7 @@ import XCTest
                 endReplySpellings: Binding(get: { end }, set: { end = $0 }),
                 cancelReplySpellings: Binding(get: { cancel }, set: { cancel = $0 }),
                 stopSpeakingSpellings: Binding(get: { stop }, set: { stop = $0 }),
-                similar: true, readiness: { .ready })
+                similar: true, readiness: { .ready }, preview: nil)
         }.formStyle(.grouped), name: "notification-gears-settings", width: 560, height: 420)
         for control in NotificationReplyControl.allCases {
             for similar in [true, false] {
@@ -60,8 +60,8 @@ import XCTest
                 let listed = (dictionary ?? control.builtIn).count
                 try await capture(NotificationReplyControlEditor(control: control, commandSeconds: settings.limits.commandSeconds,
                     dictionary: Binding(get: { dictionary }, set: { dictionary = $0 }), listed: listed, unused: 0, similar: similar,
-                    validate: { _ in nil }), name: "notification-gear-\(control.rawValue)" + (similar ? "" : "-alternates-off"),
-                    width: 460, height: 260)
+                    validate: { _ in nil }, preview: nil), name: "notification-gear-\(control.rawValue)" + (similar ? "" : "-alternates-off"),
+                    width: 460, height: 320)
                 XCTAssertEqual(dictionary, control == .end ? end : nil, "Opening and closing a gear never saves spellings")
             }
         }

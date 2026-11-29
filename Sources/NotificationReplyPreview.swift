@@ -74,7 +74,7 @@ import SwiftUI
         var body: some View {
             Form {
                 NotificationReplySettingsSection(settings: settings, replySpellings: .constant(nil), endReplySpellings: .constant(nil), cancelReplySpellings: .constant(nil), stopSpeakingSpellings: .constant(nil),
-                    similar: true, readiness: { settings.enabled ? .ready : .disabled })
+                    similar: true, readiness: { settings.enabled ? .ready : .disabled }, preview: nil)
                 Section("Display Preview") {
                     Text("Display only. No microphone, sound or message.").foregroundStyle(.secondary)
                     ForEach([NotificationReplyCore.Phase.preparing, .announcing, .waiting, .composing, .unavailable], id: \.rawValue) { phase in

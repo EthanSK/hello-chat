@@ -17,11 +17,9 @@ extension NotificationReplyCoordinator.Readiness {
     }
 }
 
-/// The four real notification controls, in their existing order. Each phrase is fixed; its saved
-/// alternate spellings are the only per-control setting. — Claude Opus 5.5
-enum NotificationReplyControl: String, CaseIterable, Identifiable {
-    case reply, end, cancel, stop
-    var id: String { rawValue }
+/// The four real notification controls, in their existing order. Fixed phrases keep their saved
+/// alternate spellings; each also owns its cue under the later all-command sound request. — GPT-6.1 Sol
+extension NotificationReplyControl {
     var phrase: String {
         switch self {
         case .reply: return NotificationReplyCore.Commands.replyPhrase
@@ -75,6 +73,7 @@ struct NotificationReplySettingsSection: View {
     @Binding var stopSpeakingSpellings: [String]?
     let similar: Bool
     let readiness: () -> NotificationReplyCoordinator.Readiness
+    let preview: ((FeedbackSounds.Cue) -> Void)?
     // Owned by the section, which stays in place, rather than by the row it edits.
     @State private var editing: NotificationReplyControl?
     // Ethan asked for settings gears here, like Home: a title with its info button, the phrase
@@ -94,7 +93,7 @@ struct NotificationReplySettingsSection: View {
             let spellings = spellingCount(control)
             NotificationReplyControlEditor(control: control, commandSeconds: settings.limits.commandSeconds,
                 dictionary: dictionary(control), listed: spellings.listed, unused: spellings.unused, similar: similar,
-                validate: { spellingConflict($0, control: control) })
+                validate: { spellingConflict($0, control: control) }, preview: preview)
         }
     }
     private func row(_ control: NotificationReplyControl) -> some View {
@@ -157,6 +156,7 @@ struct NotificationReplyControlEditor: View {
     let unused: Int
     let similar: Bool
     let validate: ([String]) -> String?
+    let preview: ((FeedbackSounds.Cue) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var showingDictionary = false
     var body: some View {
@@ -177,9 +177,11 @@ struct NotificationReplyControlEditor: View {
                 SpellingCountButton(count: listed, unused: unused, identifier: control.identifier) { showingDictionary = true }
             }
             .padding(12).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+            CommandSoundPicker(control: control.feedbackCommand.rawValue, title: "Sound",
+                defaultCue: control.feedbackCommand.cue, preview: preview)
             Spacer(minLength: 0)
         }
-        .padding(20).frame(minWidth: 420, idealWidth: 460, minHeight: 230, idealHeight: 250, alignment: .topLeading)
+        .padding(20).frame(minWidth: 420, idealWidth: 460, minHeight: 280, idealHeight: 310, alignment: .topLeading)
         .sheet(isPresented: $showingDictionary) {
             PhraseDictionaryEditor(slot: nil, phrase: control.phrase, dictionary: $dictionary,
                 builtIn: control.builtIn, similar: similar, validate: validate)

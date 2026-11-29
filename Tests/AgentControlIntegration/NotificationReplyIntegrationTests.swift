@@ -189,6 +189,10 @@ import SwiftUI
         _ = try m.audioStarted(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
         let pending = expectation(description: "actual watcher read an unfinished append")
         let complete = expectation(description: "actual watcher read its completed row")
+        // Filesystem notifications can repeat the same observation. These waits
+        // establish that each state was seen, not a one-callback contract. — GPT-6.1 Sol
+        pending.assertForOverFulfill = false
+        complete.assertForOverFulfill = false
         let observe = m.observeOrigin
         m.observeOrigin = { origin, reply, arrival in
             let result = try observe(origin, reply, arrival)
@@ -248,6 +252,7 @@ import SwiftUI
         let output = "<codex_delegation>\n  <source_thread_id>\(relay.thread.uuidString.lowercased())</source_thread_id>\n  <input>" + escaped + "</input>\n</codex_delegation>"
         let row: [String: Any] = ["type": "response_item", "payload": ["type": "function_call_output", "namespace": "codex_app", "name": "send_message_to_thread", "id": "fco_partial_fixture", "output": output]]
         let pending = expectation(description: "claimed arrival sees unfinished following row")
+        pending.assertForOverFulfill = false
         let delivered = expectation(description: "completed append confirms the exact host arrival")
         let observe = m.observeOrigin
         m.observeOrigin = { origin, reply, arrival in
@@ -269,7 +274,8 @@ import SwiftUI
     func testStopSpeakingUsesNegotiatedAudioAndNeverDispatches() async throws {
         for supported in [false, true] {
             let f = try fixture(), event = UUID(), m = f.coordinator
-            var finalizations: [Double] = []
+            var finalizations: [Double] = [], cues: [NotificationReplyControl] = []
+            m.acceptedControl = { cues.append($0) }
             m.finalizeRecognition = { finalizations.append($0) }
             m.openOrigin = { _, _ in XCTFail("Stopping speech must not navigate"); return false }
             let initial = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
@@ -287,8 +293,12 @@ import SwiftUI
             let result = try m.status(event: event, instance: m.instance)
             XCTAssertEqual(result["phase"] as? String, supported ? "cancelled" : "announcing")
             XCTAssertEqual(result["reason"] as? String, supported ? "user-stop-speaking" : "")
+            XCTAssertTrue(cues.isEmpty, "A stop cue must wait for actual cleanup")
             if supported {
                 _ = try m.mediaReleased(event: event, instance: m.instance, released: true)
+                XCTAssertEqual(cues, [.stop])
+                _ = try m.mediaReleased(event: event, instance: m.instance, released: true)
+                XCTAssertEqual(cues, [.stop], "Repeated lifecycle facts cannot replay the cue")
                 f.clock.time = 101.2
                 let late = try m.audioEnded(event: event, instance: m.instance, uptime: f.clock.time,
                     wall: f.clock.wallBase + f.clock.time, completed: true)
@@ -296,6 +306,62 @@ import SwiftUI
                 XCTAssertEqual(late["reason"] as? String, "user-stop-speaking")
             }
             await m.waitForPendingDelivery()
+            XCTAssertEqual(f.calls.count, 0)
+            await m.shutdown()
+        }
+    }
+    func testNotificationControlCuesStayOnceAndDoNotTurnCancellationIntoACommand() async throws {
+        let f = try fixture(), event = UUID(), m = f.coordinator
+        var cues: [NotificationReplyControl] = []
+        m.acceptedControl = { cues.append($0) }
+        _ = try await prepare(f, event: event)
+        try finish(f, event: event)
+        XCTAssertEqual(cues, [.reply, .end], "One final batch retains both accepted controls")
+        _ = try m.status(event: event, instance: m.instance)
+        m.interrupted("cancel-reply")
+        XCTAssertEqual(cues, [.reply, .end], "A later guard cannot manufacture the Cancel phrase")
+        XCTAssertEqual(f.calls.count, 0)
+        await m.shutdown()
+
+        let cancel = try fixture(), cancelEvent = UUID(), c = cancel.coordinator
+        var cancelCues: [NotificationReplyControl] = []
+        c.acceptedControl = { cancelCues.append($0) }
+        _ = try await prepare(cancel, event: cancelEvent)
+        cancel.clock.time = 100.1
+        _ = try c.audioStarted(event: cancelEvent, instance: c.instance, uptime: 100.1, wall: cancel.clock.wallBase + 100.1)
+        cancel.clock.time = 100.2
+        _ = try c.audioEnded(event: cancelEvent, instance: c.instance, uptime: 100.2, wall: cancel.clock.wallBase + 100.2, completed: true)
+        cancel.clock.time = 102
+        c.recognized(.init(batch: UUID(), text: "Reply yes Cancel reply", words: [
+            .init(text: "reply", start: 101, end: 101.1), .init(text: "yes", start: 101.2, end: 101.3),
+            .init(text: "cancel", start: 101.5, end: 101.6), .init(text: "reply", start: 101.7, end: 101.8)], stableWords: 4))
+        XCTAssertEqual(cancelCues, [.reply, .cancel])
+        _ = try c.status(event: cancelEvent, instance: c.instance)
+        _ = try c.mediaReleased(event: cancelEvent, instance: c.instance, released: true)
+        XCTAssertEqual(cancelCues, [.reply, .cancel])
+        XCTAssertEqual(cancel.calls.count, 0)
+        await c.shutdown()
+    }
+    func testStopCueRefusesUnknownExpiredAndSupersededCleanup() async throws {
+        for boundary in ["unknown", "expired", "newer-attempt", "voice-active"] {
+            let f = try fixture(), event = UUID(), m = f.coordinator
+            var cues: [NotificationReplyControl] = []
+            m.acceptedControl = { cues.append($0) }
+            _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "Fixture notification ready.", manualFinish: true, stopSpeaking: true)
+            f.clock.time = 100.1
+            _ = try m.audioStarted(event: event, instance: m.instance, uptime: 100.1, wall: f.clock.wallBase + 100.1)
+            f.clock.time = 101
+            m.recognized(.init(batch: UUID(), text: "Shut up", words: [
+                .init(text: "shut", start: 100.5, end: 100.65), .init(text: "up", start: 100.7, end: 100.85)], stableWords: 2))
+            XCTAssertTrue(cues.isEmpty)
+            if boundary == "newer-attempt" { _ = try await prepare(f, event: UUID()) }
+            if boundary == "voice-active" { m.currentReadiness = { .voiceActive } }
+            let expires = boundary == "expired" ? f.clock.wallBase + f.clock.time - 1 : .infinity
+            _ = try m.mediaReleased(event: event, instance: m.instance, released: boundary != "unknown", expiresAt: expires)
+            XCTAssertTrue(cues.isEmpty, boundary)
+            _ = try m.mediaReleased(event: event, instance: m.instance, released: true)
+            XCTAssertTrue(cues.isEmpty, "An old/uncertain first acknowledgement is never retried as a cue")
             XCTAssertEqual(f.calls.count, 0)
             await m.shutdown()
         }
@@ -1063,7 +1129,7 @@ import SwiftUI
                 endReplySpellings: Binding(get: { end }, set: { end = $0 }),
                 cancelReplySpellings: Binding(get: { cancel }, set: { cancel = $0 }),
                 stopSpeakingSpellings: Binding(get: { stop }, set: { stop = $0 }),
-                similar: true, readiness: { .ready })
+                similar: true, readiness: { .ready }, preview: nil)
         }.formStyle(.grouped))
         window.contentView = view
         view.layoutSubtreeIfNeeded()

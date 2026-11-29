@@ -71,16 +71,23 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
         // Each phrase slot owns a distinct sound, including the two ways to silence speakers.
         let slotCues = Set(PhraseSlot.allCases.map(\.cue))
         let dedicatedCues = Set(FeedbackSounds.DedicatedCommand.allCases.map(\.cue))
+        let notificationCommands = Set(NotificationReplyControl.allCases.map(\.feedbackCommand))
+        let notificationCues = Set(notificationCommands.map(\.cue))
         check(slotCues.isDisjoint(with: dedicatedCues) && dedicatedCues.count == FeedbackSounds.DedicatedCommand.allCases.count,
               "Dedicated commands own distinct defaults outside PhraseSlot")
         check(HomeCommand.all.filter { $0.slots.isEmpty }.map(\.id) == [FeedbackSounds.DedicatedCommand.speakerOutput.rawValue],
               "Every dedicated Home command has a typed cue owner")
+        check(notificationCommands == Set(FeedbackSounds.DedicatedCommand.allCases).subtracting([.speakerOutput])
+              && notificationCues.count == NotificationReplyControl.allCases.count,
+              "Every notification control owns one distinct default outside PhraseSlot")
+        check(NotificationReplyControl.reply.feedbackCommand.rawValue == Cue.notificationReplyAccepted.rawValue,
+              "Reply retains the existing saved sound-override key")
         for command in FeedbackSounds.DedicatedCommand.allCases {
             check(FeedbackSounds.selected("default", default: command.cue) == command.cue, "Default resolves to the dedicated cue")
             check(FeedbackSounds.selected("off", default: command.cue) == nil, "Explicit off stays silent")
             check(FeedbackSounds.selected("Wake", default: command.cue) == .wake, "Explicit override survives the new default")
         }
-        check(slotCues.union(dedicatedCues).union([.microphoneDetected, .notificationReplyAccepted, .customScript]) == Set(Cue.allCases) && !slotCues.contains(.microphoneDetected),
+        check(slotCues.union(dedicatedCues).union([.microphoneDetected, .customScript]) == Set(Cue.allCases) && !slotCues.contains(.microphoneDetected),
               "Slots, dedicated commands, lifecycle and explicit legacy custom cues account for every bundled cue")
         check(slotCues.count == PhraseSlot.allCases.count, "Every phrase slot has a distinct sound")
         check(PhraseSlot.wakePhrase.cue == .wake && PhraseSlot.sleepPhrase.cue == .ended, "Wake and End keep their chimes")
@@ -167,13 +174,21 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
             let data = try Data(contentsOf: directory.appendingPathComponent("\(cue.rawValue).wav"))
             check(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() == expected, "The original \(cue.rawValue) chime is unchanged")
         }
-        check(Set(original.keys).union(commandCues).union([.notificationReplyAccepted]) == Set(Cue.allCases), "Every cue has one explicit owner")
+        check(Set(original.keys).union(commandCues).union(notificationCues) == Set(Cue.allCases), "Every cue has one explicit owner")
 
         // Command sounds match the chimes' level and are clearly unlike every other cue.
         let reference = loudness(waves[.microphoneMuted]!.samples, rate: 44_100)
         let replyLevel = loudness(waves[.notificationReplyAccepted]!.samples, rate: 44_100)
         check(replyLevel > reference * 0.3 && replyLevel < reference * 0.4, "Reply acceptance is quieter than ambient command cues")
         let shapes = waves.mapValues { fingerprint($0.samples, rate: $0.rate) }
+        for cue in notificationCues {
+            let level = loudness(waves[cue]!.samples, rate: 44_100)
+            check(level > reference * 0.3 && level < reference * 0.4, "Notification control cues retain the quiet acknowledgement level")
+            for other in Cue.allCases where other != cue {
+                let distance = zip(shapes[cue]!, shapes[other]!).reduce(0) { $0 + ($1.0 - $1.1) * ($1.0 - $1.1) }.squareRoot()
+                check(distance >= 0.4, "\(cue.rawValue) differs from \(other.rawValue)")
+            }
+        }
         for cue in commandCues {
             let level = loudness(waves[cue]!.samples, rate: 44_100)
             check(abs(level - reference) <= reference * 0.1, "\(cue.rawValue) is as loud as the chimes")

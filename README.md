@@ -44,6 +44,8 @@ Hello Chat is a native macOS app that listens for both phrases with a local spee
 
 Each Voice, video, music, app and zoom phrase has its own short sound. Wake and End play at detection. Ending a call directly in Codex also plays the End sound, without repeating one already played for that call. Voice audio commands play a short detection tone when Codex is available, followed by their phrase sound when the shortcut is sent. The sound does not confirm the audio state. Video sounds acknowledge a confirmed pause/play result; music, app and zoom sounds acknowledge dispatch. Check the status in the app for the outcome.
 
+Notification Replies' four controls also have distinct quiet cues, with **Sound** in each gear. Reply acknowledges acceptance, End reply a nonempty submission request, and Cancel reply discard. The notification stop cue waits for confirmed speaker cleanup. Saved sound overrides, None and the app's sound-effect volume are kept.
+
 For safe conversation about the app, call the helper **H Chat** and its End command **B Chat**. These are discussion names, not extra voice commands. The default dictionary no longer accepts the old UI-name alias or B/Be/Bee spellings as End. End commands use the same mention and negation filter as the other controls, so discussing a command is not treated as issuing it. Matching and transcript highlighting share the dictionary.
 
 Speech recognition runs on your Mac, by default with the bundled Nemotron model through Core ML, using CPU and Neural Engine with GPU off. Hello Chat then drives Codex through its own Voice shortcut and End Voice control. There's no Agent Flow, proxy, server, account or API key involved in detection.

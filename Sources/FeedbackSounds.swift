@@ -66,6 +66,8 @@ extension AVAudioPlayer: FeedbackPlayback {}
         case speakersMuted = "SpeakersMuted", speakersUnmuted = "SpeakersUnmuted"
         case silent = "Silent"
         case notificationReplyAccepted = "NotificationReplyAccepted"
+        case notificationReplyEnded = "NotificationReplyEnded", notificationReplyCancelled = "NotificationReplyCancelled"
+        case notificationSpeakingStopped = "NotificationSpeakingStopped"
         case videoPaused = "VideoPaused", videoPlayed = "VideoPlayed", rewind = "Rewind", rewindFive = "RewindFive", rewindTen = "RewindTen"
         case musicPause = "MusicPause", musicPlay = "MusicPlay"
         case spotifyVolume = "SpotifyVolume"
@@ -82,7 +84,19 @@ extension AVAudioPlayer: FeedbackPlayback {}
     // remains available as an explicitly selected legacy sound.
     enum DedicatedCommand: String, CaseIterable {
         case speakerOutput
-        var cue: Cue { switch self { case .speakerOutput: return .speakerOutput } }
+        // Reply keeps its existing preference key and asset. The other controls now own
+        // distinct defaults under Ethan's every-command cue preference. — GPT-6.1 Sol
+        case notificationReply = "NotificationReplyAccepted", notificationEnd = "NotificationReplyEnded"
+        case notificationCancel = "NotificationReplyCancelled", notificationStop = "NotificationSpeakingStopped"
+        var cue: Cue {
+            switch self {
+            case .speakerOutput: return .speakerOutput
+            case .notificationReply: return .notificationReplyAccepted
+            case .notificationEnd: return .notificationReplyEnded
+            case .notificationCancel: return .notificationReplyCancelled
+            case .notificationStop: return .notificationSpeakingStopped
+            }
+        }
     }
     private var sounds: [Cue: any FeedbackPlayback] = [:]
     private var customSound: (recipe: UInt32, player: any FeedbackPlayback)?
@@ -217,6 +231,17 @@ extension AVAudioPlayer: FeedbackPlayback {}
         guard let label else { return }
         record("feedback.finished", ["duration_s": player.duration],
             ["cue": label, "completed": String(flag), "player": "AVAudioPlayer"])
+    }
+}
+
+extension NotificationReplyControl {
+    var feedbackCommand: FeedbackSounds.DedicatedCommand {
+        switch self {
+        case .reply: return .notificationReply
+        case .end: return .notificationEnd
+        case .cancel: return .notificationCancel
+        case .stop: return .notificationStop
+        }
     }
 }
 
