@@ -37,6 +37,28 @@ import Darwin
             print(String(decoding: try! JSONSerialization.data(withJSONObject: report, options: .sortedKeys), as: UTF8.self))
             return
         }
+        if arguments.count == 2, arguments[0] == "--check-youtube-volume-phrase" {
+            // Parser and saved phrases only, like the Spotify check: no bridge request, Chrome,
+            // receipt, cue or playback action. Lists the YouTube and Video volume rows. — Claude Opus 5.5
+            let aliases = PhraseList.decode(UserDefaults.standard.object(forKey: PhraseList.defaultsKey))
+            let configuration = PhraseConfiguration(rows: Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.map {
+                ($0, [$0.savedValue()] + (aliases[$0] ?? []))
+            }))
+            let dictionaries = PhraseDictionaries(savedByTrigger: UserDefaults.standard.object(forKey: "phraseDictionaries") as? [String: [String]] ?? [:], active: configuration)
+            let phrases = configuration.phrases(for: .youtubeVolumePhrase)
+            let prefixes = phrases.map {
+                PhrasePattern(slot: .youtubeVolumePhrase, text: $0, similar: UserDefaults.standard.object(forKey: "similarPhrases") as? Bool ?? true, dictionaries: dictionaries)
+            }
+            var detector = VolumeCommandPhrase()
+            detector.audio(level: 0.2, seconds: 0.1, at: 0)
+            detector.update(arguments[1], at: 1, timings: nil); detector.endUtterance()
+            let commands = detector.poll(at: 1, prefixes: prefixes)
+            let report: [String: Any] = ["volumes": commands.compactMap { command -> Int? in command.value.isRelative ? nil : command.value.amount },
+                "relativeChanges": commands.compactMap { command -> Int? in command.value.isRelative ? command.value.amount : nil },
+                "phrases": phrases, "title": PhraseSlot.youtubeVolumePhrase.settingsTitle]
+            print(String(decoding: try! JSONSerialization.data(withJSONObject: report, options: .sortedKeys), as: UTF8.self))
+            return
+        }
         if arguments.first == "--codex-chat-speed" {
             guard arguments.count == 3, let thread = UUID(uuidString: arguments[1]),
                   arguments[2] == "check" || CodexChatSpeed.Speed.allCases.contains(where: { $0.rawValue.lowercased() == arguments[2] })
@@ -83,8 +105,9 @@ import Darwin
                 else if let volume = Int(supplied), (0...100).contains(volume) { target = String(volume) }
                 else { print("invalid"); exit(2) }
             case PhraseSlot.youtubeVolumePhrase.rawValue:
-                guard let volume = Int(supplied), (0...100).contains(volume) else { print("invalid"); exit(2) }
-                target = String(volume)
+                // Same receipt rules as Output volume, including relative:±N. — Claude Opus 5.5
+                guard let value = VolumeAdjustment.receipt(supplied) else { print("invalid"); exit(2) }
+                target = value.receiptTarget
             case PhraseSlot.setSpeedPhrase.rawValue:
                 guard let speed = CodexSpeed.allCases.first(where: { $0.relayValue == supplied.lowercased() }) else { print("invalid"); exit(2) }
                 target = speed.relayValue
@@ -1206,11 +1229,11 @@ private extension PhraseSlot {
         case .callDotPhrase: return "Opens Your dot in ChatGPT and starts a call. It won’t start while Codex Voice is active or its status is unknown. A Dot call that’s already active or opening is left alone."
         case .hangUpDotPhrase: return "Ends the Dot call shown in ChatGPT. If Dot call controls aren’t available, it does nothing."
         case .nextTrackPhrase: return "Sends one Next Track media-key press to the current media session."
-        case .backPhrase: return "Sends the standard Back mouse button to the active app. The app decides how to handle it."
-        case .forwardPhrase: return "Sends the standard Forward mouse button to the active app. The app decides how to handle it."
-        case .youtubeVolumePhrase: return "Sets the chosen YouTube player’s volume from 0 to 100 through Agent Flow. Playing, paused and mute states stay the same. Requires the updated bridge and extension."
-        case .outputVolumePhrase: return "Sets the current Mac output volume from 0 to 100. Say plus ten or minus ten to raise or lower it by ten percentage points. Microphone, alerts, playback and output selection aren’t changed. Outputs without software volume keep their own volume control."
-        case .spotifyVolumePhrase: return "Sets Spotify’s volume from 0 to 100. Say plus ten or minus ten to raise or lower it by ten percentage points. During Voice, Normal restores the saved pre-chat volume; Lower or Lowered uses your Voice volume limit. Spotify must already be running. System volume and playback aren’t changed."
+        case .backPhrase: return "Say “Go back” to send the standard Back mouse button, like Agentic Mouse. The active app decides how to handle it."
+        case .forwardPhrase: return "Say “Go forward” or “Go forth” to send the standard Forward mouse button, like Agentic Mouse. The active app decides how to handle it."
+        case .youtubeVolumePhrase: return "Sets the chosen YouTube player’s volume from 0 to 100 through Agent Flow. \(VolumeCommandGrammar.relativeHelp) Playing, paused and mute states stay the same. Requires the updated bridge and extension."
+        case .outputVolumePhrase: return "Sets the current Mac output volume from 0 to 100. \(VolumeCommandGrammar.relativeHelp) Microphone, alerts, playback and output selection aren’t changed. Outputs without software volume keep their own volume control."
+        case .spotifyVolumePhrase: return "Sets Spotify’s volume from 0 to 100. \(VolumeCommandGrammar.relativeHelp) During Voice, Normal restores the saved pre-chat volume; Lower or Lowered uses your Voice volume limit. Spotify must already be running. System volume and playback aren’t changed."
         }
     }
 }

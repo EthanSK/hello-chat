@@ -28,7 +28,7 @@ import Foundation
         let configured = PhraseDictionaries(savedByTrigger: [:], active: active)
         // These commands ship a literal main phrase without guessed transcription variants.
         // Empty optional spellings still preserve exact recognition and editable overrides. — GPT-6.1 Sol
-        let exactOnlyDefaults: Set<PhraseSlot> = [.codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase]
+        let exactOnlyDefaults: Set<PhraseSlot> = [.codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .backPhrase]
         for slot in PhraseSlot.allCases {
             let builtIn = slot.stockSpellings(for: slot.defaultText)
             if exactOnlyDefaults.contains(slot) {

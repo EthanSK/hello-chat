@@ -48,13 +48,13 @@ swiftc -swift-version 5 -parse-as-library Sources/VoiceObserverRegistration.swif
 "$build_dir/VoiceObserverRegistrationTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/SettingsNumberBinding.swift Sources/SpotifyVolumeSession.swift Tests/SpotifyVolumeTests.swift -o "$build_dir/SpotifyVolumeTests"
 "$build_dir/SpotifyVolumeTests" "$build_dir/SpotifyVolumeChecks.noindex"
-swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Tests/SpotifyVolumePhraseTests.swift -o "$build_dir/SpotifyVolumePhraseTests"
+swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VolumeCommandGrammar.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Tests/SpotifyVolumePhraseTests.swift -o "$build_dir/SpotifyVolumePhraseTests"
 "$build_dir/SpotifyVolumePhraseTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/SystemOutputVolume.swift Tests/SystemOutputVolumeTests.swift -o "$build_dir/SystemOutputVolumeTests" -framework CoreAudio -framework AudioToolbox
 "$build_dir/SystemOutputVolumeTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/SystemOutputVolume.swift Tests/SystemOutputVolumeDrainTests.swift -o "$build_dir/SystemOutputVolumeDrainTests" -framework CoreAudio -framework AudioToolbox
 "$build_dir/SystemOutputVolumeDrainTests"
-swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Tests/VolumeCommandTests.swift -o "$build_dir/VolumeCommandTests"
+swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VolumeCommandGrammar.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Tests/VolumeCommandTests.swift -o "$build_dir/VolumeCommandTests"
 "$build_dir/VolumeCommandTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/SpotifyVolumeSession.swift Sources/VoiceStatusRefresh.swift Tests/VoiceStatusRefreshTests.swift -o "$build_dir/VoiceStatusRefreshTests"
 "$build_dir/VoiceStatusRefreshTests"
@@ -111,12 +111,14 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCor
 "$build_dir/CommandWordingTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/StartupSpeech.swift Tests/PhraseListTests.swift -o "$build_dir/PhraseListTests"
 "$build_dir/PhraseListTests"
-swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VideoBridge.swift Tests/VideoBridgeTests.swift -o "$build_dir/VideoBridgeTests" -framework Combine
+swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VideoBridge.swift Tests/VideoBridgeTests.swift -o "$build_dir/VideoBridgeTests" -framework Combine
 "$build_dir/VideoBridgeTests"
-swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VideoBridge.swift Tests/RewindCommandTests.swift -o "$build_dir/RewindCommandTests" -framework Combine
+swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VideoBridge.swift Tests/RewindCommandTests.swift -o "$build_dir/RewindCommandTests" -framework Combine
 "$build_dir/RewindCommandTests"
-swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Sources/VideoBridge.swift Tests/YouTubeVolumeTests.swift -o "$build_dir/YouTubeVolumeTests" -framework Combine
+swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VolumeCommandGrammar.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Sources/VideoBridge.swift Tests/YouTubeVolumeTests.swift -o "$build_dir/YouTubeVolumeTests" -framework Combine
 "$build_dir/YouTubeVolumeTests"
+swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VolumeCommandGrammar.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Sources/VideoBridge.swift Tests/VideoVolumeCommandTests.swift -o "$build_dir/VideoVolumeCommandTests" -framework Combine
+"$build_dir/VideoVolumeCommandTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/DesktopSession.swift Sources/AppCommands.swift Sources/AppActivation.swift Sources/DesktopCommands.swift Sources/Diagnostics.swift Tests/DesktopCommandTests.swift -o "$build_dir/DesktopCommandTests" -framework AppKit -framework ApplicationServices
 "$build_dir/DesktopCommandTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/StartupSpeech.swift Sources/SpokenCommandJournal.swift Sources/SpeakerOutput.swift Sources/NativeOutputRouting.swift Sources/DesktopSession.swift Sources/AppCommands.swift Sources/AppActivation.swift Sources/DesktopCommands.swift Sources/HistoryNavigation.swift Sources/Diagnostics.swift Tests/NavigationMediaTests.swift -o "$build_dir/NavigationMediaTests" -framework AppKit -framework ApplicationServices
@@ -165,7 +167,7 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCor
 "$build_dir/CustomCommandSoundTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/SpeechPreparationGate.swift Sources/CustomScriptPhrases.swift Sources/CustomCommandSound.swift Sources/VideoBridge.swift Sources/AppCommands.swift Sources/Diagnostics.swift Sources/VolumeAdjustment.swift Sources/SpotifyVolumeSession.swift Sources/NotificationReplyCore.swift Sources/FeedbackSounds.swift Tests/CustomCommandFeedbackTests.swift -o "$build_dir/CustomCommandFeedbackTests" -framework AppKit -framework Combine -framework AVFoundation
 "$build_dir/CustomCommandFeedbackTests"
-swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VolumeAdjustment.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Sources/SystemOutputVolume.swift Tests/RelativeVolumeTests.swift -o "$build_dir/RelativeVolumeTests" -framework CoreAudio
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VolumeAdjustment.swift Sources/VolumeCommandGrammar.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Sources/SystemOutputVolume.swift Tests/RelativeVolumeTests.swift -o "$build_dir/RelativeVolumeTests" -framework CoreAudio
 "$build_dir/RelativeVolumeTests"
 
 # This exceptional End spelling only enters the shared detector after a real final.

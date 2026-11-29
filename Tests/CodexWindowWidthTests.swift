@@ -26,6 +26,49 @@ import Foundation
         check(CodexWindowWidth.frame(fraction: 0.5, target: target(frame: CGRect(x: 4000, y: -900, width: 1200, height: 1700))) == CGRect(x: 1720, y: 30, width: 1720, height: 1410), "A taller source window fits the target usable area")
         check(CodexWindowWidth.frame(fraction: 0.5, target: target(usable: .zero)) == nil, "Missing usable display refuses")
 
+        // The actual native attempt accepted 1987 but stopped at the available 1722
+        // points to the right of x1718. Model that constraint without moving a live app. — GPT-6.1 Sol
+        var constrained = target(frame: CGRect(x: 1718, y: 169, width: 1709, height: 1176))
+        let constrainedPlan = CodexWindowWidth.frame(fraction: 1987.0 / 3440, target: constrained)!
+        var constraintWrites: [String] = [], constraintClock = 0.0
+        let nativeConstraint = CodexWindowWidth(environment: .init(read: { constrained }, resize: { size in
+            constraintWrites.append("resize")
+            let fitted = CGSize(width: min(size.width, constrained.usable.maxX - constrained.frame.minX), height: size.height)
+            constrained = target(frame: CGRect(origin: constrained.frame.origin, size: fitted))
+            return true
+        }, position: { point in
+            constraintWrites.append("position")
+            constrained = target(frame: CGRect(origin: point, size: constrained.frame.size))
+            return true
+        }, now: { constraintClock }, pause: { constraintClock += $0 }))
+        check(nativeConstraint.perform(fraction: 1987.0 / 3440) == .confirmed && constrained.frame == constrainedPlan,
+              "A growing window is anchored before native sizing can cap it at the screen edge")
+        check(constraintWrites == ["position", "resize"], "Growing uses exactly one position then one size write")
+
+        let growing = target(frame: CGRect(x: 1718, y: 169, width: 1709, height: 1176))
+        var positionClock = 0.0, growSizes = 0, growPositions = 0
+        let neverPositioned = CodexWindowWidth(environment: .init(read: { growing }, resize: { _ in growSizes += 1; return true },
+            position: { _ in growPositions += 1; return true }, now: { positionClock }, pause: { positionClock += $0 }))
+        check(neverPositioned.perform(fraction: 1987.0 / 3440) == .unconfirmed && growPositions == 1 && growSizes == 0 && positionClock <= 2.02,
+              "Unsettled pre-position never grows or repeats the write")
+        for changed in [target(pid: 9), target(window: 9), target(input: [1])] {
+            var frame = growing, sizeWrites = 0, positionWrites = 0
+            let takenOver = CodexWindowWidth(environment: .init(read: { frame }, resize: { _ in sizeWrites += 1; return true },
+                position: { _ in positionWrites += 1; frame = changed; return true }))
+            check(takenOver.perform(fraction: 1987.0 / 3440) == .unconfirmed && positionWrites == 1 && sizeWrites == 0,
+                  "Takeover after pre-position prevents resize")
+        }
+        var refitted = growing, refitSizes = 0, refitPositions = 0
+        let nativeRefitsAfterGrowth = CodexWindowWidth(environment: .init(read: { refitted }, resize: { size in
+            refitSizes += 1
+            refitted = target(frame: CGRect(x: refitted.frame.minX + 3, y: refitted.frame.minY, width: size.width, height: size.height))
+            return true
+        }, position: { point in
+            refitPositions += 1; refitted = target(frame: CGRect(origin: point, size: refitted.frame.size)); return true
+        }))
+        check(nativeRefitsAfterGrowth.perform(fraction: 1987.0 / 3440) == .unconfirmed && refitSizes == 1 && refitPositions == 1,
+              "A refit after growing cannot cause a second position write")
+
         var current = before, sizes = 0, positions = 0
         func controller() -> CodexWindowWidth {
             .init(environment: .init(read: { current }, resize: { size in

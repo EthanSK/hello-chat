@@ -141,7 +141,7 @@ private final class Probe {
         check(PhraseSlot.desktopSlots == [.outputVolumePhrase, .switchAppPhrase, .openAppPhrase, .zoomInPhrase, .zoomOutPhrase, .showVoicePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase], "Desktop fields follow them")
         check(PhraseSlot.desktopSlots.map(\.rawValue) == ["outputVolumePhrase", "switchAppPhrase", "openAppPhrase", "zoomInPhrase", "zoomOutPhrase", "showVoicePhrase", "backPhrase", "forwardPhrase", "setSpeedPhrase", "showTranscriptionPhrase", "codexWidthHalfPhrase", "codexWidePhrase", "showChatPhrase"], "Canonical preference names")
         check(PhraseSlot.desktopSlots.map(\.defaultText) == ["Set volume", "Switch app", "Open app", "Zoom in", "Zoom out",
-            "Show voice", "Back", "Forward", "Set speed", "Show live transcription", "Codex width half", "Codex wide", "Show chat"], "Defaults")
+            "Show voice", "Go back", "Go forward", "Set speed", "Show live transcription", "Codex width half", "Codex wide", "Show chat"], "Defaults")
         check(PhraseSlot.switchAppPhrase.example != nil && PhraseSlot.openAppPhrase.example == nil && PhraseSlot.zoomInPhrase.example == nil,
               "The combined app setting carries one example")
         check(PhraseSlot.switchAppPhrase.label.hasSuffix("prefix") && PhraseSlot.openAppPhrase.label.hasSuffix("prefix"), "App commands are labelled as prefixes")

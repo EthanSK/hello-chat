@@ -72,11 +72,12 @@ enum VideoBridgeAvailability: Equatable {
 }
 
 enum VideoCommandOutcome: Equatable {
-    case volume(Int)
+    case volume(Int)       // The bound player's confirmed resulting level, absolute or relative.
     case changed
     case rewound(Double)
     case unchanged(String) // The extension's reason, such as already-paused or no-video.
     case unavailable
+    case unsupported       // Connected, but this bridge can't run the requested volume form. Nothing ran.
     case rejected          // Too old or malformed; nothing ran in Chrome.
     case unconfirmed       // No reply in time. Never retried.
     // A paused/playing cue states a confirmed result, including an idempotent repeat. A timeout,
@@ -85,7 +86,7 @@ enum VideoCommandOutcome: Equatable {
         switch self {
         case .changed, .rewound: return true
         case .unchanged(let reason): return reason == command.unchangedReason
-        case .volume, .unavailable, .rejected, .unconfirmed: return false
+        case .volume, .unavailable, .unsupported, .rejected, .unconfirmed: return false
         }
     }
     func summary(for command: VideoCommand) -> String {
@@ -101,6 +102,7 @@ enum VideoCommandOutcome: Equatable {
         case .unchanged("no-video"): return "No browser video found"
         case .unchanged: return "Couldn't confirm the browser video changed"
         case .unavailable: return "Agent Flow Bridge isn't available"
+        case .unsupported: return "Update Agent Flow Bridge to change YouTube volume"
         case .rejected: return "Video command arrived too late, so it was ignored"
         case .unconfirmed: return "No reply from Agent Flow Bridge"
         }
@@ -112,6 +114,7 @@ enum VideoCommandOutcome: Equatable {
         case .changed: return "changed"
         case .unchanged(let reason): return "unchanged:\(reason)"
         case .unavailable: return "unavailable"
+        case .unsupported: return "unsupported"
         case .rejected: return "rejected"
         case .unconfirmed: return "unconfirmed"
         }
@@ -132,11 +135,47 @@ struct VideoBridgeReply: Equatable {
     var paused: Bool? = nil
     var muted: Bool? = nil
     var confirmed: Bool? = nil
+    var previousVolumePercent: Int? = nil // Relative volume: the bound player's level read before the write.
+}
+
+// Volume replies that name a definite refusal before any write. Anything else unconfirmed
+// stays unknown, so H Chat never retries or reports a level it didn't read back. — Claude Opus 5.5
+enum YouTubeVolumeReply {
+    static let refusedBeforeWrite: Set<String> = ["stale-request", "invalid-or-stale-request", "no-youtube-target",
+        "ambiguous-youtube-target", "pause-owner-changed", "stale-player-or-volume", "playback-command-expired",
+        "volume-unsupported", "volume-unreadable", "discovery-unconfirmed"]
+    // The extension advertises the player write; the menu-bar relay advertises that it carries the
+    // delta and previous level. Both are required, so an older relay can never drop the delta.
+    static let relativeCapabilities: Set<String> = ["youtubeRelativeVolume", "relayYouTubeRelativeVolume"]
+    static func summary(_ outcome: VideoCommandOutcome) -> String {
+        switch outcome {
+        case .volume(let value): return "YouTube volume · \(value)%"
+        case .unchanged("no-youtube-target"): return "No YouTube video found"
+        case .unchanged("discovery-unconfirmed"): return "Couldn’t reach the YouTube tab, so nothing changed"
+        case .unchanged("ambiguous-youtube-target"): return "More than one YouTube video could be meant, so nothing changed"
+        case .unchanged("volume-unreadable"): return "Couldn’t read the YouTube volume, so nothing changed"
+        case .unchanged("volume-unsupported"), .unsupported: return "Update Agent Flow Bridge to change YouTube volume"
+        case .unchanged("pause-owner-changed"), .unchanged("stale-player-or-volume"): return "The YouTube video changed, so nothing changed"
+        case .unchanged("stale-request"), .unchanged("playback-command-expired"), .rejected: return "YouTube volume arrived too late, so nothing changed"
+        case .unchanged: return "Agent Flow Bridge refused the YouTube volume request, so nothing changed"
+        case .unavailable: return "Agent Flow Bridge isn’t available"
+        default: return "Couldn’t confirm YouTube volume. Check Agent Flow Bridge."
+        }
+    }
 }
 
 protocol VideoBridgeTransport: AnyObject {
     var onReply: (@MainActor (VideoBridgeReply) -> Void)? { get set }
     func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?)
+    // Additive: a transport that can't carry a delta never receives a relative request.
+    var carriesVolumeDelta: Bool { get }
+    func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?, volumeDeltaPercent: Int?)
+}
+extension VideoBridgeTransport {
+    var carriesVolumeDelta: Bool { false }
+    func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?, volumeDeltaPercent: Int?) {
+        post(requestId: requestId, action: action, issuedAt: issuedAt, seconds: seconds, volumePercent: volumePercent)
+    }
 }
 
 // Must match HelloChatVideoNotification in Agent Flow Bridge's AgentFlowBridgeShared.swift.
@@ -152,10 +191,15 @@ final class DistributedVideoBridgeTransport: NSObject, VideoBridgeTransport {
             name: Self.reply, object: nil, suspensionBehavior: .deliverImmediately)
     }
     deinit { DistributedNotificationCenter.default().removeObserver(self) }
+    var carriesVolumeDelta: Bool { true }
     func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?) {
+        post(requestId: requestId, action: action, issuedAt: issuedAt, seconds: seconds, volumePercent: volumePercent, volumeDeltaPercent: nil)
+    }
+    func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?, volumeDeltaPercent: Int?) {
         var fields: [String: Any] = ["requestId": requestId, "action": action, "issuedAt": issuedAt]
         if let seconds { fields["seekSeconds"] = -seconds }
         if let volumePercent { fields["volumePercent"] = volumePercent }
+        if let volumeDeltaPercent { fields["volumeDeltaPercent"] = volumeDeltaPercent }
         DistributedNotificationCenter.default().postNotificationName(Self.request, object: nil,
             userInfo: fields, deliverImmediately: true)
     }
@@ -169,7 +213,8 @@ final class DistributedVideoBridgeTransport: NSObject, VideoBridgeTransport {
             capabilities: info["capabilities"] as? [String],
             volumePercent: HControlNumber.integer(info["volumePercent"]),
             playing: HControlNumber.boolean(info["playing"]), paused: HControlNumber.boolean(info["paused"]),
-            muted: HControlNumber.boolean(info["muted"]), confirmed: HControlNumber.boolean(info["confirmed"]))
+            muted: HControlNumber.boolean(info["muted"]), confirmed: HControlNumber.boolean(info["confirmed"]),
+            previousVolumePercent: HControlNumber.integer(info["previousVolumePercent"]))
         Task { @MainActor [weak self] in self?.onReply?(reply) }
     }
 }
@@ -202,7 +247,7 @@ private enum HControlNumber {
     private struct Pending {
         let action: String
         let sequence: Int
-        let volumePercent: Int?
+        let volume: VolumeAdjustment?
         let completion: (@MainActor (VideoCommandOutcome) -> Void)?
         var cancelTimer: () -> Void = {}
     }
@@ -210,6 +255,7 @@ private enum HControlNumber {
     private var sequence = 0
     private var appliedSequence = 0
     private var supportsYouTubeVolume = false
+    private var supportsRelativeYouTubeVolume = false
     var pendingCount: Int { pending.count }
 
     init(transport: VideoBridgeTransport = DistributedVideoBridgeTransport(),
@@ -269,11 +315,22 @@ private enum HControlNumber {
     // never receive an absolute-volume action. No fallback to a relative volume key. — GPT-6.1 Sol
     func setYouTubeVolume(_ percent: Int, shouldSend: @escaping @MainActor () -> Bool = { true },
                           completion: @escaping @MainActor (VideoCommandOutcome) -> Void) {
-        guard (0...100).contains(percent) else { completion(.rejected); return }
+        setYouTubeVolume(.absolute(percent), shouldSend: shouldSend, completion: completion)
+    }
+
+    // “Plus ten” is one adjustVolume request: the extension reads the bound player's level, writes
+    // clamp(level + delta) once and reads it back. It is never an Up/Down key and never two requests.
+    // A missing capability on either the extension or the relay reports unsupported; nothing is sent. — Claude Opus 5.5
+    func setYouTubeVolume(_ adjustment: VolumeAdjustment, shouldSend: @escaping @MainActor () -> Bool = { true },
+                          completion: @escaping @MainActor (VideoCommandOutcome) -> Void) {
+        guard adjustment.isValid else { completion(.rejected); return }
         start(action: "status", completion: { [weak self] status in
-            guard let self, status == .unchanged("connected"), self.supportsYouTubeVolume else { completion(.unavailable); return }
+            guard let self, status == .unchanged("connected") else { completion(.unavailable); return }
+            let supported = adjustment.isRelative ? self.supportsRelativeYouTubeVolume && self.transport.carriesVolumeDelta : self.supportsYouTubeVolume
+            guard supported else { completion(.unsupported); return }
             guard shouldSend() else { completion(.rejected); return }
-            self.start(action: "setVolume", volumePercent: percent, completion: completion, timeout: Self.commandTimeout)
+            self.start(action: adjustment.isRelative ? "adjustVolume" : "setVolume", volume: adjustment,
+                       completion: completion, timeout: Self.commandTimeout)
         }, timeout: Self.statusTimeout)
     }
 
@@ -298,14 +355,13 @@ private enum HControlNumber {
         case ("available", true):
             apply(compatible ? .available : .unavailable(.incompatible), sequence: entry.sequence)
             supportsYouTubeVolume = compatible && reply.capabilities?.contains("youtubeAbsoluteVolume") == true
+            supportsRelativeYouTubeVolume = compatible && supportsYouTubeVolume &&
+                YouTubeVolumeReply.relativeCapabilities.isSubset(of: reply.capabilities ?? [])
             entry.completion?(compatible ? .unchanged("connected") : .unavailable)
         case ("done", false) where compatible:
             apply(.available, sequence: entry.sequence)
-            if entry.action == "setVolume" {
-                guard let expected = entry.volumePercent, reply.confirmed == true, reply.volumePercent == expected,
-                      reply.playing != nil, reply.paused != nil, reply.muted != nil,
-                      !(reply.playing == true && reply.paused == true) else { entry.completion?(.unconfirmed); return }
-                entry.completion?(.volume(expected))
+            if entry.action == "setVolume" || entry.action == "adjustVolume" {
+                entry.completion?(Self.volumeOutcome(entry.volume, reply))
             } else if reply.changed == true, let seconds = reply.movedSeconds, seconds.isFinite, seconds > 0 {
                 entry.completion?(.rewound(seconds))
             } else {
@@ -313,25 +369,52 @@ private enum HControlNumber {
             }
         case ("unavailable", _):
             apply(.unavailable(.notConnected), sequence: entry.sequence)
-            entry.completion?(.unavailable)
+            // A player request has already left H Chat. Losing the bridge cannot prove
+            // that its write did not happen; never make a relative fallback eligible. — GPT-6.1 Sol
+            entry.completion?(entry.volume == nil ? .unavailable : .unconfirmed)
         case ("rejected", true):
             apply(.unavailable(.noReply), sequence: entry.sequence)
             entry.completion?(.unavailable)
         case ("rejected", false):
-            entry.completion?(.rejected)
+            // A rejected volume request is definite: the relay or extension refused it before any write.
+            entry.completion?(entry.volume != nil && (!compatible || reply.changed == true) ? .unconfirmed : .rejected)
         default:
             apply(.unavailable(.incompatible), sequence: entry.sequence)
-            entry.completion?(.unavailable)
+            entry.completion?(entry.volume == nil ? .unavailable : .unconfirmed)
         }
     }
 
-    private func start(action: String, seconds: Int? = nil, volumePercent: Int? = nil, completion: (@MainActor (VideoCommandOutcome) -> Void)?, timeout: TimeInterval) {
+    // Absolute: exactly the requested level. Relative: the reply's previous level plus the delta,
+    // clamped to 0–100, must equal the level read back. Play/pause/mute must all be reported. — Claude Opus 5.5
+    static func volumeOutcome(_ requested: VolumeAdjustment?, _ reply: VideoBridgeReply) -> VideoCommandOutcome {
+        guard let requested, requested.isValid else { return .unconfirmed }
+        if reply.confirmed != true {
+            guard reply.changed != true, let reason = reply.reason, YouTubeVolumeReply.refusedBeforeWrite.contains(reason) else { return .unconfirmed }
+            return .unchanged(reason)
+        }
+        guard let after = reply.volumePercent, reply.playing != nil, reply.paused != nil, reply.muted != nil,
+              !(reply.playing == true && reply.paused == true) else { return .unconfirmed }
+        if requested.isRelative {
+            guard let before = reply.previousVolumePercent, requested.target(from: before) == after else { return .unconfirmed }
+        } else {
+            guard after == requested.amount else { return .unconfirmed }
+        }
+        return .volume(after)
+    }
+
+    private func start(action: String, seconds: Int? = nil, volume: VolumeAdjustment? = nil, completion: (@MainActor (VideoCommandOutcome) -> Void)?, timeout: TimeInterval) {
         let id = makeID()
         sequence += 1
-        pending[id] = Pending(action: action, sequence: sequence, volumePercent: volumePercent, completion: completion)
+        pending[id] = Pending(action: action, sequence: sequence, volume: volume, completion: completion)
         let cancel = schedule(timeout) { [weak self] in self?.expire(id) }
         if pending[id] != nil { pending[id]?.cancelTimer = cancel } else { cancel() }
-        transport.post(requestId: id, action: action, issuedAt: now(), seconds: seconds, volumePercent: volumePercent)
+        let absolute = volume.flatMap { $0.isRelative ? nil : $0.amount }
+        let delta = volume.flatMap { $0.isRelative ? $0.amount : nil }
+        if let delta {
+            transport.post(requestId: id, action: action, issuedAt: now(), seconds: seconds, volumePercent: nil, volumeDeltaPercent: delta)
+        } else {
+            transport.post(requestId: id, action: action, issuedAt: now(), seconds: seconds, volumePercent: absolute)
+        }
     }
 
     private func expire(_ id: String) {

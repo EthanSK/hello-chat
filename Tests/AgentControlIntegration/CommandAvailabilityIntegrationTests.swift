@@ -93,6 +93,36 @@ import SwiftUI
         await model.notificationReplies.shutdown()
     }
 
+    func testSavedScriptRetainsNewVideoVolumeWordsWithoutRunningIt() async throws {
+        try isolatedHome()
+        let file = CustomScriptPhrases.file
+        let previous = try? Data(contentsOf: file)
+        defer { if let previous { try? previous.write(to: file) } else { try? FileManager.default.removeItem(at: file) } }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let command = CustomScriptPhrases.Command(name: "Existing video words", phrases: ["Video volume fifty", "Video volume forty and save", "Please video volume twenty and save"],
+            executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+        let data = try JSONEncoder().encode([command])
+        try data.write(to: file)
+        let model = GateModel(enableSpotifyControl: false)
+        model.loadCustomScriptPhrases()
+        let patterns = model.patterns(for: .youtubeVolumePhrase)
+        XCTAssertTrue(patterns.contains { PhraseList.key($0.text) == "videovolume" })
+        var detector = VolumeCommandPhrase()
+        detector.audio(level: 0.2, seconds: 0.1, at: 0)
+        detector.update("Video volume forty", at: 1, timings: nil)
+        XCTAssertTrue(detector.poll(at: 1, prefixes: patterns).isEmpty, "The earlier valid number waits for the saved script's continuation")
+        detector.reset(); detector.audio(level: 0.2, seconds: 0.1, at: 2)
+        detector.update("Please video volume twenty", at: 3, timings: nil)
+        XCTAssertTrue(detector.poll(at: 3, prefixes: patterns).isEmpty, "A polite leading word cannot let the new alias steal the saved script")
+        for phrase in command.phrases {
+            XCTAssertFalse(model.reservesCustomPhrase(phrase), "A newly shipped alias cannot block an existing script at final dispatch")
+        }
+        XCTAssertEqual(model.customCommands, [command])
+        XCTAssertEqual(try Data(contentsOf: file), data, "Ownership changes never rewrite the saved script")
+        XCTAssertFalse(model.runningCustomScript)
+        await model.notificationReplies.shutdown()
+    }
+
     func testLiveTranscriptionScrollsActualHomeWithoutShowingAWindow() async throws {
         try isolatedHome()
         _ = NSApplication.shared

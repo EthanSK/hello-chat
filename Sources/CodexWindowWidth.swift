@@ -50,12 +50,24 @@ struct CodexWindowWidth {
         guard e.permitted(), let before = e.read(), let requested = Self.frame(fraction: fraction, target: before) else { return .unavailable }
         if Self.close(before.frame, requested) { return .unchanged }
         guard e.permitted(), e.read() == before else { return .unavailable }
+        // Native sizing can cap a growing window at the current screen edge. Move
+        // its left edge to the final anchor first, while the old smaller size fits.
+        // Shrinking retains the existing size-then-position order. — GPT-6.1 Sol
+        let positionFirst = requested.width > before.frame.width && !Self.close(before.frame.origin, requested.origin)
+        if positionFirst {
+            guard e.position(requested.origin) else { return .unconfirmed }
+            e.didDispatch()
+            guard let moved = settled(from: before, matching: {
+                Self.close($0.frame.origin, requested.origin) && Self.close($0.frame.size, before.frame.size)
+            }), e.permitted(), e.read() == moved else { return .unconfirmed }
+        }
         if !Self.close(before.frame.size, requested.size) {
             guard e.resize(requested.size) else { return .unconfirmed }
             e.didDispatch()
         }
         guard let resized = settled(from: before, matching: { Self.close($0.frame.size, requested.size) }) else { return .unconfirmed }
         if !Self.close(resized.frame.origin, requested.origin) {
+            guard !positionFirst else { return .unconfirmed } // Never issue a second position after an uncertain refit.
             guard e.permitted(), let current = e.read(), Self.sameOwner(before, current),
                   Self.close(current.frame.size, requested.size) else { return .unconfirmed }
             guard e.position(requested.origin) else { return .unconfirmed }

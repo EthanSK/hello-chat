@@ -126,13 +126,13 @@ struct SpokenValuePhrase<Value: Equatable> {
         var seen = Set<String>()
         return prefixes.flatMap { prefix -> [PhrasePattern] in
             let variants = prefix.similar ? prefix.dictionaries[PhraseList.key(prefix.text)] ?? [] : []
-            return [prefix] + variants.map { PhrasePattern(text: $0, similar: false) }
+            return [prefix] + variants.map { prefix.valuePrefixSpelling($0) }
         }.filter { seen.insert(PhraseList.key($0.text)).inserted }
     }
 
     private func commands(prefixes: [PhrasePattern]) -> [Command] {
         var seen = Set<Range<Int>>()
-        return prefixes.flatMap { $0.matches(in: words, timings: timings) }.compactMap { match in
+        return prefixes.filter { !$0.awaitsCustomArgumentContinuation(words) }.flatMap { $0.matches(in: words, timings: timings) }.compactMap { match in
             guard let parsed = parse(text, words, match.end), parsed.end > match.end, parsed.end <= words.count else { return nil }
             let range = match.start..<parsed.end
             guard seen.insert(range).inserted else { return nil }
@@ -155,54 +155,22 @@ extension SpokenValuePhrase where Value == Int {
     // Extraction of the original Spotify numeric/unit/sign validation; existing
     // callers keep SpotifyVolumePhrase() and its volume result. — GPT-6.1 Sol
     init() { self.init(parse: Self.parseVolume) }
+    // The grammar now lives in VolumeCommandGrammar; this keeps the legacy absolute-only entry. — Claude Opus 5.5
     fileprivate static func parseVolume(_ text: String, _ words: [String], _ start: Int) -> (value: Int, end: Int)? {
-        let source = text as NSString
-        let raw = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+")
-        let spans = raw.matches(in: text, range: NSRange(location: 0, length: source.length)).map(\.range)
-        guard spans.count == words.count else { return nil }
-            var valueStart = start
-            if ["to", "two", "too"].contains(words[safe: valueStart] ?? ""), CommandNumber.read(words, at: valueStart + 1) != nil { valueStart += 1 }
-            guard let number = CommandNumber.read(words, at: valueStart), (0...100).contains(number.value) else { return nil }
-            var end = valueStart + number.words
-            // Minus signs are discarded by the shared word tokenizer; inspect
-            // the original value boundary rather than accidentally setting +5.
-            let start = spans[valueStart].location
-            if start > 0, ["-", "−", "+"].contains(source.substring(with: NSRange(location: start - 1, length: 1))) { return nil }
-            var hasUnit = false
-            if words[safe: end] == "percent" { end += 1; hasUnit = true }
-            else if words[safe: end] == "per", words[safe: end + 1] == "cent" { end += 2; hasUnit = true }
-            else if words[safe: end] == "per", end + 1 == words.count { end += 1 }
-            if end < words.count {
-                let repeated: Bool
-                if case .value(_, let used) = CommandRepetition.count(in: words, after: end) {
-                    repeated = words[end + used - 1] == "times"
-                } else { repeated = false }
-                // Do not turn “forty point five”, “one hundred five”, a planned
-                // action, or an unsupported unit into a different volume.
-                let invalidUnits: Set<String> = ["hundred", "thousand", "point", "times", "percent", "per", "of", "second", "seconds", "sec", "secs", "minute", "minutes", "hour", "hours", "dollars", "pounds", "euros", "decibels", "db"]
-                let pendingCount = hasUnit && CommandNumber.read(words, at: end).map { end + $0.words == words.count } == true
-                guard repeated || pendingCount || (CommandNumber.read(words, at: end) == nil && !invalidUnits.contains(words[end])) else { return nil }
-            }
-        return (number.value, end)
+        VolumeCommandGrammar.absolute(text, words, start)
     }
 }
 
 
 // Relative amounts share the existing occurrence and numeric-boundary guards.
-// The legacy Int parser stays absolute for YouTube and existing callers. — GPT-6.1 Sol
-typealias OutputCommandVolumePhrase = SpokenValuePhrase<VolumeAdjustment>
+// The legacy Int parser stays absolute for existing callers. — GPT-6.1 Sol
+// Spotify, Output and YouTube/Video volume all use this one shared grammar. — Claude Opus 5.5
+typealias VolumeCommandPhrase = SpokenValuePhrase<VolumeAdjustment>
+typealias OutputCommandVolumePhrase = VolumeCommandPhrase
 extension SpokenValuePhrase where Value == VolumeAdjustment {
     init() { self.init(parse: Self.parseAdjustment) }
     fileprivate static func parseAdjustment(_ text: String, _ words: [String], _ start: Int) -> (value: VolumeAdjustment, end: Int)? {
-        var at = start
-        if ["to", "two", "too"].contains(words[safe: at] ?? ""), ["plus", "minus"].contains(words[safe: at + 1] ?? "") { at += 1 }
-        if let direction = words[safe: at], ["plus", "minus"].contains(direction) {
-            guard CommandNumber.read(words, at: at + 1) != nil,
-                  let parsed = SpotifyVolumePhrase.parseVolume(text, words, at + 1) else { return nil }
-            return (.relative(direction == "minus" ? -parsed.value : parsed.value), parsed.end)
-        }
-        guard let parsed = SpotifyVolumePhrase.parseVolume(text, words, start) else { return nil }
-        return (.absolute(parsed.value), parsed.end)
+        VolumeCommandGrammar.parse(text, words, start)
     }
 }
 
@@ -239,7 +207,7 @@ enum SpotifyVolumeChoice: Equatable {
 typealias SpotifyCommandVolumePhrase = SpokenValuePhrase<SpotifyVolumeChoice>
 extension SpokenValuePhrase where Value == SpotifyVolumeChoice {
     init() { self.init { text, words, start in
-        if let parsed = OutputCommandVolumePhrase.parseAdjustment(text, words, start) {
+        if let parsed = VolumeCommandGrammar.parse(text, words, start) {
             switch parsed.value {
             case .absolute(let value): return (.percent(value), parsed.end)
             case .relative(let value): return (.relative(value), parsed.end)

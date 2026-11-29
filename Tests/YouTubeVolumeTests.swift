@@ -23,7 +23,8 @@ private final class VolumeTransport: VideoBridgeTransport {
    let transport=VolumeTransport();let bridge=VideoBridge(transport:transport,schedule:{_,_ in {} });var outcome:VideoCommandOutcome?
    bridge.setYouTubeVolume(30){outcome=$0};check(transport.posts.count==1 && transport.posts[0].action=="status","Fresh status only")
    bridge.receive(.init(requestId:transport.posts[0].id,action:"status",state:"available",protocolVersion:1,capabilities:capability))
-   if capability != ["youtubeAbsoluteVolume"] { check(transport.posts.count==1 && outcome == .unavailable,"Old/unknown bridge never receives volume");continue }
+   // A connected bridge without the capability now says “unsupported” (update the bridge) rather than “unavailable”; nothing is sent either way. — Claude Opus 5.5
+   if capability != ["youtubeAbsoluteVolume"] { check(transport.posts.count==1 && outcome == .unsupported,"Old/unknown bridge never receives volume");continue }
    check(transport.posts.count==2 && transport.posts[1].action=="setVolume" && transport.posts[1].value==30,"Capability then one value send")
    let id=transport.posts[1].id
    bridge.receive(.init(requestId:id,action:"setVolume",state:"done",changed:false,protocolVersion:1,volumePercent:30,playing:false,paused:true,muted:true,confirmed:true))

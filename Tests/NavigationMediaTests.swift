@@ -25,12 +25,13 @@ import Foundation
             check(events.map(\.type) == [.otherMouseDown, .otherMouseUp], "Ordinary auxiliary mouse button pair")
             check(events.allSatisfy { $0.getIntegerValueField(.mouseEventButtonNumber) == Int64(direction.button) }, "Back3/Forward4 native buttons")
             check(events[0].location == events[1].location, "Cursor position is preserved")
-            var posts: [pid_t] = []
-            var action = HistoryNavigation(session: { .interactive }, trusted: { true }, frontmost: { 42 }, makeEvents: { _ in events }, post: { pair, pid in
-                precondition(pair.count == 2); posts.append(pid)
+            var posts: [String] = []
+            var action = HistoryNavigation(session: { .interactive }, trusted: { true }, frontmost: { 42 }, makeEvents: { _ in events }, post: { pair, destination in
+                precondition(pair.count == 2); posts.append(String(describing: destination))
             })
-            check(action.perform(direction, expectedPID: 42) && posts == [42], "Submit only to the exact active process")
-            check(!action.perform(direction, expectedPID: 43) && posts == [42], "A focus change cannot retarget a repeat")
+            let hid = String(describing: CGEventTapLocation.cghidEventTap)
+            check(action.perform(direction, expectedPID: 42) && posts == [hid], "Use the same HID event tap as Agentic Mouse, not a process queue")
+            check(!action.perform(direction, expectedPID: 43) && posts == [hid], "A focus change cannot retarget a repeat")
             action.trusted = { false }; check(!action.perform(direction, expectedPID: 42), "No Accessibility grant means no input")
         }
         for slot in [PhraseSlot.nextTrackPhrase, .backPhrase, .forwardPhrase] {
@@ -47,7 +48,7 @@ import Foundation
                 check(!detector.poll(at: 1, phrase: pattern.text, similar: true, rejectNegated: true, patterns: [pattern], directOnly: true), "Mention/negation/future control cannot dispatch")
             }
         }
-        let navConfig = PhraseConfiguration(rows: [.backPhrase: ["Back"], .forwardPhrase: ["Forward"]])
+        let navConfig = PhraseConfiguration(rows: [.backPhrase: ["Go back"], .forwardPhrase: ["Go forward"]])
         let navDictionary = PhraseDictionaries(savedByTrigger: [:], active: navConfig)
         let navPatterns = [PhraseSlot.backPhrase, .forwardPhrase].map {
             PhrasePattern(slot: $0, text: $0.defaultText, similar: true, dictionaries: navDictionary)
@@ -86,9 +87,43 @@ import Foundation
             check(heard("um " + pattern.text, gapBeforeHesitation: true), "The real hesitation has no post-keyword wait")
             check(heard("um " + pattern.text, gapAfterHesitation: true), "A direct hesitation can include a real speech gap")
         }
+        for text in ["Back", "Forward", "Forth", "Navigate back", "Navigate forward", "Go back home you can continue", "Go forward with the plan"] {
+            for pattern in navPatterns {
+                var detector = StandaloneWake(); detector.audio(level: 0.2, seconds: 0.1); detector.update(text, at: 1)
+                check(!detector.poll(at: 1, phrase: pattern.text, similar: true, rejectNegated: true,
+                      patterns: [pattern], directOnly: true), "Stock navigation requires go and a direct request: " + text)
+            }
+        }
+        let migrationSuite = "HChatNavigationMigration-" + UUID().uuidString
+        let navigationDefaults = UserDefaults(suiteName: migrationSuite)!
+        defer { navigationDefaults.removePersistentDomain(forName: migrationSuite) }
+        navigationDefaults.set("Back", forKey: "backPhrase"); navigationDefaults.set("Forward", forKey: "forwardPhrase")
+        navigationDefaults.set(["backPhrase": ["Navigate back", "Return to previous"], "forwardPhrase": ["Forth", "Custom onward"], "futurePhrase": ["Keep"]], forKey: PhraseList.defaultsKey)
+        navigationDefaults.set(["forwardPhrase": ["Go forward", "Forth", "Go forth", "Navigate forward", "Go onward"], "futurePhrase": ["Keep spelling"]], forKey: "phraseDictionaries")
+        navigationDefaults.set(false, forKey: "commandRepeat.backPhrase")
+        navigationDefaults.set("off", forKey: "commandSound.backPhrase")
+        PhraseList.seedDefaults(in: navigationDefaults)
+        check(PhraseSlot.backPhrase.savedValue(in: navigationDefaults) == "Go back" && PhraseSlot.forwardPhrase.savedValue(in: navigationDefaults) == "Go forward", "Installed factory phrases migrate to go forms")
+        let navigationRows = PhraseList.decode(navigationDefaults.object(forKey: PhraseList.defaultsKey))
+        check(navigationRows[.backPhrase] == ["Return to previous"] && navigationRows[.forwardPhrase] == ["Custom onward"], "Remove only retired factory alternatives, preserving custom row order")
+        check((navigationDefaults.dictionary(forKey: "phraseDictionaries")?["forwardPhrase"] as? [String]) == ["Go forward", "Go forth", "Go onward"], "Drop bare factory spellings, retain the requested forth spelling and custom entries")
+        check(navigationDefaults.string(forKey: "commandSound.backPhrase") == "off" && !navigationDefaults.bool(forKey: "commandRepeat.backPhrase"), "Sound and repeat settings remain unchanged")
+        check((navigationDefaults.dictionary(forKey: PhraseList.defaultsKey)?["futurePhrase"] as? [String]) == ["Keep"] && (navigationDefaults.dictionary(forKey: "phraseDictionaries")?["futurePhrase"] as? [String]) == ["Keep spelling"], "Unknown future settings survive")
+        navigationDefaults.set("History previous", forKey: "backPhrase")
+        PhraseList.seedDefaults(in: navigationDefaults)
+        check(navigationDefaults.string(forKey: "backPhrase") == "History previous", "No repeated migration overrides an edited primary")
+        navigationDefaults.removePersistentDomain(forName: migrationSuite)
+        navigationDefaults.set("Custom previous", forKey: "backPhrase")
+        navigationDefaults.set("Custom next", forKey: "forwardPhrase")
+        PhraseList.seedDefaults(in: navigationDefaults)
+        check(navigationDefaults.string(forKey: "backPhrase") == "Custom previous" && navigationDefaults.string(forKey: "forwardPhrase") == "Custom next", "An existing custom primary is preserved on upgrade")
+        navigationDefaults.removePersistentDomain(forName: migrationSuite)
+        navigationDefaults.set("Go back", forKey: "zoomInPhrase")
+        PhraseList.seedDefaults(in: navigationDefaults)
+        check(navigationDefaults.string(forKey: "zoomInPhrase") == "Go back" && navigationDefaults.string(forKey: "backPhrase") == "", "An existing exact owner wins; migration never restores bare Back on collision")
         var sharedNavigation = CommandPhraseDetectors<HistoryNavigation.Direction>()
         sharedNavigation.audio(level: 0.2, seconds: 0.1)
-        sharedNavigation.update("um Back. uh Forward", at: 1)
+        sharedNavigation.update("um Go back. uh Go forward", at: 1)
         let sharedPatterns = Dictionary(uniqueKeysWithValues: HistoryNavigation.Direction.allCases.map { direction in
             (direction, [navPatterns[direction == .back ? 0 : 1]])
         })
@@ -103,7 +138,7 @@ import Foundation
               patterns: [nextPattern], directOnly: true), "The hesitation change is limited to history navigation")
         var speaker = SpeakerOutputSettings(); speaker.destinations = [.init(names: "Kitchen", output: "Fixture")]
         check(speaker.conflictingPhrase(with: navPatterns) == nil, "Back cannot disable existing Switch back speaker routes")
-        for prefix in ["Back", "Please go back", "Forward"] {
+        for prefix in ["Go back", "Please go back", "Go forward"] {
             speaker.prefixes = prefix
             check(speaker.conflictingPhrase(with: navPatterns) != nil, "A genuine navigation prefix remains a conflict")
         }

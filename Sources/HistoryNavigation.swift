@@ -1,5 +1,6 @@
-// Standard auxiliary mouse Back/Forward buttons, matching Agentic Mouse's
-// ForwardNavigationActionExecutor. No caret keys, focus change or app importer. — GPT-6.1 Sol
+// Ethan: “send it in the same way Agent Mouse sends its back and forth.”
+// Reuse its ordinary auxiliary button pair AND cghidEventTap delivery. Posting to a
+// process queue bypassed the hardware-input route. No caret keys or focus change. — GPT-6.1 Sol
 import AppKit
 import ApplicationServices
 import CoreGraphics
@@ -14,12 +15,12 @@ struct HistoryNavigation {
     var trusted: () -> Bool = { AXIsProcessTrusted() }
     var frontmost: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
     var makeEvents: (Direction) -> [CGEvent]? = Self.events
-    var post: ([CGEvent], pid_t) -> Void = { events, pid in events.forEach { $0.postToPid(pid) } }
+    var post: ([CGEvent], CGEventTapLocation) -> Void = { events, tap in events.forEach { $0.post(tap: tap) } }
 
     func perform(_ direction: Direction, expectedPID: pid_t) -> Bool {
         guard expectedPID > 0, session() == .interactive, trusted(), frontmost() == expectedPID,
               let events = makeEvents(direction), events.count == 2, frontmost() == expectedPID else { return false }
-        post(events, expectedPID)
+        post(events, .cghidEventTap)
         return true // Submitted only: the receiving app owns its navigation behavior.
     }
     static func events(_ direction: Direction) -> [CGEvent]? {

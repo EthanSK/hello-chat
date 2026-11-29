@@ -141,8 +141,8 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .outputVolumePhrase: return "Set volume"
         case .youtubeVolumePhrase: return "YouTube volume"
         case .nextTrackPhrase: return "Next track"
-        case .backPhrase: return "Back"
-        case .forwardPhrase: return "Forward"
+        case .backPhrase: return "Go back"
+        case .forwardPhrase: return "Go forward"
         case .callDotPhrase: return "Call Dot"
         case .hangUpDotPhrase: return "Hang up"
         case .switchAppPhrase: return "Switch app"
@@ -249,9 +249,10 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
             .playMusicPhrase: ["Play music": ["Play the music", "Resume music", "Resume the music"]],
             .spotifyVolumePhrase: ["Spotify volume": ["Spotify volume to", "Set Spotify volume", "Set Spotify volume to", "Spot ify volume"]],
             .nextTrackPhrase: ["Next track": ["Next song", "Skip track", "Skip song"]],
-            .backPhrase: ["Back": ["Go back", "Navigate back"]],
-            .forwardPhrase: ["Forward": ["Go forward", "Forth", "Go forth", "Navigate forward"]],
-            .youtubeVolumePhrase: ["YouTube volume": ["YouTube volume to", "Set YouTube volume", "Set YouTube volume to", "You tube volume"]],
+            .backPhrase: ["Go back": []],
+            .forwardPhrase: ["Go forward": ["Go forth"]],
+            .youtubeVolumePhrase: ["YouTube volume": ["YouTube volume to", "Set YouTube volume", "Set YouTube volume to", "You tube volume"],
+                                   "Video volume": ["Video volume to", "Set video volume", "Set video volume to", "Set the video volume", "Set the video volume to"]],
             .outputVolumePhrase: ["Set volume": ["Set volume to", "Set the volume", "Set the volume to", "Change volume", "Change volume to", "System volume", "Computer volume"]],
             .callDotPhrase: ["Call Dot": ["Call my dot", "Call dots", "Call the dot"]],
             .hangUpDotPhrase: ["Hang up": ["Hang up Dot", "Hang up my dot", "Hang up the dot"]],
@@ -438,6 +439,7 @@ enum PhraseList {
     // Store each batch once. A deleted row stays deleted when a later version adds defaults.
     static func seedDefaults(in defaults: UserDefaults, conflictsWithSpeaker: (PhrasePattern) -> Bool = { _ in false }) {
         upgradeVoiceNames(in: defaults, conflictsWithSpeaker: conflictsWithSpeaker)
+        upgradeNavigationNames(in: defaults, conflictsWithSpeaker: conflictsWithSpeaker)
         let batches: [(key: String, additions: [(PhraseSlot, [String])])] = [
             ("phraseDefaults20261115", [(.wakePhrase, ["Hey Chat"]), (.sleepPhrase, ["Goodbye Chat"]),
                                        (.switchAppPhrase, ["Switch up", "Switch to", "Switch"])]),
@@ -464,7 +466,9 @@ enum PhraseList {
             ("speakerUnshushPhrase20261128", [(.unsilencePhrase, ["Unshush"])]),
             ("voiceLegacyNames20261128", [(.silentPhrase, ["Silent Chat"]), (.unsilencePhrase, ["Unsilence Chat"])]),
             // Ethan also says “Codex width wide”; keep the same preset/cue and editable row store. — GPT-6.1 Sol
-            ("codexWidthWidePhrase20261129", [(.codexWidePhrase, ["Codex width wide"])])
+            ("codexWidthWidePhrase20261129", [(.codexWidePhrase, ["Codex width wide"])]),
+            // An editable alias of the existing video-volume action; deletion stays effective. — Claude Opus 5.5
+            ("videoVolumePhrase20261129", [(.youtubeVolumePhrase, ["Video volume"])])
         ]
         for batch in batches where !defaults.bool(forKey: batch.key) {
             let saved = defaults.object(forKey: defaultsKey)
@@ -496,6 +500,40 @@ enum PhraseList {
             }
             defaults.set(true, forKey: batch.key)
         }
+    }
+    // Ethan now requires “go” before Back/Forward, with “go forth” as a spelling.
+    // Upgrade only factory primaries and their old factory alternatives. Explicit custom
+    // commands, dictionaries, sound/repeat settings and unknown preference keys survive. — GPT-6.1 Sol
+    private static func upgradeNavigationNames(in defaults: UserDefaults, conflictsWithSpeaker: (PhrasePattern) -> Bool) {
+        let migration = "navigationGoNames20261129"
+        guard !defaults.bool(forKey: migration) else { return }
+        defer { defaults.set(true, forKey: migration) }
+        let saved = defaults.object(forKey: defaultsKey)
+        var aliases = decode(saved)
+        var dictionaries = defaults.dictionary(forKey: "phraseDictionaries") as? [String: [String]] ?? [:]
+        let rows = Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.map { ($0, [$0.savedValue(in: defaults)] + (aliases[$0] ?? [])) })
+        let configuration = PhraseConfiguration(rows: rows)
+        let activeDictionaries = PhraseDictionaries(savedByTrigger: dictionaries, active: configuration)
+        for (slot, old, retired) in [(PhraseSlot.backPhrase, "Back", ["Back", "Navigate back"]),
+                                     (.forwardPhrase, "Forward", ["Forward", "Forth", "Navigate forward"])] {
+            let primary = defaults.string(forKey: slot.rawValue)
+            guard primary == nil || key(primary!) == key(old) else { continue }
+            let obsolete = Set(retired.map(key))
+            if let values = aliases[slot] { aliases[slot] = values.filter { !obsolete.contains(key($0)) } }
+            if let values = dictionaries[slot.rawValue] {
+                dictionaries[slot.rawValue] = values.filter { !obsolete.contains(key($0)) }
+            }
+            let pattern = PhrasePattern(slot: slot, text: slot.defaultText, similar: false, dictionaries: .init())
+            let occupied = PhraseSlot.allCases.filter { $0.action != slot.action }.contains { other in
+                configuration.phrases(for: other).contains { text in
+                    PhrasePattern(slot: other, text: text, similar: true, dictionaries: activeDictionaries).kind(for: slot.defaultText) != nil
+                }
+            }
+            // A conflicting existing command retains its words; do not fall back to bare navigation.
+            defaults.set(occupied || conflictsWithSpeaker(pattern) ? "" : slot.defaultText, forKey: slot.rawValue)
+        }
+        defaults.set(encode(aliases, preserving: saved), forKey: defaultsKey)
+        if !dictionaries.isEmpty { defaults.set(dictionaries, forKey: "phraseDictionaries") }
     }
     // Rename only the original factory primary, never a custom/empty phrase. Existing exact
     // phrases, dictionaries and physical-output commands keep ownership of any collision.
@@ -729,8 +767,9 @@ struct PhrasePattern: Equatable {
     let ending: Bool
     let dictionaries: PhraseDictionaries
     private let slot: PhraseSlot?
-    private var customRewindOwners: [[String]] = []
-    private var customRewindKeys: Set<String> = []
+    // Formerly customRewindOwners/customRewindKeys; duration and new video-volume arguments share ownership. — GPT-6.1 Sol
+    private var customArgumentOwners: [[String]] = []
+    private var customArgumentKeys: Set<String> = []
     init(text: String, similar: Bool, ending: Bool = false, dictionaries: PhraseDictionaries = .init(), slot: PhraseSlot? = nil) {
         self.text = text; self.similar = similar; self.ending = ending; self.dictionaries = dictionaries; self.slot = slot
     }
@@ -760,20 +799,41 @@ struct PhrasePattern: Equatable {
     // Existing exact custom commands could already own these formerly unsupported durations.
     // Cache only derived recognition ownership, never a second editable phrase store. — GPT-6.1 Sol
     func reservingCustomRewinds(_ phrases: [String]) -> Self {
+        guard slot == .rewindVideoPhrase else { return self }
+        return reservingCustomArguments(phrases) { words, prefix in
+            if case .seconds = RewindDuration.argument(words, after: prefix.end) { return true }
+            return false
+        }
+    }
+    // Video volume is a newly shipped alias. Preserve saved whole-utterance scripts,
+    // including a longer script whose numeric prefix is already a valid volume. — GPT-6.1 Sol
+    func reservingCustomVolumePhrases(_ phrases: [String]) -> Self {
+        guard slot == .youtubeVolumePhrase, PhraseList.key(text) == "videovolume" else { return self }
+        return reservingCustomArguments(phrases, allowEmbeddedPrefix: true) { _, _ in true }
+    }
+    private func reservingCustomArguments(_ phrases: [String], allowEmbeddedPrefix: Bool = false, accepts: ([String], (start: Int, end: Int)) -> Bool) -> Self {
         var result = self
-        guard slot == .rewindVideoPhrase else { return result }
-        result.customRewindOwners = phrases.map(PhraseMatcher.words).filter { words in
+        result.customArgumentOwners = phrases.map(PhraseMatcher.words).filter { words in
             PhraseMatcher.matches(in: words, phrase: text, similar: similar, ending: ending, dictionaries: dictionaries).contains { prefix in
-                guard prefix.start == 0 else { return false }
-                if case .seconds = RewindDuration.argument(words, after: prefix.end) { return true }
-                return false
+                (allowEmbeddedPrefix || prefix.start == 0) && accepts(words, prefix)
             }
         }
-        result.customRewindKeys = Set(result.customRewindOwners.map { $0.joined() })
+        result.customArgumentKeys = Set(result.customArgumentOwners.map { $0.joined() })
         return result
     }
     func awaitsCustomRewindContinuation(_ words: [String], range: Range<Int>) -> Bool {
-        range.lowerBound == 0 && customRewindOwners.contains { $0.starts(with: words) }
+        range.lowerBound == 0 && awaitsCustomArgumentContinuation(words)
+    }
+    func awaitsCustomArgumentContinuation(_ words: [String]) -> Bool {
+        customArgumentOwners.contains { $0.starts(with: words) }
+    }
+    // Spoken-value parsing expands dictionary prefixes individually. Carry their derived
+    // script ownership into that expansion without changing the original spelling policy. — GPT-6.1 Sol
+    func valuePrefixSpelling(_ text: String) -> Self {
+        var result = Self(text: text, similar: false)
+        result.customArgumentOwners = customArgumentOwners
+        result.customArgumentKeys = customArgumentKeys
+        return result
     }
     func isBareSpeakerRestore(_ words: ArraySlice<String>) -> Bool {
         guard slot == .unsilencePhrase else { return false }
@@ -781,7 +841,7 @@ struct PhrasePattern: Equatable {
         return spoken == "unmute" || spoken == "unsilence"
     }
     func matches(in tokens: [String], timings: [(word: String, start: Double, end: Double)]? = nil, forReservation: Bool = false) -> [(start: Int, end: Int)] {
-        if !customRewindKeys.isEmpty && customRewindKeys.contains(tokens.joined()) { return [] }
+        if !customArgumentKeys.isEmpty && customArgumentKeys.contains(tokens.joined()) { return [] }
         let blockSplitUn = slot.map { [.muteMicrophone, .silenceSpeakers, .pauseVideo].contains($0.action) } ?? false
         return PhraseMatcher.matches(in: tokens, phrase: text, similar: similar, ending: ending, timings: timings,
                                      dictionaries: dictionaries, blockSplitUn: blockSplitUn).filter { match in

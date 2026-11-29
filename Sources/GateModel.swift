@@ -65,11 +65,11 @@ import SwiftUI
     }
     private var outputVolumeRequests: [UUID: SpokenOutputVolume] = [:]
     private final class SpokenYouTubeVolume {
-        var value: Int
+        var value: VolumeAdjustment
         var root: UUID?
         var cuePlayed = false
         var valid = true
-        init(_ value: Int) { self.value = value }
+        init(_ value: VolumeAdjustment) { self.value = value }
     }
     private var youtubeVolumeRequests: [UUID: SpokenYouTubeVolume] = [:]
     let outputVolumeCommands = SystemOutputVolumeCommands()
@@ -329,18 +329,25 @@ import SwiftUI
     }
 
     private func requestYouTubeVolume(_ request: SpokenYouTubeVolume, receipt id: UUID) {
-        let percent = request.value
-        videoBridge.setYouTubeVolume(percent, shouldSend: { [weak self] in
+        let adjustment = request.value
+        videoBridge.setYouTubeVolume(adjustment, shouldSend: { [weak self] in
             guard let self else { return false }
-            return !self.quitting && request.valid && request.value == percent && self.repetitions.shouldRun(id) && self.commandAvailability.isEnabled(.youtubeVolumePhrase)
+            return !self.quitting && request.valid && request.value == adjustment && self.repetitions.shouldRun(id) && self.commandAvailability.isEnabled(.youtubeVolumePhrase)
         }) { [weak self] outcome in
             guard let self else { return }
-            let confirmed = outcome == .volume(percent)
-            let phase: SpokenCommandJournal.Phase = confirmed ? .confirmed : (outcome == .rejected || outcome == .unavailable ? .failedBeforeDispatch : .unknown)
-            let message = confirmed ? "YouTube volume · \(percent)%" : "Couldn’t confirm YouTube volume. Check Agent Flow Bridge."
+            let phase: SpokenCommandJournal.Phase
+            switch outcome {
+            case .volume: phase = .confirmed
+            case .rejected, .unavailable, .unsupported, .unchanged: phase = .failedBeforeDispatch
+            default: phase = .unknown
+            }
+            let confirmed = phase == .confirmed
+            let message = YouTubeVolumeReply.summary(outcome)
             self.finishCommand(id, phase, message: message)
             self.videoCommandStatus = message
-            if confirmed, request.valid, request.value == percent, !request.cuePlayed {
+            // Stage only: mode and stock outcome, never the spoken words.
+            Diagnostics.shared.record("video.volume.result", info: ["mode": adjustment.isRelative ? "relative" : "absolute", "outcome": outcome.diagnostic])
+            if confirmed, request.valid, request.value == adjustment, !request.cuePlayed {
                 request.cuePlayed = true; self.feedback.play(PhraseSlot.youtubeVolumePhrase.cue)
             }
         }
@@ -714,7 +721,7 @@ import SwiftUI
     private var spotifyVolumeDetector = SpotifyCommandVolumePhrase()
     private var outputVolumeDetector = OutputCommandVolumePhrase()
     private var speedDetector = ChatSpeedPhrase()
-    private var youtubeVolumeDetector = SpotifyVolumePhrase()
+    private var youtubeVolumeDetector = VolumeCommandPhrase()
     private var dotPhraseDetectors = CommandPhraseDetectors<DotCallCommand.Action>()
     private var dotTasks: [UUID: Task<DotCallCommand.Result, Never>] = [:]
     private var dotTail: Task<DotCallCommand.Result, Never>?
@@ -956,15 +963,18 @@ import SwiftUI
     private var compiledPatterns: [PhraseSlot: [PhrasePattern]] = [:]
     private var configuredPatterns: [PhraseSlot: [PhrasePattern]] = [:]
     private var configuredRewindPatterns: [PhrasePattern] = []
+    private var configuredVideoVolumePatterns: [PhrasePattern] = []
     func patterns(for slot: PhraseSlot) -> [PhrasePattern] {
         if slot == .rewindVideoPhrase { return commandAvailability.isEnabled(slot) ? configuredRewindPatterns : [] }
+        if slot == .youtubeVolumePhrase { return commandAvailability.isEnabled(slot) ? configuredVideoVolumePatterns : [] }
         guard [.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase].contains(slot) else { return compiledPatterns[slot] ?? [] }
         return (compiledPatterns[slot] ?? []).filter { !customOwnsNewStockPhrase($0, slot: slot) }
     }
     private func customOwnsNewStockPhrase(_ pattern: PhrasePattern, slot: PhraseSlot) -> Bool {
         [PhraseSlot.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase].contains(slot) && customScriptPhrases?.command(for: pattern.text) != nil
     }
-    private func rebuildRewindOwnership() {
+    // Formerly rebuildRewindOwnership; both argument families preserve the same saved script owner. — GPT-6.1 Sol
+    private func rebuildArgumentOwnership() {
         // Preserve exact saved scripts without overriding pre-existing fixed/built-in owners.
         // Rebuild on phrase/file edits, never scan every custom alias on each audio frame. — GPT-6.1 Sol
         let previousOwners = configuredPatterns.filter { $0.key != .rewindVideoPhrase }.values.flatMap { $0 }
@@ -975,6 +985,8 @@ import SwiftUI
             }
         }
         configuredRewindPatterns = (configuredPatterns[.rewindVideoPhrase] ?? []).map { $0.reservingCustomRewinds(owners) }
+        let scripts = (customScriptPhrases?.entries ?? []).flatMap(\.phrases)
+        configuredVideoVolumePatterns = (configuredPatterns[.youtubeVolumePhrase] ?? []).map { $0.reservingCustomVolumePhrases(scripts) }
     }
     var transcriptionPhraseConflict: Bool {
         (configuredPatterns[.showTranscriptionPhrase] ?? []).contains { customOwnsNewStockPhrase($0, slot: .showTranscriptionPhrase) }
@@ -1173,6 +1185,8 @@ import SwiftUI
         // Publish the stock name upgrade in this launch as well as in persisted settings.
         silentPhrase = PhraseSlot.silentPhrase.savedValue()
         unsilencePhrase = PhraseSlot.unsilencePhrase.savedValue()
+        backPhrase = PhraseSlot.backPhrase.savedValue()
+        forwardPhrase = PhraseSlot.forwardPhrase.savedValue()
         phraseDictionaries = UserDefaults.standard.dictionary(forKey: "phraseDictionaries") as? [String: [String]] ?? [:]
         phraseAliases = PhraseList.decode(UserDefaults.standard.object(forKey: PhraseList.defaultsKey)).mapValues { $0.map { PhraseRow($0) } }
         Diagnostics.shared.record("app.started", info: ["build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"])
@@ -1873,7 +1887,7 @@ import SwiftUI
             customScriptPhrases = nil
             customScriptStatus = "Couldn't load custom commands. " + error.localizedDescription
         }
-        rebuildRewindOwnership()
+        rebuildArgumentOwnership()
         updateRecognitionWordHints()
     }
 
@@ -1930,7 +1944,7 @@ import SwiftUI
         let speakers = includeDisabledSpeakers ? configuredSpeakerCommands : activeSpeakerCommands
         return configuredPatterns.filter { $0.key != slot }.contains { entry in
             if entry.key == .showChatPhrase, customScriptPhrases?.command(for: utterance) != nil { return false }
-            return (entry.key == .rewindVideoPhrase ? configuredRewindPatterns : entry.value).contains {
+            return (entry.key == .rewindVideoPhrase ? configuredRewindPatterns : entry.key == .youtubeVolumePhrase ? configuredVideoVolumePatterns : entry.value).contains {
                 !customOwnsNewStockPhrase($0, slot: entry.key) && !$0.matches(in: words, forReservation: true).isEmpty
             }
         }
@@ -2006,7 +2020,7 @@ import SwiftUI
             })
         })
         compiledPatterns = configuredPatterns.filter { commandAvailability.isEnabled($0.key) }
-        rebuildRewindOwnership()
+        rebuildArgumentOwnership()
         rebuildSpeakerCommands()
         if cancelPendingApps { cancelAppCommands() }
         listener.contextualPhrases = PhraseSlot.allCases.flatMap { patterns(for: $0).map(\.text) } + activeSpeakerCommands.map { $0.pattern.text }
@@ -2881,7 +2895,7 @@ import SwiftUI
                     repetitions.invalidateValue(root)
                     continue
                 }
-                if request.value != command.value && (request.value.isRelative || command.value.isRelative) {
+                if VolumeAdjustment.revisionRetires(previousRelative: request.value.isRelative, nextRelative: command.value.isRelative, changed: request.value != command.value) {
                     // A revised relative amount must never add another delta to a prior effect.
                     // Retire the same receipt; absolute-to-absolute correction stays idempotent.
                     request.valid = false; repetitionDetails[root] = nil
@@ -2913,7 +2927,7 @@ import SwiftUI
                     repetitions.invalidateValue(root)
                     continue
                 }
-                if request.value != command.value && (request.value.isRelative || command.value.isRelative) {
+                if VolumeAdjustment.revisionRetires(request.value, command.value) {
                     // A revised relative amount must never add another delta to a prior effect.
                     // Retire the same receipt; absolute-to-absolute correction stays idempotent.
                     request.valid = false; repetitionDetails[root] = nil
@@ -2969,16 +2983,23 @@ import SwiftUI
                     repetitions.invalidateValue(root)
                     continue
                 }
-                _ = repetitions.reviseValue(root, range: command.range, reapply: request.value != command.volume, finishingUtterance: finalValueFrame) {
-                    guard receipts.retarget(root, to: String(command.volume), revisingValue: true) else { return false }
-                    request.value = command.volume
+                if VolumeAdjustment.revisionRetires(request.value, command.value) {
+                    // Same shared rule as Spotify and Output volume: a revised relative amount never adds
+                    // a second delta to a prior effect. Retire the receipt; absolute-to-absolute stays idempotent.
+                    request.valid = false; repetitionDetails[root] = nil
+                    repetitions.invalidateValue(root)
+                    continue
+                }
+                _ = repetitions.reviseValue(root, range: command.range, reapply: request.value != command.value, finishingUtterance: finalValueFrame) {
+                    guard receipts.retarget(root, to: command.value.receiptTarget, revisingValue: true) else { return false }
+                    request.value = command.value
                     repetitionDetails[root] = nil
                     return true
                 }
             } else {
-                let request = SpokenYouTubeVolume(command.volume)
+                let request = SpokenYouTubeVolume(command.value)
                 youtubeVolumeRequests[command.id] = request
-                if let id = reserveSpeech(PhraseSlot.youtubeVolumePhrase.rawValue, target: String(command.volume), range: command.range,
+                if let id = reserveSpeech(PhraseSlot.youtubeVolumePhrase.rawValue, target: command.value.receiptTarget, range: command.range,
                     onReserved: { request.root = $0 },
                     repeatAction: { [weak self] id in self?.requestYouTubeVolume(request, receipt: id) }) {
                     requestYouTubeVolume(request, receipt: id)
