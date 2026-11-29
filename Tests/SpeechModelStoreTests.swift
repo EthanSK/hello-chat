@@ -207,6 +207,18 @@ private func succeeded(_ result: Result<URL, Error>) -> Bool {
         let remapped = real.assets["nemotron560"]!.remoteURL(for: "encoder/encoder_int8.mlmodelc/model.mil")!.absoluteString
         check(remapped == "https://huggingface.co/FluidInference/nemotron-speech-streaming-en-0.6b-coreml/resolve/717b9cfba354996f51e82f59c11e1a4d827784ac/encoder-v2/560ms/encoder_int8_v2.mlmodelc/model.mil",
               "The remapped graph keeps its exact pinned source: \(remapped)")
+        // The old 3.5 graph is CPU-preferred on the M1 Max. Its upstream v2
+        // graph passes the unchanged ANE guard with identical weights.
+        let multilingual = real.assets["nemotron35Latin560"]!
+        let compatibleEncoder = "https://huggingface.co/FluidInference/Nemotron-3.5-ASR-Streaming-Multilingual-0.6b-CoreML/resolve/a70b9d1c33594f1f4cf3f4eca9b4a0a8f44a9f59/encoder-v2/560ms/encoder_v2.mlmodelc/"
+        for name in ["model.mil", "coremldata.bin"] {
+            check(multilingual.remoteURL(for: "encoder.mlmodelc/" + name)?.absoluteString == compatibleEncoder + name,
+                  "The 3.5 encoder graph and header both use their compatible pinned source")
+        }
+        check(multilingual.files["encoder.mlmodelc/model.mil"] == "ea426046c2e94f7606fb486033de010bbb01b4d86c233e1b0c4c097d36349bda",
+              "The 3.5 graph checksum matches the M1-qualified v2 graph")
+        check(multilingual.files["encoder.mlmodelc/coremldata.bin"] == "269d7188428298be3d0b2803c0e42bf6d44f7b4a9371030ae690beac443afbfa",
+              "The 3.5 header checksum matches that same upstream bundle")
         check(real.assets["parakeet160"]!.remoteURL(for: "vocab.json")!.absoluteString.hasSuffix("/resolve/40a23f4c0b333aa17ad8c0f2ea47ec2347f2f355/160ms/vocab.json"),
               "Plain files resolve under their pinned subdirectory")
         check(real.assets["parakeet160"]!.remoteURL(for: "not-pinned.bin") == nil, "Only pinned paths have URLs")

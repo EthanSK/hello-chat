@@ -148,8 +148,8 @@
         "decoder_joint.mlmodelc/model.mil": "f77316ac52546c2cdd96aa56d53c51723ea09e4bc366467451bd62c78e7e48d5",
         "decoder_joint.mlmodelc/weights/weight.bin": "5792bda2b88daae2ccb66689069da286e801f7bd168a95aa430590efa93e8e04",
         "encoder.mlmodelc/analytics/coremldata.bin": "3409887ed9eadc8689bd4c64754d95e4119152dc0b9ee1650664d2a6a689c783",
-        "encoder.mlmodelc/coremldata.bin": "ea0651d7d9662d984039c554a2094ed07c281ffb127fba77a6f99847c64b0ca2",
-        "encoder.mlmodelc/model.mil": "990af9875f58889a98113a536801b7c121bed1eac1aa8421138c50018108d622",
+        "encoder.mlmodelc/coremldata.bin": "269d7188428298be3d0b2803c0e42bf6d44f7b4a9371030ae690beac443afbfa",
+        "encoder.mlmodelc/model.mil": "ea426046c2e94f7606fb486033de010bbb01b4d86c233e1b0c4c097d36349bda",
         "encoder.mlmodelc/weights/weight.bin": "0e994440ed6c936ac375d375eaab16eb445881ff2d9bc62384de991b411e234e",
         "joint.mlmodelc/analytics/coremldata.bin": "80eab40693c0a7d60ee85044af620fdc20147ce8902086c91656ad13d04bf063",
         "joint.mlmodelc/coremldata.bin": "b638d3d0cdd52c133da7ece37df5aa815182d41328edeaa87dfde1c306c05089",
@@ -173,7 +173,7 @@
         "decoder_joint.mlmodelc/weights/weight.bin": 22498714,
         "encoder.mlmodelc/analytics/coremldata.bin": 243,
         "encoder.mlmodelc/coremldata.bin": 572,
-        "encoder.mlmodelc/model.mil": 991266,
+        "encoder.mlmodelc/model.mil": 1005335,
         "encoder.mlmodelc/weights/weight.bin": 564307200,
         "joint.mlmodelc/analytics/coremldata.bin": 243,
         "joint.mlmodelc/coremldata.bin": 341,
@@ -185,6 +185,10 @@
         "preprocessor.mlmodelc/model.mil": 18449,
         "preprocessor.mlmodelc/weights/weight.bin": 592384,
         "tokenizer.json": 47848
+      },
+      "sourcePaths": {
+        "encoder.mlmodelc/model.mil": "encoder-v2/560ms/encoder_v2.mlmodelc/model.mil",
+        "encoder.mlmodelc/coremldata.bin": "encoder-v2/560ms/encoder_v2.mlmodelc/coremldata.bin"
       }
     }
   }
