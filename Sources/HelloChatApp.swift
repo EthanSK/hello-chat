@@ -1931,7 +1931,31 @@ struct SettingsView: View {
     @State private var showRepeatHelp = false
     @State private var removingSpeechModel: SpeechModel?
     @State private var speechModelRemovalError: String?
+    @State private var opensAtSpeechModels: Bool
+    @State private var speechModelFrames = SpeechModelRevealFrames()
+    @State private var settingsViewport = CGSize.zero
+    @State private var settingsWindowAttached = false
+    @State private var speechModelScrollAttempt: SpeechModelScrollAttempt?
+    @FocusState private var speechModelsFocused: Bool
+
+    // Keep the requested initial focus after acknowledgement, so opening the window
+    // cannot pull the scroll back to its first ordinary control. Found and fixed by
+    // GPT-6.1 Sol. — GPT-6.1 Sol
+    init(model: GateModel, zoom: InterfaceZoom, updater: AppUpdater) {
+        _model = ObservedObject(wrappedValue: model)
+        _zoom = ObservedObject(wrappedValue: zoom)
+        _updater = ObservedObject(wrappedValue: updater)
+        _opensAtSpeechModels = State(initialValue: model.speechModels.revealRequest != nil)
+    }
     var body: some View {
+        if opensAtSpeechModels {
+            settingsForm.defaultFocus($speechModelsFocused, true, priority: .userInitiated)
+        } else {
+            settingsForm
+        }
+    }
+    private var settingsForm: some View {
+        ScrollViewReader { scroll in
         Form {
             Section("About") {
                 LabeledContent("Version", value: AppVersion.display).accessibilityIdentifier("appVersion")
@@ -2006,7 +2030,7 @@ struct SettingsView: View {
                 download: { model.downloadSpeechModel($0, select: model.pendingSpeechModel == $0) },
                 cancel: { model.cancelSpeechModelDownload($0) },
                 remove: { speechModelRemovalError = nil; removingSpeechModel = $0 },
-                chooseOnHome: { model.revealHome(.speechModel) })
+                chooseOnHome: { model.revealHome(.speechModel) }, headingFocus: $speechModelsFocused)
             DisabledCommandsSection(model: model)
             Section("Resources") {
                 ResourceStatus()
@@ -2067,6 +2091,33 @@ struct SettingsView: View {
         .controlSize(zoom.scale >= 1.3 ? .large : .regular)
         .frame(minWidth: 440, idealWidth: 560, maxWidth: .infinity,
                minHeight: 420, idealHeight: 660, maxHeight: .infinity)
+        .coordinateSpace(name: SpeechModelLibrarySection.viewportSpace)
+        .background(GeometryReader { geometry in
+            Color.clear.preference(key: SpeechModelViewportSize.self, value: geometry.size)
+        })
+        .background(SpeechModelWindowAttachment { attached in
+            settingsWindowAttached = attached
+            if attached { revealSpeechModels(using: scroll) }
+        })
+        .onPreferenceChange(SpeechModelRevealFrames.self) { frames in
+            speechModelFrames = frames
+            revealSpeechModels(using: scroll)
+        }
+        .onPreferenceChange(SpeechModelViewportSize.self) { size in
+            settingsViewport = size ?? .zero
+            revealSpeechModels(using: scroll)
+        }
+        // This nested library is its own observable owner. Published emits before
+        // storage changes, so read its current request on the next main-queue turn.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        .onReceive(model.speechModels.$revealRequest) { request in
+            guard let request else { return }
+            DispatchQueue.main.async {
+                guard model.speechModels.revealRequest == request else { return }
+                speechModelsFocused = true
+                revealSpeechModels(using: scroll)
+            }
+        }
         // Presented from the Form, so live download progress can't dismiss it.
         .confirmationDialog(Text(removingSpeechModel.map { "Remove \($0.title)?" } ?? "Remove speech model?"),
                             isPresented: Binding(get: { removingSpeechModel != nil }, set: { if !$0 { removingSpeechModel = nil } }),
@@ -2079,6 +2130,32 @@ struct SettingsView: View {
             Text("Deletes its downloaded files\(model.speechModels.status(choice).bytes.map { " (\(SpeechModelText.size($0)))" } ?? ""). You can download it again here later.")
         }
         .modifier(CommandSettingsHost(model: model, origin: .settings))
+        }
+    }
+
+    private func revealSpeechModels(using scroll: ScrollViewProxy) {
+        guard let request = model.speechModels.revealRequest, settingsWindowAttached,
+              settingsViewport.width > 0, settingsViewport.height > 0 else { return }
+        let viewport = CGRect(origin: .zero, size: settingsViewport).insetBy(dx: -1, dy: -1)
+        if let bounds = speechModelFrames.visibleBounds, viewport.contains(bounds) {
+            DispatchQueue.main.async {
+                guard model.speechModels.revealRequest == request, settingsWindowAttached,
+                      let current = speechModelFrames.visibleBounds,
+                      CGRect(origin: .zero, size: settingsViewport).insetBy(dx: -1, dy: -1).contains(current) else { return }
+                Diagnostics.shared.record("speechModels.navigation", info: ["phase": "revealed"])
+                model.speechModels.revealRequest = nil
+            }
+        } else {
+            let attempt = SpeechModelScrollAttempt(request: request, frames: speechModelFrames, viewport: settingsViewport)
+            guard speechModelScrollAttempt != attempt else { return }
+            speechModelScrollAttempt = attempt
+            DispatchQueue.main.async {
+                guard model.speechModels.revealRequest == request, settingsWindowAttached else { return }
+                speechModelsFocused = true
+                scroll.scrollTo(SpeechModelLibrarySection.anchor, anchor: .top)
+                Diagnostics.shared.record("speechModels.navigation", info: ["phase": "scroll-requested"])
+            }
+        }
     }
     // Same action as the menu and Shortcuts; only the shown result differs. Result messages come
     // from GateModel and CodexChatSpeed, so Settings adds no second wording for them.

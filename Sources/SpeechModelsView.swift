@@ -155,6 +155,7 @@ struct SpeechModelPicker: View {
 // one Download / Cancel / Try Again / Remove control that applies.
 struct SpeechModelLibrarySection: View {
     static let anchor = "speechModels"
+    static let viewportSpace = "speechModelsViewport"
     @ObservedObject var library: SpeechModelLibrary
     let selection: SpeechModelSelection
     let error: String?
@@ -162,15 +163,12 @@ struct SpeechModelLibrarySection: View {
     let cancel: (SpeechModel) -> Void
     let remove: (SpeechModel) -> Void
     let chooseOnHome: () -> Void
+    var headingFocus: FocusState<Bool>.Binding? = nil
 
     var body: some View {
-        Section("Speech Models") {
+        Section {
             Text("\(SpeechModel.defaultModel.modelName) is included, so listening works offline from the start. Other models download from Hugging Face only when you ask, and recognition always runs on this Mac.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                .id(Self.anchor)
-                .background(SpeechModelRevealAnchor(request: library.revealRequest) { request in
-                    if library.revealRequest == request { library.revealRequest = nil }
-                })
             ForEach(SpeechModel.allCases) { row($0) }
             if let used = library.downloadedBytes, used > 0 {
                 Text("Downloaded models use \(SpeechModelText.size(used)) on this Mac.").foregroundStyle(.secondary)
@@ -178,7 +176,19 @@ struct SpeechModelLibrarySection: View {
             }
             if let error { Text(error).foregroundStyle(.red).accessibilityIdentifier("speechModelRemovalError") }
             Button("Choose the speech model on Home", action: chooseOnHome).accessibilityIdentifier("speechModelChooseOnHome")
+        } header: {
+            heading
         }
+    }
+
+    @ViewBuilder private var heading: some View {
+        let text = Text("Speech Models").id(Self.anchor)
+            .background(GeometryReader { geometry in
+                Color.clear.preference(key: SpeechModelRevealFrames.self,
+                                       value: .init(heading: geometry.frame(in: .named(Self.viewportSpace))))
+            })
+        if let headingFocus { text.focusable().focusEffectDisabled().focused(headingFocus) }
+        else { text }
     }
 
     private func row(_ model: SpeechModel) -> some View {
@@ -187,7 +197,9 @@ struct SpeechModelLibrarySection: View {
         if case .failed = status.transfer { failed = true }
         return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(model.title)
+                // Keep version, hints and latency readable in narrow or zoomed Settings.
+                // Found and fixed by GPT-6.1 Sol.
+                Text(model.title).fixedSize(horizontal: false, vertical: true)
                 Text(SpeechModelText.caption(model, status, selection))
                     .font(.caption).foregroundStyle(failed ? Color.red : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -199,6 +211,12 @@ struct SpeechModelLibrarySection: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("speechModelRow-\(model.rawValue)")
+        .background(GeometryReader { geometry in
+            if model == .defaultModel {
+                Color.clear.preference(key: SpeechModelRevealFrames.self,
+                                       value: .init(firstModel: geometry.frame(in: .named(Self.viewportSpace))))
+            }
+        })
     }
 
     @ViewBuilder private func control(_ model: SpeechModel, _ status: SpeechModelLibrary.Status) -> some View {
@@ -221,52 +239,56 @@ struct SpeechModelLibrarySection: View {
     }
 }
 
-// Home's gear can open a new Settings scene before SwiftUI has laid out its Form.
-// Keep the one pending request until this real destination is visible in its native
-// scroll view; no timed retry, second window or model selection is needed.
-// Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-struct SpeechModelRevealAnchor: NSViewRepresentable {
-    let request: UUID?
-    let revealed: (UUID) -> Void
-
-    func makeNSView(context: Context) -> Host { Host() }
-    func updateNSView(_ view: Host, context: Context) {
-        view.request = request
-        view.revealed = revealed
-        view.needsLayout = true
+// SwiftUI reports the painted heading, including its layout and transforms, rather
+// than treating a native background view's frame as the visible destination. — GPT-6.1 Sol
+struct SpeechModelRevealFrames: PreferenceKey, Equatable {
+    var heading: CGRect = .null
+    var firstModel: CGRect = .null
+    var visibleBounds: CGRect? {
+        guard !heading.isEmpty, !firstModel.isEmpty else { return nil }
+        return heading.union(firstModel)
     }
+    static var defaultValue = SpeechModelRevealFrames()
+    static func reduce(value: inout Self, nextValue: () -> Self) {
+        let next = nextValue()
+        if !next.heading.isNull { value.heading = next.heading }
+        if !next.firstModel.isNull { value.firstModel = next.firstModel }
+    }
+}
 
+struct SpeechModelViewportSize: PreferenceKey {
+    static var defaultValue: CGSize? = nil
+    // Other Form children contribute nil; retain the measured viewport, including
+    // a real zero size, instead of erasing it with an empty contribution. Found and fixed by
+    // GPT-6.1 Sol. — GPT-6.1 Sol
+    static func reduce(value: inout CGSize?, nextValue: () -> CGSize?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+struct SpeechModelScrollAttempt: Equatable {
+    var request: UUID
+    var frames: SpeechModelRevealFrames
+    var viewport: CGSize
+}
+
+// Only reports attachment; scrolling and focus stay with SwiftUI. No window is
+// moved, shown or made key by this bridge. — GPT-6.1 Sol
+struct SpeechModelWindowAttachment: NSViewRepresentable {
+    let changed: (Bool) -> Void
+    func makeNSView(context: Context) -> Host { Host() }
+    func updateNSView(_ view: Host, context: Context) { view.changed = changed; view.report() }
     final class Host: NSView {
-        var request: UUID?
-        var revealed: ((UUID) -> Void)?
-        private var confirming: UUID?
-
-        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); needsLayout = true }
-        override func layout() {
-            super.layout()
-            guard let request, confirming != request, window != nil,
-                  bounds.width > 0, bounds.height > 0,
-                  let scroll = enclosingScrollView, let document = scroll.documentView,
-                  scroll.contentView.bounds.height > 0,
-                  document.bounds.height > scroll.contentView.bounds.height else { return }
-            let destination = convert(bounds, to: document)
-            guard document.bounds.contains(destination) else { return }
-            let clip = scroll.contentView
-            let y = document.isFlipped ? destination.minY : destination.maxY - clip.bounds.height
-            let target = clip.constrainBoundsRect(NSRect(x: clip.bounds.minX, y: y,
-                                                        width: clip.bounds.width, height: clip.bounds.height))
-            clip.scroll(to: target.origin)
-            scroll.reflectScrolledClipView(clip)
-            guard scroll.documentVisibleRect.contains(destination) else { return }
-            confirming = request
+        var changed: ((Bool) -> Void)?
+        private var reported = false
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); report() }
+        func report() {
+            let attached = window != nil
+            guard attached != reported else { return }
+            reported = attached
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                if self.confirming == request { self.confirming = nil }
-                guard self.request == request, self.window != nil,
-                      let currentScroll = self.enclosingScrollView,
-                      let currentDocument = currentScroll.documentView,
-                      currentScroll.documentVisibleRect.contains(self.convert(self.bounds, to: currentDocument)) else { return }
-                self.revealed?(request)
+                guard let self, (self.window != nil) == attached else { return }
+                self.changed?(attached)
             }
         }
     }
