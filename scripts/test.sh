@@ -157,6 +157,9 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCor
 # This exceptional End spelling only enters the shared detector after a real final.
 swiftc -swift-version 5 -parse-as-library Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VolumeAdjustment.swift Sources/SpotifyVolumeSession.swift Sources/FinalizedEndSpelling.swift Tests/FinalizedEndSpellingTests.swift -o "$build_dir/FinalizedEndSpellingTests"
 "$build_dir/FinalizedEndSpellingTests"
+swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Sources/CodexWindowWidth.swift Sources/StandaloneWake.swift Tests/CodexWindowWidthTests.swift -o "$build_dir/CodexWindowWidthTests" -framework AppKit -framework ApplicationServices -framework CoreAudio
+"$build_dir/CodexWindowWidthTests"
+
 swiftc -swift-version 5 -parse-as-library Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Tests/ShowTranscriptionPhraseTests.swift -o "$build_dir/ShowTranscriptionPhraseTests"
 "$build_dir/ShowTranscriptionPhraseTests"
 # Voice Clarity: shipped EQ, renderer and tap session engine on synthetic audio and injected

@@ -711,6 +711,67 @@ import SwiftUI
         return DesktopCommands(environment: environment)
     }()
     func appSpellingChoices() async -> [AppCandidate] { await desktopCommands.spellingChoices() }
+    @Published var codexWidthHalfPhrase = PhraseSlot.codexWidthHalfPhrase.savedValue() {
+        didSet { UserDefaults.standard.set(codexWidthHalfPhrase, forKey: PhraseSlot.codexWidthHalfPhrase.rawValue); updatePhrases() }
+    }
+    @Published var codexWidePhrase = PhraseSlot.codexWidePhrase.savedValue() {
+        didSet { UserDefaults.standard.set(codexWidePhrase, forKey: PhraseSlot.codexWidePhrase.rawValue); updatePhrases() }
+    }
+    @Published var codexWidthSettings = CodexWidthSettings.load() {
+        didSet {
+            codexWidthSettings.save()
+            for preset in CodexWidthPreset.allCases { repetitions.cancelPending(command: repetitionKey(preset.slot.rawValue)) }
+        }
+    }
+    @Published private(set) var codexWidthCaptureStatus: String?
+    private var widthDetectors = CommandPhraseDetectors<CodexWidthPreset>()
+    private var widthTail: Task<Void, Never>?
+    private var widthPatterns: [CodexWidthPreset: [PhrasePattern]] {
+        Dictionary(uniqueKeysWithValues: CodexWidthPreset.allCases.map { ($0, patterns(for: $0.slot)) })
+    }
+    // Capture reads geometry only. The app never resizes a window to configure a preset. — GPT-6.1 Sol
+    func captureCodexWide() {
+        let screens = CodexWindowWidth.screens()
+        let display = codexWidthSettings.display
+        Task { @MainActor [weak self] in
+            let snapshot = await Task.detached {
+                CodexWindowWidth.Native(display: display, screens: screens)?.snapshot()
+            }.value
+            guard let self, !self.quitting, self.codexWidthSettings.display == display else { return }
+            guard let snapshot, let settings = CodexWidthSettings.capturing(snapshot) else {
+                self.codexWidthCaptureStatus = "Couldn’t read a Codex window on this display."; return
+            }
+            self.codexWidthSettings = settings
+            self.codexWidthCaptureStatus = "Saved current Codex width."
+        }
+    }
+    private func requestCodexWidth(_ preset: CodexWidthPreset, range: Range<Int>, receipt: UUID? = nil) {
+        guard !quitting else { finishCommand(receipt, .superseded); return }
+        guard let id = receipt ?? reserveSpeech(preset.slot.rawValue, range: range,
+            repeatAction: { [weak self] id in self?.requestCodexWidth(preset, range: range, receipt: id) }) else { return }
+        guard let permission = repetitions.dispatchPermission(for: id) else { finishCommand(id, .superseded); return }
+        let previous = widthTail, settings = codexWidthSettings, screens = CodexWindowWidth.screens()
+        widthTail = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, !self.quitting, self.repetitions.shouldRun(id) else { self?.finishCommand(id, .superseded); return }
+            guard let fraction = settings.fraction(for: preset) else {
+                self.finishCommand(id, .failedBeforeDispatch, detail: "Save your Wide size in Codex width settings first."); return
+            }
+            let result = await Task.detached { () -> CodexWindowWidth.Outcome in
+                guard permission.permits(), let native = CodexWindowWidth.Native(display: settings.display, screens: screens) else { return .unavailable }
+                var environment = native.environment
+                let nativePermission = environment.permitted
+                environment.permitted = { nativePermission() && permission.permits() }
+                environment.didDispatch = { permission.didDispatch() }
+                return CodexWindowWidth(environment: environment).perform(fraction: fraction)
+            }.value
+            let confirmed = result == .confirmed || result == .unchanged
+            self.finishCommand(id, confirmed ? .confirmed : (result == .unavailable ? .failedBeforeDispatch : .unknown),
+                detail: confirmed ? "Codex width set." : "Couldn’t confirm the same Codex window and display. No retry was sent.")
+            if confirmed, !self.quitting, self.repetitions.isFirst(id) { self.feedback.play(preset.slot.cue) }
+            Diagnostics.shared.record("desktop.codex_width", info: ["preset": preset.rawValue, "result": result.rawValue])
+        }
+    }
     private var zoomPhraseDetectors = CommandPhraseDetectors<ZoomDirection>()
     // Both music phrases are one hardware action. Sharing the detector prevents a revised
     // "Play music" -> "Pause music" hypothesis from sending the same toggle twice.
@@ -794,14 +855,14 @@ import SwiftUI
     private var compiledPatterns: [PhraseSlot: [PhrasePattern]] = [:]
     private var configuredPatterns: [PhraseSlot: [PhrasePattern]] = [:]
     func patterns(for slot: PhraseSlot) -> [PhrasePattern] {
-        guard slot == .showTranscriptionPhrase else { return compiledPatterns[slot] ?? [] }
-        return (compiledPatterns[slot] ?? []).filter { !customOwnsNewTranscriptionPhrase($0, slot: slot) }
+        guard [.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase].contains(slot) else { return compiledPatterns[slot] ?? [] }
+        return (compiledPatterns[slot] ?? []).filter { !customOwnsNewStockPhrase($0, slot: slot) }
     }
-    private func customOwnsNewTranscriptionPhrase(_ pattern: PhrasePattern, slot: PhraseSlot) -> Bool {
-        slot == .showTranscriptionPhrase && customScriptPhrases?.command(for: pattern.text) != nil
+    private func customOwnsNewStockPhrase(_ pattern: PhrasePattern, slot: PhraseSlot) -> Bool {
+        [PhraseSlot.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase].contains(slot) && customScriptPhrases?.command(for: pattern.text) != nil
     }
     var transcriptionPhraseConflict: Bool {
-        (configuredPatterns[.showTranscriptionPhrase] ?? []).contains { customOwnsNewTranscriptionPhrase($0, slot: .showTranscriptionPhrase) }
+        (configuredPatterns[.showTranscriptionPhrase] ?? []).contains { customOwnsNewStockPhrase($0, slot: .showTranscriptionPhrase) }
     }
     var phrasePatterns: [PhrasePattern] { PhraseSlot.allCases.flatMap { patterns(for: $0) } + activeSpeakerCommands.map(\.pattern) }
     // Every phrase for an audio action, with the section that owns it, so the cue follows the match.
@@ -888,6 +949,8 @@ import SwiftUI
         case .showVoicePhrase: return \.showVoicePhrase
         case .showTranscriptionPhrase: return \.showTranscriptionPhrase
         case .setSpeedPhrase: return \.setSpeedPhrase
+        case .codexWidthHalfPhrase: return \.codexWidthHalfPhrase
+        case .codexWidePhrase: return \.codexWidePhrase
         case .zoomInPhrase: return \.zoomInPhrase
         case .zoomOutPhrase: return \.zoomOutPhrase
         }
@@ -1048,6 +1111,7 @@ import SwiftUI
             self?.standaloneWake.audio(level: level, seconds: seconds, at: audioTime)
             for action in VoiceAudioAction.allCases { self?.audioPhraseDetectors[action, default: StandaloneWake()].audio(level: level, seconds: seconds, at: audioTime) }
             self?.videoPhraseDetectors.audio(level: level, seconds: seconds, at: audioTime)
+            self?.widthDetectors.audio(level: level, seconds: seconds, at: audioTime)
             self?.zoomPhraseDetectors.audio(level: level, seconds: seconds, at: audioTime)
             self?.musicPhraseDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.nextTrackDetector.audio(level: level, seconds: seconds, at: audioTime)
@@ -1743,7 +1807,7 @@ import SwiftUI
         let words = PhraseMatcher.words(utterance)
         let speakers = includeDisabledSpeakers ? configuredSpeakerCommands : activeSpeakerCommands
         return configuredPatterns.filter { $0.key != slot }.contains { entry in
-            entry.value.contains { !customOwnsNewTranscriptionPhrase($0, slot: entry.key) && !$0.matches(in: words, forReservation: true).isEmpty }
+            entry.value.contains { !customOwnsNewStockPhrase($0, slot: entry.key) && !$0.matches(in: words, forReservation: true).isEmpty }
         }
             || speakers.contains { !$0.pattern.matches(in: words).isEmpty }
     }
@@ -1791,6 +1855,7 @@ import SwiftUI
         finalValueFrame = false
         for action in VoiceAudioAction.allCases { audioPhraseDetectors[action] = StandaloneWake() }
         videoPhraseDetectors.reset()
+        widthDetectors.reset()
         zoomPhraseDetectors.reset()
         musicPhraseDetector.reset()
         nextTrackDetector.reset(); historyDetectors.reset()
@@ -2522,6 +2587,7 @@ import SwiftUI
         standaloneWake.update(text, at: Diagnostics.now, timings: timings)
         for action in VoiceAudioAction.allCases { audioPhraseDetectors[action, default: StandaloneWake()].update(text, at: Diagnostics.now, timings: timings) }
         videoPhraseDetectors.update(text, at: Diagnostics.now, timings: timings)
+        widthDetectors.update(text, at: Diagnostics.now, timings: timings)
         zoomPhraseDetectors.update(text, at: Diagnostics.now, timings: timings)
         musicPhraseDetector.update(text, at: Diagnostics.now, timings: timings)
         nextTrackDetector.update(text, at: Diagnostics.now, timings: timings)
@@ -2581,6 +2647,7 @@ import SwiftUI
                 if !entries.isEmpty { audioPhraseDetectors[action, default: StandaloneWake()].cancelPending(patterns: entries, endPatterns: endPatterns) }
             } // An explicit End wins over audio commands in the same transcript.
             videoPhraseDetectors.cancelPending(aliases: videoPatterns, endPatterns: endPatterns) // ...and over video commands.
+            widthDetectors.cancelPending(aliases: widthPatterns, endPatterns: endPatterns)
             zoomPhraseDetectors.cancelPending(aliases: zoomPatterns, endPatterns: endPatterns) // ...and desktop commands.
             musicPhraseDetector.cancelPending(patterns: musicPatterns.map(\.pattern), endPatterns: endPatterns)
             nextTrackDetector.cancelPending(patterns: patterns(for: .nextTrackPhrase), endPatterns: endPatterns)
@@ -2799,6 +2866,10 @@ import SwiftUI
             requestSpeakerOutput(output, range: range)
         }
         // The same direct-command and mention rules apply while recording the opening.
+        for accepted in widthDetectors.poll(at: Diagnostics.now, aliases: widthPatterns, directOnly: true) {
+            standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: patterns(for: accepted.command.slot))
+            requestCodexWidth(accepted.command, range: accepted.range)
+        }
         let zooms = zoomPhraseDetectors.poll(at: Diagnostics.now, aliases: zoomPatterns, directOnly: true,
             onDecision: { command, decision in
                 Diagnostics.shared.record("desktop.zoom.evaluated", info: ["command": command.rawValue, "decision": decision])
@@ -2996,6 +3067,7 @@ import SwiftUI
         await speakerOutputTask?.value // Let the helper finish microphone recovery before exit.
         // Both speech and agent volume writes drain here before the process exits.
         // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        await widthTail?.value
         await outputVolumeCommands.finish()
         archive.flush()
         await startupSpeechFile.flush()

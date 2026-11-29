@@ -77,6 +77,7 @@ extension AVAudioPlayer: FeedbackPlayback {}
         case outputVolume = "OutputVolume", youtubeVolume = "YouTubeVolume"
         case nextTrack = "NextTrack", back = "Back", forward = "Forward"
         case callDot = "CallDot", hangUpDot = "HangUpDot"
+        case codexWidthHalf = "CodexWidthHalf", codexWide = "CodexWide"
         case switchApp = "SwitchApp", openApp = "OpenApp", zoomIn = "ZoomIn", zoomOut = "ZoomOut", showVoice = "ShowVoice", showTranscription = "ShowTranscription"
     }
     // Bundled non-slot defaults stay typed. Named custom actions instead own
@@ -280,6 +281,8 @@ extension PhraseSlot {
         case .zoomOutPhrase: return .zoomOut
         case .showVoicePhrase: return .showVoice
         case .showTranscriptionPhrase: return .showTranscription
+        case .codexWidthHalfPhrase: return .codexWidthHalf
+        case .codexWidePhrase: return .codexWide
         }
     }
     var soundTitle: String {

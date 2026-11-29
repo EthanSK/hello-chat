@@ -69,7 +69,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     case pauseVideoPhrase, playVideoPhrase, rewindVideoPhrase, rewindFivePhrase, rewindTenPhrase
     case pauseMusicPhrase, playMusicPhrase, spotifyVolumePhrase, outputVolumePhrase, youtubeVolumePhrase, nextTrackPhrase
     case callDotPhrase, hangUpDotPhrase
-    case switchAppPhrase, openAppPhrase, zoomInPhrase, zoomOutPhrase, showVoicePhrase, backPhrase, forwardPhrase, setSpeedPhrase, showTranscriptionPhrase
+    case switchAppPhrase, openAppPhrase, zoomInPhrase, zoomOutPhrase, showVoicePhrase, backPhrase, forwardPhrase, setSpeedPhrase, showTranscriptionPhrase, codexWidthHalfPhrase, codexWidePhrase
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -100,6 +100,8 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .zoomOutPhrase: return "Zoom out phrase"
         case .showVoicePhrase: return "Show Voice phrase"
         case .showTranscriptionPhrase: return "Show live transcription phrase"
+        case .codexWidthHalfPhrase: return "Codex width half phrase"
+        case .codexWidePhrase: return "Codex wide phrase"
         case .setSpeedPhrase: return "Set speed phrase"
         }
     }
@@ -147,6 +149,8 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .zoomOutPhrase: return "Zoom out"
         case .showVoicePhrase: return "Show voice"
         case .showTranscriptionPhrase: return "Show live transcription"
+        case .codexWidthHalfPhrase: return "Codex width half"
+        case .codexWidePhrase: return "Codex wide"
         case .setSpeedPhrase: return "Set speed"
         }
     }
@@ -166,7 +170,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     // Desktop phrases act on Mac apps and never reach Codex Voice either.
     var controlsDot: Bool { [.callDotPhrase, .hangUpDotPhrase].contains(self) }
     static let dotSlots = allCases.filter(\.controlsDot)
-    var controlsDesktop: Bool { [.switchAppPhrase, .openAppPhrase, .zoomInPhrase, .zoomOutPhrase, .showVoicePhrase, .outputVolumePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase].contains(self) }
+    var controlsDesktop: Bool { [.switchAppPhrase, .openAppPhrase, .zoomInPhrase, .zoomOutPhrase, .showVoicePhrase, .outputVolumePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase].contains(self) }
     // Ethan's later “Actually, no … above unsilence” replaces Silence-first: the pair
     // follows the microphone rows, preserving every other row's relative order. — GPT-6.1 Sol
     static let voiceSlots = allCases.filter { !$0.controlsVideo && !$0.controlsMusic && !$0.controlsDesktop && !$0.controlsDot }
@@ -312,13 +316,20 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .zoomOutPhrase: return .zoomOut
         case .showVoicePhrase: return .showVoice
         case .showTranscriptionPhrase: return .showTranscription
+        case .codexWidthHalfPhrase, .codexWidePhrase: return .codexWidth
         case .setSpeedPhrase: return .setSpeed
         }
     }
 }
 
+// Ethan’s two horizontal Codex presets share one editor, while each phrase keeps its cue. — GPT-6.1 Sol
+enum CodexWidthPreset: String, CaseIterable {
+    case half, wide
+    var slot: PhraseSlot { self == .half ? .codexWidthHalfPhrase : .codexWidePhrase }
+}
+
 enum PhraseAction: String, CaseIterable {
-    case wake, end, muteMicrophone, unmuteMicrophone, silenceSpeakers, unsilenceSpeakers, pauseVideo, playVideo, rewind, rewindFive, rewindTen, mediaPlayPause, spotifyVolume, outputVolume, youtubeVolume, nextTrack, back, forward, callDot, hangUpDot, app, zoomIn, zoomOut, showVoice, setSpeed, showTranscription
+    case wake, end, muteMicrophone, unmuteMicrophone, silenceSpeakers, unsilenceSpeakers, pauseVideo, playVideo, rewind, rewindFive, rewindTen, mediaPlayPause, spotifyVolume, outputVolume, youtubeVolume, nextTrack, back, forward, callDot, hangUpDot, app, zoomIn, zoomOut, showVoice, setSpeed, showTranscription, codexWidth
     // Former “brackets Codex” scope stays on the microphone/speed rows. Ethan's
     // 28 November exact Voice titles already name call playback/start/end. — GPT-6.1 Sol
     var settingsTitle: String {
@@ -348,6 +359,7 @@ enum PhraseAction: String, CaseIterable {
         case .zoomOut: return "Zoom out"
         case .showVoice: return "Show Voice"
         case .showTranscription: return "Show live transcription"
+        case .codexWidth: return "Codex width"
         case .setSpeed: return "Set speed (Codex Voice)"
         }
     }
@@ -755,6 +767,14 @@ struct PhrasePattern: Equatable {
                 return !["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
                          "eleven", "twelve", "thirteen", "fourteen", "fifteen", "twenty", "thirty",
                          "seconds", "minutes"].contains(following ?? "") && following.flatMap(Int.init) == nil
+            case .codexWidthHalfPhrase, .codexWidePhrase:
+                // A preset has no free-form argument: “half baked” and discussion continuations
+                // must not resize a window. Keep the normal explicit repeat count. — GPT-6.1 Sol
+                if match.end == tokens.count || Array(tokens.dropFirst(match.end)) == ["please"] { return true }
+                if case .value(_, let used) = CommandRepetition.count(in: tokens, after: match.end) {
+                    return match.end + used == tokens.count || Array(tokens.dropFirst(match.end + used)) == ["please"]
+                }
+                return false
             case .showVoicePhrase:
                 return !["memos", "memo", "over", "control"].contains(next ?? "") && (forReservation || next != "settings")
             default: return true

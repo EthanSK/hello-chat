@@ -1200,6 +1200,7 @@ private extension PhraseSlot {
         case .zoomOutPhrase: return "Sends Zoom Out to the app you’re using."
         case .showVoicePhrase: return "Opens the current Voice chat in Codex, or your last Voice chat if the call has ended."
         case .showTranscriptionPhrase: return "Brings H Chat to the front and scrolls Home to Live transcription. The transcript and your Voice call stay as they are."
+        case .codexWidthHalfPhrase, .codexWidePhrase: return "Resizes the Codex window on your chosen display, aligned to its right edge. Half uses 50% of usable width; Wide uses your saved size. Height and vertical position stay the same when they fit."
         case .setSpeedPhrase: return "Sets Standard, Fast or Ultrafast in the current Codex Voice chat through Model Bar. Your model, reasoning and ordinary new-chat defaults stay the same. Without a speed name, it does nothing."
         case .callDotPhrase: return "Opens Your dot in ChatGPT and starts a call. It won’t start while Codex Voice is active or its status is unknown. A Dot call that’s already active or opening is left alone."
         case .hangUpDotPhrase: return "Ends the Dot call shown in ChatGPT. If Dot call controls aren’t available, it does nothing."
@@ -1441,6 +1442,7 @@ struct CommandPhrasesView: View {
             if let first = slots.first {
                 RepeatCountToggle(command: first.rawValue, example: repeatExample(first))
             }
+            if slots.contains(.codexWidthHalfPhrase) { CodexWidthSettingsView(model: model) }
             if slots.contains(.spotifyVolumePhrase) {
                 GroupBox("Voice Volume Presets") { SpotifyVolumeSettings(model: model).padding(4) }
             }
@@ -1526,6 +1528,41 @@ struct CommandPhrasesView: View {
         switch field {
         case .main(let slot): model.commitPhraseRow(slot, id: nil)
         case .row(let id): if let slot = model.phraseSlot(containing: id) { model.commitPhraseRow(slot, id: id) }
+        }
+    }
+}
+
+// The existing per-command editor owns these two presets. Capture reads the current window;
+// changing settings never applies a resize. — GPT-6.1 Sol
+private struct CodexWidthSettingsView: View {
+    @ObservedObject var model: GateModel
+    @State private var screens = NSScreen.screens
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Display", selection: $model.codexWidthSettings.display) {
+                Text("Codex window’s display").tag("")
+                ForEach(screens, id: \.self) { screen in
+                    Text(screen.localizedName).tag(WindowDisplay.identifier(screen))
+                }
+                if !model.codexWidthSettings.display.isEmpty,
+                   !screens.contains(where: { WindowDisplay.identifier($0) == model.codexWidthSettings.display }) {
+                    Text("Saved display (disconnected)").tag(model.codexWidthSettings.display)
+                }
+            }.accessibilityIdentifier("codexWidthDisplay")
+            Text("Half: 50%")
+            HStack {
+                if let fraction = model.codexWidthSettings.fraction(for: .wide) {
+                    Text("Wide: " + (fraction * 100).formatted(.number.precision(.fractionLength(1))) + "%")
+                } else { Text("Wide: not set") }
+                Spacer()
+                Button("Use current Codex width") { model.captureCodexWide() }
+                    .accessibilityIdentifier("captureCodexWide")
+            }
+            Text("Both sizes align to the display’s right edge. Height and vertical position stay the same when they fit.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let status = model.codexWidthCaptureStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
+        }.onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            screens = NSScreen.screens
         }
     }
 }

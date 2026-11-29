@@ -145,3 +145,7 @@ write("CustomScript", hits(0.31, (0.0, 0.045, 0.17), (1568, 659.25, 1046.5), SPR
 write("NextTrack", hits(0.24, (0.0, 0.065, 0.13), (523, 784, 1046), SPRING, 30, 0.08))
 write("Back", hits(0.23, (0.0, 0.1), (1174.66, 784), WOOD, 35, 0.09))
 write("Forward", hits(0.23, (0.0, 0.1), (784, 1174.66), WOOD, 35, 0.09))
+
+# Codex horizontal presets: two distinct wooden expansion patterns. — GPT-6.1 Sol
+write("CodexWidthHalf", hits(0.30, (0.0, 0.10), (698.46, 1046.50), WOOD, 24, 0.16))
+write("CodexWide", hits(0.38, (0.0, 0.08, 0.20), (523.25, 783.99, 1174.66), WOOD, 20, 0.17))

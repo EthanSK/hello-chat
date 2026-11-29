@@ -1,0 +1,246 @@
+// H Chat's spoken Codex width presets resize one verified Codex window on its saved display.
+// Geometry and the one-shot native writes are injectable, so tests never resize the live call.
+// Half is 50%; Wide uses the user's captured window-to-display ratio. — GPT-6.1 Sol
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+
+struct CodexWindowWidth {
+    struct Target: Equatable {
+        let pid: pid_t
+        let window: CGWindowID
+        let display: String
+        let usable: CGRect
+        let frame: CGRect
+        let interaction: [UInt32]
+    }
+    enum Outcome: String { case confirmed, unchanged, unavailable, unconfirmed }
+    struct Environment {
+        let read: () -> Target?
+        let resize: (CGSize) -> Bool
+        let position: (CGPoint) -> Bool
+        var permitted: () -> Bool = { true }
+        var didDispatch: () -> Void = {}
+    }
+    let environment: Environment
+
+    // Keep the right edge on the display's usable edge. This is a horizontal preset,
+    // not a general layout: retain vertical geometry where it fits, otherwise fit the target. — GPT-6.1 Sol
+    static func frame(fraction: Double, target: Target) -> CGRect? {
+        guard fraction.isFinite, fraction > 0, fraction <= 1,
+              [target.usable.minX, target.usable.minY, target.usable.width, target.usable.height,
+               target.frame.minX, target.frame.minY, target.frame.width, target.frame.height].allSatisfy(\.isFinite),
+              target.usable.width.isFinite, target.usable.height.isFinite,
+              target.usable.width > 0, target.usable.height > 0,
+              target.frame.width > 0, target.frame.height > 0 else { return nil }
+        let width = (target.usable.width * fraction).rounded()
+        guard width >= 1 else { return nil }
+        let height = min(target.frame.height, target.usable.height)
+        let top = min(max(target.frame.minY, target.usable.minY), target.usable.maxY - height)
+        return CGRect(x: target.usable.maxX - width, y: top, width: width, height: height)
+    }
+
+    // Revalidate the same native window and physical-input generation before each write.
+    // Once a write is uncertain, stop; never retry against a replacement or another window. — GPT-6.1 Sol
+    func perform(fraction: Double) -> Outcome {
+        let e = environment
+        guard e.permitted(), let before = e.read(), let requested = Self.frame(fraction: fraction, target: before) else { return .unavailable }
+        if Self.close(before.frame, requested) { return .unchanged }
+        guard e.permitted(), e.read() == before else { return .unavailable }
+        if !Self.close(before.frame.size, requested.size) {
+            guard e.resize(requested.size) else { return .unconfirmed }
+            e.didDispatch()
+        }
+        guard e.permitted(), let resized = e.read(), Self.sameOwner(before, resized),
+              Self.close(resized.frame.size, requested.size) else { return .unconfirmed }
+        if !Self.close(resized.frame.origin, requested.origin) {
+            guard e.position(requested.origin) else { return .unconfirmed }
+            e.didDispatch()
+        }
+        guard e.permitted(), let after = e.read(), Self.sameOwner(before, after),
+              Self.close(after.frame, requested) else { return .unconfirmed }
+        return .confirmed
+    }
+
+    private static func sameOwner(_ a: Target, _ b: Target) -> Bool {
+        a.pid == b.pid && a.window == b.window && a.display == b.display
+            && a.usable == b.usable && a.interaction == b.interaction
+    }
+    private static func close(_ a: CGRect, _ b: CGRect) -> Bool { close(a.origin, b.origin) && close(a.size, b.size) }
+    private static func close(_ a: CGPoint, _ b: CGPoint) -> Bool { abs(a.x - b.x) <= 1 && abs(a.y - b.y) <= 1 }
+    private static func close(_ a: CGSize, _ b: CGSize) -> Bool { abs(a.width - b.width) <= 1 && abs(a.height - b.height) <= 1 }
+
+    // AppKit screen metadata is snapshotted on the main thread; native AX work stays off it.
+    // Use the same top-left coordinate conversion as the existing Codex draft placement. — GPT-6.1 Sol
+    @MainActor static func screens() -> [(id: String, usable: CGRect)] {
+        guard let primary = NSScreen.screens.first else { return [] }
+        return NSScreen.screens.compactMap { screen in
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+                  let uuid = CGDisplayCreateUUIDFromDisplayID(number.uint32Value)?.takeRetainedValue() else { return nil }
+            let area = screen.visibleFrame
+            return (CFUUIDCreateString(nil, uuid) as String,
+                    CGRect(x: area.minX, y: primary.frame.maxY - area.maxY, width: area.width, height: area.height))
+        }
+    }
+
+    // Native binding is separate from the tested plan. A missing saved display or ambiguous
+    // Codex window refuses rather than moving another app or guessing a monitor. — GPT-6.1 Sol
+    final class Native {
+        private let pid: pid_t
+        private let launched: Date
+        private let executable: URL
+        private let app: AXUIElement
+        private let display: String
+        private let displayNumber: CGDirectDisplayID
+        private let displayFrame: CGRect
+        private let usable: CGRect
+        private var retained: AXUIElement?
+        private var retainedNumber: CGWindowID?
+
+        init?(display requestedDisplay: String, screens: [(id: String, usable: CGRect)]) {
+            guard DesktopSessionState.current == .interactive, AXIsProcessTrusted(),
+                  let application = VoiceBridge.currentApplication(), let started = application.launchDate,
+                  let executable = application.executableURL else { return nil }
+            let app = AXUIElementCreateApplication(application.processIdentifier)
+            AXUIElementSetMessagingTimeout(app, 1)
+            var display = requestedDisplay
+            if display.isEmpty {
+                // Fresh users bind the single focused Codex window to its current display.
+                // A saved display never silently falls back when disconnected. — GPT-6.1 Sol
+                guard let focused = VoiceBridge.attribute(kAXFocusedWindowAttribute, app),
+                      CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+                let node = unsafeBitCast(focused, to: AXUIElement.self)
+                guard let raw = VoiceBridge.attribute(kAXPositionAttribute, node),
+                      let size = VoiceBridge.attribute(kAXSizeAttribute, node),
+                      CFGetTypeID(raw) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+                var point = CGPoint.zero, dimensions = CGSize.zero
+                guard AXValueGetValue(unsafeBitCast(raw, to: AXValue.self), .cgPoint, &point),
+                      AXValueGetValue(unsafeBitCast(size, to: AXValue.self), .cgSize, &dimensions) else { return nil }
+                let center = CGPoint(x: point.x + dimensions.width / 2, y: point.y + dimensions.height / 2)
+                let candidates = screens.filter { $0.usable.contains(center) }
+                guard candidates.count == 1 else { return nil }
+                display = candidates[0].id
+            }
+            guard screens.filter({ $0.id == display }).count == 1,
+                  let screen = screens.first(where: { $0.id == display }),
+                  let number = Self.activeDisplay(display) else { return nil }
+            pid = application.processIdentifier; launched = started; self.executable = executable
+            self.app = app; self.display = display; usable = screen.usable
+            displayNumber = number; displayFrame = CGDisplayBounds(number)
+        }
+        func snapshot() -> Target? { read() }
+
+        var environment: Environment {
+            .init(read: { [self] in read() }, resize: { [self] in setSize($0) },
+                  position: { [self] in setPosition($0) }, permitted: { [self] in permitted() })
+        }
+        private func permitted() -> Bool {
+            guard DesktopSessionState.current == .interactive, AXIsProcessTrusted(),
+                  let current = VoiceBridge.currentApplication() else { return false }
+            return current.processIdentifier == pid && current.launchDate == launched && current.executableURL == executable
+                && Self.activeDisplay(display) == displayNumber && CGDisplayBounds(displayNumber) == displayFrame
+        }
+        private func read() -> Target? {
+            guard permitted(), let focused = attribute(app, kAXFocusedWindowAttribute),
+                  CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+            let window = unsafeBitCast(focused, to: AXUIElement.self)
+            guard attribute(window, "AXFullScreen") as? Bool == false,
+                  attribute(window, kAXMinimizedAttribute) as? Bool == false,
+                  // The saved display is the destination. The exact retained Codex window
+                  // may begin on another display; never substitute another window. — GPT-6.1 Sol
+                  let rect = rect(window),
+                  let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+            let owned = rows.filter { row in
+                guard row[kCGWindowOwnerPID as String] as? pid_t == pid,
+                      row[kCGWindowLayer as String] as? Int == 0 else { return false }
+                return true
+            }
+            if let retained, !CFEqual(retained, window) { return nil }
+            let number: CGWindowID
+            if let retainedNumber {
+                // AX reports the completed size write before WindowServer necessarily paints it.
+                // Keep its already-bound window number; do not lose the right-edge write while
+                // waiting for a second service to publish the same geometry. — GPT-6.1 Sol
+                guard owned.filter({ $0[kCGWindowNumber as String] as? UInt32 == retainedNumber }).count == 1 else { return nil }
+                number = retainedNumber
+            } else {
+                let matches = owned.filter { row in
+                    guard let data = row[kCGWindowBounds as String] as? NSDictionary,
+                          let bounds = CGRect(dictionaryRepresentation: data) else { return false }
+                    return Self.sameRect(bounds, rect)
+                }
+                guard matches.count == 1, let matched = matches[0][kCGWindowNumber as String] as? UInt32 else { return nil }
+                number = matched
+            }
+            retained = window; retainedNumber = number
+            return .init(pid: pid, window: number, display: display, usable: usable, frame: rect, interaction: Self.inputCounters())
+        }
+        private func setSize(_ value: CGSize) -> Bool {
+            guard permitted(), let retained else { return false }
+            var size = value
+            guard let encoded = AXValueCreate(.cgSize, &size) else { return false }
+            return AXUIElementSetAttributeValue(retained, kAXSizeAttribute as CFString, encoded) == .success
+        }
+        private func setPosition(_ value: CGPoint) -> Bool {
+            guard permitted(), let retained else { return false }
+            var point = value
+            guard let encoded = AXValueCreate(.cgPoint, &point) else { return false }
+            return AXUIElementSetAttributeValue(retained, kAXPositionAttribute as CFString, encoded) == .success
+        }
+        private func rect(_ node: AXUIElement) -> CGRect? {
+            guard let point = attribute(node, kAXPositionAttribute), let size = attribute(node, kAXSizeAttribute),
+                  CFGetTypeID(point) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+            var p = CGPoint.zero, s = CGSize.zero
+            guard AXValueGetValue(unsafeBitCast(point, to: AXValue.self), .cgPoint, &p),
+                  AXValueGetValue(unsafeBitCast(size, to: AXValue.self), .cgSize, &s) else { return nil }
+            return CGRect(origin: p, size: s)
+        }
+        private func attribute(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(node, key as CFString, &value) == .success ? value : nil
+        }
+        private static func sameRect(_ a: CGRect, _ b: CGRect) -> Bool {
+            abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1 && abs(a.width - b.width) <= 1 && abs(a.height - b.height) <= 1
+        }
+        private static func inputCounters() -> [UInt32] {
+            [CGEventType.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .rightMouseDragged].map {
+                CGEventSource.counterForEventType(.combinedSessionState, eventType: $0)
+            }
+        }
+        private static func activeDisplay(_ identifier: String) -> CGDirectDisplayID? {
+            var ids = [CGDirectDisplayID](repeating: 0, count: 32), count: UInt32 = 0
+            guard CGGetActiveDisplayList(UInt32(ids.count), &ids, &count) == .success else { return nil }
+            let matches = ids.prefix(Int(count)).filter { id in
+                guard let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return false }
+                return CFUUIDCreateString(nil, uuid) as String == identifier
+            }
+            return matches.count == 1 ? matches.first : nil
+        }
+    }
+}
+
+// One local preset record owns the saved display and observed Wide ratio. No personal display
+// identity or size is shipped as a factory choice. Half works before capturing Wide. — GPT-6.1 Sol
+struct CodexWidthSettings: Codable, Equatable {
+    static let defaultsKey = "codexWidthSettings"
+    var display = ""
+    var wideFraction: Double?
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        guard let data = defaults.data(forKey: defaultsKey), let saved = try? JSONDecoder().decode(Self.self, from: data) else { return .init() }
+        return saved
+    }
+    func save(to defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.defaultsKey) }
+    }
+    func fraction(for preset: CodexWidthPreset) -> Double? {
+        if preset == .half { return 0.5 }
+        guard let wideFraction, wideFraction.isFinite, wideFraction > 0, wideFraction <= 1 else { return nil }
+        return wideFraction
+    }
+    static func capturing(_ target: CodexWindowWidth.Target) -> Self? {
+        let fraction = target.frame.width / target.usable.width
+        guard CodexWindowWidth.frame(fraction: fraction, target: target) != nil else { return nil }
+        return .init(display: target.display, wideFraction: fraction)
+    }
+}

@@ -1,0 +1,109 @@
+// Exercise Codex width planning, exact ownership and uncertain native writes with inert senders.
+// No live app, Accessibility control, display change or window resize is performed. — GPT-6.1 Sol
+import Foundation
+
+@main struct CodexWindowWidthTests {
+    static var checks = 0
+    static func check(_ value: @autoclosure () -> Bool, _ label: String) {
+        checks += 1; if !value() { fatalError(label) }
+    }
+    static func target(frame: CGRect = CGRect(x: 1453, y: 149, width: 1987, height: 1183),
+                       usable: CGRect = CGRect(x: 0, y: 30, width: 3440, height: 1410),
+                       pid: Int32 = 7, window: UInt32 = 8, input: [UInt32] = [0]) -> CodexWindowWidth.Target {
+        .init(pid: pid, window: window, display: "fixture-display", usable: usable, frame: frame, interaction: input)
+    }
+    static func main() {
+        let before = target(), half = CodexWindowWidth.frame(fraction: 0.5, target: before)!
+        check(half == CGRect(x: 1720, y: 149, width: 1720, height: 1183), "Half uses usable width and preserves vertical frame")
+        check(CodexWindowWidth.frame(fraction: 1987.0 / 3440, target: before) == before.frame, "Captured Wide retains the exact observed 1987-point width")
+        let left = target(frame: CGRect(x: -1700, y: 660, width: 1000, height: 700), usable: CGRect(x: -1728, y: 644, width: 1728, height: 1085))
+        check(CodexWindowWidth.frame(fraction: 0.5, target: left) == CGRect(x: -864, y: 660, width: 864, height: 700), "Negative display coordinates retain the usable right edge")
+        for fraction in [0, -0.1, 1.1, .infinity, .nan] {
+            check(CodexWindowWidth.frame(fraction: fraction, target: before) == nil, "Invalid fraction refuses")
+        }
+        check(CodexWindowWidth.frame(fraction: 0.5, target: target(frame: CGRect(x: 0, y: 0, width: 1000, height: 1100))) == CGRect(x: 1720, y: 30, width: 1720, height: 1100), "Vertical position is fitted only when the original top cannot fit")
+        check(CodexWindowWidth.frame(fraction: 0.5, target: target(frame: CGRect(x: 4000, y: 200, width: 1200, height: 900))) == CGRect(x: 1720, y: 200, width: 1720, height: 900), "A verified Codex window can reach the saved display from another monitor")
+        check(CodexWindowWidth.frame(fraction: 0.5, target: target(frame: CGRect(x: 4000, y: -900, width: 1200, height: 1700))) == CGRect(x: 1720, y: 30, width: 1720, height: 1410), "A taller source window fits the target usable area")
+        check(CodexWindowWidth.frame(fraction: 0.5, target: target(usable: .zero)) == nil, "Missing usable display refuses")
+
+        var current = before, sizes = 0, positions = 0
+        func controller() -> CodexWindowWidth {
+            .init(environment: .init(read: { current }, resize: { size in
+                sizes += 1; current = target(frame: CGRect(origin: current.frame.origin, size: size)); return true
+            }, position: { point in
+                positions += 1; current = target(frame: CGRect(origin: point, size: current.frame.size)); return true
+            }))
+        }
+        check(controller().perform(fraction: 0.5) == .confirmed && sizes == 1 && positions == 1, "One size and one position write confirm exact Half")
+        check(current.frame == half, "Final frame equals the requested plan")
+        check(controller().perform(fraction: 0.5) == .unchanged && sizes == 1 && positions == 1, "Already-target never writes again")
+
+        for replacement in [target(pid: 9), target(window: 9), target(input: [1])] {
+            var reads = 0, writes = 0
+            let controller = CodexWindowWidth(environment: .init(read: {
+                reads += 1; return reads == 1 ? before : replacement
+            }, resize: { _ in writes += 1; return true }, position: { _ in writes += 1; return true }))
+            check(controller.perform(fraction: 0.5) == .unavailable && writes == 0, "Owner or physical input change before dispatch prevents every write")
+        }
+        for replacement in [target(frame: half, pid: 9), target(frame: half, window: 9), target(frame: half, input: [1])] {
+            var reads = 0, writes = 0
+            let controller = CodexWindowWidth(environment: .init(read: {
+                reads += 1; return reads <= 2 ? before : replacement
+            }, resize: { _ in writes += 1; return true }, position: { _ in writes += 1; return true }))
+            check(controller.perform(fraction: 0.5) == .unconfirmed && writes == 1, "Takeover after size prevents position and any retry")
+        }
+        var writes = 0
+        let refused = CodexWindowWidth(environment: .init(read: { before }, resize: { _ in writes += 1; return false }, position: { _ in writes += 1; return true }))
+        check(refused.perform(fraction: 0.5) == .unconfirmed && writes == 1, "Rejected size never posts a position or retry")
+        let forbidden = CodexWindowWidth(environment: .init(read: { fatalError("read without permission") }, resize: { _ in fatalError("resize without permission") }, position: { _ in fatalError("position without permission") }, permitted: { false }))
+        check(forbidden.perform(fraction: 0.5) == .unavailable, "Unavailable desktop and permissions do no native work")
+        let fresh = CodexWidthSettings()
+        check(fresh.fraction(for: .half) == 0.5 && fresh.fraction(for: .wide) == nil && fresh.display.isEmpty, "Fresh profiles have Half, with no invented Wide size or personal display")
+        let captured = CodexWidthSettings.capturing(before)!
+        check(captured.display == before.display && captured.fraction(for: .wide) == 1987.0 / 3440, "Capture retains exact display and observed ratio")
+        let suite = "width-fixture-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("untouched", forKey: "wakePhrase")
+        captured.save(to: defaults)
+        check(CodexWidthSettings.load(from: defaults) == captured && defaults.string(forKey: "wakePhrase") == "untouched", "Saved preset survives a new reader without replacing other settings")
+        defaults.set(Data("{}".utf8), forKey: CodexWidthSettings.defaultsKey)
+        check(CodexWidthSettings.load(from: defaults) == fresh, "Invalid saved record safely uses unconfigured defaults")
+        check(CodexWidthSettings(display: "fixture", wideFraction: .infinity).fraction(for: .wide) == nil, "Invalid saved Wide never dispatches")
+
+        let configuration = PhraseConfiguration(rows: Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.map { ($0, [$0.defaultText]) }))
+        check(configuration.issues.isEmpty, "New shipped defaults have no phrase-owner conflict")
+        let home = HomeCommand.containing(.codexWidthHalfPhrase)
+        check(home?.slots == [.codexWidthHalfPhrase, .codexWidePhrase] && home?.title == "Codex width", "One discoverable editor includes both independent presets")
+        let patterns = Dictionary(uniqueKeysWithValues: CodexWidthPreset.allCases.map { preset in
+            (preset, configuration.phrases(for: preset.slot).map { PhrasePattern(slot: preset.slot, text: $0, similar: false, dictionaries: .init()) })
+        })
+        func detected(_ text: String) -> [CodexWidthPreset] {
+            var detector = CommandPhraseDetectors<CodexWidthPreset>()
+            detector.audio(level: 0.2, seconds: 0.1, at: 0)
+            detector.update(text, at: 1)
+            return detector.poll(at: 1, aliases: patterns, directOnly: true).map(\.command)
+        }
+        check(detected("Codex width half") == [.half], "Stock Half matches with alternate spellings disabled")
+        check(detected("Codex wide") == [.wide], "Stock Wide matches with alternate spellings disabled")
+        check(detected("Please Codex width half") == [.half], "Direct polite request")
+        for text in ["don't Codex wide", "do not Codex width half", "say Codex wide", "add the phrase Codex width half", "the command Codex wide", "Codex width", "Codex width half baked", "Codex widely"] {
+            check(detected(text).isEmpty, "Discussion, negation, incomplete and continued phrases do not resize: \(text)")
+        }
+        var once = CommandPhraseDetectors<CodexWidthPreset>()
+        once.audio(level: 0.2, seconds: 0.1, at: 0); once.update("Codex wide", at: 1)
+        check(once.poll(at: 1, aliases: patterns, directOnly: true).count == 1 && once.poll(at: 2, aliases: patterns, directOnly: true).isEmpty, "Streaming re-poll dispatches only once")
+        var now = 1.0
+        let permission = SpokenDispatchPermission(expires: 2, clock: { now })
+        current = before; sizes = 0; positions = 0
+        let owned = CodexWindowWidth(environment: .init(read: { current }, resize: { size in
+            sizes += 1; current = target(frame: CGRect(origin: current.frame.origin, size: size)); now = 3; return true
+        }, position: { point in
+            positions += 1; current = target(frame: CGRect(origin: point, size: current.frame.size)); return true
+        }, permitted: { permission.permits() }, didDispatch: { permission.didDispatch() }))
+        check(owned.perform(fraction: 0.5) == .confirmed && sizes == 1 && positions == 1, "The first real effect owns bounded completion past capture expiry")
+        permission.invalidate()
+        check(owned.perform(fraction: 0.5) == .unavailable && sizes == 1 && positions == 1, "Cancellation still prevents every later write")
+        print("Codex window width: \(checks) checks passed")
+    }
+}
