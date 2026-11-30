@@ -67,6 +67,18 @@ import XCTest
         XCTAssertFalse(PhraseWindowPresentation.matchesFrontmost(app, pid: 42, bundleID: "another.app", bundleURL: nil))
         XCTAssertFalse(PhraseWindowPresentation.matchesFrontmost(.init(id: "pid:42", names: [], url: nil, pid: nil), pid: 42, bundleID: nil, bundleURL: nil))
     }
+    func testHomeMustClearEveryWindowOfTheSameTargetApp() throws {
+        try isolated()
+        func row(_ id: Int, _ pid: Int32) -> [String: Any] {
+            [kCGWindowNumber as String: id, kCGWindowOwnerPID as String: pid, kCGWindowLayer as String: 0]
+        }
+        let upper = row(10, 42), lower = row(20, 42), home = row(99, 100)
+        XCTAssertEqual(PhraseWindowPresentation.backmostTargetWindow(in: [upper, home, lower], pid: 42), 20)
+        XCTAssertFalse(PhraseWindowPresentation.isBelowAllTargets(ownNumber: 99, pid: 42, windows: [upper, home, lower]))
+        XCTAssertTrue(PhraseWindowPresentation.isBelowAllTargets(ownNumber: 99, pid: 42, windows: [upper, lower, home]))
+        XCTAssertFalse(PhraseWindowPresentation.isBelowAllTargets(ownNumber: 99, pid: 42, windows: [upper, home, lower, row(30, 42)]))
+        XCTAssertFalse(PhraseWindowPresentation.isBelowAllTargets(ownNumber: 99, pid: 100, windows: [home]))
+    }
     func testUnconfirmedOrChangedTargetNeverPostsHistoryOrBorrowsFocus() async throws {
         try isolated()
         let model = GateModel(enableSpotifyControl: false)

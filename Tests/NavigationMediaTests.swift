@@ -102,6 +102,26 @@ import Foundation
         check(!nativeTarget(namedApp, 42, "fixture.app"), "A missing required URL refuses")
         check(!nativeTarget(pidApp, 0) && !nativeTarget(pidApp, -1), "A nonpositive native process is never an app target")
         check(nativeTarget(.init(id: "fixture.app", names: [], url: fixtureURL, pid: nil), 42, "fixture.app", fixtureURL), "Existing installed-app bundle/URL identity still works without a frozen PID")
+        func row(_ id: Int, pid: Int32 = 42, layer: Int = 0, alpha: Double = 1) -> [String: Any] {
+            [kCGWindowNumber as String: id, kCGWindowOwnerPID as String: pid,
+             kCGWindowLayer as String: layer, kCGWindowAlpha as String: alpha]
+        }
+        let upper = row(10), lower = row(20), home = row(99, pid: 100), unrelated = row(30, pid: 200)
+        let targetNumbers = PhraseWindowPresentation.targetWindowNumbers
+        let belowAll = PhraseWindowPresentation.isBelowAllTargets
+        check(PhraseWindowPresentation.backmostTargetWindow(in: [upper, home, lower], pid: 42) == 20, "Home must yield below the backmost target-app window")
+        check(!belowAll(99, 42, [upper, home, lower]), "Home between two target windows is not cleared from the pointer")
+        check(belowAll(99, 42, [upper, lower, home]), "Home below both target windows is ready")
+        check(!belowAll(99, 42, [home, upper, lower]), "Home above both target windows is not ready")
+        check(belowAll(99, 42, [upper, unrelated, home]), "An unrelated app does not become a target")
+        check(belowAll(99, 42, [upper, lower]), "An off-screen Home cannot cover either target")
+        check(!belowAll(99, 42, [home, unrelated]), "Missing target windows refuse")
+        check(!belowAll(99, 100, [home]), "Home cannot yield relative to itself")
+        check(targetNumbers([row(1, layer: 3), row(2, alpha: 0), row(3, pid: 200), row(0), row(-1), upper], 42) == [10], "Only visible normal positive-ID windows of the exact app qualify")
+        check(targetNumbers([[kCGWindowOwnerPID as String: Int32(42), kCGWindowLayer as String: 0]], 42).isEmpty, "A target row without a window ID refuses")
+        check(targetNumbers([upper], 0).isEmpty && targetNumbers([upper], -1).isEmpty, "A nonpositive process cannot supply target windows")
+        check(!belowAll(99, 42, [upper, home, row(40)]), "A newly appeared target below Home blocks dispatch")
+        check(belowAll(99, 42, [upper, home, row(40, layer: 3)]), "A different window level does not change normal-window order")
         for slot in [PhraseSlot.nextTrackPhrase, .backPhrase, .forwardPhrase] {
             let config = PhraseConfiguration(rows: [slot: [slot.defaultText]])
             let pattern = PhrasePattern(slot: slot, text: slot.defaultText, similar: true,

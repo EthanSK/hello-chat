@@ -73,22 +73,42 @@ struct WindowDisplaySettings: View {
             && (app.pid == nil || app.pid == pid)
             && (app.url == nil || app.url?.resolvingSymlinksInPath() == bundleURL?.resolvingSymlinksInPath())
     }
+    // Ethan's ordinary Back/Forward acts at the pointer, which can be over any
+    // window of the app. Keep Home below all of them, not only the top window.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    static func targetWindowNumbers(in windows: [[String: Any]], pid: pid_t) -> [Int] {
+        guard pid > 0 else { return [] }
+        return windows.compactMap { row in
+            guard (row[kCGWindowOwnerPID as String] as? Int32) == pid,
+                  (row[kCGWindowLayer as String] as? Int) == 0,
+                  (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let number = row[kCGWindowNumber as String] as? Int, number > 0 else { return nil }
+            return number
+        }
+    }
+    static func backmostTargetWindow(in windows: [[String: Any]], pid: pid_t) -> Int? {
+        targetWindowNumbers(in: windows, pid: pid).last
+    }
+    static func isBelowAllTargets(ownNumber: Int, pid: pid_t, windows: [[String: Any]]) -> Bool {
+        let targets = Set(targetWindowNumbers(in: windows, pid: pid))
+        guard !targets.isEmpty, !targets.contains(ownNumber) else { return false }
+        // An absent Home is off-screen and cannot cover the receiving window.
+        guard let own = windows.firstIndex(where: { ($0[kCGWindowNumber as String] as? Int) == ownNumber }) else { return true }
+        return windows.enumerated().allSatisfy { index, row in
+            !targets.contains(row[kCGWindowNumber as String] as? Int ?? 0) || index < own
+        }
+    }
     @discardableResult func yield(to app: AppCandidate) -> Bool {
         guard let front = NSWorkspace.shared.frontmostApplication,
               Self.matchesFrontmost(app, pid: front.processIdentifier,
                   bundleID: front.bundleIdentifier, bundleURL: front.bundleURL) else { return false }
         guard let window, window.isVisible else { return true }
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        guard let target = windows.first(where: {
-            ($0[kCGWindowOwnerPID as String] as? Int32) == front.processIdentifier &&
-            ($0[kCGWindowLayer as String] as? Int) == 0 &&
-            ($0[kCGWindowAlpha as String] as? Double ?? 1) > 0
-        }), let number = target[kCGWindowNumber as String] as? Int else { return false }
+        guard let number = Self.backmostTargetWindow(in: windows, pid: front.processIdentifier),
+              number != window.windowNumber else { return false }
         window.order(.below, relativeTo: number)
         let ordered = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        let own = ordered.firstIndex { ($0[kCGWindowNumber as String] as? Int) == window.windowNumber }
-        guard let other = ordered.firstIndex(where: { ($0[kCGWindowNumber as String] as? Int) == number }) else { return false }
         return NSWorkspace.shared.frontmostApplication?.processIdentifier == front.processIdentifier &&
-            (own.map { $0 > other } ?? true)
+            Self.isBelowAllTargets(ownNumber: window.windowNumber, pid: front.processIdentifier, windows: ordered)
     }
 }
