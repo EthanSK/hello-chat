@@ -1,133 +1,154 @@
-// H Chat hands the exact current call and requested speed to Model Bar, then verifies it
-// after restoring ordinary defaults. This never starts Voice or sends text. — GPT-6.1 Sol
+// H Chat shows the exact new Voice chat, asks Model Bar to inspect its canonical
+// model/speed, then applies and verifies that same call. No draft/defaults transaction. — GPT-6.1 Sol
 import AppKit
 import Foundation
 
 enum ModelBarVoiceSpeed {
+    enum Phase: String, Codable { case inspect, apply, verify }
+    enum ModelPolicy: String, Codable { case preserve, latestSupportedSol = "latest-supported-sol" }
     struct Request: Encodable {
         let requestId: UUID
         let callToken: String
         let expiresAtMs: Int64
-        var speed = "ultrafast"
         let chatTitle: String
-        let verifyOnly: Bool
+        let phase: Phase
+        let modelPolicy: ModelPolicy
+        let speed: String
+        let expectedModel: String?
+        let expectedReasoning: String?
+        let expectedSpeed: String?
     }
     struct Receipt: Codable {
         let requestId: UUID
         let callToken: String
         let expiresAtMs: Int64
+        let phase: Phase
         let result: String
+        let beforeModel: String?
+        let beforeReasoning: String?
+        let beforeSpeed: String?
+        let afterModel: String?
+        let afterReasoning: String?
         let selectedSpeed: String?
         let displaySpeed: String?
-        let model: String?
-        let reasoning: String?
+        let resolvedModel: String?
         let reason: String?
+        let effectiveFirstTurn: String
+        let nativeSpeedDefaultMayChange: Bool
 
-        func confirms(_ request: Request, at now: Date) -> Bool {
+        func matches(_ request: Request, at now: Date) -> Bool {
             requestId == request.requestId && VoicePeerCall(token: callToken) == VoicePeerCall(token: request.callToken)
                 && expiresAtMs == request.expiresAtMs && expiresAtMs > Int64(now.timeIntervalSince1970 * 1000)
-                && (request.verifyOnly ? result == "already-selected" : ["applied", "already-selected"].contains(result))
-                && selectedSpeed == request.speed && displaySpeed == request.speed
-                && model?.isEmpty == false && reasoning?.isEmpty == false
+                && phase == request.phase && effectiveFirstTurn == "unverified"
+        }
+        var observedSpeed: CodexChatSpeed.Speed? {
+            CodexSpeed.allCases.first { $0.relayValue == selectedSpeed }
+        }
+        var isConsistentObservation: Bool {
+            beforeModel?.isEmpty == false && beforeReasoning?.isEmpty == false
+                && beforeModel == afterModel && beforeReasoning == afterReasoning
+                && beforeSpeed == selectedSpeed && selectedSpeed == displaySpeed && observedSpeed != nil
         }
     }
 
     @MainActor struct Environment {
-        var available: (CodexChatSpeed.Speed) -> Bool = { endpoint(speed: $0.relayValue) != nil }
+        var available: () -> Bool = { endpoint() != nil }
         var current: () async -> VoicePeerReceipt = { await Task.detached { VoicePeerControl.localStatus() }.value }
         var title: (UUID) throws -> String = { try CodexChatSpeed.uniqueTitle(thread: $0, database: VoiceTimeline.databaseURL()) }
         var open: (VoicePeerCall) async -> Bool = { call in
             guard let url = URL(string: "codex://threads/" + call.thread.uuidString.lowercased()) else { return false }
-            // Ethan's requested sequence: Show Voice for this exact created call,
-            // make it active, then let NativePicker await its own composer before
-            // any speed read. Never inspect the previously selected pane. — GPT-6.1 Sol
             return await VoiceBridge.openChat(call.pid, url)
         }
-        var read: (VoicePeerCall) async -> CodexChatSpeed.Result = { call in
-            await Task.detached { CodexChatSpeed.perform(thread: call.thread, speed: nil, expectedCall: call) }.value
-        }
-        var transact: (VoicePeerCall, CodexChatSpeed.Speed, @escaping @Sendable () async -> CodexChatSpeed.Result) async -> CodexChatSpeed.Result = { call, speed, apply in
-            guard let executable = try? CodexVoiceSpeed.executable(pid: call.pid) else {
-                return .init(status: "unavailable", thread: call.thread, speed: nil, model: nil)
-            }
-            return await CodexVoiceSpeed.shared.preservingSpeedDefaults(thread: call.thread, speed: speed,
-                pid: call.pid, executable: executable, apply: apply)
-        }
+        var input: () -> [UInt32] = CodexChatSpeed.physicalInputCounters
         var relay: (Request) async -> Receipt? = { request in await Task.detached { send(request) }.value }
         var now: () -> Date = Date.init
     }
 
-    // One mutation followed by one explicitly read-only bar verification. Uncertain mutation
-    // results are terminal; restoring defaults must never trigger a replay. — GPT-6.1 Sol
-    @MainActor static func perform(call: VoicePeerCall, speed: CodexChatSpeed.Speed = .ultrafast, valid: @escaping () -> Bool = { true }, environment: Environment? = nil) async -> CodexChatSpeed.Result {
+    // Ethan requested normal native controls on the existing Voice chat, with no empty
+    // draft, other chat or extra window. Codex's native speed setter can also remember the
+    // speed for future chats; do not pretend that file-only restoration repairs warm state.
+    // Explicit Set speed preserves the model; new-call setup opts into latest Sol. — GPT-6.1 Sol
+    @MainActor static func perform(call: VoicePeerCall, speed: CodexChatSpeed.Speed? = .ultrafast,
+                                   modelPolicy: ModelPolicy = .preserve, expiresAt: Date? = nil,
+                                   expectedInput: [UInt32]? = nil, valid: @escaping () -> Bool = { true },
+                                   environment: Environment? = nil) async -> CodexChatSpeed.Result {
         let e = environment ?? Environment()
-        func failed(_ status: String = "unconfirmed") -> CodexChatSpeed.Result {
+        let input = expectedInput ?? e.input()
+        let expiry = min(expiresAt ?? e.now().addingTimeInterval(30), e.now().addingTimeInterval(30))
+        let expiresAtMs = Int64(expiry.timeIntervalSince1970 * 1000)
+        func failed(_ status: String = "modelBarUnconfirmed") -> CodexChatSpeed.Result {
             .init(status: status, thread: call.thread, speed: nil, model: nil)
         }
         func current() async -> Bool {
+            guard valid(), !Task.isCancelled, e.input() == input, e.now() < expiry else { return false }
             let state = await e.current()
-            return valid() && !Task.isCancelled && state.status == .active && state.call == call
+            return valid() && !Task.isCancelled && e.input() == input && e.now() < expiry
+                && state.status == .active && state.call == call
         }
         guard await current() else { return failed("changed") }
-        // Check the existing bar endpoint before opening a speed transaction or its temporary
-        // draft. The independent Show Voice handoff remains owned by GateModel.
-        // Found by Claude Opus 5.5; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-        guard e.available(speed) else { return failed("modelBarUnavailable") }
+        // Check the bar before native navigation. Found by Claude Opus 5.5;
+        // fixed by GPT-6.1 Sol in the prior speed-only endpoint. — GPT-6.1 Sol
+        guard e.available() else { return failed("modelBarUnavailable") }
         guard await e.open(call), await current(), let title = try? e.title(call.thread) else { return failed("changed") }
-        let before = await e.read(call)
-        guard before.succeeded, let originalModel = before.model, await current() else {
-            return failed(before.succeeded ? "unconfirmed" : before.status)
+        func request(_ phase: Phase, model: String? = nil, reasoning: String? = nil, baselineSpeed: String? = nil) -> Request {
+            .init(requestId: UUID(), callToken: call.token, expiresAtMs: expiresAtMs, chatTitle: title,
+                  phase: phase, modelPolicy: modelPolicy, speed: speed?.relayValue ?? "preserve",
+                  expectedModel: model, expectedReasoning: reasoning, expectedSpeed: baselineSpeed)
         }
-        func request(verifyOnly: Bool) -> Request {
-            .init(requestId: UUID(), callToken: call.token,
-                  expiresAtMs: Int64(e.now().timeIntervalSince1970 * 1000) + 30_000,
-                  speed: speed.relayValue, chatTitle: title, verifyOnly: verifyOnly)
+        func send(_ request: Request) async -> Receipt? {
+            guard await current(), e.available(), (try? e.title(call.thread)) == title else { return nil }
+            let receipt = await e.relay(request)
+            let outcomes: Set<String> = ["inspected", "applied", "already-selected", "verified", "refused"]
+            let reason = receipt?.reason.flatMap { value in
+                value.count <= 80 && value.unicodeScalars.allSatisfy { CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-").contains($0) } ? value : nil
+            } ?? "none"
+            Diagnostics.shared.record("voice.model_bar.phase", info: ["phase": request.phase.rawValue,
+                "outcome": receipt.map { outcomes.contains($0.result) ? $0.result : "invalid-receipt" } ?? "no-receipt",
+                "reason": reason])
+            guard await current(), (try? e.title(call.thread)) == title,
+                  let receipt, receipt.matches(request, at: e.now()) else { return nil }
+            return receipt
         }
-        var appliedReceipt: Receipt?
-        let apply: @Sendable () async -> CodexChatSpeed.Result = { @MainActor in
-            // The defaults owner can borrow an existing empty draft. Bind the bar to this
-            // call again before asking it to operate; never use whichever composer is focused. — GPT-6.1 Sol
-            guard await current() else { return failed("changed") }
-            guard e.available(speed) else { return failed("modelBarUnavailable") }
-            guard await e.open(call), await current(), (try? e.title(call.thread)) == title else { return failed("changed") }
-            let input = request(verifyOnly: before.speed == speed)
-            guard let receipt = await e.relay(input) else { return failed("modelBarUnavailable") }
-            guard receipt.confirms(input, at: e.now()), await current() else { return failed("modelBarUnconfirmed") }
-            appliedReceipt = receipt
-            return .init(status: "confirmed", thread: call.thread, speed: speed, model: receipt.model)
+        let inspection = request(.inspect)
+        guard let before = await send(inspection), before.result == "inspected", before.isConsistentObservation,
+              let originalModel = before.beforeModel, let reasoning = before.beforeReasoning,
+              let resolvedModel = before.resolvedModel, !resolvedModel.isEmpty,
+              modelPolicy != .preserve || resolvedModel == originalModel,
+              let originalSpeed = before.observedSpeed else { return failed() }
+        let targetSpeed = speed ?? originalSpeed
+        var applied = before
+        if originalModel != resolvedModel || originalSpeed != targetSpeed {
+            let mutation = request(.apply, model: originalModel, reasoning: reasoning, baselineSpeed: originalSpeed.relayValue)
+            guard let receipt = await send(mutation), ["applied", "already-selected"].contains(receipt.result),
+                  receipt.beforeModel == originalModel, receipt.beforeReasoning == reasoning,
+                  receipt.beforeSpeed == originalSpeed.relayValue,
+                  receipt.afterModel == resolvedModel, receipt.resolvedModel == resolvedModel,
+                  receipt.afterReasoning == reasoning, receipt.selectedSpeed == targetSpeed.relayValue,
+                  receipt.displaySpeed == targetSpeed.relayValue else { return failed() }
+            applied = receipt
         }
-        let applied: CodexChatSpeed.Result
-        if before.speed == speed {
-            // An already-selected native state needs bar confirmation, but no temporary
-            // defaults mutation or borrowed draft. — GPT-6.1 Sol
-            applied = await apply()
-        } else {
-            guard e.available(speed) else { return failed("modelBarUnavailable") }
-            applied = await e.transact(call, speed, apply)
-        }
-        guard applied.succeeded, await current(), await e.open(call), await current() else {
-            return applied.succeeded ? failed("changed") : applied
-        }
-        let after = await e.read(call)
-        guard after.succeeded, after.model == originalModel, after.speed == speed,
-              await current(), (try? e.title(call.thread)) == title else { return failed() }
-        let verification = request(verifyOnly: true)
-        guard let receipt = await e.relay(verification), receipt.confirms(verification, at: e.now()),
-              receipt.model == appliedReceipt?.model, receipt.reasoning == appliedReceipt?.reasoning,
-              await current() else { return failed() }
-        return .init(status: "confirmed", thread: call.thread, speed: speed, model: originalModel)
+        // Verification never repeats a mutation, including an unknown/partial apply. It
+        // receives the confirmed after-state, not the obsolete pre-model baseline. — GPT-6.1 Sol
+        let verification = request(.verify, model: resolvedModel, reasoning: reasoning, baselineSpeed: targetSpeed.relayValue)
+        guard let receipt = await send(verification), receipt.result == "verified", receipt.isConsistentObservation,
+              receipt.afterModel == resolvedModel, receipt.resolvedModel == resolvedModel,
+              receipt.afterReasoning == reasoning, receipt.selectedSpeed == targetSpeed.relayValue else { return failed() }
+        Diagnostics.shared.record("voice.model_bar.setup", info: ["model_policy": modelPolicy.rawValue,
+            "model": resolvedModel, "reasoning": reasoning, "selected": targetSpeed.relayValue,
+            "native_speed_default_may_change": String(applied.nativeSpeedDefaultMayChange),
+            "effective_first_turn": "unverified"])
+        return .init(status: "confirmed", thread: call.thread, speed: targetSpeed, model: resolvedModel)
     }
 
-    // Extraction of the existing send endpoint guards, now also used before the speed
-    // transaction. Keep the same unique process, executable and minimum-build checks.
-    // This is not a call or selected-composer identity receipt. — GPT-6.1 Sol
-    private static func endpoint(speed: String) -> (app: NSRunningApplication, executable: URL)? {
+    // The setup endpoint is a new capability. Old speed-only bars must not receive this
+    // request or trigger navigation as an implicit fallback. — GPT-6.1 Sol
+    private static func endpoint() -> (app: NSRunningApplication, executable: URL)? {
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.ethansk.codex-model-bar")
             .filter { !$0.isTerminated }
         guard running.count == 1, let app = running.first, let bundleURL = app.bundleURL,
               let bundle = Bundle(url: bundleURL), bundle.bundleIdentifier == "com.ethansk.codex-model-bar",
               let version = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
-              let build = Int(version), build >= (speed == "ultrafast" ? 60 : 61),
+              let build = Int(version), build >= 62,
               let executable = bundle.executableURL, sameExecutable(app.executableURL, expected: executable) else { return nil }
         return (app, executable)
     }
@@ -140,14 +161,14 @@ enum ModelBarVoiceSpeed {
         reported?.isFileURL == true && expected.isFileURL && reported?.absoluteURL == expected.absoluteURL
     }
 
-    // The bar's versioned CLI relays to its already running signed desktop process. A bounded
-    // failure never launches another bar, selects a different chat or retries. — GPT-6.1 Sol
+    // The bar CLI relays to its already-running signed process; a missing receipt never
+    // launches a bar, retargets another chat or replays an uncertain apply. — GPT-6.1 Sol
     private static func send(_ request: Request) -> Receipt? {
-        guard let (app, executable) = endpoint(speed: request.speed),
+        guard let (app, executable) = endpoint(),
               let data = try? JSONEncoder().encode(request), data.count <= 4096 else { return nil }
         let process = Process(), input = Pipe(), output = Pipe()
         let finished = DispatchSemaphore(value: 0)
-        process.executableURL = executable; process.arguments = ["--voice-speed-v1"]
+        process.executableURL = executable; process.arguments = ["--voice-setup-v1"]
         process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
         process.terminationHandler = { _ in finished.signal() }
         do {
@@ -170,10 +191,10 @@ struct ModelBarVoiceLaunch {
         case notArmed, armed, waitingForCall, identityUnconfirmed, missingStart, wrongProcess, olderCall
         case titlePending, callEnded, callReplaced, expired, ready
     }
-    private(set) var pending: (sent: Date, pid: Int32, call: VoicePeerCall?)?
+    private(set) var pending: (sent: Date, pid: Int32, call: VoicePeerCall?, input: [UInt32]?)?
     private(set) var readiness: Readiness = .notArmed
     private var navigationClaim: VoicePeerCall?
-    mutating func arm(sent: Date, pid: Int32) { pending = (sent, pid, nil); navigationClaim = nil; readiness = .armed }
+    mutating func arm(sent: Date, pid: Int32, input: [UInt32]? = nil) { pending = (sent, pid, nil, input); navigationClaim = nil; readiness = .armed }
     mutating func cancel() { pending = nil; navigationClaim = nil; readiness = .notArmed }
     // Identity comes before Show Voice; a title is only required for the later
     // native composer read. Never wait for a title before showing the new chat.

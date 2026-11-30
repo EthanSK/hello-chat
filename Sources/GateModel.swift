@@ -1445,8 +1445,11 @@ import SwiftUI
                     self.voiceChatCreation.arm(sent: sent, pid: pid)
                     self.voiceChatCreationInput = context.dispatchInput
                 }
-                if UserDefaults.standard.object(forKey: CodexVoiceSpeed.preferenceKey) as? Bool ?? true {
-                    self.modelBarLaunch.arm(sent: sent, pid: pid)
+                self.modelBarLaunch.cancel()
+                // Model setup is independent of the optional Ultrafast preference. Keep
+                // the dispatch input baseline so a later manual choice wins. — GPT-6.1 Sol
+                if let input = context.dispatchInput {
+                    self.modelBarLaunch.arm(sent: sent, pid: pid, input: input)
                     Diagnostics.shared.record("voice.model_bar.armed", numbers: ["sent_wall": sent.timeIntervalSince1970],
                                               info: ["pid": String(pid)])
                 }
@@ -2635,7 +2638,7 @@ import SwiftUI
             if !(error is CancellationError) { self.error = error.localizedDescription }
         }
     }
-    // Ethan's AFTER-launch Ultrafast handoff is separate from starting Voice. Reuse the
+    // Ethan's AFTER-launch model/speed setup is separate from starting Voice. Reuse the
     // existing identity observer, never infer the target from whichever chat is in front.
     // The previous shortcut-only launch omitted this step. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
     private func applyPendingModelBarSpeed() {
@@ -2660,6 +2663,12 @@ import SwiftUI
                 self.finishPostLaunchIfIdle()
                 return
             }
+            guard self.modelBarLaunch.pending?.input == CodexChatSpeed.physicalInputCounters() else {
+                self.modelBarLaunch.cancel()
+                Diagnostics.shared.record("voice.model_bar.after_launch", info: ["outcome": "physical-input-changed"])
+                self.finishPostLaunchIfIdle()
+                return
+            }
             // Show the genuinely identified new chat before requiring its rendered
             // title/composer. The previous gate could wait on an unopened chat.
             // Ethan's requested startup ordering. — GPT-6.1 Sol
@@ -2678,6 +2687,7 @@ import SwiftUI
                 state.call.flatMap { try? CodexChatSpeed.uniqueTitle(thread: $0.thread, database: VoiceTimeline.databaseURL()) } != nil
             }.value
             guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
+            guard let opening = self.modelBarLaunch.pending else { return }
             let previousGate = self.modelBarLaunch.readiness
             let selected = self.modelBarLaunch.take(state, at: Date(), composerReady: titleReady)
             // Retain the actual gate, once per transition, without logging titles or body text
@@ -2687,19 +2697,13 @@ import SwiftUI
                     "identity": state.status.rawValue, "title_ready": String(titleReady)])
             }
             self.finishPostLaunchIfIdle()
-            guard let started = state.startedAtMilliseconds, let call = selected else { return }
-            // Finish the launch's existing defaults receipt before acquiring the speed lease.
-            // This recovery changes no call state and cannot send a shortcut. — GPT-6.1 Sol
-            do { try await CodexVoiceSpeed.shared.observedSessionStart(Date(timeIntervalSince1970: Double(started) / 1000),
-                                                                       executable: CodexVoiceSpeed.executable(pid: call.pid)) }
-            catch {
-                guard self.postLaunchID == launchID else { return }
-                self.lastEvent = CodexChatSpeed.Result(status: "defaultsUnconfirmed", thread: call.thread, speed: nil, model: nil).message
-                Diagnostics.shared.failure("voice.model_bar.defaults_restore_failed", error)
-                return
-            }
+            guard let call = selected else { return }
             guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
-            let result = await ModelBarVoiceSpeed.perform(call: call, valid: { [weak self] in self?.postLaunchID == launchID && self?.quitting == false })
+            let automaticUltrafast = UserDefaults.standard.object(forKey: CodexVoiceSpeed.preferenceKey) as? Bool ?? true
+            let result = await ModelBarVoiceSpeed.perform(call: call, speed: automaticUltrafast ? .ultrafast : nil,
+                modelPolicy: .latestSupportedSol, expiresAt: opening.sent.addingTimeInterval(30),
+                expectedInput: opening.input,
+                valid: { [weak self] in self?.postLaunchID == launchID && self?.quitting == false })
             guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
             self.lastEvent = result.message
             Diagnostics.shared.record("voice.model_bar.after_launch", info: ["outcome": result.status,

@@ -1,12 +1,12 @@
 import Foundation
 import SwiftUI
 
-// Extracted from Settings' existing speed explanation. Only Model Bar gains
-// the requested underlined public-page link; its wording and behavior stay.
+// Settings describes the shared Model Bar startup flow and keeps its existing
+// underlined public-page link. — GPT-6.1 Sol
 struct VoiceSpeedExplanation: View {
     static let modelBarURL = URL(string: "https://ethansk.github.io/codex-model-bar/")!
     static var message: AttributedString {
-        var value = AttributedString("After Voice opens, H Chat sets its speed through Model Bar. Model and reasoning stay the same. The first response may start before the speed is set.")
+        var value = AttributedString("After Voice opens, H Chat selects the latest supported Sol model through Model Bar and keeps the reasoning level. Turning off Ultrafast keeps the chat’s speed. Codex may remember speed changes for future chats. The first response may start before setup finishes.")
         if let range = value.range(of: "Model Bar") {
             value[range].link = modelBarURL
             value[range].underlineStyle = .single

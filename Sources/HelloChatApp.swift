@@ -1225,7 +1225,7 @@ private extension PhraseSlot {
         case .showChatPhrase: return "Say a phrase followed by an approximate chat name. H Chat opens one clear match in Codex. Searches pinned chats by default; change the scope in the gear."
         case .showTranscriptionPhrase: return "Brings H Chat to the front and scrolls Home to Live transcription. The transcript and your Voice call stay as they are."
         case .codexWidthHalfPhrase, .codexWidePhrase: return "Resizes the Codex window on your chosen display, aligned to its right edge. Half uses 50% of usable width; Wide uses your saved size. Height and vertical position stay the same when they fit."
-        case .setSpeedPhrase: return "Sets Standard, Fast or Ultrafast in the current Codex Voice chat through Model Bar. Your model, reasoning and ordinary new-chat defaults stay the same. Without a speed name, it does nothing."
+        case .setSpeedPhrase: return "Sets Standard, Fast or Ultrafast in the current Codex Voice chat through Model Bar. Model and reasoning stay the same. Codex may remember this speed for future chats. Without a speed name, it does nothing."
         case .callDotPhrase: return "Opens Your dot in ChatGPT and starts a call. It won’t start while Codex Voice is active or its status is unknown. A Dot call that’s already active or opening is left alone."
         case .hangUpDotPhrase: return "Ends the Dot call shown in ChatGPT. If Dot call controls aren’t available, it does nothing."
         case .nextTrackPhrase: return "Sends one Next Track media-key press to the current media session."

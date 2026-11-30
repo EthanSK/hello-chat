@@ -1,42 +1,61 @@
-// Exercise the exact-call Model Bar handoff with inert process/native dependencies. — GPT-6.1 Sol
+// Exercise Model Bar's exact-call inspect/apply/verify contract with inert dependencies.
+// No live Voice call, input, native menu or defaults/draft owner is used. — GPT-6.1 Sol
 import AppKit
 import Foundation
 
 @MainActor private final class Fixture {
     let call = VoicePeerCall(token: "\(UUID()):\(UUID()):123")!
     var selected = CodexChatSpeed.Speed.standard
-    var model = "GPT-6.1 Sol Extra high"
-    var current = true, openAllowed = true, restoreWorks = true, barAvailable = true
-    var quitOnRead = false
-    var badReply = "", reads = 0, opens = 0, transactions = 0, requests: [ModelBarVoiceSpeed.Request] = []
+    var model = "gpt-6.1-sol", reasoning = "xhigh", latest = "gpt-6.2-sol"
+    var current = true, openAllowed = true, barAvailable = true
+    var input: [UInt32] = [1, 2, 3, 4]
+    var now = Date(timeIntervalSince1970: 1_800_000_000)
+    var title = "Exact test Voice", badReply = "", opens = 0, mutations = 0
+    var onRequest: ((ModelBarVoiceSpeed.Request) -> Void)?
+    var requests: [ModelBarVoiceSpeed.Request] = []
     var environment: ModelBarVoiceSpeed.Environment {
         var e = ModelBarVoiceSpeed.Environment()
-        e.available = { _ in self.barAvailable }
+        e.available = { self.barAvailable }
         e.current = { self.current ? .init(status: .active, call: self.call) : .init(status: .inactive) }
-        e.title = { _ in "Exact test Voice" }
+        e.title = { _ in self.title }
         e.open = { _ in self.opens += 1; return self.openAllowed }
-        e.read = { _ in
-            self.reads += 1
-            if self.quitOnRead { self.barAvailable = false }
-            return .init(status: "observed", thread: self.call.thread, speed: self.selected,
-                         model: self.badReply == "changed-model" && self.reads > 1 ? "Another model" : self.model)
-        }
-        e.transact = { _, _, apply in
-            self.transactions += 1
-            let result = await apply()
-            return self.restoreWorks ? result : .init(status: "defaultsUnconfirmed", thread: self.call.thread, speed: nil, model: nil)
-        }
+        e.input = { self.input }
+        e.now = { self.now }
         e.relay = { r in
-            self.requests.append(r)
+            self.requests.append(r); self.onRequest?(r)
             if self.badReply == "no-receipt" { return nil }
-            if !r.verifyOnly { self.selected = CodexSpeed.allCases.first { $0.relayValue == r.speed }! }
+            let beforeModel = self.model, beforeReasoning = self.reasoning, beforeSpeed = self.selected.relayValue
+            let resolved = r.modelPolicy == .preserve ? self.model : self.latest
+            var outcome = r.phase == .inspect ? "inspected" : "verified"
+            if r.phase == .apply {
+                guard r.expectedModel == self.model, r.expectedReasoning == self.reasoning,
+                      r.expectedSpeed == self.selected.relayValue else {
+                    return .init(requestId: r.requestId, callToken: r.callToken, expiresAtMs: r.expiresAtMs,
+                        phase: r.phase, result: "refused", beforeModel: self.model, beforeReasoning: self.reasoning,
+                        beforeSpeed: beforeSpeed, afterModel: self.model, afterReasoning: self.reasoning,
+                        selectedSpeed: beforeSpeed, displaySpeed: beforeSpeed, resolvedModel: resolved,
+                        reason: "baseline-changed", effectiveFirstTurn: "unverified", nativeSpeedDefaultMayChange: false)
+                }
+                self.mutations += 1; self.model = resolved
+                if r.speed != "preserve" { self.selected = CodexSpeed.allCases.first { $0.relayValue == r.speed }! }
+                outcome = "applied"
+            }
             if self.badReply == "changed-call" { self.current = false }
-            return .init(requestId: self.badReply == "wrong-id" ? UUID() : r.requestId,
-                         callToken: self.badReply == "wrong-call" ? "\(UUID()):\(UUID()):123" : r.callToken,
-                         expiresAtMs: self.badReply == "wrong-expiry" ? r.expiresAtMs + 1 : r.expiresAtMs,
-                         result: r.verifyOnly ? "already-selected" : "applied", selectedSpeed: r.speed,
-                         displaySpeed: self.badReply == "wrong-display" ? "wrong" : r.speed,
-                         model: "gpt-6.1-sol", reasoning: "xhigh", reason: nil)
+            let corrupt = self.badReply.hasPrefix(r.phase.rawValue + ":") ? String(self.badReply.dropFirst(r.phase.rawValue.count + 1)) : self.badReply
+            return .init(requestId: corrupt == "wrong-id" ? UUID() : r.requestId,
+                callToken: corrupt == "wrong-call" ? "\(UUID()):\(UUID()):123" : r.callToken,
+                expiresAtMs: corrupt == "wrong-expiry" ? r.expiresAtMs + 1 : r.expiresAtMs,
+                phase: corrupt == "wrong-phase" ? .inspect : r.phase,
+                result: corrupt == "refused" ? "refused" : outcome,
+                beforeModel: corrupt == "missing-model" ? nil : beforeModel,
+                beforeReasoning: corrupt == "missing-effort" ? nil : beforeReasoning,
+                beforeSpeed: beforeSpeed, afterModel: corrupt == "wrong-model" ? "another" : self.model,
+                afterReasoning: corrupt == "wrong-effort" ? "low" : self.reasoning,
+                selectedSpeed: self.selected.relayValue,
+                displaySpeed: corrupt == "wrong-display" ? "wrong" : self.selected.relayValue,
+                resolvedModel: corrupt == "wrong-resolved" ? "another" : resolved, reason: nil,
+                effectiveFirstTurn: corrupt == "claims-first-turn" ? "confirmed" : "unverified",
+                nativeSpeedDefaultMayChange: r.phase == .apply && r.speed != "preserve")
         }
         return e
     }
@@ -49,56 +68,88 @@ import Foundation
         let folder = URL(fileURLWithPath: "/fixture/Model Bar.app/Contents/MacOS", isDirectory: true)
         let absolute = folder.appendingPathComponent("CodexModelBar")
         let relative = URL(string: "CodexModelBar", relativeTo: folder)!
-        check(absolute != relative && absolute.absoluteURL == relative.absoluteURL, "Reproduce the M5 URL-base distinction")
-        check(ModelBarVoiceSpeed.sameExecutable(absolute, expected: relative), "The same file is available in either URL form")
+        check(absolute != relative && absolute.absoluteURL == relative.absoluteURL, "Reproduce M5 URL-base distinction")
+        check(ModelBarVoiceSpeed.sameExecutable(absolute, expected: relative), "Same absolute file is available")
         check(ModelBarVoiceSpeed.sameExecutable(relative, expected: absolute), "Comparison works both ways")
-        check(!ModelBarVoiceSpeed.sameExecutable(nil, expected: absolute), "Missing executable remains unavailable")
-        check(!ModelBarVoiceSpeed.sameExecutable(folder.appendingPathComponent("Other"), expected: absolute), "Another program remains refused")
-        check(!ModelBarVoiceSpeed.sameExecutable(URL(fileURLWithPath: "/other/Model Bar.app/Contents/MacOS/CodexModelBar"), expected: absolute), "Another bundle remains refused")
-        check(!ModelBarVoiceSpeed.sameExecutable(URL(string: "https://example.invalid/CodexModelBar"), expected: absolute), "Remote URL remains refused")
+        check(!ModelBarVoiceSpeed.sameExecutable(nil, expected: absolute), "Missing executable unavailable")
+        check(!ModelBarVoiceSpeed.sameExecutable(folder.appendingPathComponent("Other"), expected: absolute), "Another program refused")
+        check(!ModelBarVoiceSpeed.sameExecutable(URL(fileURLWithPath: "/other/Model Bar.app/Contents/MacOS/CodexModelBar"), expected: absolute), "Another bundle refused")
+        check(!ModelBarVoiceSpeed.sameExecutable(URL(string: "https://example.invalid/CodexModelBar"), expected: absolute), "Remote URL refused")
         let good = Fixture()
-        let result = await ModelBarVoiceSpeed.perform(call: good.call, environment: good.environment)
-        check(result.succeeded && result.speed == .ultrafast && result.model == good.model, "Exact selection and original model readback")
-        check(good.transactions == 1 && good.requests.count == 2, "One restoration transaction, one mutation, one read-only verification")
-        check(!good.requests[0].verifyOnly && good.requests[1].verifyOnly && good.requests[0].requestId != good.requests[1].requestId,
-              "Post-restore observation is explicitly read-only, never a mutation replay")
-        check(good.requests.allSatisfy { VoicePeerCall(token: $0.callToken) == good.call && $0.chatTitle == "Exact test Voice" }, "Both operations retain exact call and composer title")
+        let result = await ModelBarVoiceSpeed.perform(call: good.call, modelPolicy: .latestSupportedSol, environment: good.environment)
+        check(result.succeeded && result.speed == .ultrafast && result.model == "gpt-6.2-sol", "6.1 upgrades to current catalogue Sol and Ultrafast")
+        check(good.reasoning == "xhigh" && good.mutations == 1 && good.opens == 1, "One direct chat navigation and apply preserves effort")
+        check(good.requests.map(\.phase) == [.inspect, .apply, .verify], "Inspect then one apply then read-only verification; no defaults/draft port exists")
+        check(good.requests.allSatisfy { VoicePeerCall(token: $0.callToken) == good.call && $0.chatTitle == "Exact test Voice" }, "All phases bind same call and unique title")
+        check(Set(good.requests.map(\.expiresAtMs)).count == 1 && Set(good.requests.map(\.requestId)).count == 3, "Fresh phase IDs share ONE immutable deadline")
+        check(good.requests[0].expectedModel == nil && good.requests[1].expectedModel == "gpt-6.1-sol" && good.requests[2].expectedModel == "gpt-6.2-sol", "Canonical inspection supplies baseline; verify uses confirmed after-model")
+        check(good.requests[1].expectedSpeed == "standard" && good.requests[2].expectedSpeed == "ultrafast", "Speed baseline remains frozen across phases")
+        let json = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(good.requests[1])) as! [String: Any]
+        check(json["phase"] as? String == "apply" && json["modelPolicy"] as? String == "latest-supported-sol" && json["expectedSpeed"] as? String == "standard", "Actual wire names match Model Bar contract")
         let absent = Fixture(); absent.barAvailable = false
         let unavailable = await ModelBarVoiceSpeed.perform(call: absent.call, environment: absent.environment)
-        check(unavailable.status == "modelBarUnavailable" && absent.opens == 0 && absent.reads == 0
-              && absent.transactions == 0 && absent.requests.isEmpty,
-              "Missing Model Bar makes no speed navigation, read, temporary draft or request")
-        let quit = Fixture(); quit.quitOnRead = true
-        let stopped = await ModelBarVoiceSpeed.perform(call: quit.call, environment: quit.environment)
-        check(stopped.status == "modelBarUnavailable" && quit.transactions == 0 && quit.requests.isEmpty,
-              "A bar that quits during the initial read cannot begin the defaults transaction")
+        check(unavailable.status == "modelBarUnavailable" && absent.opens == 0 && absent.requests.isEmpty, "Missing/old bar makes no navigation or request")
+        let quits = Fixture(); quits.onRequest = { r in if r.phase == .inspect { quits.barAvailable = false } }
+        check(!(await ModelBarVoiceSpeed.perform(call: quits.call, environment: quits.environment)).succeeded && quits.requests.count == 1 && quits.mutations == 0, "Bar exit after inspect prevents apply")
         for speed in CodexSpeed.allCases {
             let f = Fixture(); f.selected = speed == .standard ? .fast : .standard
-            let result = await ModelBarVoiceSpeed.perform(call: f.call, speed: speed, environment: f.environment)
-            check(result.succeeded && result.speed == speed && f.requests.count == 2, "Requested \(speed) confirms both native and bar state")
-            check(f.requests.allSatisfy { $0.speed == speed.relayValue }, "Apply and post-restore verification keep the exact requested tier")
+            let r = await ModelBarVoiceSpeed.perform(call: f.call, speed: speed, environment: f.environment)
+            check(r.succeeded && r.speed == speed && r.model == "gpt-6.1-sol", "Explicit speed preserves selected model")
+            check(f.requests.allSatisfy { $0.speed == speed.relayValue && $0.modelPolicy == .preserve }, "Explicit operation carries preserve model throughout")
         }
+        let onlyModel = Fixture(); onlyModel.selected = .fast
+        let modelResult = await ModelBarVoiceSpeed.perform(call: onlyModel.call, speed: nil, modelPolicy: .latestSupportedSol, environment: onlyModel.environment)
+        check(modelResult.succeeded && modelResult.model == "gpt-6.2-sol" && modelResult.speed == .fast, "Automatic Ultrafast OFF still updates model and preserves tier")
+        check(onlyModel.requests.allSatisfy { $0.speed == "preserve" }, "Model-only flow never requests Ultrafast")
+        let future = Fixture(); future.latest = "gpt-6.3-sol"
+        check((await ModelBarVoiceSpeed.perform(call: future.call, modelPolicy: .latestSupportedSol, environment: future.environment)).model == "gpt-6.3-sol", "Catalogue resolution is not a permanent 6.2 pin")
+        let already = Fixture(); already.model = already.latest; already.selected = .ultrafast
+        check((await ModelBarVoiceSpeed.perform(call: already.call, modelPolicy: .latestSupportedSol, environment: already.environment)).succeeded && already.mutations == 0 && already.requests.map(\.phase) == [.inspect, .verify], "Already-selected model/tier are read-only")
+        let explicitPick = Fixture(); explicitPick.model = "explicit-other-model"
+        check((await ModelBarVoiceSpeed.perform(call: explicitPick.call, modelPolicy: .preserve, environment: explicitPick.environment)).model == "explicit-other-model", "Explicit per-call model policy is preserved")
         let invalidated = Fixture()
-        check(!(await ModelBarVoiceSpeed.perform(call: invalidated.call, valid: { false }, environment: invalidated.environment)).succeeded
-              && invalidated.requests.isEmpty, "An obsolete recognition occurrence cannot navigate or change speed")
-        let already = Fixture(); already.selected = .ultrafast
-        check(await ModelBarVoiceSpeed.perform(call: already.call, environment: already.environment).succeeded
-              && already.transactions == 0 && already.requests.count == 2 && already.requests.allSatisfy(\.verifyOnly),
-              "Already-selected native state uses only read-only bar verification without a temporary defaults mutation")
-        for bad in ["wrong-id", "wrong-call", "wrong-expiry", "wrong-display", "no-receipt", "changed-call", "changed-model"] {
-            let f = Fixture(); f.badReply = bad
-            check(!(await ModelBarVoiceSpeed.perform(call: f.call, environment: f.environment)).succeeded, "Refuse \(bad)")
-            check(f.requests.filter { !$0.verifyOnly }.count == 1, "Uncertain \(bad) never sends a second mutation")
+        check(!(await ModelBarVoiceSpeed.perform(call: invalidated.call, valid: { false }, environment: invalidated.environment)).succeeded && invalidated.requests.isEmpty, "Obsolete occurrence makes no request")
+        let changedInput = Fixture()
+        check(!(await ModelBarVoiceSpeed.perform(call: changedInput.call, expectedInput: [0, 0, 0, 0], environment: changedInput.environment)).succeeded && changedInput.opens == 0, "Manual input since Start prevents navigation or setup")
+        for phase in [ModelBarVoiceSpeed.Phase.inspect, .apply] {
+            let f = Fixture(); f.onRequest = { r in if r.phase == phase { f.input[0] += 1 } }
+            check(!(await ModelBarVoiceSpeed.perform(call: f.call, environment: f.environment)).succeeded, "Physical input during \(phase) cancels next stage")
+            check(f.requests.filter { $0.phase == .apply }.count <= 1, "No retry after user input")
         }
-        let restoration = Fixture(); restoration.restoreWorks = false
-        let notRestored = await ModelBarVoiceSpeed.perform(call: restoration.call, environment: restoration.environment)
-        check(notRestored.status == "defaultsUnconfirmed" && restoration.requests.count == 1, "Restoration failure remains visible and prevents final success")
+        for bad in ["wrong-id", "wrong-call", "wrong-expiry", "wrong-display", "missing-model", "missing-effort", "wrong-model", "wrong-effort", "claims-first-turn", "refused", "no-receipt", "changed-call"] {
+            let f = Fixture(); f.badReply = bad
+            check(!(await ModelBarVoiceSpeed.perform(call: f.call, environment: f.environment)).succeeded, "Refuse bad inspect \(bad)")
+            check(f.mutations == 0, "Bad inspection cannot mutate")
+        }
+        for bad in ["wrong-id", "wrong-call", "wrong-expiry", "wrong-phase", "wrong-display", "wrong-model", "wrong-effort", "claims-first-turn", "wrong-resolved", "refused"] {
+            let f = Fixture(); f.badReply = "apply:" + bad
+            check(!(await ModelBarVoiceSpeed.perform(call: f.call, environment: f.environment)).succeeded, "Refuse bad apply \(bad)")
+            check(f.mutations == 1 && f.requests.count == 2, "Uncertain apply never retries or claims verified")
+        }
+        for bad in ["wrong-id", "wrong-call", "wrong-expiry", "wrong-phase", "wrong-display", "wrong-model", "wrong-effort", "claims-first-turn", "refused"] {
+            let f = Fixture(); f.badReply = "verify:" + bad
+            check(!(await ModelBarVoiceSpeed.perform(call: f.call, environment: f.environment)).succeeded,
+                  "Unconfirmed verification \(bad) cannot claim success")
+            check(f.mutations == 1 && f.requests.count == 3, "Read-only failure cannot replay the applied mutation")
+        }
+        let speedChanged = Fixture(); speedChanged.onRequest = { r in if r.phase == .apply { speedChanged.selected = .fast } }
+        check(!(await ModelBarVoiceSpeed.perform(call: speedChanged.call, environment: speedChanged.environment)).succeeded
+              && speedChanged.mutations == 0, "A changed speed baseline refuses before overwrite")
+        let effortChanged = Fixture(); effortChanged.onRequest = { r in if r.phase == .apply { effortChanged.reasoning = "low" } }
+        check(!(await ModelBarVoiceSpeed.perform(call: effortChanged.call, environment: effortChanged.environment)).succeeded
+              && effortChanged.mutations == 0, "A changed effort baseline refuses before overwrite")
+        let altered = Fixture(); altered.onRequest = { r in if r.phase == .apply { altered.model = "user-picked" } }
+        check(!(await ModelBarVoiceSpeed.perform(call: altered.call, environment: altered.environment)).succeeded && altered.mutations == 0, "Canonical baseline change before apply refuses instead of overwriting it")
+        let renamed = Fixture(); renamed.onRequest = { r in if r.phase == .inspect { renamed.title = "Renamed" } }
+        check(!(await ModelBarVoiceSpeed.perform(call: renamed.call, environment: renamed.environment)).succeeded && renamed.mutations == 0, "Rename invalidates unique-title binding")
+        let expired = Fixture()
+        check(!(await ModelBarVoiceSpeed.perform(call: expired.call, expiresAt: expired.now.addingTimeInterval(-1), environment: expired.environment)).succeeded && expired.opens == 0, "Original launch expiry cannot be renewed")
+        let slow = Fixture(); slow.onRequest = { _ in slow.now = slow.now.addingTimeInterval(11) }
+        check(!(await ModelBarVoiceSpeed.perform(call: slow.call, expiresAt: slow.now.addingTimeInterval(20), environment: slow.environment)).succeeded && slow.requests.count == 2 && slow.mutations == 1, "Phase time consumes the same remaining window")
         let closed = Fixture(); closed.current = false
-        check(!(await ModelBarVoiceSpeed.perform(call: closed.call, environment: closed.environment)).succeeded
-              && closed.requests.isEmpty && closed.transactions == 0, "Missing or changed call makes no request")
+        check(!(await ModelBarVoiceSpeed.perform(call: closed.call, environment: closed.environment)).succeeded && closed.requests.isEmpty, "Ended call makes no request")
         let background = Fixture(); background.openAllowed = false
-        check(!(await ModelBarVoiceSpeed.perform(call: background.call, environment: background.environment)).succeeded
-              && background.requests.isEmpty, "Failed exact navigation does not operate whichever app is in front")
+        check(!(await ModelBarVoiceSpeed.perform(call: background.call, environment: background.environment)).succeeded && background.requests.isEmpty, "Failed exact navigation cannot use foreground fallback")
         var launch = ModelBarVoiceLaunch()
         let now = Date(), other = VoicePeerCall(token: "\(UUID()):\(UUID()):999")!
         let state = VoicePeerReceipt(status: .active, call: good.call, startedAtMilliseconds: Int64(now.timeIntervalSince1970 * 1000) + 10)
