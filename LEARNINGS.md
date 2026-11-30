@@ -1,5 +1,12 @@
 # Hello Chat engineering notes
 
+## 30 November 2026 — Bounded Voice evidence and native defaults
+
+- A detached Accessibility element is an incomplete read, not evidence that Voice is off. The collector may rebuild one negative tree from a fresh application root only within the same two-second and total-node budgets and unchanged process lifetime. Positive Voice controls, mixed failures, timeouts and a second incomplete read remain authoritative. The injected actual collector covers these boundaries without reading Codex.
+- Notification preparation may refresh cached unknown Voice evidence through the existing coalesced monitor. Wait for a fresh settled publication, including the existing two-complete-negative rule, then recheck all admission gates. Preserve the original control-request expiry across every await; a fresh read does not extend permission. Typing without a microphone keeps the same shared desktop and Voice checks.
+- A collector injected into monitor tests must own its triggers too. Keep those fixtures detached from workspace, Accessibility and database event sources; an inherited `CODEX_HOME` must not reconnect a fake read to native metadata discovery.
+- Native speed/default preservation must not create an extra Codex window. Borrow only one already-existing verified empty draft, preserve its input ownership and never close, move or navigate that user window. Refuse before changing defaults when it is unavailable or ambiguous. An inherited project's picker says `Change project: …`, while an unselected one says `Choose project`; both forms identify the same new-chat control. This does not qualify automatic model selection on a real new call.
+
 ## 29 November 2026 — Native readback and named-chat commands
 
 - `Bundle.executableURL` can retain a base URL while the running application's URL is absolute. Compare their exact absolute file URLs before rejecting the installed Model Bar. The native read-only reproduction showed unequal raw URLs for the same executable; the guarded endpoint then became available without changing any app or call.

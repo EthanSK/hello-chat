@@ -165,6 +165,96 @@ import SwiftUI
         addTeardownBlock { defaults.removePersistentDomain(forName: name); try? FileManager.default.removeItem(at: root) }
         return .init(coordinator: coordinator, origin: origin, clock: clock, calls: calls, relays: relays, root: root)
     }
+    func testPrepareRefreshesCachedUnknownAndRechecksAllAdmissionGuards() async throws {
+        for resolved in [NotificationReplyCoordinator.Readiness.ready, .voiceUnknown, .voiceActive, .desktopUnavailable, .codexUnavailable, .disabled] {
+            let f = try fixture(), m = f.coordinator
+            var readiness: NotificationReplyCoordinator.Readiness = .voiceUnknown
+            var refreshes = 0
+            m.currentReadiness = { readiness }
+            m.refreshAdmissionReadiness = { refreshes += 1; readiness = resolved }
+            let event = UUID()
+            let result = try await prepare(f, event: event)
+            XCTAssertEqual(refreshes, 1)
+            XCTAssertEqual(result["phase"] as? String, resolved == .ready ? "preparing" : "unavailable")
+            if resolved != .ready { XCTAssertEqual(result["reason"] as? String, resolved.rawValue) }
+            _ = try await prepare(f, event: event)
+            XCTAssertEqual(refreshes, 1, "Same-event prepare is idempotent and never reopens an unavailable attempt")
+            await m.shutdown()
+        }
+    }
+    func testPrepareRefreshAndOriginCannotOutliveTheOriginalRequestExpiry() async throws {
+        for expireDuringRefresh in [true, false] {
+            let f = try fixture(), m = f.coordinator
+            let expires = f.clock.wallBase + f.clock.time + 3
+            var readiness: NotificationReplyCoordinator.Readiness = expireDuringRefresh ? .voiceUnknown : .ready
+            m.currentReadiness = { readiness }
+            m.refreshAdmissionReadiness = { f.clock.time += 4; readiness = .ready }
+            m.captureOrigin = { _, _, _ in f.clock.time += 4; return f.origin }
+            do {
+                let result = try await m.prepare(event: UUID(), thread: f.origin.thread, turn: nil, question: "",
+                    spokenText: "Original fixture.", manualFinish: true, expiresAt: expires)
+                XCTAssertFalse(expireDuringRefresh)
+                XCTAssertEqual(result["phase"] as? String, "unavailable")
+                XCTAssertEqual(result["reason"] as? String, "prepare-expired")
+            } catch NotificationReplyCoordinator.Failure.unavailable {
+                XCTAssertTrue(expireDuringRefresh)
+                XCTAssertFalse(m.hasOpenAttempt)
+            }
+            XCTAssertFalse(m.interceptsSpeech)
+            XCTAssertEqual(f.calls.count, 0)
+            await m.shutdown()
+        }
+    }
+    func testPrepareRechecksExpiryAtTheStatusPublicationBoundary() async throws {
+        let f = try fixture(), m = f.coordinator
+        let expires = f.clock.wallBase + f.clock.time + 3
+        var preparingPublications = 0
+        m.showPresentation = { presentation in
+            if presentation?.phase == .preparing {
+                preparingPublications += 1
+                if preparingPublications == 2 { f.clock.time += 4 }
+            }
+        }
+        let result = try await m.prepare(event: UUID(), thread: f.origin.thread, turn: nil, question: "",
+            spokenText: "Original fixture.", manualFinish: true, expiresAt: expires)
+        XCTAssertEqual(preparingPublications, 2)
+        XCTAssertEqual(result["phase"] as? String, "unavailable")
+        XCTAssertEqual(result["reason"] as? String, "prepare-expired")
+        XCTAssertFalse(m.interceptsSpeech)
+        XCTAssertEqual(f.calls.count, 0)
+        await m.shutdown()
+    }
+    func testMicrophoneOffTypedPrepareRefreshesOnlySharedUnknownState() async throws {
+        let f = try fixture(), m = f.coordinator
+        var shared: NotificationReplyCoordinator.Readiness = .voiceUnknown
+        var refreshes = 0
+        m.currentReadiness = { .listeningOff }
+        m.currentTypedReadiness = { shared }
+        m.refreshAdmissionReadiness = { refreshes += 1; shared = .ready }
+        let result = try await m.prepare(event: UUID(), thread: f.origin.thread, turn: nil, question: "",
+                                         spokenText: "Original fixture.", manualFinish: true)
+        XCTAssertEqual(refreshes, 1)
+        XCTAssertEqual(result["phase"] as? String, "preparing")
+        XCTAssertEqual(m.currentReadiness(), .listeningOff, "Refreshing Voice proof cannot enable the microphone")
+        await m.shutdown()
+    }
+    func testCachedUnknownRefreshRechecksDisabledState() async throws {
+        let f = try fixture(), m = f.coordinator, event = UUID()
+        var readiness: NotificationReplyCoordinator.Readiness = .voiceUnknown
+        var refreshed = false
+        m.currentReadiness = { readiness }
+        m.refreshAdmissionReadiness = {
+            refreshed = true
+            readiness = .ready
+            m.settings.enabled = false
+        }
+        let result = try await prepare(f, event: event)
+        XCTAssertTrue(refreshed)
+        XCTAssertEqual(result["reason"] as? String, "disabled")
+        XCTAssertFalse(m.interceptsSpeech)
+        XCTAssertEqual(f.calls.count, 0)
+        await m.shutdown()
+    }
     private func claim(_ f: Fixture, event: UUID) async throws -> [String: Any] {
         let relay = try XCTUnwrap(f.relays.latest)
         return try await f.coordinator.claimRelaySend(event: event, instance: f.coordinator.instance,

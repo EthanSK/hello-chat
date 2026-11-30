@@ -297,7 +297,7 @@ struct VoiceBridge {
             throw BridgeError.message("Couldn't confirm Codex Voice. Check Voice in Codex.")
         }
     }
-    private struct Controls {
+    struct Controls {
         var watchElements: [AXUIElement] = []
         var microphone: MicrophoneState?
         var outputMuted: Bool?
@@ -336,26 +336,65 @@ struct VoiceBridge {
         // integrated controls remain AXButton. Reuse the exact label checks.
         role == kAXButtonRole || role == kAXCheckBoxRole
     }
-    private static func voiceControls(_ pid: pid_t?, requireEnd: Bool = false, maximumDepth: Int = 96, requireOutput: Bool = false,
-                                      requireUniqueEnd: Bool = false) -> Controls {
-        guard let pid, AXIsProcessTrusted(), codexProcess(pid) else { return Controls() }
-        let root = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(root, 0.25)
+    // The production AX boundary is injectable so detached-element recovery can
+    // run against the actual collector without querying or controlling Codex. — GPT-6.1 Sol
+    struct ControlReadEnvironment {
+        var allowed: (pid_t) -> Bool = { AXIsProcessTrusted() && codexProcess($0) }
+        var lifetime: (pid_t) -> Date? = { NSRunningApplication(processIdentifier: $0)?.launchDate }
+        var now: () -> Date = Date.init
+        var application: (pid_t) -> AXUIElement = AXUIElementCreateApplication
+        var timeout: (AXUIElement, Float) -> Void = { _ = AXUIElementSetMessagingTimeout($0, $1) }
+        var attribute: (String, AXUIElement) -> (AXError, CFTypeRef?) = { name, element in
+            var value: CFTypeRef?
+            let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+            return (error, value)
+        }
+        var enableUI: (AXUIElement) -> Void = { root in
+            if VoiceBridge.attribute("AXEnhancedUserInterface", root) as? Bool != true {
+                _ = AXUIElementSetAttributeValue(root, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+            }
+        }
+        var buttons: (AXUIElement, Int) -> (AXError, [AXUIElement]?) = { element, limit in
+            let predicate: [String: Any] = ["AXSearchKey": "AXButtonSearchKey", "AXResultsLimit": limit,
+                "AXDirection": "AXDirectionNext", "AXVisibleOnly": false]
+            var value: CFTypeRef?
+            let status = AXUIElementCopyParameterizedAttributeValue(element,
+                "AXUIElementsForSearchPredicate" as CFString, predicate as CFDictionary, &value)
+            return (status, value as? [AXUIElement])
+        }
+        var recovered: (Bool) -> Void = { complete in
+            Diagnostics.shared.record("voice.controls.stale_element_recheck", info: ["complete": String(complete)])
+        }
+    }
+    static func voiceControls(_ pid: pid_t?, requireEnd: Bool = false, maximumDepth: Int = 96, maximumNodes: Int = 12000, requireOutput: Bool = false,
+                              requireUniqueEnd: Bool = false, environment e: ControlReadEnvironment = .init(),
+                              deadline originalDeadline: Date? = nil, recoverStale: Bool = true) -> Controls {
+        guard let pid, e.allowed(pid) else { return Controls() }
+        let lifetime = e.lifetime(pid)
+        let deadline = originalDeadline ?? e.now().addingTimeInterval(2)
+        let root = e.application(pid)
+        e.timeout(root, 0.25)
         // A fresh Codex process can expose only its native window shell until
         // an accessibility client requests its web controls. Ask before the
         // readiness scan; keep checking real controls instead of assuming ready.
         // Electron can apply this request while returning an unsupported error,
         // so the fresh tree below, not the setter result, decides readiness.
-        if attribute("AXEnhancedUserInterface", root) as? Bool != true {
-            _ = AXUIElementSetAttributeValue(root, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
-        }
+        e.enableUI(root)
         var result = Controls()
         var readFailed = false
+        var staleElement = false
+        var otherFailure = false
+        func fail(_ reason: String, error: AXError? = nil) {
+            readFailed = true
+            if error == .invalidUIElement { staleElement = true } else { otherFailure = true }
+            if result.failure.isEmpty { result.failure = reason }
+        }
         func read(_ name: String, _ element: AXUIElement, required: Bool = true) -> CFTypeRef? {
-            var value: CFTypeRef?
-            let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+            let (error, value) = e.attribute(name, element)
             if error == .cannotComplete { result.timeouts += 1 }
-            if required, error != .success && error != .attributeUnsupported && error != .noValue { readFailed = true; if result.failure.isEmpty { result.failure = "attribute:\(name):\(error.rawValue)" } }
+            if required, error != .success && error != .attributeUnsupported && error != .noValue {
+                fail("attribute:\(name):\(error.rawValue)", error: error)
+            }
             return error == .success ? value : nil
         }
         // Start at each window so a large conversation cannot crowd out floating Voice
@@ -366,7 +405,6 @@ struct VoiceBridge {
         result.hasWindow = !windows.isEmpty
         var queue: [(AXUIElement, Int)] = (windows.isEmpty ? [root] : windows).map { ($0, 0) }
         var seen = Set<Identity>()
-        let deadline = Date().addingTimeInterval(2)
         var controlScopes: [Identity: CodexCallControlScope] = [:]
         func controlScope(_ element: AXUIElement) -> CodexCallControlScope {
             let key = Identity(element: element)
@@ -374,10 +412,10 @@ struct VoiceBridge {
             var current: AXUIElement? = element
             var visited = Set<Identity>()
             var ancestors: [(role: String, label: String)] = []
-            while let node = current, visited.count < maximumDepth, Date() < deadline {
+            while let node = current, visited.count < maximumDepth, e.now() < deadline {
                 guard visited.insert(Identity(element: node)).inserted,
                       let role = read(kAXRoleAttribute, node) as? String else { break }
-                AXUIElementSetMessagingTimeout(node, 0.04)
+                e.timeout(node, 0.04)
                 let label = role == kAXGroupRole ? ((read(kAXTitleAttribute, node, required: false) as? String).flatMap { $0.isEmpty ? nil : $0 }
                     ?? read(kAXDescriptionAttribute, node, required: false) as? String ?? "") : ""
                 ancestors.append((role, label))
@@ -395,7 +433,7 @@ struct VoiceBridge {
                         switch controlScope(element) {
                         case .dot: return
                         case .unknown:
-                            readFailed = true; if result.failure.isEmpty { result.failure = "control_scope" }; return
+                            fail("control_scope"); return
                         case .voice: break
                         }
                     }
@@ -420,14 +458,14 @@ struct VoiceBridge {
             }
         }
         var i = 0
-        while i < queue.count && seen.count < 12000 && Date() < deadline {
+        while i < queue.count && seen.count < maximumNodes && e.now() < deadline {
             let (element, depth) = queue[i]; i += 1
             guard seen.insert(Identity(element: element)).inserted else { continue }
             result.nodes = seen.count
             result.depth = max(result.depth, depth)
             // AX timeouts belong to each object, not its application ancestor.
             // A hung child must not bypass the traversal's overall deadline.
-            AXUIElementSetMessagingTimeout(element, 0.04)
+            e.timeout(element, 0.04)
             let role = read(kAXRoleAttribute, element) as? String
             if role == kAXGroupRole {
                 let label = (read(kAXTitleAttribute, element, required: false) as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -450,15 +488,11 @@ struct VoiceBridge {
                 // Chromium's native button search skips chat text, including
                 // long/offscreen conversations that exhaust a node-by-node scan.
                 let limit = 1000
-                let predicate: [String: Any] = ["AXSearchKey": "AXButtonSearchKey", "AXResultsLimit": limit,
-                    "AXDirection": "AXDirectionNext", "AXVisibleOnly": false]
-                AXUIElementSetMessagingTimeout(element, 0.25)
-                var value: CFTypeRef?
-                let status = AXUIElementCopyParameterizedAttributeValue(element,
-                    "AXUIElementsForSearchPredicate" as CFString, predicate as CFDictionary, &value)
-                if status == .success, let buttons = value as? [AXUIElement], buttons.count < limit {
+                e.timeout(element, 0.25)
+                let (status, found) = e.buttons(element, limit)
+                if status == .success, let buttons = found, buttons.count < limit {
                     for button in buttons {
-                        guard Date() < deadline else { result.failure = "deadline"; return result }
+                        guard e.now() < deadline else { result.failure = "deadline"; return result }
                         inspectButton(button)
                         if !requireUniqueEnd && (requireOutput ? result.outputMuted != nil : (requireEnd ? result.end != nil : result.microphone != nil)) { result.complete = true; return result }
                     }
@@ -466,18 +500,37 @@ struct VoiceBridge {
                 }
                 // A failed/truncated native search can fall back to traversal,
                 // but can never prove that a Voice call is absent.
-                readFailed = true
-                if result.failure.isEmpty { result.failure = "button_search:\(status.rawValue)" }
+                fail("button_search:\(status.rawValue)", error: status)
             }
             if [kAXStaticTextRole, kAXImageRole].contains(role ?? "") || isVoiceControlRole(role) { continue }
             let children = read("AXChildrenInNavigationOrder", element, required: false) as? [AXUIElement]
                 ?? read(kAXChildrenAttribute, element) as? [AXUIElement] ?? []
             if depth < maximumDepth {
                 queue.append(contentsOf: children.map { ($0, depth + 1) })
-            } else if !children.isEmpty { readFailed = true; result.failure = "depth_limit" }
+            } else if !children.isEmpty { fail("depth_limit") }
         }
-        result.complete = i == queue.count && !readFailed
-        if !result.complete && result.failure.isEmpty { result.failure = seen.count >= 12000 ? "node_limit" : "deadline" }
+        result.complete = i == queue.count && !readFailed && e.now() < deadline
+        if !result.complete && result.failure.isEmpty { result.failure = seen.count >= maximumNodes ? "node_limit" : "deadline" }
+        // Electron can detach a button during a read. Rebuild that negative tree
+        // once, within the SAME two-second/node budget and process lifetime. A
+        // positive control, timeout, other failure or second stale read stays
+        // authoritative; never reinterpret an incomplete read as idle.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        if recoverStale, staleElement, !otherFailure, !result.complete, result.nodes < maximumNodes,
+           result.end == nil, result.microphone == nil, result.outputMuted == nil,
+           let lifetime, e.now() < deadline, e.allowed(pid), e.lifetime(pid) == lifetime {
+            var fresh = voiceControls(pid, requireEnd: requireEnd, maximumDepth: maximumDepth,
+                maximumNodes: maximumNodes - result.nodes,
+                requireOutput: requireOutput, requireUniqueEnd: requireUniqueEnd, environment: e,
+                deadline: deadline, recoverStale: false)
+            fresh.nodes += result.nodes; fresh.timeouts += result.timeouts
+            fresh.depth = max(fresh.depth, result.depth)
+            if !e.allowed(pid) || e.lifetime(pid) != lifetime {
+                fresh = Controls(); fresh.failure = "process_changed"
+            }
+            e.recovered(fresh.complete)
+            return fresh
+        }
         return result
     }
 

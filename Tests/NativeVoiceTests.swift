@@ -1138,6 +1138,14 @@ import Foundation
         func closeIfEmpty() { if !adopted { closed = true } }
     }
     private static func warmVoiceDefaults(executable: URL) async throws {
+        precondition(CodexVoiceDraft.uniqueEmptyDraft([1, 2, 3], empty: { $0 == 2 }) == 2)
+        precondition(CodexVoiceDraft.uniqueEmptyDraft([1, 2], empty: { _ in false }) == nil)
+        precondition(CodexVoiceDraft.uniqueEmptyDraft([1, 2], empty: { _ in true }) == nil)
+        precondition(CodexVoiceDraft.isProjectPickerLabel("Choose project"))
+        precondition(CodexVoiceDraft.isProjectPickerLabel("Change project: Example"))
+        precondition(!CodexVoiceDraft.isProjectPickerLabel("Change project: "))
+        precondition(!CodexVoiceDraft.isProjectPickerLabel("Choose a project"))
+        precondition(!CodexVoiceDraft.isProjectPickerLabel("Change project"))
         precondition(CodexVoiceDraft.pickerFailureReason(CodexVoiceDraft.OwnershipFailure.inputChanged) == "input-changed")
         precondition(CodexVoiceDraft.pickerFailureReason(CodexVoiceDraft.OwnershipFailure.draftChanged) == "draft-changed")
         precondition(CodexVoiceDraft.pickerFailureReason(CancellationError()) == "cancelled")

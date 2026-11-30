@@ -27,7 +27,7 @@ extension HAgentControl {
             }
             return try await replies.prepare(event: event, thread: thread, turn: turn, question: request.string("questionID"), spokenText: request.string("spokenText"),
                                              manualFinish: request.arguments["manualFinish"] as? Bool ?? false,
-                                             stopSpeaking: request.arguments["stopSpeaking"] as? Bool ?? false)
+                                             stopSpeaking: request.arguments["stopSpeaking"] as? Bool ?? false, expiresAt: request.expires)
         }
         add("audioStarted", fields: event.merging(["startedUptime": .number(0...1e12), "startedWall": .number(0...1e12)]) { $1 }) { request in
             let ids = try request.notificationReplyIDs()

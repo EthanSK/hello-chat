@@ -7,8 +7,9 @@
  around an exact existing-chat speed action. No Voice shortcut here.
  Port/provenance — GPT-6.1 Sol
  ============================================================ */
-// Ethan's temporary Codex window is a new, unsent draft. Only its native settings
-// picker is operated here. NativeVoice remains the sole sender of the Voice shortcut.
+// Reuse an existing empty Codex draft for native defaults preservation. This
+// picker never creates, navigates, moves or closes a window. NativeVoice alone
+// sends the Voice shortcut. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
 import AppKit
 import ApplicationServices
 
@@ -70,9 +71,8 @@ final class CodexVoiceDraft: VoiceDraftPicker {
     private let app: AXUIElement
     private let window: AXUIElement
     private let pid: pid_t
-    private let previousApp: NSRunningApplication?
     private let originalInputCounters: [UInt32]
-    private static let changed = BridgeError.message("The temporary Codex window changed. Try starting Voice again.")
+    private static let changed = BridgeError.message("The Codex draft changed. Try starting Voice again.")
     private static func string(_ key: String, _ e: AXUIElement) -> String {
         VoiceBridge.attribute(key, e) as? String ?? ""
     }
@@ -105,52 +105,38 @@ final class CodexVoiceDraft: VoiceDraftPicker {
         (VoiceBridge.attribute(kAXWindowsAttribute, app) as? [AXUIElement] ?? [])
             .filter { string(kAXSubroleAttribute, $0) == kAXStandardWindowSubrole }
     }
-    private init(app: AXUIElement, window: AXUIElement, pid: pid_t, previousApp: NSRunningApplication?, inputCounters: [UInt32]) {
+    private init(app: AXUIElement, window: AXUIElement, pid: pid_t, inputCounters: [UInt32]) {
         self.app = app; self.window = window; self.pid = pid
-        self.previousApp = previousApp
         originalInputCounters = inputCounters
     }
+    // Replacement of the old File > New Window preparation. Borrow only one
+    // existing empty draft; an unavailable or ambiguous draft must refuse before
+    // defaults change. Creating another window is not a recovery strategy.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
     static func open(pid: pid_t) throws -> VoiceDraftPicker {
         guard AXIsProcessTrusted(), VoiceBridge.currentApplication()?.processIdentifier == pid else { throw changed }
-        guard let placement = draftPlacement() else {
-            throw BridgeError.message("Couldn’t identify the MacBook display for the temporary Codex window.")
-        }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.4)
-        guard let bar = element(kAXMenuBarAttribute, app),
-              let file = children(bar).first(where: { label($0) == "File" }),
-              let menu = children(file).first(where: { string(kAXRoleAttribute, $0) == kAXMenuRole }),
-              let new = children(menu).first(where: { string(kAXRoleAttribute, $0) == kAXMenuItemRole && label($0) == "New Window" })
-        else { throw BridgeError.message("Couldn’t find New Window in Codex.") }
-        let before = windows(app)
-        let previousApp = NSWorkspace.shared.frontmostApplication
-        let originalInputCounters = inputCounters()
-        try press(new)
-        let window: AXUIElement = try wait("Couldn’t identify the new Codex window.", seconds: 5) {
-            let added = windows(app).filter { candidate in !before.contains { CFEqual($0, candidate) } }
-            guard added.count < 2 else { throw changed }
-            return added.first
+        let counters = inputCounters()
+        let candidates = windows(app).map {
+            CodexVoiceDraft(app: app, window: $0, pid: pid, inputCounters: counters)
         }
-        guard inputCounters() == originalInputCounters else { throw changed }
-        let draft = CodexVoiceDraft(app: app, window: window, pid: pid, previousApp: previousApp, inputCounters: originalInputCounters)
-        var missing = "window"
-        do {
-            _ = try wait("Couldn’t verify the empty Codex draft.", seconds: 12) {
-                guard inputCounters() == originalInputCounters else { throw changed }
-                if let reason = draft.emptyProblem() { missing = reason; return nil as Bool? }
-                return true
-            }
-            // A newly created Electron window can reapply its own initial size while its
-            // renderer loads. Fit the verified empty draft after that required readiness,
-            // with failure cleanup covering placement too. Found by Claude Opus 5.5.
-            // Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-            try place(window, inside: placement, originalInputCounters: originalInputCounters)
-        } catch {
-            Diagnostics.shared.record("voice.draft.not_ready", info: ["check": missing])
-            draft.closeIfEmpty()
-            throw error
+        guard let draft = uniqueEmptyDraft(candidates, empty: { $0.empty() }),
+              inputCounters() == counters, VoiceBridge.currentApplication()?.processIdentifier == pid else {
+            throw BridgeError.message("Couldn’t verify an empty Codex draft.")
         }
         return draft
+    }
+    static func uniqueEmptyDraft<Draft>(_ drafts: [Draft], empty: (Draft) -> Bool) -> Draft? {
+        let candidates = drafts.filter(empty)
+        return candidates.count == 1 ? candidates.first : nil
+    }
+    // The native project picker keeps a selected project's name in its label;
+    // both forms identify the same new-chat control. Found by Claude Opus 5.5.
+    // Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    static func isProjectPickerLabel(_ label: String) -> Bool {
+        label == "Choose project" || (label.hasPrefix("Change project: ")
+            && !label.dropFirst("Change project: ".count).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     // Skip navigation and transcripts entirely. No settings lookup should depend on the
@@ -179,7 +165,7 @@ final class CodexVoiceDraft: VoiceDraftPicker {
         guard (VoiceBridge.attribute("AXDOMClassList", composer) as? [String])?.contains("ProseMirror") == true else { return "composer identity" }
         guard let placeholder = Self.children(composer).only,
               (VoiceBridge.attribute("AXDOMClassList", placeholder) as? [String])?.contains("placeholder") == true else { return "draft contents" }
-        guard named(kAXPopUpButtonRole, "Choose project") != nil else { return "new chat page" }
+        guard find(kAXPopUpButtonRole, matching: { Self.isProjectPickerLabel(Self.label($0)) }) != nil else { return "new chat page" }
         // Files, pasted images and other attached context can exist with an empty text area.
         if find(kAXButtonRole, matching: { Self.label($0).lowercased().hasPrefix("remove ") }) != nil { return "attached content" }
         return nil
@@ -319,61 +305,19 @@ final class CodexVoiceDraft: VoiceDraftPicker {
         }
         throw Self.changed
     }
+    // The protocol's legacy cleanup name now dismisses only our own picker.
+    // A borrowed user window must never be closed, moved or navigated. Found by
+    // Claude Opus 5.5. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
     func closeIfEmpty() {
-        guard Self.inputCounters() == originalInputCounters, empty(),
-              let close = Self.element(kAXCloseButtonAttribute, window) else { return }
-        let wasFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
-        let wasMain = VoiceBridge.attribute(kAXMainAttribute, window) as? Bool == true
-        guard (try? Self.press(close)) != nil, wasFront, wasMain else { return }
-        if let previousApp, previousApp.processIdentifier != pid,
-           NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
-            _ = previousApp.activate(options: [])
-        }
+        guard Self.inputCounters() == originalInputCounters, empty() else { return }
+        try? dismiss()
     }
     private static func inputCounters() -> [UInt32] {
         [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown].map {
             CGEventSource.counterForEventType(.hidSystemState, eventType: $0)
         }
     }
-    // Place only the uniquely created helper window before opening its picker, so it
-    // does not sit over another display's video during settings persistence.
-    // Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-    private static func draftPlacement() -> CGRect? {
-        if !Thread.isMainThread { return DispatchQueue.main.sync { draftPlacement() } }
-        let screens = NSScreen.screens
-        let builtIn = screens.filter { screen in
-            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
-            return CGDisplayIsBuiltin(CGDirectDisplayID(id.uint32Value)) != 0
-        }
-        guard builtIn.count == 1, let screen = builtIn.first, let primary = screens.first else { return nil }
-        let visible = screen.visibleFrame
-        let frame = CGRect(x: visible.minX, y: primary.frame.maxY - visible.maxY, width: visible.width, height: visible.height)
-        return frame
-    }
-    private static func place(_ window: AXUIElement, inside frame: CGRect, originalInputCounters: [UInt32]) throws {
-        func size() -> CGSize? {
-            guard let raw = VoiceBridge.attribute(kAXSizeAttribute, window), CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
-            var result = CGSize.zero
-            return AXValueGetValue(raw as! AXValue, .cgSize, &result) ? result : nil
-        }
-        guard let original = size() else { throw changed }
-        var wanted = CGSize(width: min(original.width, frame.width * 2 / 3), height: min(original.height, frame.height * 2 / 3))
-        if wanted != original {
-            guard let value = AXValueCreate(.cgSize, &wanted),
-                  AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, value) == .success else { throw changed }
-        }
-        _ = try wait("Couldn’t place the temporary Codex window.") { () -> Bool? in
-            guard inputCounters() == originalInputCounters else { throw changed }
-            guard let actual = size(), actual.width <= frame.width + 1, actual.height <= frame.height + 1 else { return nil }
-            var origin = CGPoint(x: (frame.midX - actual.width / 2).rounded(), y: (frame.midY - actual.height / 2).rounded())
-            guard let value = AXValueCreate(.cgPoint, &origin),
-                  AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, value) == .success,
-                  let raw = VoiceBridge.attribute(kAXPositionAttribute, window), CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
-            var observed = CGPoint.zero
-            guard AXValueGetValue(raw as! AXValue, .cgPoint, &observed) else { return nil }
-            return abs(observed.x - origin.x) <= 1 && abs(observed.y - origin.y) <= 1 ? true : nil
-        }
-    }
+
 }
 
 private extension Array {

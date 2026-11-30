@@ -4,7 +4,64 @@ import Foundation
 import SQLite3
 
 @main enum VoiceTimelineTests {
-    static func main() throws {
+    // Actual monitor admission waits are driven by its injected existing read,
+    // never a live Codex tree, new timer or guessed negative state. — GPT-6.1 Sol
+    @MainActor static func admissionReads() async {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("VoiceAdmission-" + UUID().uuidString)
+        let began = AsyncStream<Void>.makeStream()
+        var release: CheckedContinuation<Void, Never>?
+        var reads = 0
+        var presence: VoiceCallPresence = .unknown
+        let monitor = VoiceCallMonitor(home: root, read: { _, _ in
+            reads += 1
+            let started = ProcessInfo.processInfo.systemUptime
+            if reads == 1 {
+                await withCheckedContinuation { continuation in release = continuation; began.continuation.yield(()) }
+            }
+            return (.init(controlsPresent: false, controlsComplete: true, applicationAbsent: false,
+                          process: nil, ledger: nil), nil, [], started, [])
+        })
+        monitor.onChange = { presence = $0.presence }
+        monitor.start()
+        for await _ in began.stream { break }
+        let waiting = Task { await monitor.refreshForAdmission() }
+        await Task.yield()
+        release?.resume()
+        await waiting.value
+        precondition(reads == 2 && presence == .inactive,
+                     "Admission waits for a fresh settled publication and both required negative reads")
+        precondition(monitor.eventSourceCounts == (0, 0, 0), "An injected reader must never attach live event sources")
+        monitor.stop(); began.continuation.finish()
+
+        var incompleteReads = 0
+        let unknown = VoiceCallMonitor(home: root, read: { _, _ in
+            incompleteReads += 1
+            return (.init(controlsPresent: false, controlsComplete: false, applicationAbsent: false,
+                          process: nil, ledger: nil), nil, [], ProcessInfo.processInfo.systemUptime, [])
+        })
+        unknown.onChange = { presence = $0.presence }
+        unknown.start(); await unknown.refreshForAdmission()
+        precondition(presence == .unknown && incompleteReads >= 1,
+                     "A fresh incomplete read completes the work but never authorizes a reply")
+        unknown.stop()
+        // A stopped observer must release an admission waiter; its caller then
+        // rechecks desktop/listener/Voice/source readiness. — GPT-6.1 Sol
+        let stoppedBegan = AsyncStream<Void>.makeStream()
+        var stoppedRelease: CheckedContinuation<Void, Never>?
+        let stopped = VoiceCallMonitor(home: root, read: { _, _ in
+            await withCheckedContinuation { continuation in stoppedRelease = continuation; stoppedBegan.continuation.yield(()) }
+            return (.init(controlsPresent: false, controlsComplete: false, applicationAbsent: false,
+                          process: nil, ledger: nil), nil, [], ProcessInfo.processInfo.systemUptime, [])
+        })
+        stopped.start()
+        for await _ in stoppedBegan.stream { break }
+        let interrupted = Task { await stopped.refreshForAdmission() }
+        await Task.yield(); stopped.stop(); await interrupted.value
+        stoppedRelease?.resume(); stoppedBegan.continuation.finish()
+        print("Voice admission: fresh/coalesced/two-negative/unknown/stopped checks passed without native reads")
+    }
+    static func main() async throws {
+        await admissionReads()
         let url = URL(fileURLWithPath: CommandLine.arguments[1])
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         // Inert collector evidence: a passing read stays silent; an incomplete

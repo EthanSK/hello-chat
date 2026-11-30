@@ -154,6 +154,9 @@ struct VoiceTimeline {
     private var generation = UUID()
     private var refreshTask: Task<Void, Never>?
     private var refreshAgain = false
+    typealias ReadEvidence = (VoiceCallRead, pid_t?, [AXUIElement], TimeInterval, [AXUIElement])
+    private let readEvidence: ((URL, Bool) async -> ReadEvidence)?
+    private var admissionReads: [(TimeInterval, CheckedContinuation<Void, Never>)] = []
     private var metadataTask: Task<Void, Never>?
     private var metadataAgain = false
     private var workspace: [NSObjectProtocol] = []
@@ -164,20 +167,27 @@ struct VoiceTimeline {
     private let fileQueue = DispatchQueue(label: "HelloChat.voice-call-files", qos: .utility)
     private let database: URL
 
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+         read: ((URL, Bool) async -> ReadEvidence)? = nil) {
         database = VoiceTimeline.databaseURL(home: home)
+        readEvidence = read
     }
 
     func start() {
         guard !started else { refresh(); return }
         started = true; generation = UUID(); tracker = VoiceCallTracker()
-        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification,
-                     NSWorkspace.didActivateApplicationNotification, NSWorkspace.didWakeNotification] {
-            workspace.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
-                Task { @MainActor [weak self] in
-                    self?.refresh()
-                }
-            })
+        // An injected collector owns its trigger as well as its data. Do not
+        // connect inert fixtures to live app or database notifications.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        if readEvidence == nil {
+            for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification,
+                         NSWorkspace.didActivateApplicationNotification, NSWorkspace.didWakeNotification] {
+                workspace.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                    Task { @MainActor [weak self] in
+                        self?.refresh()
+                    }
+                })
+            }
         }
         refresh()
     }
@@ -185,11 +195,25 @@ struct VoiceTimeline {
     func stop() {
         started = false; generation = UUID(); refreshAgain = false
         refreshTask?.cancel(); refreshTask = nil
+        let waiting = admissionReads; admissionReads.removeAll()
+        for (_, continuation) in waiting { continuation.resume() }
         metadataTask?.cancel(); metadataTask = nil; metadataAgain = false
         for token in workspace { NSWorkspace.shared.notificationCenter.removeObserver(token) }
         workspace.removeAll(); removeAccessibilityObserver()
         for source in fileSources.values { source.cancel() }
         fileSources.removeAll()
+    }
+
+    // Notification prepare must not reject solely on an older cached unknown.
+    // Join this existing observer's next fresh settled publication, including its
+    // existing two-negative-read rule. No new observer, timer or assumed idle.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    func refreshForAdmission() async {
+        guard started else { return }
+        await withCheckedContinuation { continuation in
+            admissionReads.append((ProcessInfo.processInfo.systemUptime, continuation))
+            refresh()
+        }
     }
 
     // Native notifications coalesce behind one background read. There is no
@@ -203,7 +227,9 @@ struct VoiceTimeline {
             repeat {
                 self.refreshAgain = false
                 let database = self.database, readAudio = self.observesAudioState
-                let evidence = await Task.detached(priority: .utility) {
+                let evidence: ReadEvidence
+                if let readEvidence { evidence = await readEvidence(database, readAudio) }
+                else { evidence = await Task.detached(priority: .utility) {
                     let observedAt = ProcessInfo.processInfo.systemUptime
                     let absent = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
                         .filter { !$0.isTerminated }.isEmpty
@@ -226,7 +252,7 @@ struct VoiceTimeline {
                         microphoneMuted: sameCall ? state.microphone.map { $0 == .muted } : nil,
                         outputSilenced: sameCall ? state.outputMuted : nil)
                     return (read, state.pid, callElements, observedAt, audioElements)
-                }.value
+                }.value }
                 guard !Task.isCancelled, self.started, self.generation == generation else { break }
                 if let started = evidence.0.ledger?.startedAtMilliseconds.values.max(), started != self.lastSessionStart {
                     self.lastSessionStart = started
@@ -239,14 +265,25 @@ struct VoiceTimeline {
                     observation.observedAt = evidence.3
                     self.onChange?(observation)
                 }
+                if !result.readAgain {
+                    let ready = self.admissionReads.filter { $0.0 <= evidence.3 }
+                    self.admissionReads.removeAll { $0.0 <= evidence.3 }
+                    for (_, continuation) in ready { continuation.resume() }
+                }
                 self.refreshAgain = self.refreshAgain || result.readAgain
                 guard !Task.isCancelled, self.started, self.generation == generation else { break }
-                await self.installAccessibilityObserver(pid: evidence.1, callElements: evidence.2, audioElements: evidence.4)
-                guard !Task.isCancelled, self.started, self.generation == generation else { break }
-                self.installFileObservers()
+                if self.readEvidence == nil {
+                    await self.installAccessibilityObserver(pid: evidence.1, callElements: evidence.2, audioElements: evidence.4)
+                    guard !Task.isCancelled, self.started, self.generation == generation else { break }
+                    self.installFileObservers()
+                }
             } while self.refreshAgain && !Task.isCancelled && self.started
             if self.generation == generation { self.refreshTask = nil }
         }
+    }
+
+    var eventSourceCounts: (workspace: Int, controls: Int, files: Int) {
+        (workspace.count, registrations.count, fileSources.count)
     }
 
     private func metadataChanged() {

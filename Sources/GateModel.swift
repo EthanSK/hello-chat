@@ -1320,6 +1320,9 @@ import SwiftUI
         }
         listener.onText = { [weak self] text, timings in self?.heard(text, timings: timings) }
         notificationReplies.currentReadiness = { [weak self] in self?.notificationReplyReadiness(requiresListening: true) ?? .desktopUnavailable }
+        notificationReplies.refreshAdmissionReadiness = { [weak self] in
+            await self?.voiceCalls.refreshForAdmission()
+        }
         notificationReplies.currentTypedReadiness = { [weak self] in self?.notificationReplyReadiness(requiresListening: false) ?? .desktopUnavailable }
         // Notification controls share the existing spelling store without becoming
         // ambient commands. Each admitted attempt freezes these exact forms. — GPT-6.1 Sol

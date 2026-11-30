@@ -85,7 +85,7 @@ enum ModelBarVoiceSpeed {
         }
         var appliedReceipt: Receipt?
         let apply: @Sendable () async -> CodexChatSpeed.Result = { @MainActor in
-            // The defaults owner can temporarily hold an empty window. Bind the bar to this
+            // The defaults owner can borrow an existing empty draft. Bind the bar to this
             // call again before asking it to operate; never use whichever composer is focused. — GPT-6.1 Sol
             guard await current() else { return failed("changed") }
             guard e.available(speed) else { return failed("modelBarUnavailable") }
@@ -99,7 +99,7 @@ enum ModelBarVoiceSpeed {
         let applied: CodexChatSpeed.Result
         if before.speed == speed {
             // An already-selected native state needs bar confirmation, but no temporary
-            // defaults mutation or extra draft window. — GPT-6.1 Sol
+            // defaults mutation or borrowed draft. — GPT-6.1 Sol
             applied = await apply()
         } else {
             guard e.available(speed) else { return failed("modelBarUnavailable") }

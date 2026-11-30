@@ -62,6 +62,7 @@ import Foundation
     @Published private(set) var lastPhase: NotificationReplyCore.Phase?
     @Published private(set) var lastReason = ""
     var currentReadiness: () -> Readiness = { .listenerUnavailable }
+    var refreshAdmissionReadiness: (() async -> Void)?
     // Typing still needs verified desktop/Voice/source identity, but a microphone
     // interruption cannot replace or destroy an already user-owned typed draft.
     var currentTypedReadiness: (() -> Readiness)?
@@ -149,9 +150,17 @@ import Foundation
         recoverRelayCleanup()
     }
 
-    func prepare(event: UUID, thread: UUID, turn: UUID?, question: String, spokenText: String, manualFinish: Bool = false, stopSpeaking: Bool = false) async throws -> [String: Any] {
+    func prepare(event: UUID, thread: UUID, turn: UUID?, question: String, spokenText: String, manualFinish: Bool = false, stopSpeaking: Bool = false, expiresAt: Double = .infinity) async throws -> [String: Any] {
         recoverRelayCleanup()
         guard !spokenText.isEmpty, spokenText.count <= 2048, question.count <= 160 else { throw Failure.invalidEvent }
+        // Refresh unknown evidence through the current monitor before creating an
+        // attempt. Recheck every admission guard after the await; duplicate prepares
+        // and disabled/listening/Voice/source changes still use their original rules.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        if sessions[event] == nil, readiness == .voiceUnknown || (manualFinish && typingReadiness == .voiceUnknown) {
+            await refreshAdmissionReadiness?()
+        }
+        guard !Task.isCancelled else { throw Failure.unavailable }
         if let existing = sessions[event] {
             guard existing.thread == thread, existing.turn == turn, existing.question == question,
                   existing.core.manualFinish == manualFinish,
@@ -160,6 +169,7 @@ import Foundation
             return snapshot(existing)
         }
         guard !interceptsSpeech else { throw Failure.busy }
+        guard wallClock() < expiresAt else { throw Failure.unavailable }
         prune()
         let speech = readiness
         // An undocked Mac may stop automatic listening. Explicit typing needs no
@@ -179,12 +189,21 @@ import Foundation
             do {
                 let origin = try await captureOrigin(thread, turn, question)
                 guard sessions[event] === session, session.core.phase == .preparing else { return snapshot(session) }
-                session.origin = origin
-                installObservers(session)
+                // The existing control request lasts three seconds. Fresh Voice
+                // evidence may take real work, but cannot extend that authority.
+                // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+                if wallClock() >= expiresAt { session.core.cancel("prepare-expired", unavailable: true) }
+                else if dispatchReadiness(session) != .ready { session.core.cancel(dispatchReadiness(session).rawValue, unavailable: true) }
+                else { session.origin = origin; installObservers(session) }
             } catch { session.core.cancel(Self.reason(error), unavailable: true) }
             publish(session)
         }
         await files.flush()
+        if wallClock() >= expiresAt, session.core.phase == .preparing {
+            session.core.cancel("prepare-expired", unavailable: true)
+            publish(session)
+            await files.flush()
+        }
         return snapshot(session)
     }
 
