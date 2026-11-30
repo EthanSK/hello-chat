@@ -525,10 +525,11 @@ struct StandaloneWake {
         if allowEmbedded, let first = right.first,
            ["never", "did", "didn", "didnt", "won", "wont"].contains(first) { return false }
         // The incident's “um Forward” is still a direct navigation request. Use the
-        // complete sentence prefix so a timed/audio gap cannot erase “I said” or “don't”.
+        // written prefix after any validated earlier command, so a timed/audio gap
+        // cannot erase “I said” or “don't” or let a custom phrase poison the next request.
         // This is navigation-only; wake, End, music and value commands keep their rules. — GPT-6.1 Sol
         if allowLeadingHesitation {
-            let prefix = context[(sentenceStarts.last(where: { $0 <= start }) ?? 0)..<start]
+            let prefix = context[max(sentenceStarts.last(where: { $0 <= start }) ?? 0, commandSequence.before(start))..<start]
             let hesitations = DirectCommandSequence.hesitations
             // Keep the old anti-quotation/negation protection across a hesitation,
             // without letting an unrelated earlier "uh" poison this request.

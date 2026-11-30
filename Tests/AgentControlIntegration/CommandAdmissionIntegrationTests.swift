@@ -107,4 +107,16 @@ import XCTest
         model.setCommandEnabled(true, command: try XCTUnwrap(HomeCommand.containing(.forwardPhrase)))
         await model.notificationReplies.shutdown()
     }
+    func testConfiguredPriorCommandCannotPoisonLaterHesitation() async throws {
+        let effects = Effects(), model = try model(effects)
+        let original = model.nextTrackPhrase
+        defer { model.nextTrackPhrase = original }
+        model.nextTrackPhrase = "Say next"
+        XCTAssertTrue(model.commandFixtureFrame("Say next, um go forward", reset: true))
+        XCTAssertEqual(effects.mediaPairs, 1); XCTAssertEqual(effects.buttons, [4])
+        XCTAssertEqual(effects.cues, ["NextTrack", "Forward"])
+        XCTAssertTrue(model.commandFixtureFrame("I said um go forward", reset: true))
+        XCTAssertEqual(effects.buttons, [4]); XCTAssertEqual(effects.cues, ["NextTrack", "Forward"])
+        await model.notificationReplies.shutdown()
+    }
 }

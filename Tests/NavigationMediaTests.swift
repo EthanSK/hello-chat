@@ -259,6 +259,16 @@ import Foundation
         }
         let sequenceSlots: [PhraseSlot] = [.nextTrackPhrase, .showVoicePhrase, .showTranscriptionPhrase, .pauseMusicPhrase, .playMusicPhrase, .zoomInPhrase, .zoomOutPhrase, .rewindVideoPhrase, .callDotPhrase, .hangUpDotPhrase]
         let sequencePatterns = sequenceSlots.map { PhrasePattern(slot: $0, text: $0.defaultText, similar: false, dictionaries: .init()) } + navPatterns
+        let customSequence: [PhraseSlot: [PhrasePattern]] = [
+            .nextTrackPhrase: [.init(slot: .nextTrackPhrase, text: "Say next", similar: false, dictionaries: .init())],
+            .forwardPhrase: [navPatterns[1]]]
+        for text in ["Say next, um go forward", "Say next, go forward", "I said um go forward"] {
+            var detector = CommandPhraseDetectors<PhraseSlot>(); detector.audio(level: 0.2, seconds: 0.1)
+            detector.update(text, at: 1)
+            let expected: [PhraseSlot] = text.hasPrefix("I") ? [] : [.nextTrackPhrase, .forwardPhrase]
+            check(detector.poll(at: 1, aliases: customSequence, directOnly: true).map(\.command) == expected,
+                  "A validated custom phrase cannot poison later hesitation or erase an actual quotation")
+        }
         for slot in sequenceSlots {
             let pattern = sequencePatterns.first { $0.text == slot.defaultText }!
             let prefix = slot == .rewindVideoPhrase ? "Rewind video twenty seconds" : slot.defaultText
