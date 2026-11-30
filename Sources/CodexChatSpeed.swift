@@ -108,7 +108,9 @@ enum CodexChatSpeed {
         resolve: () async -> VoicePeerReceipt = { await Task.detached { VoicePeerControl.localStatus() }.value },
         open: (Int32?, URL) async -> Bool = VoiceBridge.openChat,
         apply: (VoicePeerCall) async -> Result = { call in
-            await CodexVoiceSpeed.shared.existingChatSpeed(thread: call.thread, expectedCall: call)
+            // Keep the button/menu/Shortcuts route on the same draft-free operation
+            // as spoken speed. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            await ModelBarVoiceSpeed.perform(call: call, modelPolicy: .preserve)
         }
     ) async -> Result {
         let before = await resolve()
