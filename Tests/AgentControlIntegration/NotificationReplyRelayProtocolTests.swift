@@ -121,7 +121,7 @@ final class NotificationReplyRelayProtocolTests: XCTestCase {
         try h.close(); XCTAssertEqual(try relay.ownership(), .relinquished)
     }
     func testCleanupScansPastFirstCompletionAndPreservesUserTakeoverAndPin() throws {
-        for takeover in ["none", "new-human", "second-turn", "pinned", "custom-section", "new-goal", "during-metadata-read"] {
+        for takeover in ["none", "unloaded", "running", "missing-status", "new-human", "second-turn", "pinned", "custom-section", "new-goal", "during-metadata-read"] {
             let f = try fixture(), broker = "Exact fixed broker fixture", turn = UUID().uuidString
             try persist(f)
             let relay = try NotificationReplyRelay.verifyBlank(thread: f.relay, rollout: f.path).bindingBroker(broker)
@@ -147,13 +147,51 @@ final class NotificationReplyRelayProtocolTests: XCTestCase {
                 if method == "thread/read" {
                     if takeover == "during-metadata-read" { try append(newHuman) }
                     let section: Any = takeover == "pinned" ? "pinned" : takeover == "custom-section" ? "custom" as Any : NSNull()
-                    return ["thread": ["id": f.relay.uuidString.lowercased(), "section": section, "status": ["type": "idle"]]]
+                    let status = takeover == "unloaded" ? "notLoaded" : takeover == "running" ? "running" : takeover == "missing-status" ? "" : "idle"
+                    return ["thread": ["id": f.relay.uuidString.lowercased(), "section": section, "status": ["type": status]]]
                 }
                 if method == "thread/goal/get" { return takeover == "new-goal" ? ["goal": ["objective": "new user work"]] : [:] }
                 XCTAssertEqual(method, "thread/archive"); archived += 1; return [:]
             }
-            if takeover == "none" { try relay.archiveIfOwned(request: request); XCTAssertEqual(archived, 1) }
+            if ["none", "unloaded"].contains(takeover) { try relay.archiveIfOwned(request: request); XCTAssertEqual(archived, 1) }
             else { XCTAssertThrowsError(try relay.archiveIfOwned(request: request), takeover); XCTAssertEqual(archived, 0) }
+        }
+    }
+    // Actual Desktop native McpToolCall receipt shape, kept separate from destination arrival.
+    // Only inert file records and the production parser; no host tool, model or send. — GPT-6.1 Sol
+    func testNativeAcceptanceRequiresOneExactBoundEnvelopeAndReceipt() throws {
+        for defect in ["none", "target", "message", "source", "turn", "environment", "host", "missing-host", "status", "error", "integer-error", "receipt", "receipt-extra", "no-content", "late-action", "future-completion", "boolean-clock", "duplicate", "human"] {
+            let f = try fixture(), broker = "Exact broker", event = UUID()
+            let message = try f.origin.candidateMessage(event: event, spokenText: "Exact question", body: "Yes")
+            let identity = try f.origin.replyIdentity(event: event, spokenText: "Exact question", body: "Yes").acceptingRelay(from: f.relay)
+            var arguments: [String: Any] = ["threadId": f.origin.thread.uuidString.lowercased(), "hostId": "local", "prompt": message]
+            if defect == "target" { arguments["threadId"] = UUID().uuidString }
+            if defect == "message" { arguments["prompt"] = message + " extra" }
+            if defect == "host" { arguments["hostId"] = "remote" }
+            if defect == "missing-host" { arguments["hostId"] = nil }
+            var receipt: [String: Any] = ["threadId": defect == "receipt" ? UUID().uuidString : f.origin.thread.uuidString.lowercased()]
+            if defect == "receipt-extra" { receipt["queued"] = true }
+            let text = String(decoding: try JSONSerialization.data(withJSONObject: receipt), as: UTF8.self)
+            let error: Any = defect == "integer-error" ? 0 : defect == "error" ? true : false
+            let item: [String: Any] = ["type": "McpToolCall", "id": "native-send-1", "server": "codex_app", "tool": "send_message_to_thread",
+                "environmentId": defect == "environment" ? "remote" : "local", "status": defect == "status" ? "running" : "completed",
+                "arguments": arguments, "result": ["isError": error, "content": defect == "no-content" ? [] : [["type": "text", "text": text]]]]
+            let payload: [String: Any] = ["type": "item_completed", "thread_id": defect == "source" ? UUID().uuidString : f.relay.uuidString.lowercased(),
+                "turn_id": defect == "turn" ? UUID().uuidString : f.firstTurn.uuidString.lowercased(), "item": item,
+                "started_at_ms": defect == "late-action" ? 501_000 : 450_000,
+                "completed_at_ms": defect == "boolean-clock" ? true : defect == "future-completion" ? 470_000 : 451_000]
+            let native: [String: Any] = ["type": "event_msg", "payload": payload]
+            var rows: [[String: Any]] = [["type": "event_msg", "payload": ["type": "task_started", "turn_id": f.firstTurn.uuidString]],
+                ["type": "response_item", "payload": ["role": "user", "content": [["type": "input_text", "text": broker]]]], native]
+            if defect == "duplicate" { rows.append(native) }
+            rows.append(["type": "event_msg", "payload": ["type": "task_complete", "turn_id": f.firstTurn.uuidString]])
+            if defect == "human" { rows.append(["type": "event_msg", "payload": ["type": "user_message", "message": "New work"]]) }
+            try persist(f, extra: rows)
+            var info = stat(); XCTAssertEqual(lstat(f.path.path, &info), 0)
+            let relay = NotificationReplyRelay(thread: f.relay, rollout: f.path, inode: UInt64(info.st_ino)).bindingBroker(broker)
+            let accepted = try relay.acceptedSend(to: f.origin.thread, reply: identity, sendBefore: 500, now: 460)
+            if defect == "none" { XCTAssertEqual(accepted, 451) }
+            else { XCTAssertNil(accepted, defect) }
         }
     }
     func testCleanupRecordIsPrivateMetadataAndCannotAuthorizeAnotherSend() throws {

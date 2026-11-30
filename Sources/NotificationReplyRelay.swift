@@ -133,11 +133,17 @@ struct NotificationReplyRelay {
         return state.ownership == .running && state.brokerSeen
     }
     func ownership() throws -> Ownership { try inspectOwnership().ownership }
-    private func inspectOwnership() throws -> (ownership: Ownership, brokerSeen: Bool) {
+    private func boundRecords() throws -> [[String: Any]] {
         let (data, currentInode) = try Self.contents(rollout, limit: 2 * 1024 * 1024)
         guard currentInode == inode else { throw Failure.relayUnavailable }
+        return try Self.records(data)
+    }
+    private func inspectOwnership() throws -> (ownership: Ownership, brokerSeen: Bool) {
+        try inspectOwnership(boundRecords())
+    }
+    private func inspectOwnership(_ rows: [[String: Any]]) throws -> (ownership: Ownership, brokerSeen: Bool) {
         var started: UUID?, ended = false, brokerSeen = false
-        for row in try Self.records(data) {
+        for row in rows {
             guard let payload = row["payload"] as? [String: Any] else { continue }
             if row["type"] as? String == "response_item", payload["role"] as? String == "user" {
                 guard !brokerSeen, !ended, let content = payload["content"] as? [[String: Any]] else { return (.relinquished, brokerSeen) }
@@ -169,6 +175,61 @@ struct NotificationReplyRelay {
         return (ended ? .completed : .running, brokerSeen && started != nil)
     }
 
+    // Observe the actual native host-tool acknowledgement, not the model's final text. This
+    // never sends or retries. The original action deadline stays unchanged; the existing queued
+    // arrival allowance can start at this confirmed acceptance while the destination is busy. — GPT-6.1 Sol
+    func acceptedSend(to destination: UUID, reply: NotificationReplyOrigin.ReplyIdentity,
+                      sendBefore: Double, now: Double) throws -> Double? {
+        try acceptedSend(to: destination, reply: reply, sendBefore: sendBefore, observationClock: { now })
+    }
+    func acceptedSend(to destination: UUID, reply: NotificationReplyOrigin.ReplyIdentity,
+                      sendBefore: Double, observationClock: () -> Double) throws -> Double? {
+        guard sendBefore.isFinite else { return nil }
+        let rows = try boundRecords(), owner = try inspectOwnership(rows)
+        guard owner.ownership != .relinquished, owner.brokerSeen else { return nil }
+        // Observe after reading the bound records, never from the time a utility
+        // task was scheduled. A delayed read can legitimately see a newer receipt.
+        let now = observationClock()
+        guard now.isFinite else { return nil }
+        let turn = rows.compactMap { row -> UUID? in
+            guard row["type"] as? String == "event_msg", let value = row["payload"] as? [String: Any],
+                  value["type"] as? String == "task_started", let id = value["turn_id"] as? String else { return nil }
+            return UUID(uuidString: id)
+        }.first
+        var seen: Set<String> = [], accepted: Double?
+        for row in rows {
+            guard row["type"] as? String == "event_msg", let payload = row["payload"] as? [String: Any],
+                  payload["type"] as? String == "item_completed", let item = payload["item"] as? [String: Any],
+                  item["type"] as? String == "McpToolCall", item["server"] as? String == "codex_app",
+                  item["tool"] as? String == "send_message_to_thread" else { continue }
+            guard let id = item["id"] as? String, !id.isEmpty else { return nil }
+            guard seen.insert(id).inserted else { return nil }
+            guard seen.count == 1,
+                  (payload["thread_id"] as? String).flatMap(UUID.init(uuidString:)) == thread,
+                  (payload["turn_id"] as? String).flatMap(UUID.init(uuidString:)) == turn, turn != nil,
+                  item["environmentId"] as? String == "local", item["status"] as? String == "completed",
+                  let arguments = item["arguments"] as? [String: Any], Set(arguments.keys) == ["threadId", "hostId", "prompt"],
+                  (arguments["threadId"] as? String).flatMap(UUID.init(uuidString:)) == destination,
+                  arguments["hostId"] as? String == "local", let message = arguments["prompt"] as? String, reply.matchesMessage(message),
+                  let result = item["result"] as? [String: Any], let error = result["isError"] as? NSNumber,
+                  CFGetTypeID(error) == CFBooleanGetTypeID(), !error.boolValue,
+                  let content = result["content"] as? [[String: Any]], content.count == 1,
+                  content[0]["type"] as? String == "text", let text = content[0]["text"] as? String,
+                  let receipt = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+                  Set(receipt.keys) == ["threadId"], (receipt["threadId"] as? String).flatMap(UUID.init(uuidString:)) == destination,
+                  let started = Self.milliseconds(payload["started_at_ms"]),
+                  let completed = Self.milliseconds(payload["completed_at_ms"]),
+                  started > 0, started <= sendBefore, completed >= started, completed <= now + 0.5 else { return nil }
+            accepted = completed
+        }
+        return accepted
+    }
+    private static func milliseconds(_ value: Any?) -> Double? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue.isFinite else { return nil }
+        return number.doubleValue / 1000
+    }
+
     func archive(executable: URL) throws {
         guard try completed() else { throw Failure.relayUnavailable }
         let client = CodexConfigClient(); try client.start(executable, environment: nil); defer { client.close() }
@@ -182,7 +243,11 @@ struct NotificationReplyRelay {
         let metadata = try request("thread/read", ["threadId": thread.uuidString.lowercased(), "includeTurns": false])
         guard let item = metadata["thread"] as? [String: Any], (item["id"] as? String)?.lowercased() == thread.uuidString.lowercased(),
               item["section"] == nil || item["section"] is NSNull || item["section"] as? String == "threads",
-              (item["status"] as? [String: Any])?["type"] as? String == "idle" else { throw Failure.relayTakenOver }
+              let status = (item["status"] as? [String: Any])?["type"] as? String,
+              ["idle", "notLoaded"].contains(status) else { throw Failure.relayTakenOver }
+        // Native Desktop reports an unloaded completed relay as notLoaded. Its cold state
+        // is not user takeover: exact single-turn ownership, section and goal checks below
+        // still authorize only this app-owned relay's cleanup. — GPT-6.1 Sol
         let goal = try request("thread/goal/get", ["threadId": thread.uuidString.lowercased()])
         guard Set(goal.keys).isSubset(of: ["goal"]), goal["goal"] == nil || goal["goal"] is NSNull,
               try ownership() == .completed else { throw Failure.relayTakenOver }

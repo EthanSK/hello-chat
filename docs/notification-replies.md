@@ -44,6 +44,10 @@ No new listener/poller is introduced. End/Cancel/guard decisions stop renewal an
 seven-second cleanup allowance from that first decision, followed by actual FIFO finalization.
 Legacy/no-feature deadlines and the finite five-second initial opportunity stay unchanged.
 
+An explicit click can take over the same manual attempt as a typed draft. The app alone owns that draft; recognition cannot edit it or execute controls within it. The panel becomes keyboard-eligible only on the clicked display after synchronous app admission. Cancel uses the existing dismissal; Reply uses the canonical `end-reply` media/FIFO cleanup and once-only claim. The envelope records `inputKind:typed` and `finish:reply-button` instead of claiming microphone transcription.
+
+If listening is off or unavailable, a manual-capable client may receive a typed-only opportunity only after the independent desktop, Voice and Codex checks pass. No microphone is started. Audio exit or confirmed visual readiness still opens the actual opportunity; it ends at the existing five-second bound without inventing a recognition drain. `canSayReply:false` prevents spoken-control promises. Legacy automatic clients retain their old admission behavior.
+
 An accepted manual Reply also owns a separate browser-video pause through Agent Flow Bridge.
 The initial Say Reply window still lets the original speaker resume video after TTS. At confirmed
 composing, the app requires a fresh `replyVideoPauseLeaseV1` capability before acquiring one named
@@ -169,6 +173,10 @@ native deep link, bound to the same Desktop process. New input, dismissal, proce
 revoked readiness suppresses navigation. A navigation failure never resends or changes delivery.
 Delivery may arrive between the origin agent's actions; this cannot cancel an in-flight tool or
 promise zero latency.
+
+The private snapshot additionally advertises `outcomeProtocolVersion:1`, exact `turnID` (UUID or empty string), `questionID`, `releaseAcknowledged`, `replyAccepted` and `delivery`. Delivery contains `state` (`not-submitted`, `pending`, `arrived` or `unconfirmed`), `sendClaimed`, original immutable `sendBeforeWall`, and `observeBeforeWall`. Observation is null until exact native acceptance, then one immutable accepted-time plus the existing sixty-second arrival allowance. Action/claim expiry is never extended. Native acceptance requires the exact owned source/turn/tool/local target, complete envelope digest, success result and valid action timestamps, not model prose. A delayed receipt is compared with the actual read-time clock; an archive error cannot erase that proof.
+
+A question producer observes only this original private status after literal FIFO finalization, while yielding its own tool so arrival can reach the busy source. It never renews status, claims, sends, retries or interprets metadata as permission. Missing state and observation uncertainty do not mean No or prove no reply. Authoritative closed-unsent or terminal-unconfirmed outcomes can inform the still-needed question workflow, after checking newer input.
 
 The existing file-watcher mechanism observes the relay's matching terminal turn before archiving ONLY
 that app-owned chat. A private metadata-only cleanup record permits a later app startup/prepare to

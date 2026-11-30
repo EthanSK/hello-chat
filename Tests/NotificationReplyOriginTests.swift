@@ -40,6 +40,14 @@ import SQLite3
         check(approvalEnvelope.contains("Required tool confirmations and physical handoffs still use their mandated process"), "Spoken approval does not bypass required tool or physical confirmation")
         check(approvalEnvelope.contains("background speech, an echo, ambiguous, or superseded by newer user input"), "Unrelated and uncertain speech protections remain")
         check(!approvalEnvelope.contains("not typed text or formal permission") && !approvalEnvelope.contains("purchase, deletion, credential, permission"), "No blanket prohibition of related spoken approvals remains")
+        let typedBody = "Yes, you may. End reply is the label I meant."
+        let typedEnvelope = try origin.candidateMessage(event: approvalEvent, spokenText: approvalQuestion, body: typedBody, typed: true)
+        let typedJSON = try JSONSerialization.jsonObject(with: Data(typedEnvelope.components(separatedBy: "\n").last!.utf8)) as! [String: String]
+        check(typedJSON["inputKind"] == "typed" && typedJSON["finish"] == "reply-button", "Typed input has truthful submit provenance")
+        check(typedJSON["observedReply"] == typedBody && typedJSON["spokenMessage"] == approvalQuestion, "Typed controls are literal data and original reference stays exact")
+        check(!typedEnvelope.contains("recognizer heard") && typedEnvelope.contains("required tool confirmations"), "Typed envelope does not invent speech or bypass mandatory confirmations")
+        let typedIdentity = try origin.replyIdentity(event: approvalEvent, spokenText: approvalQuestion, body: typedBody, typed: true)
+        check(typedIdentity.matchesMessage(typedEnvelope) && !typedIdentity.matchesMessage(approvalEnvelope), "Arrival and native acceptance bind the same exact typed envelope")
         try origin.validate(); checks += 1
         fails("unknown thread cannot select latest") { _ = try NotificationReplyOrigin.capture(thread: UUID(), turn: nil, question: "", home: home) }
         fails("different source turn is stale") { _ = try NotificationReplyOrigin.capture(thread: thread, turn: UUID(), question: "", home: home) }

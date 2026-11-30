@@ -108,15 +108,15 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     }
     // Shown under the field. App prefixes are followed by an app name; both bring an app forward,
     // opening it if needed (Ethan, 14 November 2026: "open should switch ... make it interchangeable").
+    static let volumeChangeHelp = "Say plus ten or minus ten to raise or lower it by ten percentage points."
     var example: String? {
         switch self {
         case .switchAppPhrase: return "Say a phrase followed by an app name."
         case .rewindVideoPhrase: return "A phrase with a duration uses that duration."
-        case .spotifyVolumePhrase: return "Say a phrase followed by a volume from 0 to 100."
+        case .spotifyVolumePhrase, .outputVolumePhrase, .youtubeVolumePhrase:
+            return "Say a phrase followed by a volume from 0 to 100. \(Self.volumeChangeHelp)"
         case .setSpeedPhrase: return "Say a phrase followed by Standard, Fast or Ultrafast."
         case .showChatPhrase: return "Say a phrase followed by the chat’s name. An approximate name works when it has one clear match."
-        case .outputVolumePhrase: return "Say a phrase followed by a volume from 0 to 100."
-        case .youtubeVolumePhrase: return "Say a phrase followed by a volume from 0 to 100."
 
         default: return nil
         }
@@ -235,7 +235,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
                             "Silent speakers": ["Silent the speakers"], "Silent speaker": ["Silent the speaker"],
                             // Keep “shush” and its repeated-h transcriptions in one editable dictionary,
                             // bounded by the existing 120-character spelling limit. No global fuzzy rule. — GPT-6.1 Sol
-                            "Shush": ["Shoosh", "Shut up"] + (2...119).map { "S" + String(repeating: "h", count: $0) }
+                            "Shush": ["Shoosh", "Shut up", "Be quiet"] + (2...119).map { "S" + String(repeating: "h", count: $0) }
                                 + (2...116).map { "Shus" + String(repeating: "h", count: $0) }],
             .silencePhrase: ["Silence Chat": ["Silence Chatt"], "Silence speakers": ["Silence the speakers"],
                              "Silence speaker": ["Silence the speaker"]],
@@ -282,7 +282,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         // Ethan's paired “unshush” uses the same bounded spelling family, with no
         // second fuzzy matcher or a live Voice toggle during configuration. — GPT-6.1 Sol
         rows[.unsilencePhrase, default: [:]]["Unshush"] = (rows[.silentPhrase]?["Shush"] ?? [])
-            .filter { PhraseList.key($0) != "shutup" }.map { "Un" + $0 }
+            .filter { !["shutup", "bequiet"].contains(PhraseList.key($0)) }.map { "Un" + $0 }
             .filter { $0.count <= 120 }
         return rows.mapValues { forms in Dictionary(uniqueKeysWithValues: forms.map { (PhraseList.key($0.key), $0.value) }) }
     }()

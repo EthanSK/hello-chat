@@ -19,6 +19,23 @@ struct CodexWindowWidth {
         var paintedFrame: CGRect? = nil
     }
     enum Outcome: String { case confirmed, unchanged, unavailable, unconfirmed }
+    // Ethan's physical click can become visible before its event counter advances.
+    // Read the level as well as the generation; Caps Lock is a setting, not a held modifier. — GPT-6.1 Sol
+    struct PhysicalInput {
+        let buttonsDown: [Bool]
+        let modifiers: [CGEventFlags]
+        var isClear: Bool {
+            let held: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]
+            return !buttonsDown.contains(true) && modifiers.allSatisfy { $0.intersection(held).isEmpty }
+        }
+        static func current() -> Self {
+            let states: [CGEventSourceStateID] = [.hidSystemState, .combinedSessionState]
+            let buttons: [CGMouseButton] = [.left, .right, .center]
+            return .init(buttonsDown: states.flatMap { state in
+                buttons.map { CGEventSource.buttonState(state, button: $0) }
+            }, modifiers: states.map { CGEventSource.flagsState($0) })
+        }
+    }
     struct Environment {
         let read: () -> Target?
         let resize: (CGSize) -> Bool
@@ -60,6 +77,7 @@ struct CodexWindowWidth {
         // Shrinking retains the existing size-then-position order. — GPT-6.1 Sol
         let positionFirst = requested.width > before.frame.width && !Self.close(before.frame.origin, requested.origin)
         if positionFirst {
+            guard e.permitted() else { return .unavailable }
             guard e.position(requested.origin) else { return .unconfirmed }
             e.didDispatch()
             guard let moved = settled(from: before, matching: {
@@ -67,6 +85,7 @@ struct CodexWindowWidth {
             }), e.permitted(), e.read() == moved else { return .unconfirmed }
         }
         if !Self.close(before.frame.size, requested.size) {
+            guard e.permitted() else { return positionFirst ? .unconfirmed : .unavailable }
             guard e.resize(requested.size) else { return .unconfirmed }
             e.didDispatch()
         }
@@ -75,7 +94,7 @@ struct CodexWindowWidth {
             guard !positionFirst else { return .unconfirmed } // Never issue a second position after an uncertain refit.
             guard e.permitted(), let current = e.read(), Self.sameOwner(before, current),
                   Self.close(current.frame.size, requested.size) else { return .unconfirmed }
-            guard e.position(requested.origin) else { return .unconfirmed }
+            guard e.permitted(), e.position(requested.origin) else { return .unconfirmed }
             e.didDispatch()
         }
         guard settled(from: before, matching: { Self.close($0.frame, requested) }) != nil else { return .unconfirmed }
@@ -173,8 +192,11 @@ struct CodexWindowWidth {
         private func permitted() -> Bool {
             guard DesktopSessionState.current == .interactive, AXIsProcessTrusted(),
                   let current = VoiceBridge.currentApplication() else { return false }
-            return current.processIdentifier == pid && current.launchDate == launched && current.executableURL == executable
-                && Self.activeDisplay(display) == displayNumber && CGDisplayBounds(displayNumber) == displayFrame
+            guard current.processIdentifier == pid && current.launchDate == launched && current.executableURL == executable,
+                  Self.activeDisplay(display) == displayNumber, CGDisplayBounds(displayNumber) == displayFrame else { return false }
+            // Last native gate in read AND both setters: no cached input state, and
+            // no wait/retry after a held button or modifier is observed. — GPT-6.1 Sol
+            return PhysicalInput.current().isClear
         }
         private func read() -> Target? {
             guard permitted(), let focused = attribute(app, kAXFocusedWindowAttribute),

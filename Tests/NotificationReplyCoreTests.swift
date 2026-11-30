@@ -242,6 +242,45 @@ import Foundation
         core.observe(recognition("Reply", times: [11], stable: 0), now: 11.2)
         core.observe(recognition("Cancel reply", times: [12, 12.2]), now: 12.5)
         check(core.reason == "cancel-reply" && core.acceptedCount == 0, "A genuine native Cancel also discards the pending initial Reply")
+        func typedOpportunity() -> NotificationReplyCore {
+            var value = NotificationReplyCore(at: 0, manualFinish: true)
+            value.audioStarted(); value.audioEnded(at: 10, completed: true, now: 10)
+            return value
+        }
+        core = typedOpportunity()
+        check(core.beginTyping(now: 11) && core.typingReply && core.acceptedCount == 1,
+              "An explicit click accepts the same manual opportunity")
+        check(!core.canSubmitTypedReply && !core.submitTypedReply(now: 11), "Empty typed Reply cannot request cleanup or send")
+        let literal = "Yes, End reply and Cancel reply are the labels I meant."
+        check(core.updateTypedText(literal), "Typing uses the same bounded draft")
+        core.observe(recognition("Cancel reply", times: [12, 12.2]), now: 12.5)
+        check(core.draftText == literal && core.typingReply, "Speech never overwrites typed words or executes a finish control")
+        for time in stride(from: 15.0, through: 135.0, by: 5) { core.ownerSeen(at: time); core.tick(now: time) }
+        check(core.typingReply && core.draftText == literal, "Existing manual owner renewals preserve an ordinary typing pause")
+        check(!core.updateTypedText(String(repeating: "é", count: 16_385)) && core.draftText == literal,
+              "The existing byte cap refuses oversized typed edits without replacing the admitted text")
+        check(core.submitTypedReply(now: 135) && core.canDispatch && core.reason == "end-reply" && core.body == literal,
+              "Reply button uses the canonical cleanup boundary and keeps control words literally")
+        check(!core.submitTypedReply(now: 135), "A second button press never creates another finish")
+        core.queued(); check(core.typedReply && core.draftText.isEmpty && core.body == nil, "Retire typed data after the one queue while keeping provenance")
+        core = typedOpportunity(); _ = core.beginTyping(now: 11); _ = core.updateTypedText("draft")
+        core.tick(now: 22)
+        check(core.reason == "owner-lost" && core.draftText.isEmpty && !core.canDispatch, "Typing cannot outlive its actual owner lease")
+        core = waiting()
+        check(!core.beginTyping(now: 11), "Legacy automatic clients cannot enter unsupported unbounded typing")
+        core = typedOpportunity()
+        core.observe(recognition("Reply first words", times: [11, 11.2, 11.4]), now: 11.7)
+        check(core.beginTyping(now: 12) && core.draftText == "first words", "Switching from speech keeps the existing words in the one typed draft")
+        core.cancel("user-dismissed")
+        check(core.draftText.isEmpty && !core.canDispatch, "Cancel retires typed text without dispatch")
+        core = NotificationReplyCore(at: 0, manualFinish: true, spokenInputAvailable: false)
+        core.audioStarted(); core.audioEnded(at: 10, completed: true, now: 10)
+        core.observe(recognition("Reply yes End reply", times: [11, 11.2, 11.4, 11.6]), now: 12)
+        check(core.phase == .waiting && core.acceptedCount == 0 && !core.canSayStopSpeaking,
+              "A typed-only opportunity never admits unavailable microphone controls")
+        core.tick(now: 14.9); check(core.canBeginTyping, "A typed-only opportunity uses the real existing five-second window")
+        core.tick(now: 15); check(core.reason == "no-command" && !core.canDispatch,
+              "A typed-only opportunity ends without a fabricated recognition drain")
         print("Notification reply core: \(checks) checks passed")
     }
 }

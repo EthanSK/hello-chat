@@ -10,8 +10,6 @@ import Foundation
 // their accepted forms; up/down are new synonyms that still need an explicit amount. — Claude Opus 5.5
 enum VolumeCommandGrammar {
     static let percentRange = VolumeAdjustment.percentRange
-    // One original for the help sentence that explains relative changes on every volume command.
-    static let relativeHelp = "Say plus ten or minus ten to raise or lower it by ten percentage points."
     static let raiseWords: Set<String> = ["plus", "up"]
     static let lowerWords: Set<String> = ["minus", "down"]
     // “Up to fifty” or “down to ten” could mean an absolute level or a change, so neither runs.

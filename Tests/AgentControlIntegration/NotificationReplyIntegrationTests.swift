@@ -127,6 +127,9 @@ import SwiftUI
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         let settings = NotificationReplySettings(defaults: defaults); settings.enabled = true
         let coordinator = supplied ?? NotificationReplyCoordinator(settings: settings, directory: root.appendingPathComponent("status"))
+        // Keep actual GateModel outcome wiring, but never order its live HUD panels
+        // onto Ethan's displays from these isolated coordinator fixtures. — GPT-6.1 Sol
+        coordinator.showPresentation = { _ in }
         coordinator.compositionVideo = ReplyVideo()
         coordinator.settings.enabled = true
         let clock = Clock(), calls = Calls(), relays = Relays()
@@ -898,6 +901,7 @@ import SwiftUI
         do { _ = try await claim(f, event: event); XCTFail("A new request ID cannot reclaim the same event") } catch {}
         f.coordinator.interrupted("voiceActive")
         XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["reason"] as? String, "relay-send-unconfirmed")
+        XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["interruptionReason"] as? String, "voiceActive", "Keep the original guard cause after a claimed send")
         try await arrive(f, event: event, envelope: envelope)
         XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["phase"] as? String, "delivered")
         XCTAssertEqual(opens, 0, "The cancellation still suppresses navigation")
@@ -947,6 +951,237 @@ import SwiftUI
             } catch {}
         }
         XCTAssertEqual(f.calls.count, 1)
+        await f.coordinator.shutdown()
+    }
+    private func nativeAccepted(_ f: Fixture, event: UUID, envelope: [String: Any], didWrite: () -> Void = {}) async throws {
+        let relay = try XCTUnwrap(f.relays.latest), message = try XCTUnwrap(envelope["message"] as? String)
+        let rows = try Data(contentsOf: relay.rollout).split(separator: 10).map { try JSONSerialization.jsonObject(with: Data($0)) as! [String: Any] }
+        let turn = try XCTUnwrap(rows.compactMap { ($0["payload"] as? [String: Any])?["turn_id"] as? String }.first)
+        let text = String(decoding: try JSONSerialization.data(withJSONObject: ["threadId": f.origin.thread.uuidString.lowercased()]), as: UTF8.self)
+        let queued = expectation(description: "exact native acknowledgement publishes queued"), previous = f.coordinator.outcome
+        f.coordinator.outcome = { id, phase, reason, first in
+            previous?(id, phase, reason, first)
+            if id == event && phase == .queued { queued.fulfill() }
+        }
+        defer { f.coordinator.outcome = previous }
+        let item: [String: Any] = ["type": "McpToolCall", "id": "native-fixture-send", "server": "codex_app", "tool": "send_message_to_thread",
+            "environmentId": "local", "status": "completed", "arguments": ["threadId": f.origin.thread.uuidString.lowercased(), "hostId": "local", "prompt": message],
+            "result": ["isError": false, "content": [["type": "text", "text": text]]]]
+        let receipt: [String: Any] = ["type": "event_msg", "payload": ["type": "item_completed", "thread_id": relay.thread.uuidString.lowercased(),
+            "turn_id": turn, "item": item, "started_at_ms": (f.clock.wallBase + f.clock.time - 0.01) * 1000,
+            "completed_at_ms": (f.clock.wallBase + f.clock.time) * 1000]]
+        let handle = try FileHandle(forWritingTo: relay.rollout); try handle.seekToEnd()
+        try handle.write(contentsOf: JSONSerialization.data(withJSONObject: receipt) + Data([10]))
+        try handle.write(contentsOf: JSONSerialization.data(withJSONObject: ["type": "event_msg", "payload": ["type": "task_complete", "turn_id": turn]]) + Data([10]))
+        try handle.close(); didWrite(); await fulfillment(of: [queued], timeout: 3)
+        await f.coordinator.waitForPendingDelivery()
+    }
+    func testNativeAcceptedReplyWaitsForLaterBusyDestinationWithoutResend() async throws {
+        let f = try fixture(), event = UUID()
+        _ = try await prepare(f, event: event); try finish(f, event: event)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        await f.coordinator.waitForPendingDelivery()
+        let before = try f.coordinator.status(event: event, instance: f.coordinator.instance)
+        let sendDeadline = try XCTUnwrap((before["delivery"] as? [String: Any])?["sendBeforeWall"] as? Double)
+        XCTAssertTrue((before["delivery"] as? [String: Any])?["observeBeforeWall"] is NSNull,
+                      "Publish the one immutable observation deadline only after native acceptance")
+        f.clock.time += 18
+        let envelope = try await claim(f, event: event)
+        let claimed = try f.coordinator.status(event: event, instance: f.coordinator.instance)
+        XCTAssertTrue((claimed["delivery"] as? [String: Any])?["observeBeforeWall"] is NSNull)
+        try await nativeAccepted(f, event: event, envelope: envelope)
+        let queued = try f.coordinator.status(event: event, instance: f.coordinator.instance)
+        XCTAssertEqual(queued["phase"] as? String, "queued")
+        XCTAssertEqual(queued["outcomeProtocolVersion"] as? Int, 1)
+        XCTAssertEqual(queued["turnID"] as? String, ""); XCTAssertEqual(queued["questionID"] as? String, "")
+        XCTAssertEqual(queued["threadID"] as? String, f.origin.thread.uuidString.lowercased())
+        let delivery = try XCTUnwrap(queued["delivery"] as? [String: Any])
+        XCTAssertEqual(delivery["state"] as? String, "pending")
+        XCTAssertEqual(delivery["sendBeforeWall"] as? Double, sendDeadline, "Read-only arrival recovery never extends the action deadline")
+        XCTAssertEqual(delivery["observeBeforeWall"] as? Double, f.clock.wallBase + f.clock.time + 60)
+        XCTAssertTrue(f.coordinator.hasOpenAttempt)
+        f.clock.time += 45; XCTAssertGreaterThan(f.clock.wallBase + f.clock.time, sendDeadline)
+        f.coordinator.checkBounds()
+        XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["phase"] as? String, "queued")
+        XCTAssertTrue(f.coordinator.hasOpenAttempt, "Keep the actual pending arrival observer past action expiry")
+        try await arrive(f, event: event, envelope: envelope)
+        let arrived = try f.coordinator.status(event: event, instance: f.coordinator.instance)
+        XCTAssertEqual((arrived["delivery"] as? [String: Any])?["state"] as? String, "arrived")
+        XCTAssertEqual(f.calls.count, 1, "No second broker, original queue or duplicate native send")
+        XCTAssertFalse(f.coordinator.hasOpenAttempt)
+        await f.coordinator.shutdown()
+    }
+    func testTypedAudioAndVisualRepliesShareOneExactDraftCleanupAndClaim() async throws {
+        for (visual, speechOff) in [(false, false), (true, false), (false, true), (true, true)] {
+            let f = try fixture(), event = UUID()
+            var presented: NotificationReplyCoordinator.Presentation?
+            f.coordinator.showPresentation = { presented = $0 }
+            if speechOff { f.coordinator.currentReadiness = { .listeningOff }; f.coordinator.currentTypedReadiness = { .ready } }
+            _ = try await f.coordinator.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "May I proceed?", manualFinish: true)
+            if visual { _ = try await fallback(f, event: event) }
+            else {
+                f.clock.time += 0.1
+                _ = try f.coordinator.audioStarted(event: event, instance: f.coordinator.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
+                f.clock.time += 0.1
+                _ = try f.coordinator.audioEnded(event: event, instance: f.coordinator.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time, completed: true)
+            }
+            XCTAssertEqual(presented?.canTypeReply, true); XCTAssertEqual(presented?.typingReply, false)
+            f.coordinator.beginTyping(event: UUID())
+            XCTAssertEqual(presented?.typingReply, false, "An unrelated panel identity cannot enter editing")
+            f.coordinator.beginTyping(event: event)
+            XCTAssertEqual(presented?.typingReply, true); XCTAssertEqual(presented?.canSubmitTypedReply, false)
+            XCTAssertFalse(f.coordinator.canUseSpokenReply(event: event), "Typing owns the draft even when speech was initially available")
+            let body = "Yes, you may. End reply and Cancel reply are literal labels."
+            f.coordinator.updateTypedText(event: event, text: body)
+            f.coordinator.updateTypedText(event: event, text: String(repeating: "é", count: 16_385))
+            XCTAssertEqual(presented?.replyText, body); XCTAssertNotNil(presented?.typingError)
+            XCTAssertEqual(presented?.canSubmitTypedReply, false)
+            f.coordinator.submitTypedReply(event: event)
+            XCTAssertEqual(presented?.phase, .composing, "A rejected edit cannot submit the preceding draft")
+            f.coordinator.updateTypedText(event: event, text: body)
+            XCTAssertNil(presented?.typingError); XCTAssertEqual(presented?.canSubmitTypedReply, true)
+            f.coordinator.currentReadiness = { .listenerUnavailable }
+            f.coordinator.currentTypedReadiness = { .ready }
+            f.coordinator.interrupted("recognition-audio-gap")
+            f.coordinator.recognized(.init(batch: UUID(), text: "Cancel reply", words: [], stableWords: 0))
+            XCTAssertEqual(presented?.replyText, body); XCTAssertEqual(presented?.phase, .composing)
+            f.coordinator.submitTypedReply(event: event); f.coordinator.submitTypedReply(event: event)
+            XCTAssertEqual(presented?.phase, .releasing); XCTAssertEqual(f.calls.count, 0, "Button waits for the real final FIFO/media boundary")
+            _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+            await f.coordinator.waitForPendingDelivery()
+            let envelope = try await claim(f, event: event), message = try XCTUnwrap(envelope["message"] as? String)
+            let context = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(message.components(separatedBy: "\n").last!.utf8)) as? [String: String])
+            XCTAssertEqual(context["inputKind"], "typed"); XCTAssertEqual(context["finish"], "reply-button")
+            XCTAssertEqual(context["observedReply"], body); XCTAssertEqual(context["spokenMessage"], "May I proceed?")
+            XCTAssertFalse(message.contains("recognizer heard")); XCTAssertEqual(f.calls.count, 1)
+            try await arrive(f, event: event, envelope: envelope)
+            XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["phase"] as? String, "delivered")
+            await f.coordinator.shutdown()
+        }
+    }
+    func testHomeSummaryDistinguishesTypedAndSpokenComposition() async throws {
+        let model = GateModel(enableSpotifyControl: false)
+        let f = try fixture(coordinator: model.notificationReplies), event = UUID()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await composing(f, event: event, visual: true)
+        XCTAssertEqual(model.lastCommandMessage, "Notification reply · Listening to your reply")
+        XCTAssertTrue(model.notificationReplies.canUseSpokenReply(event: event))
+        model.notificationReplies.beginTyping(event: event)
+        XCTAssertEqual(model.lastCommandMessage, "Notification reply · Type reply")
+        XCTAssertFalse(model.notificationReplies.canUseSpokenReply(event: event))
+        await model.notificationReplies.shutdown()
+    }
+    func testTypedDraftRetainsVoiceDesktopAndExplicitCancelGuards() async throws {
+        for blocked: NotificationReplyCoordinator.Readiness in [.voiceActive, .voiceUnknown, .desktopUnavailable, .codexUnavailable, .disabled] {
+            let f = try fixture(), event = UUID()
+            _ = try await f.coordinator.prepare(event: event, thread: f.origin.thread, turn: nil, question: "", spokenText: "Ready?", manualFinish: true)
+            _ = try await fallback(f, event: event)
+            f.coordinator.beginTyping(event: event); f.coordinator.updateTypedText(event: event, text: "Yes")
+            f.coordinator.currentTypedReadiness = { blocked }
+            f.coordinator.submitTypedReply(event: event)
+            let state = try f.coordinator.status(event: event, instance: f.coordinator.instance)
+            XCTAssertEqual(state["phase"] as? String, "cancelled"); XCTAssertEqual(state["reason"] as? String, blocked.rawValue)
+            XCTAssertEqual(f.calls.count, 0); XCTAssertEqual(f.coordinator.lifecycleCounts.textBytes, 0)
+            await f.coordinator.shutdown()
+        }
+        let f = try fixture(), event = UUID()
+        _ = try await f.coordinator.prepare(event: event, thread: f.origin.thread, turn: nil, question: "", spokenText: "Ready?", manualFinish: true)
+        _ = try await fallback(f, event: event)
+        f.coordinator.beginTyping(event: event); f.coordinator.updateTypedText(event: event, text: "Discard me")
+        f.coordinator.dismiss(event: event); f.coordinator.submitTypedReply(event: event)
+        XCTAssertEqual(f.calls.count, 0); XCTAssertEqual(f.coordinator.lifecycleCounts.textBytes, 0)
+        await f.coordinator.shutdown()
+    }
+    func testUndockedTypedOnlyOpportunityNeedsNoListenerAndKeepsItsRealWindow() async throws {
+        for missing: NotificationReplyCoordinator.Readiness in [.listeningOff, .listenerUnavailable] {
+            for visual in [false, true] {
+                let f = try fixture(), event = UUID()
+                var presented: NotificationReplyCoordinator.Presentation?
+                f.coordinator.showPresentation = { presented = $0 }
+                f.coordinator.currentReadiness = { missing }; f.coordinator.currentTypedReadiness = { .ready }
+                let prepared = try await f.coordinator.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                    spokenText: "Ready?", manualFinish: true)
+                XCTAssertEqual(prepared["phase"] as? String, "preparing"); XCTAssertEqual(prepared["canSayReply"] as? Bool, false)
+                if visual { _ = try await fallback(f, event: event) }
+                else {
+                    f.clock.time += 0.1
+                    _ = try f.coordinator.audioStarted(event: event, instance: f.coordinator.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
+                    f.clock.time += 0.1
+                    _ = try f.coordinator.audioEnded(event: event, instance: f.coordinator.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time, completed: true)
+                }
+                XCTAssertEqual(presented?.canTypeReply, true); XCTAssertEqual(presented?.canSayReply, false)
+                f.coordinator.interrupted("listening-stopped")
+                XCTAssertEqual(presented?.phase, .waiting)
+                f.clock.time += 4.9; f.coordinator.checkBounds(); XCTAssertEqual(presented?.phase, .waiting)
+                f.clock.time += 0.11; f.coordinator.checkBounds()
+                XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["reason"] as? String, "no-command")
+                XCTAssertEqual(f.calls.count, 0)
+                await f.coordinator.shutdown()
+            }
+        }
+        // Legacy clients cannot promise a manual typed lifetime; real Voice/desktop
+        // uncertainty cannot be relabelled as a microphone-only absence.
+        let unavailable: [(Bool, NotificationReplyCoordinator.Readiness)] = [(false, .ready), (true, .voiceUnknown), (true, .desktopUnavailable)]
+        for (manual, typed) in unavailable {
+            let f = try fixture(), event = UUID()
+            f.coordinator.currentReadiness = { .listeningOff }; f.coordinator.currentTypedReadiness = { typed }
+            let state = try await f.coordinator.prepare(event: event, thread: f.origin.thread, turn: nil, question: "", spokenText: "Ready?", manualFinish: manual)
+            XCTAssertEqual(state["phase"] as? String, "unavailable"); XCTAssertEqual(f.calls.count, 0)
+            await f.coordinator.shutdown()
+        }
+    }
+    func testNativeAcceptedArrivalObservationExpiresWithoutRetryOrHeavyState() async throws {
+        let f = try fixture(), event = UUID()
+        _ = try await prepare(f, event: event); try finish(f, event: event)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        await f.coordinator.waitForPendingDelivery()
+        f.clock.time += 18; let envelope = try await claim(f, event: event)
+        try await nativeAccepted(f, event: event, envelope: envelope)
+        f.clock.time += 61; f.coordinator.checkBounds(); await f.coordinator.waitForPendingDelivery()
+        let expired = try f.coordinator.status(event: event, instance: f.coordinator.instance)
+        XCTAssertEqual(expired["phase"] as? String, "unavailable")
+        XCTAssertEqual(expired["reason"] as? String, "relay-send-unconfirmed")
+        XCTAssertEqual((expired["delivery"] as? [String: Any])?["state"] as? String, "unconfirmed")
+        XCTAssertFalse(f.coordinator.hasOpenAttempt)
+        XCTAssertEqual(f.coordinator.lifecycleCounts.watchers, 0); XCTAssertEqual(f.coordinator.lifecycleCounts.textBytes, 0)
+        XCTAssertFalse(f.coordinator.lifecycleCounts.checkingBounds)
+        XCTAssertEqual(f.calls.count, 1)
+        await f.coordinator.shutdown()
+    }
+    func testNativeAcceptanceUsesActualReadClockAndSurvivesArchiveFailure() async throws {
+        let f = try fixture(), event = UUID()
+        _ = try await prepare(f, event: event); try finish(f, event: event)
+        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
+        await f.coordinator.waitForPendingDelivery()
+        let envelope = try await claim(f, event: event)
+        let scheduled = DispatchSemaphore(value: 0), mayRead = DispatchSemaphore(value: 0)
+        defer { mayRead.signal() }
+        f.coordinator.beforeRelayObservation = {
+            scheduled.signal()
+            XCTAssertEqual(mayRead.wait(timeout: .now() + 3), .success)
+        }
+        f.coordinator.archiveRelay = { _, _ in throw CocoaError(.fileWriteNoPermission) }
+        let relay = try XCTUnwrap(f.relays.latest), handle = try FileHandle(forWritingTo: relay.rollout)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: JSONSerialization.data(withJSONObject: ["type": "event_msg", "payload": ["type": "thread_settings_applied"]]) + Data([10]))
+        try handle.close()
+        let didSchedule = await Task.detached { scheduled.wait(timeout: .now() + 3) == .success }.value
+        XCTAssertTrue(didSchedule)
+        f.clock.time += 2
+        let written = expectation(description: "native receipt arrived after scheduling but before actual read")
+        let acceptance = Task { try await nativeAccepted(f, event: event, envelope: envelope, didWrite: { written.fulfill() }) }
+        await fulfillment(of: [written], timeout: 3)
+        f.coordinator.beforeRelayObservation = {}
+        mayRead.signal()
+        try await acceptance.value
+        let state = try f.coordinator.status(event: event, instance: f.coordinator.instance)
+        XCTAssertEqual(state["phase"] as? String, "queued")
+        XCTAssertEqual((state["delivery"] as? [String: Any])?["observeBeforeWall"] as? Double, f.clock.wallBase + f.clock.time + 60)
+        XCTAssertTrue(f.coordinator.hasOpenAttempt, "Archive failure cannot discard proven native acceptance")
+        XCTAssertEqual(f.calls.count, 1)
+        try await arrive(f, event: event, envelope: envelope)
+        XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["phase"] as? String, "delivered")
         await f.coordinator.shutdown()
     }
     func testOwnedRelayArchivesAfterMatchingTerminalTurnWithoutAnotherSend() async throws {

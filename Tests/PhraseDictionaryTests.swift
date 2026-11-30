@@ -249,13 +249,14 @@ import Foundation
         for form in shushForms {
             check(detectsShush(form), "Shush spelling acts immediately: " + form)
         }
-        for text in ["Please shush", "Can you shush", "Shush now", "Shush please", "Shush three times"] {
+        for text in ["Please shush", "Can you shush", "Shush now", "Shush please", "Shush three times", "Shut up", "Be quiet", "Be quiet please"] {
             check(detectsShush(text), "Direct Shush request: " + text)
         }
-        for text in ["do not shush", "don't shush", "never ever shush", "I said shush", "the word shush", "say shush", "she said please shush", "shush money", "shush later", "shushing", "shushed", "shhhhark", "Shush settings", "I can shush", "un shush"] {
+        for text in ["I said shut up", "The phrase be quiet", "Please don’t be quiet", "Be quiet about the plan", "She said shut up", "Shut up shop", "do not shush", "don't shush", "never ever shush", "I said shush", "the word shush", "say shush", "she said please shush", "shush money", "shush later", "shushing", "shushed", "shhhhark", "Shush settings", "I can shush", "un shush"] {
             check(!detectsShush(text), "Discussion or another word cannot silence Voice: " + text)
         }
         check(PhrasePattern(slot: .silentPhrase, text: "Shush", similar: false, dictionaries: configured).kind(for: "Shhh") == nil, "Exact-only keeps aliases inactive")
+        check(!PhraseSlot.unsilencePhrase.stockSpellings(for: "Unshush").contains("UnBe quiet"), "Quiet aliases never invent a restore phrase")
         let removed = PhraseDictionaries(savedByTrigger: [PhraseSlot.silentPhrase.spellingKey(for: "Shush"): []], active: active)
         check(PhrasePattern(slot: .silentPhrase, text: "Shush", similar: true, dictionaries: removed).kind(for: "Shhh") == nil, "An empty user spelling override stays empty")
         check(try PhraseDictionary.parse(shushForms.joined(separator: "\n"), for: .silentPhrase).count == shushForms.count, "Every stock Shush spelling fits the existing editable dictionary")

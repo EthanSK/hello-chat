@@ -80,6 +80,21 @@ import SwiftUI
     private var latestCommandID: UUID?
     private let notificationHUD = NotificationReplyHUD()
 
+    // Shared desktop/Voice gates for both inputs. Only an already-admitted typed
+    // reply can continue without the microphone's capture/finalization state.
+    private func notificationReplyReadiness(requiresListening: Bool) -> NotificationReplyCoordinator.Readiness {
+        guard !quitting else { return .desktopUnavailable }
+        if requiresListening {
+            guard enabled else { return .listeningOff }
+            guard detectionRunning, !checkingSpeech, !changingModel else { return .listenerUnavailable }
+        }
+        guard DesktopSessionState.current == .interactive else { return .desktopUnavailable }
+        if voiceStartContext != nil || observedVoicePresence == .active { return .voiceActive }
+        guard observedVoicePresence == .inactive else { return .voiceUnknown }
+        guard VoiceBridge.currentApplication() != nil else { return .codexUnavailable }
+        return .ready
+    }
+
     private func commandTitle(_ action: String) -> String {
         if let slot = PhraseSlot(rawValue: action) { return slot.settingsTitle }
         if let audio = VoiceAudioAction(rawValue: action), let slot = audio.slots.first { return slot.settingsTitle }
@@ -1304,16 +1319,8 @@ import SwiftUI
             self.detail = self.microphone == .listening ? "Say \(self.spokenEndPhrase) to end chat." : "Say \(self.spokenWakePhrase) to start chat."
         }
         listener.onText = { [weak self] text, timings in self?.heard(text, timings: timings) }
-        notificationReplies.currentReadiness = { [weak self] in
-            guard let self, !self.quitting else { return .desktopUnavailable }
-            guard self.enabled else { return .listeningOff }
-            guard self.detectionRunning, !self.checkingSpeech, !self.changingModel else { return .listenerUnavailable }
-            guard DesktopSessionState.current == .interactive else { return .desktopUnavailable }
-            if self.voiceStartContext != nil || self.observedVoicePresence == .active { return .voiceActive }
-            guard self.observedVoicePresence == .inactive else { return .voiceUnknown }
-            guard VoiceBridge.currentApplication() != nil else { return .codexUnavailable }
-            return .ready
-        }
+        notificationReplies.currentReadiness = { [weak self] in self?.notificationReplyReadiness(requiresListening: true) ?? .desktopUnavailable }
+        notificationReplies.currentTypedReadiness = { [weak self] in self?.notificationReplyReadiness(requiresListening: false) ?? .desktopUnavailable }
         // Notification controls share the existing spelling store without becoming
         // ambient commands. Each admitted attempt freezes these exact forms. — GPT-6.1 Sol
         notificationReplies.commandForms = { [weak self] in
@@ -1337,11 +1344,16 @@ import SwiftUI
         notificationReplies.finalizeRecognition = { [weak self] time in self?.listener.finalizeReplyRecognition(through: time) }
         notificationReplies.showPresentation = { [weak self] in self?.notificationHUD.show($0) }
         notificationHUD.onDismiss = { [weak self] in self?.notificationReplies.dismiss(event: $0) }
+        notificationHUD.onBeginTyping = { [weak self] in self?.notificationReplies.beginTyping(event: $0) }
+        notificationHUD.onTypedTextChanged = { [weak self] in self?.notificationReplies.updateTypedText(event: $0, text: $1) }
+        notificationHUD.onSubmitTyped = { [weak self] in self?.notificationReplies.submitTypedReply(event: $0) }
         notificationReplies.acceptedControl = { [weak self] in self?.feedback.play(command: $0.feedbackCommand) }
         notificationReplies.outcome = { [weak self] event, phase, reason, first in
             guard let self else { return }
             if first { self.latestCommandID = event }
-            let summary = "Notification reply · " + NotificationReplyHUDContent.statusTitle(phase, reason: reason)
+            let title = [.waiting, .composing].contains(phase) && !self.notificationReplies.canUseSpokenReply(event: event)
+                ? "Type reply" : NotificationReplyHUDContent.statusTitle(phase, reason: reason)
+            let summary = "Notification reply · " + title
             if self.latestCommandID == event {
                 self.lastCommandMessage = summary
                 self.lastCommandDetail = nil

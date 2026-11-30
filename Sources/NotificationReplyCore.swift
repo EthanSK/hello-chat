@@ -102,6 +102,7 @@ struct NotificationReplyCore {
     let limits: Limits
     let manualFinish: Bool
     let stopSpeaking: Bool
+    let spokenInputAvailable: Bool
     private static let retiredCommands = Commands(alternateSpellings: false)
     private var commands: Commands
     let preparedAt: Double
@@ -119,6 +120,15 @@ struct NotificationReplyCore {
     // Preserve the existing acceptedCount readback without a second acceptance store.
     var acceptedCount: Int { acceptedControls.contains(.reply) ? 1 : 0 }
     private(set) var textRevision = 0
+    // Ethan's click/type Reply uses this same attempt. Once typing takes over,
+    // recognition is no longer a draft or command source for it.
+    private(set) var typedReply = false
+    private var typedDraft: String?
+    var typingReply: Bool { typedReply && phase == .composing }
+    var canBeginTyping: Bool { manualFinish && !typedReply && [.waiting, .composing].contains(phase) }
+    var canSubmitTypedReply: Bool {
+        typingReply && !(typedDraft ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     private var batches: [Recognition] = []
     private var activation: CommandSpan?
     private var startCandidate: CommandSpan?
@@ -136,9 +146,10 @@ struct NotificationReplyCore {
     private var stopSpeakingPrefix: [TimedToken] = []
     private var rejectedStopSpeakingThrough: Double?
 
-    init(at now: Double, limits: Limits = .init(), commands: Commands = .init(), manualFinish: Bool = false, stopSpeaking: Bool = false, spokenText: String = "") {
+    init(at now: Double, limits: Limits = .init(), commands: Commands = .init(), manualFinish: Bool = false, stopSpeaking: Bool = false, spokenText: String = "", spokenInputAvailable: Bool = true) {
         preparedAt = now; self.limits = limits; self.commands = commands; self.manualFinish = manualFinish
         self.stopSpeaking = stopSpeaking
+        self.spokenInputAvailable = spokenInputAvailable
         // Ethan's "shut up" uses this existing listener. A phrase in our own
         // announcement is ambiguous; refuse it without guessing who spoke. — GPT-6.1 Sol
         if stopSpeaking {
@@ -150,7 +161,7 @@ struct NotificationReplyCore {
                 }
             }
         }
-        if commands.hasConflictingFinishes { cancel("command-spellings-conflict", unavailable: true) }
+        if spokenInputAvailable, commands.hasConflictingFinishes { cancel("command-spellings-conflict", unavailable: true) }
     }
 
     var interceptsSpeech: Bool {
@@ -166,7 +177,7 @@ struct NotificationReplyCore {
     }
     // The HUD must not promise a command that this event's own-text guard refuses. — GPT-6.1 Sol
     var canSayStopSpeaking: Bool {
-        phase == .announcing && stopSpeaking && !echoStopSpeakingForms.contains(Commands.canonicalStopSpeakingForm)
+        spokenInputAvailable && phase == .announcing && stopSpeaking && !echoStopSpeakingForms.contains(Commands.canonicalStopSpeakingForm)
     }
     var ownerLeaseExpiresUptime: Double? {
         manualFinish && phase == .composing ? ownerSeenAt.map { $0 + Self.ownerLeaseSeconds } : nil
@@ -206,9 +217,34 @@ struct NotificationReplyCore {
         evaluate(now: time)
     }
 
+    @discardableResult mutating func beginTyping(now: Double) -> Bool {
+        tick(now: now)
+        guard canBeginTyping else { return false }
+        let previous = draftText
+        retireRecognition()
+        typedReply = true; typedDraft = previous; textRevision += 1
+        phase = .composing; acceptedAt = now; ownerSeenAt = now
+        acceptedControls.insert(.reply)
+        return true
+    }
+    @discardableResult mutating func updateTypedText(_ text: String) -> Bool {
+        guard typingReply, text.utf8.count <= 32_768 else { return false }
+        guard typedDraft != text else { return true }
+        typedDraft = text; textRevision += 1
+        return true
+    }
+    @discardableResult mutating func submitTypedReply(now: Double) -> Bool {
+        tick(now: now)
+        guard canSubmitTypedReply else { return false }
+        body = (typedDraft ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        phase = .releasing; reason = "end-reply"; finalizeThrough = nil
+        acceptedControls.insert(.end)
+        return true
+    }
+
     /// Revisions replace their own batch; stable prefixes and timed controls are never counted twice. — GPT-6.1 Sol
     mutating func observe(_ value: Recognition, now: Double) {
-        guard interceptsSpeech, phase != .releasing else { return }
+        guard interceptsSpeech, phase != .releasing, !typedReply, spokenInputAvailable else { return }
         if let expiry = ownerLeaseExpiresUptime, now >= expiry { cancel("owner-lost"); return }
         let tokens = Self.tokens(value.text)
         guard value.words.count == tokens.count,
@@ -254,6 +290,10 @@ struct NotificationReplyCore {
         }
         if !(manualFinish && phase == .composing), let ended = opportunityAt,
            now - ended > limits.maxHoldSeconds { cancel("session-limit"); return }
+        // Without a listener there is no native-final drain to await. Offer the
+        // same existing five-second opportunity for an explicit click only.
+        if !spokenInputAvailable, phase == .waiting, let ended = opportunityAt,
+           now - ended >= limits.commandSeconds { cancel("no-command"); return }
         evaluate(now: now)
         if phase == .waiting {
             if let seen = startCandidateSeenAt {
@@ -263,6 +303,7 @@ struct NotificationReplyCore {
         }
         if phase == .composing, let accepted = acceptedAt {
             if let expiry = ownerLeaseExpiresUptime, now >= expiry { cancel("owner-lost"); return }
+            if typedReply { return }
             if let firstSeen = endCandidateSeenAt, now - firstSeen > limits.endConfirmationSeconds {
                 cancel(cancelCandidate ? "cancel-command-unconfirmed" : "end-command-unconfirmed"); return
             }
@@ -288,6 +329,12 @@ struct NotificationReplyCore {
         phase = .queued; body = nil; retireRecognition()
     }
     mutating func delivered() { if phase == .queued { phase = .delivered } }
+    // Expiring observation after a native-accepted send is an unknown outcome, never a
+    // fresh dispatch or a claim that the user cancelled. The body is already retired. — GPT-6.1 Sol
+    mutating func relayDeliveryExpired() {
+        guard phase == .queued || canDispatch else { return }
+        phase = .unavailable; reason = "relay-send-unconfirmed"; body = nil; retireRecognition()
+    }
     // Only the coordinator's exact native relay-arrival proof calls this; it never authorizes another send. — GPT-6.1 Sol
     mutating func relayDelivered() {
         phase = .delivered; reason = "end-reply"; body = nil; retireRecognition()
@@ -295,6 +342,7 @@ struct NotificationReplyCore {
 
     // Terminal records keep their outcome, not the active attempt's compiled dictionary or word spans. — GPT-6.1 Sol
     private mutating func retireRecognition() {
+        typedDraft = nil
         commands = Self.retiredCommands; batches.removeAll(); activation = nil; finalizeThrough = nil
         startCandidate = nil; startCandidatePrefix.removeAll(); startCandidateSeenAt = nil
         endCandidatePrefix.removeAll(); endCandidate = nil; endCandidateSeenAt = nil
@@ -561,7 +609,7 @@ struct NotificationReplyCore {
     }
     // Ethan's "same text from H Chat" is a read-only rendering of this shared
     // recognition state, not another editable transcript or recognizer.
-    var draftText: String { body ?? renderBody(endingAt: endCandidate?.first.position) }
+    var draftText: String { body ?? typedDraft ?? renderBody(endingAt: endCandidate?.first.position) }
     private func renderBody(endingAt end: Position?) -> String {
         guard let activation else { return "" }
         var parts: [String] = [], started = false

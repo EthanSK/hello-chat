@@ -1,6 +1,7 @@
 // Exercise Codex width planning, exact ownership and uncertain native writes with inert senders.
 // No live app, Accessibility control, display change or window resize is performed. — GPT-6.1 Sol
 import Foundation
+import CoreGraphics
 
 @main struct CodexWindowWidthTests {
     static var checks = 0
@@ -13,6 +14,20 @@ import Foundation
         .init(pid: pid, window: window, display: "fixture-display", usable: usable, frame: frame, interaction: input)
     }
     static func main() {
+        check(CodexWindowWidth.PhysicalInput(buttonsDown: [false, false], modifiers: [[], .maskAlphaShift]).isClear,
+              "No held input and persistent Caps Lock permit the operation")
+        for index in 0..<6 {
+            var buttons = Array(repeating: false, count: 6); buttons[index] = true
+            check(!CodexWindowWidth.PhysicalInput(buttonsDown: buttons, modifiers: [[], []]).isClear,
+                  "Every physical/session button level vetoes before counters advance")
+        }
+        for flag: CGEventFlags in [.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn] {
+            for state in 0..<2 {
+                var flags: [CGEventFlags] = [[], []]; flags[state] = flag
+                check(!CodexWindowWidth.PhysicalInput(buttonsDown: [false], modifiers: flags).isClear,
+                      "Held modifiers veto in either native state")
+            }
+        }
         let before = target(), half = CodexWindowWidth.frame(fraction: 0.5, target: before)!
         check(half == CGRect(x: 1720, y: 149, width: 1720, height: 1183), "Half uses usable width and preserves vertical frame")
         check(CodexWindowWidth.frame(fraction: 1987.0 / 3440, target: before) == before.frame, "Captured Wide retains the exact observed 1987-point width")
@@ -46,6 +61,18 @@ import Foundation
         check(constraintWrites == ["position", "resize"], "Growing uses exactly one position then one size write")
 
         let growing = target(frame: CGRect(x: 1718, y: 169, width: 1709, height: 1176))
+        // Reproduce continuation-004: the move settles and counters stay equal,
+        // but the physical button goes down at the final read before sizing.
+        var clickFrame = growing, clickDown = false, clickReads = 0, clickMoves = 0, clickSizes = 0
+        let clickBeforeSize = CodexWindowWidth(environment: .init(read: {
+            clickReads += 1
+            if clickReads == 4 { clickDown = true }
+            return clickFrame
+        }, resize: { _ in clickSizes += 1; return true }, position: { point in
+            clickMoves += 1; clickFrame = target(frame: CGRect(origin: point, size: clickFrame.frame.size)); return true
+        }, permitted: { !clickDown }))
+        check(clickBeforeSize.perform(fraction: 1987.0 / 3440) == .unconfirmed && clickMoves == 1 && clickSizes == 0,
+              "Physical button-down after the last read vetoes size despite unchanged event counters")
         var positionClock = 0.0, growSizes = 0, growPositions = 0
         let neverPositioned = CodexWindowWidth(environment: .init(read: { growing }, resize: { _ in growSizes += 1; return true },
             position: { _ in growPositions += 1; return true }, now: { positionClock }, pause: { positionClock += $0 }))

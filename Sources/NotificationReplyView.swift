@@ -15,6 +15,19 @@ extension NotificationReplyCoordinator.Readiness {
         case .codexUnavailable: return "Couldn't verify Codex."
         }
     }
+    // Typed replies remain available on an undocked MacBook without enabling the microphone.
+    // Shared desktop/Voice/Codex guards still win; absent typed capability retains old wording. — GPT-6.1 Sol
+    func replyAvailability(typing: Self?) -> String {
+        guard let typing else { return message }
+        if self == .disabled { return message }
+        guard typing == .ready else { return typing.message }
+        switch self {
+        case .ready: return "Ready for spoken or typed replies."
+        case .listeningOff: return "Type replies in the notification. Turn on Listening for spoken replies."
+        case .listenerUnavailable: return "Type replies in the notification. Spoken replies aren't ready."
+        default: return message
+        }
+    }
 }
 
 /// The four real notification controls, in their existing order. Fixed phrases keep their saved
@@ -74,6 +87,7 @@ struct NotificationReplySettingsSection: View {
     let similar: Bool
     let readiness: () -> NotificationReplyCoordinator.Readiness
     let preview: ((FeedbackSounds.Cue) -> Void)?
+    var typingReadiness: (() -> NotificationReplyCoordinator.Readiness)? = nil
     // Owned by the section, which stays in place, rather than by the row it edits.
     @State private var editing: NotificationReplyControl?
     // Ethan asked for settings gears here, like Home: a title with its info button, the phrase
@@ -83,11 +97,11 @@ struct NotificationReplySettingsSection: View {
             Toggle(isOn: $settings.enabled) {
                 HStack(spacing: 6) {
                     Text("Enabled")
-                    CommandInfoButton(title: "Notification Replies", detail: "When on, you can answer a Codex notification by saying the phrases below. Uses the command microphone. Speech is recognized on this Mac.")
+                    CommandInfoButton(title: "Notification Replies", detail: "When on, you can answer a Codex notification by speaking or typing in its Reply panel. Spoken replies use the command microphone and are recognized on this Mac.")
                 }
             }.accessibilityIdentifier("notificationRepliesEnabled")
             ForEach(NotificationReplyControl.allCases) { row($0) }
-            Text(readiness().message).foregroundStyle(.secondary).accessibilityIdentifier("notificationReplyReadiness")
+            Text(readiness().replyAvailability(typing: typingReadiness?())).foregroundStyle(.secondary).accessibilityIdentifier("notificationReplyReadiness")
         }
         .sheet(item: $editing) { control in
             let spellings = spellingCount(control)
@@ -195,8 +209,16 @@ struct NotificationReplyControlEditor: View {
         let host: FirstMouseHost
         var moved: ((NSRect) -> Void)?
         var positioning = false
-        override var canBecomeKey: Bool { false }
+        // Ethan asked to click the panel and type a reply when he isn't at his monitors. Only the
+        // display he clicked may take keyboard focus, only while the app admits typing, and as a
+        // nonactivating panel it never activates H Chat. Main status stays off. — Claude Opus 5.5
+        var allowsKey = false
+        override var canBecomeKey: Bool { allowsKey }
         override var canBecomeMain: Bool { false }
+        /// Redraws the typed reply's outline when this panel gains or loses keyboard focus.
+        var keyChanged: (() -> Void)?
+        override func becomeKey() { super.becomeKey(); keyChanged?() }
+        override func resignKey() { super.resignKey(); keyChanged?() }
         init(content: AnyView) {
             host = FirstMouseHost(rootView: content)
             super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -229,6 +251,19 @@ struct NotificationReplyControlEditor: View {
     private var observers: [NSObjectProtocol] = []
     private var hideTask: Task<Void, Never>?
     var onDismiss: ((UUID) -> Void)?
+    // Typed replies. The app admits each request and owns the one draft, its send eligibility and
+    // delivery; these only report Ethan's explicit clicks and edits. Off unless set. — Claude Opus 5.5
+    var onBeginTyping: ((UUID) -> Void)?
+    var onTypedTextChanged: ((UUID, String) -> Void)?
+    var onSubmitTyped: ((UUID) -> Void)?
+    /// The display Ethan clicked to type on. Focus never moves to another display by itself.
+    private(set) var focusDisplay: CGDirectDisplayID?
+    private var focusPending = false
+    // Requests sent since the app last published. Cleared on every update, so a double click can't
+    // repeat a request the app hasn't answered, and a later click is a new one. No draft is kept here.
+    private var beginRequested: UUID?, submitRequested: UUID?, lastTyped: String?
+    private final class EditorReference { weak var view: NSTextView?; init(_ view: NSTextView) { self.view = view } }
+    private var editors: [CGDirectDisplayID: EditorReference] = [:]
     init(isPreview: Bool = false, defaults: UserDefaults = .standard, showsWindows: Bool = true) {
         self.isPreview = isPreview; self.defaults = defaults; self.showsWindows = showsWindows
         positions = defaults.dictionary(forKey: "notificationReplyHUDPositions") as? [String: [Double]] ?? [:]
@@ -240,17 +275,25 @@ struct NotificationReplyControlEditor: View {
     func show(_ value: NotificationReplyCoordinator.Presentation?) {
         guard var value else { release(); return }
         if value.event == dismissedEvent { return }
-        if value.event != presentation?.event { dismissedEvent = nil }
-        // The first outcome names the actual cause; a later re-cancel can't replace it. Only an
-        // actual Reply sent may, so an unconfirmed delivery can still turn into a sent one. — Claude Opus 5.5
-        if let current = presentation, current.event == value.event, Self.isOutcome(current.phase),
+        if value.event != presentation?.event { dismissedEvent = nil; resetTyping() }
+        // The first terminal outcome names the actual cause; a later re-cancel cannot replace it.
+        // Queued is pending, so it must still reach a warning or confirmed arrival. Only actual
+        // arrival replaces a terminal outcome. Found and fixed by GPT-6.1 Sol.
+        if let current = presentation, current.event == value.event, Self.isOutcome(current.phase), current.phase != .queued,
            Self.isOutcome(value.phase), value.phase != .delivered { return }
         if kept?.event != value.event { kept = Kept(event: value.event) }
         if value.spokenText.isEmpty { value.spokenText = kept?.spokenText ?? "" } else { kept?.spokenText = value.spokenText }
         // An interrupted, unconfirmed or sent reply keeps the words last shown, so Ethan can see what
         // didn't go. A reply he cancelled doesn't show its discarded words. — Claude Opus 5.5
-        if !value.replyText.isEmpty { kept?.replyText = value.replyText }
+        // A typed draft Ethan cleared stays cleared, so an ending can't bring back words he deleted. — Claude Opus 5.5
+        if !value.replyText.isEmpty || Self.editing(value) { kept?.replyText = value.replyText }
         else if Self.isOutcome(value.phase), !Self.discarded(value.reason) { value.replyText = kept?.replyText ?? "" }
+        // Each update is the app's answer to what was asked before it. A click it turned down, or one
+        // it no longer offers, can't take focus later. — Claude Opus 5.5
+        beginRequested = nil; submitRequested = nil; lastTyped = nil
+        // An answered request that did not admit typing consumes the old click, even if another
+        // attempt is offered. A later update needs a fresh explicit click. — GPT-6.1 Sol
+        if !Self.editing(value) { focusPending = false; focusDisplay = nil }
         hideTask?.cancel(); hideTask = nil; presentation = value
         refresh()
         if let seconds = Self.readSeconds(value) {
@@ -278,6 +321,70 @@ struct NotificationReplyControlEditor: View {
         if let current = presentation, Self.lingers(current), hideTask != nil { return }
         clear()
     }
+    // Ethan clicked Type reply on this display. Only this display may take focus, once the app admits
+    // typing; nothing takes focus before then. — Claude Opus 5.5
+    func beginTyping(on display: CGDirectDisplayID) {
+        guard let value = presentation, Self.offersTyping(value), beginRequested != value.event else { return }
+        beginRequested = value.event; focusDisplay = display; focusPending = true
+        onBeginTyping?(value.event)
+    }
+    /// Reports Ethan's exact edit once. The editor shows only what the app publishes back. An edit is
+    /// compared with the last one reported, until the app answers, then with the app's draft.
+    func typedTextChanged(_ text: String) {
+        guard let value = presentation, Self.editing(value), text != (lastTyped ?? value.replyText) else { return }
+        lastTyped = text
+        onTypedTextChanged?(value.event, text)
+    }
+    /// Asks the app to send. Only the app's own field enables it; a click it hasn't answered isn't repeated.
+    func submitTyped() {
+        commitMarkedText()
+        guard let value = presentation, Self.editing(value), value.canSubmitTypedReply, submitRequested != value.event else { return }
+        submitRequested = value.event
+        onSubmitTyped?(value.event)
+    }
+    /// Ethan clicked into the editor on this display, so focus moves here and nowhere else.
+    func claimFocus(_ display: CGDirectDisplayID) {
+        guard let value = presentation, Self.editing(value), let panel = panels[display] else { return }
+        focusDisplay = display; focusPending = false
+        for (id, other) in panels where id != display { other.allowsKey = false }
+        panel.allowsKey = true
+        if showsWindows, !panel.isKeyWindow { panel.makeKey() }
+        if let editor = editors[display]?.view, editor.window === panel, panel.firstResponder !== editor { panel.makeFirstResponder(editor) }
+    }
+    private func attach(_ editor: NSTextView, on display: CGDirectDisplayID) {
+        if editors[display]?.view !== editor { editors[display] = EditorReference(editor) }
+        guard focusPending, display == focusDisplay else { return }
+        // The editor joined its window after this update; focus it once it's there.
+        Task { [weak self] in self?.focusEditorIfPending() }
+    }
+    private func focusEditorIfPending() {
+        guard focusPending, let value = presentation, Self.editing(value), let id = focusDisplay, let panel = panels[id],
+              let editor = editors[id]?.view, editor.window === panel else { return }
+        focusPending = false; panel.allowsKey = true
+        if showsWindows { panel.makeKey() }
+        panel.makeFirstResponder(editor)
+        editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+    }
+    // Sending must use the words on screen. Text still being composed with an input method is
+    // committed and reported first, so the app's draft includes it. — Claude Opus 5.5
+    private func commitMarkedText() {
+        for editor in editors.values.compactMap(\.view) where editor.hasMarkedText() {
+            editor.unmarkText(); editor.inputContext?.discardMarkedText()
+            typedTextChanged(editor.string)
+        }
+    }
+    // A key panel can't hand keyboard focus back to the app Ethan was using. Ordering it out lets the
+    // system return focus there without activating H Chat; it shows again in the same place at once.
+    private func relinquish(_ panel: Panel) {
+        panel.allowsKey = false
+        guard panel.isKeyWindow else { return }
+        panel.makeFirstResponder(nil)
+        if showsWindows { panel.orderOut(nil); panel.orderFrontRegardless() }
+    }
+    private func resetTyping() {
+        focusDisplay = nil; focusPending = false; editors.removeAll()
+        beginRequested = nil; submitRequested = nil; lastTyped = nil
+    }
     static func isOutcome(_ phase: NotificationReplyCore.Phase) -> Bool {
         [.cancelled, .unavailable, .queued, .delivered].contains(phase)
     }
@@ -301,16 +408,40 @@ struct NotificationReplyControlEditor: View {
         // Found and fixed by GPT-6.1 Sol.
         ["cancel-reply", "user-dismissed"].contains(reason)
     }
+    // Typed reply state comes only from the app's fields. The phase check only keeps an editor or a
+    // Type reply target out of sending and endings, where the draft is read-only. — Claude Opus 5.5
+    private nonisolated static func inputPhase(_ phase: NotificationReplyCore.Phase) -> Bool {
+        [.preparing, .announcing, .waiting, .composing].contains(phase)
+    }
+    nonisolated static func editing(_ value: NotificationReplyCoordinator.Presentation) -> Bool {
+        value.typingReply && inputPhase(value.phase)
+    }
+    nonisolated static func offersTyping(_ value: NotificationReplyCoordinator.Presentation) -> Bool {
+        value.canTypeReply && !value.typingReply && inputPhase(value.phase)
+    }
+    nonisolated static func typingError(_ value: NotificationReplyCoordinator.Presentation) -> String? {
+        guard editing(value) || offersTyping(value), let error = value.typingError, !error.isEmpty else { return nil }
+        return error
+    }
+    /// One display at a time: the one Ethan clicked, only while the app admits typing.
+    nonisolated static func allowsKey(editing: Bool, display: CGDirectDisplayID, focus: CGDirectDisplayID?) -> Bool {
+        editing && display == focus
+    }
     private func refresh() {
-        guard let presentation else { panels.values.forEach { $0.close() }; panels.removeAll(); return }
+        guard let presentation else {
+            panels.values.forEach { $0.close() }; panels.removeAll(); resetTyping(); return
+        }
+        let editing = Self.editing(presentation), offersTyping = Self.offersTyping(presentation)
         var present: Set<CGDirectDisplayID> = []
         for screen in NSScreen.screens where !isPreview || screen.localizedName == "Built-in Retina Display" {
             guard let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else { continue }
             present.insert(id)
             let area = screen.visibleFrame, width = min(480, area.width - 32)
-            let cap = min(208, area.height * 0.3), key = WindowDisplay.identifier(screen)
-            func textHeight(_ text: String, size: CGFloat, limit: CGFloat) -> CGFloat {
-                let bounds = (text as NSString).boundingRect(with: NSSize(width: width - 36, height: .greatestFiniteMagnitude),
+            // Typing adds the editor and its buttons below the same reference, so the cap grows a
+            // little on a laptop screen instead of squeezing the original notification. — Claude Opus 5.5
+            let cap = editing || offersTyping ? min(256, area.height * 0.35) : min(208, area.height * 0.3), key = WindowDisplay.identifier(screen)
+            func textHeight(_ text: String, size: CGFloat, limit: CGFloat, inset: CGFloat = 36) -> CGFloat {
+                let bounds = (text as NSString).boundingRect(with: NSSize(width: width - inset, height: .greatestFiniteMagnitude),
                     options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: NSFont.systemFont(ofSize: size)])
                 return min(limit, max(18, ceil(bounds.height)))
             }
@@ -318,12 +449,30 @@ struct NotificationReplyControlEditor: View {
             // composing note now takes its own room, so the reference and words still fit the cap. — Claude Opus 5.5
             let detail = NotificationReplyHUDContent(presentation: presentation).detail
             let detailHeight = detail.isEmpty ? 0 : textHeight(detail, size: 12, limit: 64)
-            let chrome = 112 + (presentation.phase == .composing ? (detailHeight > 0 ? detailHeight + 6 : 0) : max(0, detailHeight - 18))
+            let errorHeight = Self.typingError(presentation).map { textHeight($0, size: 12, limit: 48, inset: 56) + 6 } ?? 0
+            // Typing: header, Reply label, editor, buttons, divider and Notification label. Offering it
+            // adds the Type reply target. Either adds an error line when the app sets one. — Claude Opus 5.5
+            let detailRoom: CGFloat = detailHeight > 0 ? detailHeight + 6 : 0
+            let chrome: CGFloat
+            if editing { chrome = 140 + detailRoom + errorHeight }
+            else {
+                let voice: CGFloat = 112 + (presentation.phase == .composing ? detailRoom : max(0, detailHeight - 18))
+                chrome = voice + (offersTyping ? 34 + errorHeight : 0)
+            }
             let textBudget = max(36, cap - chrome)
             let referenceLimit = min(44, textBudget * 0.45)
+            // The editor grows with the draft from two lines, then scrolls inside its share.
+            let editorHeight = min(textBudget - referenceLimit,
+                max(46, textHeight(presentation.replyText, size: 14, limit: .greatestFiniteMagnitude, inset: 60) + 12))
             let view = AnyView(NotificationReplyHUDContent(presentation: presentation, isPreview: isPreview,
                 referenceHeight: textHeight(presentation.spokenText, size: 13, limit: referenceLimit),
-                replyHeight: textHeight(presentation.replyText, size: 14, limit: textBudget - referenceLimit), dismiss: { [weak self] in self?.dismissCurrent() })
+                replyHeight: textHeight(presentation.replyText, size: 14, limit: textBudget - referenceLimit), dismiss: { [weak self] in self?.dismissCurrent() },
+                editorHeight: editorHeight,
+                beginTyping: { [weak self] in self?.beginTyping(on: id) },
+                typedTextChanged: { [weak self] in self?.typedTextChanged($0) },
+                submitTyped: { [weak self] in self?.submitTyped() },
+                claimFocus: { [weak self] in self?.claimFocus(id) },
+                attachEditor: { [weak self] in self?.attach($0, on: id) })
                 .padding(12).frame(width: width, alignment: .topLeading))
             let existing = panels[id]
             let panel = existing ?? Panel(content: view)
@@ -346,7 +495,14 @@ struct NotificationReplyControlEditor: View {
             panels[id] = panel
             if showsWindows { panel.orderFrontRegardless() }
         }
-        for id in Array(panels.keys) where !present.contains(id) { panels.removeValue(forKey: id)?.close() }
+        for id in Array(panels.keys) where !present.contains(id) { panels.removeValue(forKey: id)?.close(); editors[id] = nil }
+        // Updates keep every display's draft in step but never move focus. Only the clicked display
+        // may be key, and only while typing; when typing ends, focus goes back. — Claude Opus 5.5
+        if let focus = focusDisplay, panels[focus] == nil { focusDisplay = nil; focusPending = false }
+        for (id, panel) in panels where panel.allowsKey != Self.allowsKey(editing: editing, display: id, focus: focusDisplay) {
+            if panel.allowsKey { relinquish(panel) } else { panel.allowsKey = true }
+        }
+        focusEditorIfPending()
     }
 }
 
@@ -365,16 +521,166 @@ private struct NotificationReplyDragArea: NSViewRepresentable {
     func updateNSView(_ view: Area, context: Context) {}
 }
 
+// The typed reply editor. It's AppKit, so the panel's own keyboard focus, caret, input methods, undo
+// and paste work as in any Mac text field. It shows the app's one draft and reports Ethan's edits;
+// it keeps no copy of its own and never sends. — Claude Opus 5.5
+final class NotificationReplyTextView: NSTextView {
+    var onMouseDown: (() -> Void)?
+    var onSubmit: (() -> Void)?
+    var focusChanged: (() -> Void)?
+    private(set) var isFocused = false
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    // A click asks for focus before the text system places the caret, since this panel can't take
+    // focus on its own until Ethan clicks into it.
+    override func mouseDown(with event: NSEvent) { onMouseDown?(); super.mouseDown(with: event) }
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        isFocused = true; focusChanged?(); return true
+    }
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        isFocused = false; focusChanged?(); return true
+    }
+    // H Chat isn't the active app while Ethan types here, so its Edit menu may not see these keys.
+    // Command-Return asks to send through the same check as the Reply button.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.type == .keyDown, window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
+        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if flags == .command, event.keyCode == 36 || event.keyCode == 76 { onSubmit?(); return true }
+        if flags == .command {
+            switch key {
+            case "x": cut(nil); return true
+            case "c": copy(nil); return true
+            case "v": paste(nil); return true
+            case "a": selectAll(nil); return true
+            case "z": if undoManager?.canUndo == true { undoManager?.undo() }; return true
+            default: break
+            }
+        }
+        if flags == [.command, .shift], key == "z" { if undoManager?.canRedo == true { undoManager?.redo() }; return true }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+/// The editor's box: the same fill as the reference blocks, outlined in the accent colour while it has focus.
+final class NotificationReplyEditorView: NSView {
+    let scroll: NSScrollView
+    let textView: NotificationReplyTextView
+    var onAttach: ((NSTextView) -> Void)?
+    override init(frame frameRect: NSRect) {
+        scroll = NSScrollView(); textView = NotificationReplyTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 46))
+        super.init(frame: frameRect)
+        wantsLayer = true; layer?.cornerRadius = 8; layer?.masksToBounds = true
+        textView.isRichText = false; textView.importsGraphics = false; textView.allowsUndo = true
+        textView.isEditable = true; textView.isSelectable = true; textView.drawsBackground = false
+        textView.font = .systemFont(ofSize: 14); textView.textColor = .labelColor
+        textView.typingAttributes = [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.labelColor]
+        textView.textContainerInset = NSSize(width: 4, height: 6)
+        // Replies often hold commands and code, so quotes and dashes stay as typed.
+        textView.isAutomaticQuoteSubstitutionEnabled = false; textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isVerticallyResizable = true; textView.isHorizontallyResizable = false; textView.autoresizingMask = [.width]
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        textView.textContainer?.widthTracksTextView = true
+        textView.setAccessibilityLabel("Reply"); textView.setAccessibilityIdentifier("notificationReplyEditor")
+        textView.focusChanged = { [weak self] in self?.updateOutline() }
+        scroll.documentView = textView; scroll.drawsBackground = false; scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
+        addSubview(scroll); fit()
+        updateOutline()
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); fit() }
+    override func layout() { super.layout(); fit() }
+    // The text spans the box's width and at least its height, so a click anywhere in it places the caret.
+    private func fit() {
+        scroll.frame = bounds
+        let size = scroll.contentSize
+        textView.minSize = NSSize(width: 0, height: size.height)
+        if textView.frame.width != size.width || textView.frame.height < size.height {
+            textView.setFrameSize(NSSize(width: size.width, height: max(textView.frame.height, size.height)))
+        }
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        (window as? NotificationReplyHUD.Panel)?.keyChanged = { [weak self] in self?.updateOutline() }
+        if window != nil { onAttach?(textView) }
+        updateOutline()
+    }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateOutline() }
+    func updateOutline() {
+        let focused = window?.isKeyWindow == true && textView.isFocused
+        layer?.borderWidth = focused ? 2 : 1
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            self.layer?.borderColor = (focused ? NSColor.controlAccentColor : NSColor.separatorColor).cgColor
+        }
+    }
+}
+
+private struct NotificationReplyEditor: NSViewRepresentable {
+    let text: String
+    let changed: (String) -> Void
+    let submit: () -> Void
+    let claim: () -> Void
+    let attach: (NSTextView) -> Void
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
+        var changed: (String) -> Void = { _ in }
+        // Input method text isn't final until it's committed, so only committed edits are reported.
+        func textDidChange(_ notification: Notification) {
+            guard let view = notification.object as? NSTextView, !view.hasMarkedText() else { return }
+            changed(view.string)
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NotificationReplyEditorView {
+        let view = NotificationReplyEditorView(frame: .zero)
+        view.textView.delegate = context.coordinator
+        view.textView.string = text
+        update(view, context: context)
+        return view
+    }
+    func updateNSView(_ view: NotificationReplyEditorView, context: Context) {
+        update(view, context: context)
+        // The app's draft wins, so every display shows the same words. Setting it doesn't report an
+        // edit back. Text mid-composition in an input method is left alone until it's committed.
+        let textView = view.textView
+        if textView.string != text, !textView.hasMarkedText() {
+            let caret = textView.selectedRange().location
+            textView.string = text
+            textView.undoManager?.removeAllActions()
+            let length = (text as NSString).length
+            if textView.isFocused { textView.setSelectedRange(NSRange(location: min(caret, length), length: 0)) }
+            else { textView.scrollRangeToVisible(NSRange(location: length, length: 0)) }
+        }
+        if view.window != nil { attach(textView) }
+    }
+    private func update(_ view: NotificationReplyEditorView, context: Context) {
+        context.coordinator.changed = changed
+        view.textView.onMouseDown = claim; view.textView.onSubmit = submit; view.onAttach = attach
+    }
+}
+
 struct NotificationReplyHUDContent: View {
     let presentation: NotificationReplyCoordinator.Presentation
     var isPreview = false
     var referenceHeight: CGFloat = 148
     var replyHeight: CGFloat = 60
     var dismiss: (() -> Void)?
+    // Typed reply hooks, set per display by the panel. All off unless set, so existing callers and
+    // previews are unchanged. None of them sends anything itself. — Claude Opus 5.5
+    var editorHeight: CGFloat = 46
+    var beginTyping: (() -> Void)?
+    var typedTextChanged: ((String) -> Void)?
+    var submitTyped: (() -> Void)?
+    var claimFocus: (() -> Void)?
+    var attachEditor: ((NSTextView) -> Void)?
+    private var editing: Bool { NotificationReplyHUD.editing(presentation) }
     // Ethan was mid-reply and only saw "Reply cancelled". A pending Reply, End reply or Cancel reply
     // now says it's still being confirmed, and an ending says why, from the reason the session
     // already recorded. A reply that may have gone never says Nothing sent. — Claude Opus 5.5
     var title: String {
+        // Continues the Type reply he clicked. — Claude Opus 5.5
+        if editing || (!presentation.canSayReply && presentation.phase == .waiting) { return "Type reply" }
         if presentation.confirmingReply { return "Confirming Reply…" }
         if presentation.phase == .composing, let finish = presentation.confirmingFinish { return "Confirming \(finish.phrase)…" }
         if presentation.deliveryCommitted, [.cancelled, .unavailable].contains(presentation.phase) { return "Delivery unconfirmed" }
@@ -419,9 +725,13 @@ struct NotificationReplyHUDContent: View {
     var detail: String {
         switch presentation.phase {
         case .preparing: return "Getting the original chat ready."
-        case .announcing: return presentation.canSayStopSpeaking ? "Say \(NotificationReplyCore.Commands.stopSpeakingPhrase) to stop speaking." : "Wait for the notification to finish."
-        case .waiting: return presentation.confirmingReply ? "" : "Start within \(Int(presentation.commandSeconds)) seconds."
+        case .announcing: return presentation.canSayReply && presentation.canSayStopSpeaking ? "Say \(NotificationReplyCore.Commands.stopSpeakingPhrase) to stop speaking." : "Wait for the notification to finish."
+        // Saying Reply and pausing don't apply to a typed reply; a paused video still does. — Claude Opus 5.5
+        case .waiting:
+            if presentation.confirmingReply || editing { return "" }
+            return presentation.canSayReply ? "Start within \(Int(presentation.commandSeconds)) seconds." : "Click Type reply within \(Int(presentation.commandSeconds)) seconds."
         case .composing:
+            if editing { return Self.mediaNote(presentation.media) }
             if presentation.confirmingFinish != nil { return "" }
             return [presentation.manualFinish ? "Pauses keep listening." : "", Self.mediaNote(presentation.media)]
                 .filter { !$0.isEmpty }.joined(separator: " ")
@@ -517,6 +827,7 @@ struct NotificationReplyHUDContent: View {
         }
     }
     private var symbol: String {
+        if editing || (!presentation.canSayReply && presentation.phase == .waiting) { return "keyboard" }
         switch presentation.phase {
         case .composing: return "waveform"
         case .delivered: return "checkmark.circle"
@@ -528,7 +839,7 @@ struct NotificationReplyHUDContent: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 HStack(spacing: 10) {
-                    if presentation.confirmingReply || (presentation.phase == .composing && presentation.confirmingFinish != nil)
+                    if !editing && (presentation.confirmingReply || (presentation.phase == .composing && presentation.confirmingFinish != nil))
                         || [.preparing, .announcing, .releasing].contains(presentation.phase) { ProgressView().controlSize(.small) }
                     else { Image(systemName: symbol) }
                     Text((isPreview ? "Preview · " : "") + title).font(.system(size: 15, weight: .semibold))
@@ -542,8 +853,16 @@ struct NotificationReplyHUDContent: View {
                 }
             }
             if !detail.isEmpty { Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            // Ethan types into the same draft the panel shows, labelled like the Notification below it.
+            // It takes over the live words' place, so nothing shows the draft twice. — Claude Opus 5.5
+            if editing {
+                Text("Reply").font(.system(size: 11)).foregroundStyle(.secondary)
+                NotificationReplyEditor(text: presentation.replyText, changed: { typedTextChanged?($0) },
+                    submit: { submitTyped?() }, claim: { claimFocus?() }, attach: { attachEditor?($0) })
+                    .frame(height: editorHeight)
+                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
             // The words stay up through sending and any interrupted ending, so Ethan sees what didn't go. — Claude Opus 5.5
-            if !presentation.replyText.isEmpty {
+            } else if !presentation.replyText.isEmpty {
                 ScrollViewReader { reader in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
@@ -556,6 +875,25 @@ struct NotificationReplyHUDContent: View {
                         .onChange(of: presentation.replyText) { _, _ in reader.scrollTo("reply-end", anchor: .bottom) }
                 }.accessibilityIdentifier("notificationReplyLiveText")
             }
+            // A field-shaped target of its own, so typing never starts from a header drag or a scroll
+            // of the notification. Nothing takes focus until the app admits it. — Claude Opus 5.5
+            if NotificationReplyHUD.offersTyping(presentation) {
+                Button { beginTyping?() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "keyboard")
+                        Text("Type reply")
+                        Spacer(minLength: 0)
+                    }.font(.system(size: 13)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
+                        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+                }.buttonStyle(.plain).accessibilityIdentifier("notificationReplyTypeReply")
+            }
+            if let error = NotificationReplyHUD.typingError(presentation) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle")
+                    Text(error).fixedSize(horizontal: false, vertical: true)
+                }.font(.system(size: 12)).foregroundStyle(.secondary).accessibilityIdentifier("notificationReplyTypingError")
+            }
             if !presentation.spokenText.isEmpty {
                 Divider()
                 Text("Notification").font(.system(size: 11)).foregroundStyle(.secondary)
@@ -564,9 +902,20 @@ struct NotificationReplyHUDContent: View {
                         .fixedSize(horizontal: false, vertical: true).padding(.trailing, 6)
                 }.frame(height: referenceHeight).scrollIndicators(.visible)
             }
-            if presentation.confirmingReply || presentation.phase == .composing {
+            if !editing && presentation.canSayReply && (presentation.confirmingReply || presentation.phase == .composing) {
                 Text(NotificationReplyCore.Commands.finishHint).font(.system(size: 12)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("notificationReplyControlHint")
+            }
+            // Cancel ends the whole reply, like the x. Reply only asks; the app decides if it can send. — Claude Opus 5.5
+            if editing {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    Button("Cancel") { dismiss?() }.disabled(dismiss == nil)
+                        .accessibilityIdentifier("notificationReplyTypedCancel")
+                    Button("Reply") { submitTyped?() }.buttonStyle(.borderedProminent)
+                        .disabled(!presentation.canSubmitTypedReply)
+                        .accessibilityIdentifier("notificationReplyTypedSubmit")
+                }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .contain).accessibilityIdentifier("notificationReplyHUD")

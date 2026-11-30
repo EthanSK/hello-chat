@@ -47,6 +47,11 @@ import Foundation
         var manualFinish = false
         var confirmingFinish: NotificationReplyControl?
         var media: MediaHold = .none
+        var canTypeReply = false
+        var typingReply = false
+        var canSubmitTypedReply = false
+        var typingError: String?
+        var canSayReply = true
     }
     /// What the panel may say about the browser video during an accepted reply. Ethan asked for the
     /// video to stay paused while he replies. Only an owner holding Agent Flow Bridge's actual receipt
@@ -57,6 +62,9 @@ import Foundation
     @Published private(set) var lastPhase: NotificationReplyCore.Phase?
     @Published private(set) var lastReason = ""
     var currentReadiness: () -> Readiness = { .listenerUnavailable }
+    // Typing still needs verified desktop/Voice/source identity, but a microphone
+    // interruption cannot replace or destroy an already user-owned typed draft.
+    var currentTypedReadiness: (() -> Readiness)?
     var commandForms: () -> NotificationReplyCore.Commands = { .init() }
     var resetRecognition: (() -> Void)?
     var finalizeRecognition: ((Double) -> Void)?
@@ -100,6 +108,8 @@ import Foundation
         return await VoiceBridge.openChat(pid, link, activate: false)
     }
     var archiveRelay: (NotificationReplyRelay, URL) throws -> Void = { try $0.archive(executable: $1) }
+    // A scheduling boundary for deterministic transport fixtures, not an app/UI action.
+    var beforeRelayObservation: () -> Void = {}
     var clock: () -> Double = { Diagnostics.now }
     var wallClock: () -> Double = { Date().timeIntervalSince1970 }
     var captureOrigin: (UUID, UUID?, String) async throws -> NotificationReplyOrigin = { thread, turn, question in
@@ -118,13 +128,18 @@ import Foundation
     private var now: Double { clock() }
     var interceptsSpeech: Bool { active.flatMap { sessions[$0]?.core.interceptsSpeech } ?? false }
     var isComposing: Bool { active.flatMap { sessions[$0]?.core.phase } == .composing }
-    var hasOpenAttempt: Bool { sessions.values.contains { !$0.releaseAcknowledged || ($0.relay != nil && $0.core.canDispatch) } || !deliveryTasks.isEmpty }
+    var hasOpenAttempt: Bool { sessions.values.contains { !$0.releaseAcknowledged || ($0.relay != nil && $0.core.canDispatch) || ($0.core.phase == .queued && $0.origin != nil) } || !deliveryTasks.isEmpty }
     // Ethan permits Reply while Agent Flow records. Speech suppression belongs to the speaker;
     // this existing shared listener still respects Voice, desktop, settings and frame-loss guards. — GPT-6.1 Sol
     var readiness: Readiness { !settings.enabled ? .disabled : currentReadiness() }
+    var typingReadiness: Readiness { !settings.enabled ? .disabled : currentTypedReadiness?() ?? currentReadiness() }
+    func canUseSpokenReply(event: UUID) -> Bool {
+        guard let core = sessions[event]?.core else { return false }
+        return core.spokenInputAvailable && !core.typedReply
+    }
     var lifecycleCounts: (sessions: Int, watchers: Int, textBytes: Int, checkingBounds: Bool) {
         (sessions.count, sessions.values.reduce(0) { $0 + $1.observers.count },
-         sessions.values.reduce(0) { $0 + $1.spokenText.utf8.count + ($1.core.body?.utf8.count ?? 0) }, timer != nil)
+         sessions.values.reduce(0) { $0 + $1.spokenText.utf8.count + $1.core.draftText.utf8.count }, timer != nil)
     }
 
     init(settings: NotificationReplySettings? = nil, directory: URL = AppPaths.support.appendingPathComponent("notification-replies-v1")) {
@@ -146,8 +161,12 @@ import Foundation
         }
         guard !interceptsSpeech else { throw Failure.busy }
         prune()
-        let session = Session(event: event, thread: thread, turn: turn, question: question, spokenText: spokenText, at: now, limits: settings.limits, commands: commandForms(), manualFinish: manualFinish, stopSpeaking: stopSpeaking)
-        let admitted = readiness
+        let speech = readiness
+        // An undocked Mac may stop automatic listening. Explicit typing needs no
+        // microphone, but still requires the independent desktop/Voice/Codex proof.
+        let typedOnly = manualFinish && [.listeningOff, .listenerUnavailable].contains(speech) && typingReadiness == .ready
+        let admitted: Readiness = typedOnly ? .ready : speech
+        let session = Session(event: event, thread: thread, turn: turn, question: question, spokenText: spokenText, at: now, limits: settings.limits, commands: commandForms(), manualFinish: manualFinish, stopSpeaking: stopSpeaking, spokenInputAvailable: !typedOnly)
         if admitted == .ready, let desktop = currentDesktop(),
            let launched = desktopLaunchDate(desktop.executable, desktop.pid) {
             session.boundDesktop = (desktop.executable, desktop.pid, launched)
@@ -213,7 +232,8 @@ import Foundation
         guard now - session.core.preparedAt <= NotificationReplyCore.maxSetupSeconds else {
             cancelSession(session, reason: "announcement-setup-limit"); return snapshot(session)
         }
-        guard readiness == .ready else { cancelSession(session, reason: readiness.rawValue); return snapshot(session) }
+        let available = dispatchReadiness(session)
+        guard available == .ready else { cancelSession(session, reason: available.rawValue); return snapshot(session) }
         session.fallback = .init(uptime: deliveredUptime, wall: deliveredWall, reason: skipReason)
         // The old banner's time is retained separately. This FIRST opportunity begins
         // when this actor synchronously presents Say Reply, after both facts are known. — GPT-6.1 Sol
@@ -223,6 +243,33 @@ import Foundation
     func cancel(event: UUID, instance: UUID, reason: String) throws -> [String: Any] {
         let session = try selected(event, instance)
         cancelSession(session, reason: "client-cancelled"); return snapshot(session)
+    }
+    func beginTyping(event: UUID) {
+        guard active == event, shown == event, let session = sessions[event], session.core.canBeginTyping,
+              !session.presentationDismissed, session.lease.valid, captureReadiness(session) == .ready,
+              session.origin != nil else { return }
+        // Like accepting spoken Reply, this is local draft admission, not a send.
+        // Existing origin watches remain authoritative; final dispatch revalidates.
+        if session.core.beginTyping(now: now) { resetRecognition?() }
+        publish(session)
+        checkOrigin(session)
+    }
+    func updateTypedText(event: UUID, text: String) {
+        guard active == event, let session = sessions[event], !session.presentationDismissed,
+              session.core.typingReply, session.lease.valid else { return }
+        guard captureReadiness(session) == .ready else { cancelSession(session, reason: captureReadiness(session).rawValue); return }
+        session.typingError = session.core.updateTypedText(text) ? nil : NotificationReplyHUDContent.cause("reply-size-limit")
+        publish(session)
+    }
+    func submitTypedReply(event: UUID) {
+        guard active == event, let session = sessions[event], !session.presentationDismissed,
+              session.core.typingReply, session.lease.valid else { return }
+        guard captureReadiness(session) == .ready else { cancelSession(session, reason: captureReadiness(session).rawValue); return }
+        guard session.typingError == nil else { return }
+        if session.core.submitTypedReply(now: now) { session.typingError = nil }
+        // The same End boundary owns final FIFO/media cleanup and the one exact
+        // dispatch. A button never submits around that existing boundary.
+        publish(session)
     }
     func status(event: UUID, instance: UUID) throws -> [String: Any] {
         let session = try selected(event, instance)
@@ -262,14 +309,14 @@ import Foundation
         session.releaseAcknowledged = true
         // A stop cue acknowledges this speaker's confirmed cleanup, never merely the
         // command text or an uncertain release. The existing stop signal stays immediate. — GPT-6.1 Sol
-        if released, wallClock() < expiresAt, readiness == .ready, active == nil || active == session.event {
+        if released, wallClock() < expiresAt, dispatchReadiness(session) == .ready, active == nil || active == session.event {
             acknowledge(.stop, in: session)
         }
         // A reply Ethan started that this release ends shows its cancellation first; publish below
         // still hides it. Anything else hides here as before. Display only. — Claude Opus 5.5
         let endsAcceptedReply = session.core.acceptedControls.contains(.reply) && session.core.interceptsSpeech
         if shown == event, !released || !session.core.canDispatch, !endsAcceptedReply { shown = nil; showPresentation?(nil) }
-        guard released, session.core.canDispatch, readiness == .ready, let origin = session.origin,
+        guard released, session.core.canDispatch, dispatchReadiness(session) == .ready, let origin = session.origin,
               let body = session.core.body, let desktop = currentDesktop() else {
             if session.core.interceptsSpeech { session.core.cancel(released ? "media-release-before-dispatch" : "media-release-unconfirmed") }
             session.lease.cancel(); publish(session); return snapshot(session)
@@ -281,7 +328,7 @@ import Foundation
         // The short client callback must admit the durable transition before expiry. The app then owns
         // the existing finite arrival budget; the later host send gets its own fresh guarded request. — GPT-6.1 Sol
         let deadline = wall() + 60
-        session.replyIdentity = try origin.replyIdentity(event: event, spokenText: spokenText, body: body)
+        session.replyIdentity = try origin.replyIdentity(event: event, spokenText: spokenText, body: body, typed: session.core.typedReply)
         // Reserve before provisioning; the original chat is NEVER queued as a fallback for an uncertain relay. — GPT-6.1 Sol
         deliveryTasks[event] = Task { [weak self, weak session] in
             let result: Result<NotificationReplyRelay, Error> = await Task.detached(priority: .utility) {
@@ -299,7 +346,7 @@ import Foundation
                 session.relay = .init(relay: relay, executable: executable, pid: pid, expires: deadline)
                 session.replyIdentity = session.replyIdentity?.acceptingRelay(from: relay.thread)
                 do {
-                    guard lease.valid, self.readiness == .ready, wall() < deadline,
+                    guard lease.valid, self.dispatchReadiness(session) == .ready, wall() < deadline,
                           let current = self.currentDesktop(), current.pid == pid, current.executable == executable,
                           let appExecutable = Bundle.main.executableURL else { throw Failure.unavailable }
                     try validate(origin)
@@ -315,7 +362,7 @@ import Foundation
                             throw NotificationReplyOrigin.Failure.submissionUnknown
                         }
                     }.value
-                    guard lease.valid, wall() < deadline, self.readiness == .ready,
+                    guard lease.valid, wall() < deadline, self.dispatchReadiness(session) == .ready,
                           let latest = self.currentDesktop(), latest.pid == pid, latest.executable == executable,
                           await self.wakeRelay(pid, relay.thread) else { throw NotificationReplyRelay.Failure.relayWakeUnknown }
                     // This accepted a broker prompt, not the reply at its destination. Keep that distinction until actual arrival. — GPT-6.1 Sol
@@ -336,7 +383,7 @@ import Foundation
         let session = try selected(event, instance)
         guard let relay = session.relay, relay.relay.thread == relayThread, !relay.sendClaimed,
               session.releaseAcknowledged, session.core.canDispatch, session.lease.valid,
-              readiness == .ready, !session.presentationDismissed, wallClock() < relay.expires,
+              dispatchReadiness(session) == .ready, !session.presentationDismissed, wallClock() < relay.expires,
               wallClock() < expiresAt, let origin = session.origin, let body = session.core.body,
               let current = currentDesktop(), current.pid == relay.pid, current.executable == relay.executable else { throw Failure.unavailable }
         let validate = validateSubmittedOrigin, identity = session.replyIdentity
@@ -347,7 +394,7 @@ import Foundation
         }.value
         // Actor suspension can admit a cancellation, different process, or a competing claim. Recheck before disclosing data. — GPT-6.1 Sol
         guard sessions[event] === session, session.relay === relay, !relay.sendClaimed, session.lease.valid,
-              session.core.canDispatch, readiness == .ready, !session.presentationDismissed,
+              session.core.canDispatch, dispatchReadiness(session) == .ready, !session.presentationDismissed,
               wallClock() < min(relay.expires, expiresAt), let latest = currentDesktop(),
               latest.pid == relay.pid, latest.executable == relay.executable else { throw Failure.unavailable }
         try files.claimRelaySend(event)
@@ -355,7 +402,7 @@ import Foundation
         publish(session)
         return ["eventID": event.uuidString.lowercased(), "instance": instance.uuidString.lowercased(),
                 "relayThreadID": relayThread.uuidString.lowercased(), "threadID": session.thread.uuidString.lowercased(),
-                "message": try origin.candidateMessage(event: event, spokenText: session.spokenText, body: body),
+                "message": try origin.candidateMessage(event: event, spokenText: session.spokenText, body: body, typed: session.core.typedReply),
                 "sendBeforeWall": min(relay.expires, expiresAt)]
     }
 
@@ -371,7 +418,14 @@ import Foundation
         guard let id = active, let session = sessions[id] else { return }
         session.core.processed(through: time, now: now)
     }
-    func interrupted(_ reason: String) { cancelAll(reason) }
+    func interrupted(_ reason: String) {
+        let recognitionOnly = ["recognition-finalization-failed", "recognition-audio-gap", "recognition-failed", "recognition-stalled", "listening-stopped"].contains(reason)
+        for session in sessions.values where !(recognitionOnly && (session.core.typedReply || !session.core.spokenInputAvailable)) {
+            if session.core.interceptsSpeech || session.core.canDispatch || deliveryTasks[session.event] != nil {
+                cancelSession(session, reason: reason)
+            }
+        }
+    }
     func dismiss(event: UUID) {
         guard let session = sessions[event] else { return }
         session.presentationDismissed = true
@@ -400,6 +454,9 @@ import Foundation
         showPresentation?(nil); await files.flush()
     }
     private func cancelSession(_ session: Session, reason: String) {
+        if session.interruptionReason == nil { session.interruptionReason = reason }
+        Diagnostics.shared.record("notification.reply.interruption", info: ["notification_event": session.event.uuidString,
+            "cause": reason, "send_claimed": String(session.relay?.sendClaimed == true), "phase": session.core.phase.rawValue])
         session.lease.cancel()
         // An in-flight queue command may already have succeeded. Its receipt decides queued/unknown; cancellation cannot promise unsent. — GPT-6.1 Sol
         if deliveryTasks[session.event] == nil {
@@ -430,12 +487,15 @@ import Foundation
         var releaseRequestedAt: Double?
         var replyIdentity: NotificationReplyOrigin.ReplyIdentity?
         var navigationAttempted = false
+        var interruptionReason: String?
+        var typingError: String?
         final class Relay {
             let relay: NotificationReplyRelay
             let executable: URL
             let pid: Int32
             let expires: Double
-            var sendClaimed = false, checkingCleanup = false, cleanupFinished = false
+            var sendClaimed = false, checkingCleanup = false, cleanupFinished = false, checkAgain = false
+            var nativeAcceptedWall: Double?
             var observer: DispatchSourceFileSystemObject?
             init(relay: NotificationReplyRelay, executable: URL, pid: Int32, expires: Double) {
                 self.relay = relay; self.executable = executable; self.pid = pid; self.expires = expires
@@ -447,10 +507,10 @@ import Foundation
         var presentedTextRevision = -1
         var observers: [DispatchSourceFileSystemObject] = []
         let lease = NotificationReplyLease()
-        init(event: UUID, thread: UUID, turn: UUID?, question: String, spokenText: String, at: Double, limits: NotificationReplyCore.Limits, commands: NotificationReplyCore.Commands, manualFinish: Bool, stopSpeaking: Bool) {
+        init(event: UUID, thread: UUID, turn: UUID?, question: String, spokenText: String, at: Double, limits: NotificationReplyCore.Limits, commands: NotificationReplyCore.Commands, manualFinish: Bool, stopSpeaking: Bool, spokenInputAvailable: Bool = true) {
             self.event = event; self.thread = thread; self.turn = turn; self.question = question; self.spokenText = spokenText
             spokenFingerprint = Data(SHA256.hash(data: Data(spokenText.utf8)))
-            core = .init(at: at, limits: limits, commands: commands, manualFinish: manualFinish, stopSpeaking: stopSpeaking, spokenText: spokenText)
+            core = .init(at: at, limits: limits, commands: commands, manualFinish: manualFinish, stopSpeaking: stopSpeaking, spokenText: spokenText, spokenInputAvailable: spokenInputAvailable)
         }
         deinit { observers.forEach { $0.cancel() } }
     }
@@ -459,8 +519,12 @@ import Foundation
         guard let session = sessions[event] else { throw Failure.invalidEvent }
         return session
     }
+    private func dispatchReadiness(_ session: Session) -> Readiness {
+        guard settings.enabled else { return .disabled }
+        return session.core.typedReply || !session.core.spokenInputAvailable ? typingReadiness : currentReadiness()
+    }
     private func captureReadiness(_ session: Session) -> Readiness {
-        let value = readiness
+        let value = dispatchReadiness(session)
         if value == .codexUnavailable, session.core.manualFinish, session.core.phase == .composing,
            let desktop = session.boundDesktop, desktopLaunchDate(desktop.executable, desktop.pid) == desktop.launched {
             return .ready
@@ -481,11 +545,35 @@ import Foundation
         uptime.isFinite && wall.isFinite && now - uptime >= -0.05 && now - uptime <= maxAge &&
             abs((wallClock() - wall) - (now - uptime)) <= 0.5
     }
+    private func awaitingRelayArrival(_ session: Session) -> Bool {
+        guard let relay = session.relay, relay.sendClaimed, session.core.phase != .delivered else { return false }
+        // Reuse the existing queued-arrival allowance from actual native acceptance; never
+        // extend the original send/claim deadline or hold the microphone/media for this wait. — GPT-6.1 Sol
+        if let queued = session.queuedAt { return now - queued < 60 }
+        return wallClock() < relay.expires
+    }
+    private func deliverySnapshot(_ session: Session) -> [String: Any] {
+        let state: String
+        if session.core.phase == .delivered { state = "arrived" }
+        else if awaitingRelayArrival(session) || session.core.canDispatch || deliveryTasks[session.event] != nil { state = "pending" }
+        else if session.relay?.sendClaimed == true || session.core.phase == .queued { state = "unconfirmed" }
+        else { state = "not-submitted" }
+        return ["state": state, "sendClaimed": session.relay?.sendClaimed ?? false,
+                "sendBeforeWall": session.relay?.expires as Any? ?? NSNull(),
+                // The observer pins each non-null deadline once. Pre-acceptance is bounded
+                // by sendBeforeWall; publish the observation deadline only after native ACK.
+                "observeBeforeWall": session.relay?.nativeAcceptedWall.map { $0 + 60 } as Any? ?? NSNull()]
+    }
     private func snapshot(_ session: Session) -> [String: Any] {
         let limits = session.core.limits
-        return ["protocolVersion": 1, "eventID": session.event.uuidString.lowercased(), "threadID": session.thread.uuidString.lowercased(),
+        return ["outcomeProtocolVersion": 1, "questionID": session.question,
+                "turnID": session.turn?.uuidString.lowercased() ?? "", "delivery": deliverySnapshot(session),
+                "interruptionReason": session.interruptionReason as Any? ?? NSNull(),
+                "protocolVersion": 1, "eventID": session.event.uuidString.lowercased(), "threadID": session.thread.uuidString.lowercased(),
                 "instance": instance.uuidString.lowercased(), "statusFile": files.path(session.event).path,
                 "phase": session.core.phase.rawValue, "reason": session.core.reason, "releaseRequested": session.core.releaseRequested,
+                "releaseAcknowledged": session.releaseAcknowledged, "replyAccepted": session.core.acceptedControls.contains(.reply),
+                "canSayReply": session.core.spokenInputAvailable,
                 "manualFinish": session.core.manualFinish,
                 "stopSpeaking": session.core.stopSpeaking,
                 "ownerLeaseSeconds": NotificationReplyCore.ownerLeaseSeconds,
@@ -509,6 +597,9 @@ import Foundation
         }
         updateVideoOwnership(session)
         let signature = session.core.phase.rawValue + ":" + session.core.reason + ":" + String(session.core.confirmingReply) + ":" + String(session.releaseAcknowledged) + ":" + String(session.relay?.sendClaimed ?? false) + ":" + String(describing: session.media)
+            + ":" + String(describing: session.relay?.nativeAcceptedWall) + ":" + (session.interruptionReason ?? "")
+            + ":" + (deliverySnapshot(session)["state"] as? String ?? "")
+            + ":" + String(session.core.typedReply) + ":" + (session.typingError ?? "")
         guard session.signature != signature else {
             if session.core.phase == .composing, session.presentedTextRevision != session.core.textRevision {
                 present(session)
@@ -527,7 +618,7 @@ import Foundation
             shown = nil; showPresentation?(nil)
         }
         if session.core.phase == .queued {
-            session.queuedAt = now
+            if session.queuedAt == nil { session.queuedAt = now }
             if session.releaseAcknowledged { session.spokenText = "" }
         }
         if [.cancelled, .unavailable, .delivered].contains(session.core.phase) { retireHeavyState(session) }
@@ -578,7 +669,10 @@ import Foundation
             spokenText: session.spokenText, replyText: draft, commandSeconds: session.core.limits.commandSeconds,
             confirmingReply: session.core.confirmingReply, canSayStopSpeaking: session.core.canSayStopSpeaking,
             deliveryPending: session.releaseAcknowledged && session.core.canDispatch, deliveryCommitted: session.relay?.sendClaimed ?? false,
-            replyAccepted: accepted, manualFinish: session.core.manualFinish, confirmingFinish: session.core.confirmingFinish, media: session.media))
+            replyAccepted: accepted, manualFinish: session.core.manualFinish, confirmingFinish: session.core.confirmingFinish, media: session.media,
+            canTypeReply: session.core.canBeginTyping && session.origin != nil && session.lease.valid,
+            typingReply: session.core.typingReply, canSubmitTypedReply: session.core.canSubmitTypedReply && session.typingError == nil,
+            typingError: session.typingError, canSayReply: session.core.spokenInputAvailable))
     }
     private func startTimer() {
         guard timer == nil else { return }
@@ -590,8 +684,11 @@ import Foundation
             let capture = captureReadiness(session)
             if session.core.interceptsSpeech, capture != .ready { cancelSession(session, reason: capture.rawValue) }
             session.core.tick(now: now); publish(session)
-            if let relay = session.relay, wallClock() >= relay.expires {
-                if session.core.canDispatch { cancelSession(session, reason: "relay-send-unconfirmed") }
+            if let relay = session.relay, wallClock() >= relay.expires, !awaitingRelayArrival(session) {
+                if session.core.canDispatch || session.core.phase == .queued {
+                    if relay.sendClaimed { session.core.relayDeliveryExpired(); publish(session) }
+                    else { cancelSession(session, reason: "relay-send-unconfirmed") }
+                }
                 if !relay.cleanupFinished { checkRelayCleanup(session) }
                 relay.observer?.cancel(); relay.observer = nil
                 retireHeavyState(session)
@@ -600,7 +697,10 @@ import Foundation
                 session.releaseAcknowledged = true
                 if shown == session.event { shown = nil; showPresentation?(nil) }
             }
-            if let queuedAt = session.queuedAt, now - queuedAt >= 60 { retireHeavyState(session) }
+            if let queuedAt = session.queuedAt, now - queuedAt >= 60 {
+                if session.core.phase == .queued { session.core.relayDeliveryExpired(); publish(session) }
+                retireHeavyState(session)
+            }
             let audioBound = session.core.manualFinish ? session.releaseRequestedAt ?? now : session.core.opportunityAt ?? session.started.map { $0 + NotificationReplyCore.maxAnnouncementSeconds }
                 ?? session.core.preparedAt + NotificationReplyCore.maxSetupSeconds
             let releaseBound = session.core.manualFinish ? 7 : session.core.limits.maxHoldSeconds
@@ -621,6 +721,7 @@ import Foundation
         }
         let observingArrival = sessions.values.contains { session in
             (session.core.phase == .queued && session.origin != nil) ||
+            awaitingRelayArrival(session) ||
             (session.relay.map { wallClock() < $0.expires && (!$0.cleanupFinished || session.origin != nil) } ?? false)
         }
         if active == nil, deliveryTasks.isEmpty, !observingArrival, sessions.values.allSatisfy({ $0.releaseAcknowledged }) {
@@ -652,32 +753,51 @@ import Foundation
         relay.observer = source; source.resume()
     }
     private func checkRelayCleanup(_ session: Session) {
-        guard let relay = session.relay, !relay.checkingCleanup, !relay.cleanupFinished else { return }
+        guard let relay = session.relay, !relay.cleanupFinished else { return }
+        if relay.checkingCleanup { relay.checkAgain = true; return }
         relay.checkingCleanup = true
-        let archive = archiveRelay
+        let archive = archiveRelay, reply = session.replyIdentity, destination = session.thread, wall = wallClock
+        let beforeRead = beforeRelayObservation
         relayCleanupTasks[session.event] = Task { [weak self, weak session] in
-            let result: Result<NotificationReplyRelay.Ownership, Error> = await Task.detached(priority: .utility) {
+            let result: Result<(owner: NotificationReplyRelay.Ownership, accepted: Double?, cleanupFinished: Bool), Error> = await Task.detached(priority: .utility) {
                 Result {
+                    beforeRead()
                     let owner = try relay.relay.ownership()
-                    guard owner == .completed else { return owner }
+                    let accepted = try relay.sendClaimed ? reply.flatMap {
+                        try relay.relay.acceptedSend(to: destination, reply: $0, sendBefore: relay.expires, observationClock: wall)
+                    } : nil
+                    guard owner == .completed else { return (owner, accepted, owner == .relinquished) }
                     do { try archive(relay.relay, relay.executable) }
-                    catch NotificationReplyRelay.Failure.relayTakenOver { return .relinquished }
-                    return .completed
+                    catch NotificationReplyRelay.Failure.relayTakenOver { return (.relinquished, accepted, true) }
+                    catch { return (.completed, accepted, false) }
+                    return (.completed, accepted, true)
                 }
             }.value
             guard let self, let session else { return }
             self.relayCleanupTasks[session.event] = nil
             relay.checkingCleanup = false
-            if case .success(let owner) = result, owner != .running {
-                relay.cleanupFinished = true; relay.observer?.cancel(); relay.observer = nil
-                self.files.forgetRelay(session.event)
-                if owner == .relinquished { self.cancelSession(session, reason: "relay-no-longer-owned") }
-                self.checkOrigin(session)
+            if case .success(let observation) = result {
+                if let accepted = observation.accepted, relay.nativeAcceptedWall == nil {
+                    relay.nativeAcceptedWall = accepted
+                    session.queuedAt = self.now - max(0, self.wallClock() - accepted)
+                    session.core.queued()
+                    self.publish(session)
+                }
+                if observation.cleanupFinished {
+                    relay.cleanupFinished = true; relay.observer?.cancel(); relay.observer = nil
+                    self.files.forgetRelay(session.event)
+                    if observation.owner == .relinquished { self.cancelSession(session, reason: "relay-no-longer-owned") }
+                    self.checkOrigin(session)
+                }
+                if observation.owner == .completed, !observation.cleanupFinished {
+                    Diagnostics.shared.record("notification.reply.relay_archive_unconfirmed", info: ["notification_event": session.event.uuidString])
+                }
             }
             if case .failure = result {
                 Diagnostics.shared.record("notification.reply.relay_archive_unconfirmed", info: ["notification_event": session.event.uuidString])
             }
-            if self.wallClock() >= relay.expires { self.retireHeavyState(session) }
+            if self.wallClock() >= relay.expires, !self.awaitingRelayArrival(session) { self.retireHeavyState(session) }
+            if relay.checkAgain { relay.checkAgain = false; self.checkRelayCleanup(session) }
         }
     }
     private var recoveringRelays = false
@@ -754,7 +874,7 @@ import Foundation
         session.navigationAttempted = true
         let validate = validateSubmittedOrigin
         let valid = await Task.detached(priority: .utility) { (try? validate(origin, reply)) != nil }.value
-        guard valid, session.lease.valid, !session.presentationDismissed, readiness == .ready, !Task.isCancelled,
+        guard valid, session.lease.valid, !session.presentationDismissed, dispatchReadiness(session) == .ready, !Task.isCancelled,
               let current = currentDesktop(), current.pid == desktop.pid, current.executable == desktop.executable else { return }
         let opened = await openOrigin(desktop.pid, session.thread)
         Diagnostics.shared.record("notification.reply.navigation", info: ["notification_event": session.event.uuidString,
@@ -771,8 +891,7 @@ import Foundation
     private func retireHeavyState(_ session: Session) {
         session.spokenText = ""
         // A claimed host send may arrive after cancellation. Retain only its digest and existing watcher until the same finite bound. — GPT-6.1 Sol
-        if let relay = session.relay, relay.sendClaimed, wallClock() < relay.expires,
-           session.core.phase != .delivered { return }
+        if awaitingRelayArrival(session) { return }
         session.observers.forEach { $0.cancel() }; session.observers.removeAll()
         originTasks[session.event]?.cancel(); originTasks[session.event] = nil; originAgain.remove(session.event)
         session.spokenText = ""; session.origin = nil; session.replyIdentity = nil

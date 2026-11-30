@@ -229,7 +229,7 @@ import Foundation
             let result = await withCheckedContinuation { continuation in
                 model.videoBridge.setYouTubeVolume(percent, shouldSend: { request.current(at: Date().timeIntervalSince1970) }) { continuation.resume(returning: $0) }
             }
-            return .init(result == .volume(percent) ? .confirmed : (result == .unconfirmed ? .unknown : .unavailable), message: result == .volume(percent) ? "YouTube volume · \(percent)%" : "Couldn’t confirm YouTube volume. Check Agent Flow Bridge.")
+            return .init(result == .volume(percent) ? .confirmed : (result == .unconfirmed ? .unknown : .unavailable), message: YouTubeVolumeReply.summary(result))
         }
         add("video.refresh", "action") { [model] _ in model.refreshVideoBridge(); return .init(.accepted) }
         add("spotify.volume", "action", ["value": .integer(0...100)]) { [model] request in

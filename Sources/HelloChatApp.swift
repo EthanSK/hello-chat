@@ -1231,9 +1231,9 @@ private extension PhraseSlot {
         case .nextTrackPhrase: return "Sends one Next Track media-key press to the current media session."
         case .backPhrase: return "Say “Go back” to send the standard Back mouse button, like Agentic Mouse. The active app decides how to handle it."
         case .forwardPhrase: return "Say “Go forward” or “Go forth” to send the standard Forward mouse button, like Agentic Mouse. The active app decides how to handle it."
-        case .youtubeVolumePhrase: return "Sets the chosen YouTube player’s volume from 0 to 100 through Agent Flow. \(VolumeCommandGrammar.relativeHelp) Playing, paused and mute states stay the same. Requires the updated bridge and extension."
-        case .outputVolumePhrase: return "Sets the current Mac output volume from 0 to 100. \(VolumeCommandGrammar.relativeHelp) Microphone, alerts, playback and output selection aren’t changed. Outputs without software volume keep their own volume control."
-        case .spotifyVolumePhrase: return "Sets Spotify’s volume from 0 to 100. \(VolumeCommandGrammar.relativeHelp) During Voice, Normal restores the saved pre-chat volume; Lower or Lowered uses your Voice volume limit. Spotify must already be running. System volume and playback aren’t changed."
+        case .youtubeVolumePhrase: return "Sets the chosen YouTube player’s volume from 0 to 100 through Agent Flow. \(PhraseSlot.volumeChangeHelp) Playing, paused and mute states stay the same. Requires the updated bridge and extension."
+        case .outputVolumePhrase: return "Sets the current Mac output volume from 0 to 100. \(PhraseSlot.volumeChangeHelp) Microphone, alerts, playback and output selection aren’t changed. Outputs without software volume keep their own volume control."
+        case .spotifyVolumePhrase: return "Sets Spotify’s volume from 0 to 100. \(PhraseSlot.volumeChangeHelp) During Voice, Normal restores the saved pre-chat volume; Lower or Lowered uses your Voice volume limit. Spotify must already be running. System volume and playback aren’t changed."
         }
     }
 }
@@ -2062,7 +2062,8 @@ struct SettingsView: View {
                     set: { model.phraseDictionaries[NotificationReplyCore.Commands.cancelReplySpellingKey] = $0 }),
                 stopSpeakingSpellings: Binding(get: { model.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey] },
                     set: { model.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey] = $0 }),
-                similar: model.similarPhrases, readiness: { model.notificationReplies.readiness }, preview: model.previewSound)
+                similar: model.similarPhrases, readiness: { model.notificationReplies.readiness }, preview: model.previewSound,
+                typingReadiness: { model.notificationReplies.typingReadiness })
             // Custom commands, including their file and recovery controls, are edited only on Home.
             Section("Automatic Listening") {
                 Toggle("Listen automatically when docked", isOn: $model.automaticListening)
