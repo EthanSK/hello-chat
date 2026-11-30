@@ -1,5 +1,85 @@
 import Foundation
 
+// Ethan's successive "Go back, go forth, go forward" requests can share one ASR
+// context. Derive complete direct-command chains once per text update; commas
+// alone never erase negation, quoted examples or unfinished arguments. Found by
+// GPT-6.1 Sol and Claude Opus 5.5; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+struct DirectCommandSequence {
+    static let polite: Set<String> = ["please", "can", "could", "would", "you", "okay", "ok", "now", "and", "then"]
+    static let hesitations: Set<String> = ["um", "uh", "erm", "er"]
+    static let referenceWords: Set<String> = ["say", "says", "said", "saying", "mention", "mentions", "mentioned",
+        "mentioning", "called", "named", "phrase", "word", "words", "spell", "spelling", "spelled", "detect", "detects",
+        "detected", "detecting", "recognize", "recognise", "recognizing", "recognising", "match", "matches", "matched",
+        "matching", "register", "registers", "registered", "registering"]
+    // Extraction of the existing mention vocabulary; hesitation and sequence roots
+    // use the same words rather than maintaining another editable policy. — GPT-6.1 Sol
+    static let protectedLead = referenceWords.union(["not", "never", "don", "dont", "t", "stop", "command", "configured", "literal"])
+    let ranges: [Range<Int>]
+    private let starts: [Int]
+    private let ends: [Int]
+    init(text: String, timings: [(word: String, start: Double, end: Double)]? = nil, patterns: [PhrasePattern],
+         completeArguments: [Range<Int>] = []) {
+        let (words, sentences) = StandaloneWake.tokenize(text)
+        let boundaries = Set([0] + sentences + DesktopSpeechBoundaries.indices(words: words, timings: timings,
+            gap: DesktopSpeechBoundaries.commandGapSeconds))
+        var matches: [Int: Int] = [:]
+        for range in completeArguments where range.lowerBound >= 0 && range.upperBound <= words.count && !range.isEmpty {
+            matches[range.lowerBound] = max(matches[range.lowerBound] ?? 0, range.upperBound)
+        }
+        for pattern in patterns where pattern.separatesDirectCommands {
+            for match in pattern.matches(in: words, timings: timings) {
+                // A spoken duration is complete only with its unit. Bare rewind
+                // keeps its existing final-frame/argument policy. — GPT-6.1 Sol
+                if let argument = pattern.rewindArgument(in: words, range: match.start..<match.end) {
+                    guard case .seconds(_, _, true) = argument else { continue }
+                }
+                matches[match.start] = max(matches[match.start] ?? 0, match.end)
+            }
+        }
+        var found = Set<Range<Int>>()
+        var visited = Set<Int>() // Many sentence/gap roots must not rescan the same long chain.
+        var protectedCounts = [0]
+        for word in words { protectedCounts.append(protectedCounts.last! + (Self.protectedLead.contains(word) ? 1 : 0)) }
+        var sentenceIndex = 0, written = 0
+        for beginning in boundaries.sorted() where beginning < words.count {
+            while sentenceIndex < sentences.count, sentences[sentenceIndex] <= beginning {
+                written = sentences[sentenceIndex]; sentenceIndex += 1
+            }
+            // An acoustic root cannot turn a quoted/rejected earlier command
+            // into authority for the next one. Prefix counts keep this linear.
+            guard protectedCounts[written] == protectedCounts[beginning] else { continue }
+            var cursor = beginning
+            while cursor < words.count {
+                guard visited.insert(cursor).inserted else { break }
+                if Self.polite.contains(words[cursor]) || Self.hesitations.contains(words[cursor]) { cursor += 1; continue }
+                guard let end = matches[cursor], end > cursor else { break }
+                found.insert(cursor..<end)
+                cursor = end
+                if case .value(_, let used) = CommandRepetition.count(in: words, after: cursor) { cursor += used }
+            }
+        }
+        ranges = found.sorted { $0.lowerBound < $1.lowerBound }
+        starts = ranges.map(\.lowerBound).sorted(); ends = ranges.map(\.upperBound).sorted()
+    }
+    private func insertion(_ value: Int, in values: [Int], afterEqual: Bool) -> Int {
+        var lower = 0, upper = values.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if values[middle] < value || (afterEqual && values[middle] == value) { lower = middle + 1 }
+            else { upper = middle }
+        }
+        return lower
+    }
+    func before(_ start: Int) -> Int {
+        let index = insertion(start, in: ends, afterEqual: true)
+        return index > 0 ? ends[index - 1] : 0
+    }
+    func after(_ end: Int) -> Int? {
+        let index = insertion(end, in: starts, afterEqual: false)
+        return index < starts.count ? starts[index] : nil
+    }
+}
+
 // Fixed-phrase commands outside Voice (browser video, zoom) share these rules: one occurrence
 // counter per command, mention/negation rejection, and consumption independent of the action.
 struct CommandPhraseDetectors<Command: CaseIterable & Hashable> {
@@ -13,8 +93,9 @@ struct CommandPhraseDetectors<Command: CaseIterable & Hashable> {
     mutating func audio(level: Double, seconds: Double, at time: Double? = nil) {
         for command in Command.allCases { detectors[command, default: StandaloneWake()].audio(level: level, seconds: seconds, at: time) }
     }
-    mutating func update(_ text: String, at time: Double, timings: [(word: String, start: Double, end: Double)]? = nil) {
-        for command in Command.allCases { detectors[command, default: StandaloneWake()].update(text, at: time, timings: timings) }
+    mutating func update(_ text: String, at time: Double, timings: [(word: String, start: Double, end: Double)]? = nil,
+                         commandSequence: DirectCommandSequence? = nil) {
+        for command in Command.allCases { detectors[command, default: StandaloneWake()].update(text, at: time, timings: timings, commandSequence: commandSequence) }
     }
     // End wins over these commands in the same transcript, as it does over audio commands.
     mutating func cancelPending(patterns: [Command: PhrasePattern], endPattern: PhrasePattern) {
@@ -39,7 +120,7 @@ struct CommandPhraseDetectors<Command: CaseIterable & Hashable> {
             guard let list = aliases[command]?.filter({ !PhraseMatcher.words($0.text).isEmpty }), let pattern = list.first,
                   detectors[command, default: StandaloneWake()].poll(at: time, phrase: pattern.text, similar: pattern.similar,
                       rejectNegated: true, ending: pattern.ending, patterns: list, directOnly: directOnly || directCommands.contains(command), embeddedCommand: embeddedCommands.contains(command),
-                      collectOccurrences: true, utteranceEnded: utteranceEnded, onDecision: { decision, _, _ in onDecision?(command, decision) })
+                      collectOccurrences: true, utteranceEnded: utteranceEnded, sequencePatterns: aliases.values.flatMap { $0 }, onDecision: { decision, _, _ in onDecision?(command, decision) })
             else { continue }
             for occurrence in detectors[command]?.occurrences ?? [] {
                 if usedOccurrences.contains(where: { $0.0 != command && $0.1.overlaps(occurrence) }) { continue }
@@ -77,6 +158,16 @@ struct StandaloneWake {
         poll(at: time, phrase: phrase, similar: similar, rejectNegated: true, ending: true, dictionaries: dictionaries)
     }
     private static let tokenizer = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+|[.!?;\\n]+")
+    static func tokenize(_ text: String) -> ([String], [Int]) {
+        var words: [String] = [], starts: [Int] = []
+        let source = text.lowercased() as NSString
+        for match in tokenizer.matches(in: source as String, range: NSRange(location: 0, length: source.length)) {
+            let token = source.substring(with: match.range)
+            if token.rangeOfCharacter(from: .alphanumerics) != nil { words.append(token) }
+            else { starts.append(words.count) }
+        }
+        return (words, starts)
+    }
     private var context: [String] = []
     private var sourceText = ""
     private var wordTimings: [(word: String, start: Double, end: Double)]?
@@ -98,10 +189,13 @@ struct StandaloneWake {
     private var rejectsNegated = false
     private var reportedDecisionRevision = -1
     private var reportedDecision: String?
+    private var suppliedSequence: DirectCommandSequence?
+    private var commandSequence = DirectCommandSequence(text: "", patterns: [])
     struct Occurrence {
         let words: Range<Int>
         let audio: Range<Double>?
         var timed = true
+        var patternIndex: Int? = nil
         func overlaps(_ other: Self) -> Bool {
             if timed && other.timed, let audio, let compared = other.audio { return audio.overlaps(compared) }
             return words.overlaps(other.words)
@@ -115,6 +209,7 @@ struct StandaloneWake {
     mutating func resetContext() {
         context = []; sourceText = ""; sentenceStarts = []; desktopBoundaries = []; audioBoundary = 0
         directAudioBoundaries = []
+        suppliedSequence = nil; commandSequence = DirectCommandSequence(text: "", patterns: [])
         wordTimings = nil
         consumed = 0; revision += 1; quiet = 0
         consumedUntimed = 0
@@ -140,14 +235,11 @@ struct StandaloneWake {
         }
     }
     mutating func update(_ text: String, at time: Double,
-                         timings: [(word: String, start: Double, end: Double)]? = nil) {
-        var words: [String] = [], starts: [Int] = []
-        let source = text.lowercased() as NSString
-        for match in Self.tokenizer.matches(in: source as String, range: NSRange(location: 0, length: source.length)) {
-            let token = source.substring(with: match.range)
-            if token.rangeOfCharacter(from: .alphanumerics) != nil { words.append(token) }
-            else { starts.append(words.count) }
-        }
+                         timings: [(word: String, start: Double, end: Double)]? = nil,
+                         commandSequence: DirectCommandSequence? = nil) {
+        let (words, starts) = Self.tokenize(text)
+        suppliedSequence = commandSequence
+        self.commandSequence = commandSequence ?? DirectCommandSequence(text: "", patterns: [])
         wordTimings = timings
         let boundaries = DesktopSpeechBoundaries.indices(words: words, timings: timings, gap: DesktopSpeechBoundaries.commandGapSeconds)
         let sourceChanged = sourceText != text
@@ -162,7 +254,7 @@ struct StandaloneWake {
         }
         context = words; sentenceStarts = starts; desktopBoundaries = boundaries; changedAt = time; revision += 1
     }
-    mutating func poll(at time: Double, phrase: String, similar: Bool, alternatives: [String] = [], rejectNegated: Bool = false, ending: Bool = false, dictionaries: PhraseDictionaries = .init(), patterns: [PhrasePattern]? = nil, directOnly: Bool = false, embeddedCommand: Bool = false, collectOccurrences: Bool = false, utteranceEnded: Bool = false,
+    mutating func poll(at time: Double, phrase: String, similar: Bool, alternatives: [String] = [], rejectNegated: Bool = false, ending: Bool = false, dictionaries: PhraseDictionaries = .init(), patterns: [PhrasePattern]? = nil, directOnly: Bool = false, embeddedCommand: Bool = false, collectOccurrences: Bool = false, utteranceEnded: Bool = false, sequencePatterns: [PhrasePattern]? = nil,
                        onDecision: ((String, Double, Double) -> Void)? = nil) -> Bool {
         let patterns = patterns ?? ([phrase] + alternatives).map { PhrasePattern(text: $0, similar: similar, ending: ending, dictionaries: dictionaries) }
         if configuration != patterns || rejectsNegated != rejectNegated {
@@ -170,6 +262,9 @@ struct StandaloneWake {
             reportedDecisionRevision = -1
         }
         guard heardSpeech, checkedRevision != revision || waitingForPause else { return false }
+        if directOnly, suppliedSequence == nil {
+            commandSequence = DirectCommandSequence(text: sourceText, timings: wordTimings, patterns: sequencePatterns ?? patterns)
+        }
         // Alternative command wording shares one occurrence count, so a revised
         // hypothesis from "mute chat" to "silent chat" cannot toggle twice.
         var patternByRange: [Range<Int>: (index: Int, exact: Bool)] = [:]
@@ -303,7 +398,7 @@ struct StandaloneWake {
             accepted = match
             // If one delayed hypothesis contains two physical output requests, the last destination wins.
             if collectOccurrences { occurrences.append(Occurrence(words: match.start..<match.end, audio: audioRanges[index],
-                timed: DesktopSpeechBoundaries.hasAudioSpans(alignedTimings, in: match.start..<match.end))) }
+                timed: DesktopSpeechBoundaries.hasAudioSpans(alignedTimings, in: match.start..<match.end), patternIndex: patternByRange[match.start..<match.end]?.index)) }
             if !speakerRoute && !collectOccurrences { break }
         }
         acceptedRange = accepted.map { $0.start..<$0.end }
@@ -372,8 +467,9 @@ struct StandaloneWake {
         // Only desktop direct commands use timed context slicing. Preserve the
         // tuned wake, End, audio and browser rules verbatim.
         let boundaries = directOnly ? (sentenceStarts + desktopBoundaries).sorted() : sentenceStarts
-        return (boundaries.last(where: { $0 <= start }) ?? 0,
-                boundaries.first(where: { $0 >= end }) ?? context.count)
+        let beginning = boundaries.last(where: { $0 <= start }) ?? 0
+        let finish = boundaries.first(where: { $0 >= end }) ?? context.count
+        return directOnly ? (max(beginning, commandSequence.before(start)), min(finish, commandSequence.after(end) ?? context.count)) : (beginning, finish)
     }
     private func isMention(start: Int, end: Int, rejectNegated: Bool, directOnly: Bool) -> Bool {
         if DesktopSpeechBoundaries.introducesQuotation(words: context, before: start, sentences: sentenceStarts) { return true }
@@ -392,10 +488,7 @@ struct StandaloneWake {
         // Mute requests are reversible toggles, so "don't mute chat" is not a
         // command. Leave the already-tuned wake behavior unchanged.
         if rejectNegated, left.contains(where: { ["not", "never", "don", "dont", "don’t", "stop"].contains($0) }) { return true }
-        let referenceWords: Set<String> = ["say", "says", "said", "saying", "mention", "mentions", "mentioned",
-            "mentioning", "called", "named", "phrase", "word", "words", "spell", "spelling", "spelled",
-            "detect", "detects", "detected", "detecting", "recognize", "recognise", "recognizing", "recognising",
-            "match", "matches", "matched", "matching", "register", "registers", "registered", "registering"]
+        let referenceWords = DirectCommandSequence.referenceWords
         if left.contains(where: referenceWords.contains) { return true }
         if left.contains(where: { ["does", "doesn", "doesnt"].contains($0) }) { return true }
         if let last = left.last, ["about", "the", "your", "my", "configured", "literal"].contains(last) { return true }
@@ -424,7 +517,7 @@ struct StandaloneWake {
         let boundary = directAudioBoundaries.last(where: { $0 <= start }) ?? 0
         let left = context[max(boundary, sentenceStart)..<start]
         let right = context[end..<sentenceEnd].drop(while: { $0 == "please" || $0 == "now" })
-        let politeOpeners: Set<String> = ["please", "can", "could", "would", "you", "okay", "ok", "now", "and", "then"]
+        let politeOpeners = DirectCommandSequence.polite
         // A fixed command is complete at its last keyword. Requiring an empty tail made
         // continued playback act like a silence gate. Preserve explicit plans and zoom's
         // target-taking prose; ordinary mention/negation checks still run in isMention.
@@ -436,10 +529,13 @@ struct StandaloneWake {
         // This is navigation-only; wake, End, music and value commands keep their rules. — GPT-6.1 Sol
         if allowLeadingHesitation {
             let prefix = context[(sentenceStarts.last(where: { $0 <= start }) ?? 0)..<start]
-            let hesitations: Set<String> = ["um", "uh", "erm", "er"]
-            if prefix.contains(where: hesitations.contains) {
-                return prefix.allSatisfy({ politeOpeners.contains($0) || hesitations.contains($0) })
-            }
+            let hesitations = DirectCommandSequence.hesitations
+            // Keep the old anti-quotation/negation protection across a hesitation,
+            // without letting an unrelated earlier "uh" poison this request.
+            // Found by Claude Opus 5.5; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            if prefix.contains(where: hesitations.contains),
+               prefix.contains(where: DirectCommandSequence.protectedLead.contains) { return false }
+            if left.allSatisfy({ politeOpeners.contains($0) || hesitations.contains($0) }) { return true }
         }
         if left.allSatisfy(politeOpeners.contains) { return true }
         // Ethan's "also switch speaker kitchen" and "but switch audio kitchen" arrived

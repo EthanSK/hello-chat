@@ -25,7 +25,8 @@ struct SpokenValuePhrase<Value: Equatable> {
     init(parse: @escaping (String, [String], Int) -> (value: Value, end: Int)?) { self.parse = parse }
     mutating func reset() { self = Self(parse: parse) }
     mutating func audio(level: Double, seconds: Double, at time: Double) { detector.audio(level: level, seconds: seconds, at: time) }
-    mutating func update(_ text: String, at time: Double, timings: [(word: String, start: Double, end: Double)]?) {
+    mutating func update(_ text: String, at time: Double, timings: [(word: String, start: Double, end: Double)]?,
+                         commandSequence: DirectCommandSequence? = nil) {
         let next = PhraseMatcher.words(text)
         let common = zip(words, next).prefix { $0 == $1 }.count
         var suffix = 0
@@ -45,7 +46,7 @@ struct SpokenValuePhrase<Value: Equatable> {
             } else { admitted[index].cancelled = true }
         }
         self.text = text; words = next; self.timings = timings
-        detector.update(text, at: time, timings: timings)
+        detector.update(text, at: time, timings: timings, commandSequence: commandSequence)
     }
     mutating func endUtterance() { for index in admitted.indices { admitted[index].finalized = true } }
     mutating func cancelPending(prefixes: [PhrasePattern], endPatterns: [PhrasePattern]) {
@@ -54,7 +55,7 @@ struct SpokenValuePhrase<Value: Equatable> {
         guard let end = endPatterns.flatMap({ $0.matches(in: words, timings: timings) }).map(\.end).max() else { return }
         for index in admitted.indices where admitted[index].prefix.upperBound <= end { admitted[index].cancelled = true }
     }
-    mutating func poll(at time: Double, prefixes: [PhrasePattern]) -> [Command] {
+    mutating func poll(at time: Double, prefixes: [PhrasePattern], onDecision: ((String) -> Void)? = nil) -> [Command] {
         guard checkedText != text else { return [] }
         let prefixes = recognitionPrefixes(prefixes)
         guard let first = prefixes.first else { return [] }
@@ -72,7 +73,8 @@ struct SpokenValuePhrase<Value: Equatable> {
             }
         }
         if detector.poll(at: time, phrase: first.text, similar: first.similar, rejectNegated: true,
-                         patterns: prefixes, directOnly: true, collectOccurrences: true) {
+                         patterns: prefixes, directOnly: true, collectOccurrences: true,
+                         onDecision: { decision, _, _ in onDecision?("prefix_" + decision) }) {
             for occurrence in detector.occurrences {
                 if let prefix = prefixesByPosition.first(where: { $0.overlaps(occurrence.words) }),
                    !admitted.contains(where: { !$0.cancelled && $0.prefix.overlaps(prefix) }) {
@@ -87,6 +89,7 @@ struct SpokenValuePhrase<Value: Equatable> {
             guard !occurrence.cancelled, !occurrence.finalized else { continue }
             guard let candidate = candidates.first(where: { $0.range.lowerBound == occurrence.prefix.lowerBound }),
                   detector.permitsDirectCommand(in: candidate.range) else {
+                onDecision?(candidates.contains(where: { $0.range.lowerBound == occurrence.prefix.lowerBound }) ? "rejected_context" : "no_valid_value")
                 if let previous = occurrence.value {
                     admitted[index].cancelled = true
                     result.append(Command(id: occurrence.id, value: previous, range: occurrence.prefix,
@@ -98,6 +101,7 @@ struct SpokenValuePhrase<Value: Equatable> {
                   occurrence.value != candidate.value || occurrence.count != candidate.count || occurrence.range != candidate.range else { continue }
             let revised = occurrence.value != nil
             occurrence.value = candidate.value; occurrence.count = candidate.count; occurrence.range = candidate.range; admitted[index] = occurrence
+            onDecision?("accepted_value")
             result.append(Command(id: occurrence.id, value: candidate.value, range: candidate.range, pattern: candidate.pattern, count: candidate.count, revised: revised))
         }
         return result
@@ -142,6 +146,15 @@ struct SpokenValuePhrase<Value: Equatable> {
             return Command(id: UUID(), value: parsed.value, range: range,
                            pattern: PhrasePattern(text: words[range].joined(separator: " "), similar: false), count: requested)
         }
+    }
+    // Reuse this command's actual argument parser when deriving shared boundaries;
+    // an incomplete prefix cannot delimit another command. No admission/state change.
+    // — GPT-6.1 Sol
+    func completeArgumentRanges(in text: String, timings: [(word: String, start: Double, end: Double)]?,
+                                prefixes: [PhrasePattern]) -> [Range<Int>] {
+        var frame = Self(parse: parse)
+        frame.text = text; frame.words = PhraseMatcher.words(text); frame.timings = timings
+        return frame.commands(prefixes: frame.recognitionPrefixes(prefixes)).map(\.range)
     }
 }
 

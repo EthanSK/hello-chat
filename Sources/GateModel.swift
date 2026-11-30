@@ -1132,7 +1132,7 @@ import SwiftUI
         if voice.connected || status == "Connecting" { manualMute() } else { manualTalk() }
     }
     private let desktopSession = DesktopSessionMonitor()
-    private let feedback = FeedbackSounds()
+    private let feedback: FeedbackSounds
     private let listener = SpeechListener()
     // Initial-listening dependencies stay injectable so permission transitions can be checked
     // without requesting TCC, opening a microphone or touching a real call. — GPT-6.1 Sol
@@ -1184,7 +1184,9 @@ import SwiftUI
          videoBridge: VideoBridge? = nil,
          listeningAccess: ListeningAccess = .init(),
          spotifyMusicAccess: SpotifyVideoMusicResume.Access? = nil,
-         spotifyMusicBridgeValidator: ((VideoMusicBridgeIdentity) -> Bool)? = nil) {
+         spotifyMusicBridgeValidator: ((VideoMusicBridgeIdentity) -> Bool)? = nil,
+         feedback: FeedbackSounds? = nil) {
+        self.feedback = feedback ?? FeedbackSounds()
         self.videoBridge = videoBridge ?? VideoBridge()
         self.listeningAccess = listeningAccess
         let permission = listeningAccess.permission()
@@ -1647,9 +1649,9 @@ import SwiftUI
         let result = desktopCommands.toggleCurrentMedia(nextTrack: true)
         return .init(result.diagnostic == "sent" ? .sent : .unavailable, message: result.message)
     }
-    private func requestMusic(_ slot: PhraseSlot, receipt: UUID? = nil) {
+    private func requestMusic(_ slot: PhraseSlot, range: Range<Int>? = nil, receipt: UUID? = nil) {
         guard !quitting else { finishCommand(receipt, .superseded); return }
-        guard let id = receipt ?? reserveSpeech(slot.rawValue, range: slot == .nextTrackPhrase ? nextTrackDetector.acceptedRange : musicPhraseDetector.acceptedRange,
+        guard let id = receipt ?? reserveSpeech(slot.rawValue, range: range ?? (slot == .nextTrackPhrase ? nextTrackDetector.acceptedRange : musicPhraseDetector.acceptedRange),
             repeatAction: { [weak self] id in self?.requestMusic(slot, receipt: id) }) else { return }
         spotifyVolume.videoMusicGate.invalidate()
         let result = desktopCommands.toggleCurrentMedia(nextTrack: slot == .nextTrackPhrase) { if repetitions.isFirst(id) { feedback.play(slot.cue) } }
@@ -2817,6 +2819,12 @@ import SwiftUI
         // The requested title can contain End/mute/video phrases. Preserve real
         // transcription/startup capture while ambient detectors receive no title
         // words to execute during this direct named-chat request. — GPT-6.1 Sol
+        let completeArguments = spotifyVolumeDetector.completeArgumentRanges(in: text, timings: timings, prefixes: patterns(for: .spotifyVolumePhrase))
+            + outputVolumeDetector.completeArgumentRanges(in: text, timings: timings, prefixes: patterns(for: .outputVolumePhrase))
+            + youtubeVolumeDetector.completeArgumentRanges(in: text, timings: timings, prefixes: patterns(for: .youtubeVolumePhrase))
+            + speedDetector.completeArgumentRanges(in: text, timings: timings, prefixes: patterns(for: .setSpeedPhrase))
+        let commandSequence = DirectCommandSequence(text: text, timings: timings,
+            patterns: PhraseSlot.allCases.flatMap { patterns(for: $0) }, completeArguments: completeArguments)
         showChatDetector.update(text, at: Diagnostics.now,
             patterns: (configuredPatterns[.showChatPhrase] ?? []).filter { !customOwnsNewStockPhrase($0, slot: .showChatPhrase) }, timings: timings)
         let ambientText = showChatDetector.protectsCommands ? "" : text
@@ -2825,19 +2833,20 @@ import SwiftUI
         // microphone ownership must not pause H Chat's existing recognizer.
         standaloneWake.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
         for action in VoiceAudioAction.allCases { audioPhraseDetectors[action, default: StandaloneWake()].update(ambientText, at: Diagnostics.now, timings: ambientTimings) }
-        videoPhraseDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
-        widthDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
-        zoomPhraseDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
-        musicPhraseDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
-        nextTrackDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
-        historyDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
-        showVoiceDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
-        showTranscriptionDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
-        spotifyVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
-        speedDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
-        outputVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
-        youtubeVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
-        dotPhraseDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
+        let ambientSequence = showChatDetector.protectsCommands ? DirectCommandSequence(text: "", patterns: []) : commandSequence
+        videoPhraseDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
+        widthDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
+        zoomPhraseDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
+        musicPhraseDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
+        nextTrackDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
+        historyDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
+        showVoiceDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
+        showTranscriptionDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
+        spotifyVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
+        speedDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
+        outputVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
+        youtubeVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
+        dotPhraseDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
         speakerOutputDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
         appCommandDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
         endPhrase.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
@@ -2951,23 +2960,28 @@ import SwiftUI
         }
         let nextPatterns = patterns(for: .nextTrackPhrase)
         if let first = nextPatterns.first, nextTrackDetector.poll(at: Diagnostics.now, phrase: first.text,
-            similar: first.similar, rejectNegated: true, patterns: nextPatterns, directOnly: true) {
+            similar: first.similar, rejectNegated: true, patterns: nextPatterns, directOnly: true, collectOccurrences: true,
+            onDecision: { decision, _, _ in Diagnostics.shared.record("music.phrase.evaluated", info: ["slot": PhraseSlot.nextTrackPhrase.rawValue, "decision": decision]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: nextPatterns)
-            requestMusic(.nextTrackPhrase)
+            for occurrence in nextTrackDetector.occurrences { requestMusic(.nextTrackPhrase, range: occurrence.words) }
         }
-        for accepted in historyDetectors.poll(at: Diagnostics.now, aliases: historyPatterns, directOnly: true) {
+        for accepted in historyDetectors.poll(at: Diagnostics.now, aliases: historyPatterns, directOnly: true,
+            onDecision: { command, decision in Diagnostics.shared.record("history.phrase.evaluated", info: ["slot": command.slot.rawValue, "decision": decision]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: patterns(for: accepted.command.slot))
             requestHistory(accepted.command, range: accepted.range, pid: NSWorkspace.shared.frontmostApplication?.processIdentifier)
         }
         let music = musicPatterns
         if let first = music.first,
            musicPhraseDetector.poll(at: Diagnostics.now, phrase: first.pattern.text, similar: first.pattern.similar,
-                rejectNegated: true, patterns: music.map(\.pattern), directOnly: true),
-           let index = musicPhraseDetector.acceptedPatternIndex, music.indices.contains(index) {
+                rejectNegated: true, patterns: music.map(\.pattern), directOnly: true, collectOccurrences: true,
+                onDecision: { decision, _, _ in Diagnostics.shared.record("music.phrase.evaluated", info: ["decision": decision]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: music.map(\.pattern))
-            requestMusic(music[index].slot)
+            for occurrence in musicPhraseDetector.occurrences {
+                if let index = occurrence.patternIndex, music.indices.contains(index) { requestMusic(music[index].slot, range: occurrence.words) }
+            }
         }
-        for command in dotPhraseDetectors.poll(at: Diagnostics.now, aliases: dotPatterns, directOnly: true) {
+        for command in dotPhraseDetectors.poll(at: Diagnostics.now, aliases: dotPatterns, directOnly: true,
+            onDecision: { _, decision in Diagnostics.shared.record("dot.phrase.evaluated", info: ["decision": decision]) }) {
             let slot: PhraseSlot = command.command == .start ? .callDotPhrase : .hangUpDotPhrase
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: patterns(for: slot))
             if let id = reserveSpeech(slot.rawValue, range: command.range,
@@ -2976,7 +2990,8 @@ import SwiftUI
             }
         }
         let showPatterns = patterns(for: .showVoicePhrase)
-        for command in spotifyVolumeDetector.poll(at: Diagnostics.now, prefixes: patterns(for: .spotifyVolumePhrase)) {
+        for command in spotifyVolumeDetector.poll(at: Diagnostics.now, prefixes: patterns(for: .spotifyVolumePhrase),
+            onDecision: { Diagnostics.shared.record("volume.phrase.evaluated", info: ["slot": PhraseSlot.spotifyVolumePhrase.rawValue, "decision": $0]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: [command.pattern])
             if command.revised {
                 guard let request = spotifyVolumeRequests[command.id], let root = request.root else { continue }
@@ -3008,7 +3023,8 @@ import SwiftUI
                 }
             }
         }
-        for command in outputVolumeDetector.poll(at: Diagnostics.now, prefixes: patterns(for: .outputVolumePhrase)) {
+        for command in outputVolumeDetector.poll(at: Diagnostics.now, prefixes: patterns(for: .outputVolumePhrase),
+            onDecision: { Diagnostics.shared.record("volume.phrase.evaluated", info: ["slot": PhraseSlot.outputVolumePhrase.rawValue, "decision": $0]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: [command.pattern])
             if command.revised {
                 guard let request = outputVolumeRequests[command.id], let root = request.root else { continue }
@@ -3040,7 +3056,8 @@ import SwiftUI
                 }
             }
         }
-        for command in speedDetector.poll(at: Diagnostics.now, prefixes: patterns(for: .setSpeedPhrase)) {
+        for command in speedDetector.poll(at: Diagnostics.now, prefixes: patterns(for: .setSpeedPhrase),
+            onDecision: { Diagnostics.shared.record("speed.phrase.evaluated", info: ["decision": $0]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: [command.pattern])
             if command.revised {
                 guard let request = speedRequests[command.id], let root = request.root else { continue }
@@ -3064,7 +3081,8 @@ import SwiftUI
                 }
             }
         }
-        for command in youtubeVolumeDetector.poll(at: Diagnostics.now, prefixes: patterns(for: .youtubeVolumePhrase)) {
+        for command in youtubeVolumeDetector.poll(at: Diagnostics.now, prefixes: patterns(for: .youtubeVolumePhrase),
+            onDecision: { Diagnostics.shared.record("volume.phrase.evaluated", info: ["slot": PhraseSlot.youtubeVolumePhrase.rawValue, "decision": $0]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: [command.pattern])
             if command.revised {
                 guard let request = youtubeVolumeRequests[command.id], let root = request.root else { continue }
@@ -3098,21 +3116,27 @@ import SwiftUI
         }
         if let first = showPatterns.first,
            showVoiceDetector.poll(at: Diagnostics.now, phrase: first.text, similar: first.similar,
-                                  rejectNegated: true, patterns: showPatterns, directOnly: true) {
+                                  rejectNegated: true, patterns: showPatterns, directOnly: true, collectOccurrences: true,
+                                  onDecision: { decision, _, _ in Diagnostics.shared.record("show_voice.phrase.evaluated", info: ["decision": decision]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: showPatterns)
-            if !quitting, let id = reserveSpeech("showVoicePhrase", range: showVoiceDetector.acceptedRange,
+            for occurrence in showVoiceDetector.occurrences {
+              if !quitting, let id = reserveSpeech("showVoicePhrase", range: occurrence.words,
                 repeatAction: { [weak self] id in self?.repeatShowVoice(receipt: id) }) {
                 repeatShowVoice(receipt: id)
+              }
             }
         }
         let transcriptionPatterns = patterns(for: .showTranscriptionPhrase)
         if let first = transcriptionPatterns.first,
            showTranscriptionDetector.poll(at: Diagnostics.now, phrase: first.text, similar: first.similar,
-                                          rejectNegated: true, patterns: transcriptionPatterns, directOnly: true) {
+                                          rejectNegated: true, patterns: transcriptionPatterns, directOnly: true, collectOccurrences: true,
+                                          onDecision: { decision, _, _ in Diagnostics.shared.record("transcription.phrase.evaluated", info: ["decision": decision]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: transcriptionPatterns)
-            if let id = reserveSpeech(PhraseSlot.showTranscriptionPhrase.rawValue, range: showTranscriptionDetector.acceptedRange,
+            for occurrence in showTranscriptionDetector.occurrences {
+              if let id = reserveSpeech(PhraseSlot.showTranscriptionPhrase.rawValue, range: occurrence.words,
                 repeatAction: { [weak self] id in self?.requestLiveTranscription(receipt: id) }) {
                 requestLiveTranscription(receipt: id)
+              }
             }
         }
         // A full prefix + destination is required. Consume matching app prefixes too: the
@@ -3127,7 +3151,8 @@ import SwiftUI
         }
         // The same direct-command and mention rules apply while recording the opening.
         for accepted in widthDetectors.poll(at: Diagnostics.now, aliases: widthPatterns, directOnly: true,
-                                            embeddedCommands: Set(CodexWidthPreset.allCases)) {
+                                            embeddedCommands: Set(CodexWidthPreset.allCases),
+                                            onDecision: { command, decision in Diagnostics.shared.record("width.phrase.evaluated", info: ["slot": command.slot.rawValue, "decision": decision]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: patterns(for: accepted.command.slot))
             requestCodexWidth(accepted.command, range: accepted.range)
         }
@@ -3238,6 +3263,30 @@ import SwiftUI
                 self?.repeatWake(receipt: id)
             }) { beginVoice(trigger: "Heard \(spokenWakePhrase)", wakeRange: standaloneWake.acceptedRange, receipt: id) }
     }
+
+#if DEBUG
+    private var commandFixtureTiming = SpeechTimingTracker()
+    private var commandFixtureAudioTime = 0.0
+    // Feed the real listener callbacks only in an owned, isolated app-test profile.
+    // This is absent from Release and exposes no IPC or native-input test route. — GPT-6.1 Sol
+    func commandFixtureFrame(_ text: String, reset: Bool = false, enabled: Bool = true,
+                             timings: [(word: String, start: Double, end: Double)]? = nil, finalized: Bool = false) -> Bool {
+        guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
+              home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
+              FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
+              FileManager.default.fileExists(atPath: home + "/control-fixture-owner") else { return false }
+        self.enabled = enabled
+        if reset { updatePhrases(); listener.onSession?(); commandFixtureTiming = SpeechTimingTracker(); commandFixtureAudioTime = 0 }
+        commandFixtureAudioTime += 0.1
+        // Real onText always receives SpeechTimingTracker's aligned words, even
+        // when the backend has no native spans. Empty timings are not that route.
+        let aligned = commandFixtureTiming.update(text, at: commandFixtureAudioTime, supplied: timings)
+        listener.onAudioActivity?(0.2, 0.1, aligned.last?.end ?? commandFixtureAudioTime)
+        listener.onText?(text, aligned)
+        listener.onFrame?(finalized)
+        return true
+    }
+#endif
     // Stops, new wakes, desktop changes and quit keep the words heard so far,
     // labelled `interrupted` because the opening's end may be missing.
     private func finishStartupSpeech(preserveRequested: Bool, boundary: StartupSpeechFile.Boundary = .interrupted) {

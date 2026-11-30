@@ -219,6 +219,65 @@ import Foundation
               "The normal shared command path accepts both directions in spoken order")
         check(sharedNavigation.poll(at: 2, aliases: sharedPatterns, directOnly: true).isEmpty,
               "The shared occurrence owner never repeats the same navigation")
+        // The observed text prefix is real; frame splits and times below are synthetic.
+        // Exercise admission, not merely highlighting or the native sender. — GPT-6.1 Sol
+        for timed in [false, true] {
+            for together in [false, true] {
+                var detector = CommandPhraseDetectors<HistoryNavigation.Direction>()
+                detector.audio(level: 0.2, seconds: 0.1)
+                let frames = together ? ["Go back, go forth, go forward."] : ["Go back,", "Go back, go forth,", "Go back, go forth, go forward."]
+                var commands: [HistoryNavigation.Direction] = []
+                for (index, frame) in frames.enumerated() {
+                    let spans = timed ? PhraseMatcher.words(frame).enumerated().map { (word: $0.element, start: Double($0.offset) * 0.1, end: Double($0.offset) * 0.1 + 0.08) } : nil
+                    detector.update(frame, at: Double(index + 1), timings: spans)
+                    commands += detector.poll(at: Double(index + 1), aliases: sharedPatterns, directOnly: true).map(\.command)
+                    check(detector.poll(at: Double(index + 1), aliases: sharedPatterns, directOnly: true).isEmpty, "One ASR revision never runs twice")
+                }
+                check(commands == [.back, .forward, .forward], "Comma-separated Go requests each run once, streamed or coalesced, with or without word spans")
+            }
+        }
+        for text in ["I said go back, go forward", "don't go back, go forward", "please don't go back, go forth", "go back with the plan, go forward"] {
+            var detector = CommandPhraseDetectors<HistoryNavigation.Direction>(); detector.audio(level: 0.2, seconds: 0.1)
+            detector.update(text, at: 1)
+            check(detector.poll(at: 1, aliases: sharedPatterns, directOnly: true).isEmpty, "A comma or command word cannot erase quoted, negated or qualified speech: \(text)")
+        }
+        for text in ["I said go back go forward", "I said um go back uh go forward", "the command um go back go forward"] {
+            let words = PhraseMatcher.words(text), firstGo = PhraseMatcher.words(text).firstIndex(of: "go")!
+            let spans = words.enumerated().map { (word: $0.element, start: Double($0.offset) * 0.1 + ($0.offset >= firstGo ? 1 : 0), end: Double($0.offset) * 0.1 + 0.08 + ($0.offset >= firstGo ? 1 : 0)) }
+            var detector = CommandPhraseDetectors<HistoryNavigation.Direction>(); detector.audio(level: 0.2, seconds: 0.1)
+            detector.update(text, at: 1, timings: spans)
+            check(detector.poll(at: 1, aliases: sharedPatterns, directOnly: true).isEmpty, "A rejected quoted first command cannot authorize a later command across a gap")
+        }
+        for text in ["um go back uh go forward", "uh that looks right go forward", "I said um go forward", "don't uh go forward"] {
+            let words = PhraseMatcher.words(text)
+            let finalGo = words.lastIndex(of: "go")!
+            let spans = words.enumerated().map { (word: $0.element, start: Double($0.offset) * 0.1 + ($0.offset >= finalGo ? 1 : 0), end: Double($0.offset) * 0.1 + 0.08 + ($0.offset >= finalGo ? 1 : 0)) }
+            var detector = CommandPhraseDetectors<HistoryNavigation.Direction>(); detector.audio(level: 0.2, seconds: 0.1)
+            detector.update(text, at: 1, timings: spans)
+            let got = detector.poll(at: 1, aliases: sharedPatterns, directOnly: true).map(\.command)
+            check(got.contains(.forward) == (!text.hasPrefix("I said") && !text.hasPrefix("don't")), "A real gap separates unrelated hesitation but preserves quoted/negated navigation")
+        }
+        let sequenceSlots: [PhraseSlot] = [.nextTrackPhrase, .showVoicePhrase, .showTranscriptionPhrase, .pauseMusicPhrase, .playMusicPhrase, .zoomInPhrase, .zoomOutPhrase, .rewindVideoPhrase, .callDotPhrase, .hangUpDotPhrase]
+        let sequencePatterns = sequenceSlots.map { PhrasePattern(slot: $0, text: $0.defaultText, similar: false, dictionaries: .init()) } + navPatterns
+        for slot in sequenceSlots {
+            let pattern = sequencePatterns.first { $0.text == slot.defaultText }!
+            let prefix = slot == .rewindVideoPhrase ? "Rewind video twenty seconds" : slot.defaultText
+            let text = "Go back, " + prefix + ", go forward."
+            let sequence = DirectCommandSequence(text: text, patterns: sequencePatterns)
+            var detector = StandaloneWake(); detector.audio(level: 0.2, seconds: 0.1)
+            detector.update(text, at: 1, commandSequence: sequence)
+            check(detector.poll(at: 1, phrase: pattern.text, similar: false, rejectNegated: true, patterns: [pattern], directOnly: true, collectOccurrences: true, utteranceEnded: true), "A complete preceding command permits the next family: \(slot.rawValue)")
+            var navigation = CommandPhraseDetectors<HistoryNavigation.Direction>(); navigation.audio(level: 0.2, seconds: 0.1)
+            navigation.update(text, at: 1, commandSequence: sequence)
+            check(navigation.poll(at: 1, aliases: sharedPatterns, directOnly: true).map(\.command) == [.back, .forward], "A complete different command separates later history navigation")
+        }
+        for slot in [PhraseSlot.nextTrackPhrase, .showVoicePhrase, .showTranscriptionPhrase, .pauseMusicPhrase, .playMusicPhrase] {
+            let pattern = PhrasePattern(slot: slot, text: slot.defaultText, similar: true, dictionaries: .init())
+            var detector = StandaloneWake(); detector.audio(level: 0.2, seconds: 0.1)
+            detector.update(pattern.text + ", " + pattern.text + ".", at: 1)
+            check(detector.poll(at: 1, phrase: pattern.text, similar: true, rejectNegated: true, patterns: [pattern], directOnly: true, collectOccurrences: true) && detector.occurrences.count == 2, "Coalesced singleton callers must use both collected occurrences")
+            check(!detector.poll(at: 2, phrase: pattern.text, similar: true, rejectNegated: true, patterns: [pattern], directOnly: true, collectOccurrences: true), "No replay on a repeated poll")
+        }
         var otherCommand = StandaloneWake()
         otherCommand.audio(level: 0.2, seconds: 0.1); otherCommand.update("um Next track", at: 1)
         let nextPattern = PhrasePattern(slot: .nextTrackPhrase, text: "Next track", similar: true, dictionaries: .init())

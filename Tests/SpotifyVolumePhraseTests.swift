@@ -27,6 +27,30 @@ import Foundation
             check(speeds(text).isEmpty, "Incomplete/unsupported/mentioned/planned speed: " + text)
         }
         let customSpeed = PhrasePattern(text: "Chat pace", similar: false)
+        var diagnosticSpeed = ChatSpeedPhrase(), decisions: [String] = []
+        diagnosticSpeed.audio(level: 0.2, seconds: 0.1, at: 0)
+        diagnosticSpeed.update("Set speed turbo", at: 1, timings: nil)
+        check(diagnosticSpeed.poll(at: 1, prefixes: [speedPrefix], onDecision: { decisions.append($0) }).isEmpty,
+              "An invalid value cannot become an action")
+        check(decisions.contains("no_valid_value") && !decisions.contains("accepted_value"), "A matched prefix is not logged as an accepted full value")
+        let next = PhrasePattern(slot: .nextTrackPhrase, text: "Next track", similar: false, dictionaries: .init())
+        for text in ["Next track, set speed fast", "set speed fast, next track", "Next track, set speed fast, next track"] {
+            var speed = ChatSpeedPhrase()
+            let arguments = speed.completeArgumentRanges(in: text, timings: nil, prefixes: [speedPrefix])
+            let sequence = DirectCommandSequence(text: text, patterns: [next, speedPrefix], completeArguments: arguments)
+            speed.audio(level: 0.2, seconds: 0.1, at: 0); speed.update(text, at: 1, timings: nil, commandSequence: sequence)
+            check(speed.poll(at: 1, prefixes: [speedPrefix]).map(\.value) == [.fast], "The actual value parser participates in complete command chains")
+            var fixed = StandaloneWake(); fixed.audio(level: 0.2, seconds: 0.1); fixed.update(text, at: 1, commandSequence: sequence)
+            check(fixed.poll(at: 1, phrase: next.text, similar: false, rejectNegated: true, patterns: [next], directOnly: true, collectOccurrences: true), "A complete value separates the next fixed command")
+            check(fixed.occurrences.count == (text.hasPrefix("Next") && text.hasSuffix("track") ? 2 : 1), "Cross-family occurrences remain distinct")
+        }
+        for text in ["I said set speed fast next track", "set speed next track", "set speed fast tomorrow next track"] {
+            let speed = ChatSpeedPhrase()
+            let sequence = DirectCommandSequence(text: text, patterns: [next, speedPrefix],
+                completeArguments: speed.completeArgumentRanges(in: text, timings: nil, prefixes: [speedPrefix]))
+            var fixed = StandaloneWake(); fixed.audio(level: 0.2, seconds: 0.1); fixed.update(text, at: 1, commandSequence: sequence)
+            check(!fixed.poll(at: 1, phrase: next.text, similar: false, rejectNegated: true, patterns: [next], directOnly: true), "An incomplete/quoted/deferred value never creates a command boundary")
+        }
         check(speeds("Chat pace Fast", prefixes: [customSpeed]).map(\.value) == [.fast], "Shared editable prefix")
         check(speeds("Set speed Fast", prefixes: [customSpeed]).isEmpty, "Deleted speed prefix stays deleted")
         check(speeds("Set speed Fast", prefixes: []).isEmpty, "Disabled speed action has no active pattern")

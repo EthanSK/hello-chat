@@ -796,6 +796,15 @@ struct PhrasePattern: Equatable {
     }
     var isBareNavigation: Bool { slot == .backPhrase || slot == .forwardPhrase }
     var isRewindCommand: Bool { slot?.isRewind == true }
+    // A prefix awaiting an app/title/value is not a completed command boundary.
+    // Derive wording from PhraseConfiguration, never a second list of triggers. — GPT-6.1 Sol
+    var separatesDirectCommands: Bool {
+        guard let slot else { return true }
+        return ![PhraseSlot.wakePhrase, .sleepPhrase, .mutePhrase, .unmutePhrase, .silentPhrase,
+                 .silencePhrase, .unsilencePhrase, .switchAppPhrase, .openAppPhrase,
+                 .showChatPhrase, .spotifyVolumePhrase, .outputVolumePhrase,
+                 .youtubeVolumePhrase, .setSpeedPhrase].contains(slot)
+    }
     // Existing exact custom commands could already own these formerly unsupported durations.
     // Cache only derived recognition ownership, never a second editable phrase store. — GPT-6.1 Sol
     func reservingCustomRewinds(_ phrases: [String]) -> Self {
