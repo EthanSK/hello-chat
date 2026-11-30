@@ -142,6 +142,12 @@ import Foundation
         check(!(await ModelBarVoiceSpeed.perform(call: altered.call, environment: altered.environment)).succeeded && altered.mutations == 0, "Canonical baseline change before apply refuses instead of overwriting it")
         let renamed = Fixture(); renamed.onRequest = { r in if r.phase == .inspect { renamed.title = "Renamed" } }
         check(!(await ModelBarVoiceSpeed.perform(call: renamed.call, environment: renamed.environment)).succeeded && renamed.mutations == 0, "Rename invalidates unique-title binding")
+        let shortControl = Fixture()
+        let originalDeadline = shortControl.now.addingTimeInterval(3)
+        check((await ModelBarVoiceSpeed.perform(call: shortControl.call, expiresAt: originalDeadline, environment: shortControl.environment)).succeeded,
+              "A bounded original control deadline can complete normally")
+        check(shortControl.requests.allSatisfy { $0.expiresAtMs == Int64(originalDeadline.timeIntervalSince1970 * 1000) },
+              "Every delegated phase retains the original control expiry, never a fresh30s")
         let expired = Fixture()
         check(!(await ModelBarVoiceSpeed.perform(call: expired.call, expiresAt: expired.now.addingTimeInterval(-1), environment: expired.environment)).succeeded && expired.opens == 0, "Original launch expiry cannot be renewed")
         let slow = Fixture(); slow.onRequest = { _ in slow.now = slow.now.addingTimeInterval(11) }

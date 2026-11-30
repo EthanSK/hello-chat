@@ -105,6 +105,7 @@ enum CodexChatSpeed {
     // The menu, Settings and native Shortcuts all enter here. Resolve the actual local call,
     // open its exact chat, and keep its session identity through every native press. — GPT-6.1 Sol
     @MainActor static func currentVoice(
+        available: @MainActor () -> Bool = { ModelBarVoiceSpeed.Environment().available() },
         resolve: () async -> VoicePeerReceipt = { await Task.detached { VoicePeerControl.localStatus() }.value },
         open: (Int32?, URL) async -> Bool = VoiceBridge.openChat,
         apply: (VoicePeerCall) async -> Result = { call in
@@ -117,6 +118,9 @@ enum CodexChatSpeed {
         guard before.status == .active, let call = before.call else {
             return Result(status: before.status == .inactive ? "inactive" : "unavailable", thread: nil, speed: nil, model: nil)
         }
+        // The shared button path needs the same dependency preflight as spoken speed.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        guard available() else { return Result(status: "modelBarUnavailable", thread: call.thread, speed: nil, model: nil) }
         guard !Task.isCancelled,
               let link = URL(string: "codex://threads/" + call.thread.uuidString.lowercased()),
               await open(call.pid, link) else {

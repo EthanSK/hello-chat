@@ -2411,6 +2411,15 @@ import SwiftUI
                     result = await CodexChatSpeed.currentVoice(resolve: {
                         do { try target.check(); return .init(status: .active, call: target.call) }
                         catch { return .init(status: .changed) }
+                    }, apply: { call in
+                        // Delegation keeps the original control expiry, like the native End
+                        // guard; an admitted read cannot grant another 30 seconds for a write.
+                        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+                        await ModelBarVoiceSpeed.perform(call: call, modelPolicy: .preserve,
+                            expiresAt: Date(timeIntervalSince1970: target.expires), valid: {
+                                guard !self.quitting, self.generation == token else { return false }
+                                do { try target.check(); return true } catch { return false }
+                            })
                     })
                 } else { result = await CodexChatSpeed.currentVoice() }
                 Diagnostics.shared.record("voice.chat_speed.result", info: ["status": result.status, "thread": result.thread?.uuidString.lowercased() ?? ""])

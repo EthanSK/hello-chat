@@ -70,25 +70,31 @@ import SQLite3
         let call = VoicePeerCall(token: "\(thread):\(UUID()):123")!
         let other = VoicePeerCall(token: "\(UUID()):\(UUID()):123")!
         var opened = 0, applied = 0
-        let inactive = await CodexChatSpeed.currentVoice(resolve: { .init(status: .inactive) },
+        let inactive = await CodexChatSpeed.currentVoice(available: { true }, resolve: { .init(status: .inactive) },
             open: { _, _ in opened += 1; return true }, apply: { _ in fatalError("Inactive call cannot apply speed") })
         precondition(inactive.status == "inactive" && inactive.thread == nil && opened == 0)
         var reads = 0
-        let replaced = await CodexChatSpeed.currentVoice(resolve: {
+        let replaced = await CodexChatSpeed.currentVoice(available: { true }, resolve: {
             reads += 1; return .init(status: .active, call: reads == 1 ? call : other)
         }, open: { pid, link in
             precondition(pid == 123 && link.absoluteString == "codex://threads/" + thread.uuidString.lowercased())
             opened += 1; return true
         }, apply: { _ in fatalError("Replaced call cannot apply speed") })
         precondition(replaced.status == "changed" && opened == 1)
-        let active = await CodexChatSpeed.currentVoice(resolve: { .init(status: .active, call: call) },
+        var missingBarEffects = 0
+        let missingBar = await CodexChatSpeed.currentVoice(available: { false }, resolve: { .init(status: .active, call: call) },
+            open: { _, _ in missingBarEffects += 1; return true },
+            apply: { _ in missingBarEffects += 1; return .init(status: "confirmed", thread: call.thread, speed: .ultrafast, model: "model") })
+        precondition(missingBar.status == "modelBarUnavailable" && missingBarEffects == 0,
+                     "The button needs its dependency before any navigation or mutation")
+        let active = await CodexChatSpeed.currentVoice(available: { true }, resolve: { .init(status: .active, call: call) },
             open: { _, _ in opened += 1; return true }, apply: { received in
                 precondition(received == call); applied += 1
                 return .init(status: "unchanged", thread: received.thread, speed: .ultrafast, model: "GPT-6.2 Sol High")
             })
         precondition(active.succeeded && active.thread == thread && applied == 1)
         reads = 0
-        let ended = await CodexChatSpeed.currentVoice(resolve: {
+        let ended = await CodexChatSpeed.currentVoice(available: { true }, resolve: {
             reads += 1; return reads < 3 ? .init(status: .active, call: call) : .init(status: .inactive)
         }, open: { _, _ in true }, apply: { received in
             .init(status: "confirmed", thread: received.thread, speed: .ultrafast, model: "GPT-6.2 Sol High")
