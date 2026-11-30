@@ -34,6 +34,55 @@ import Foundation
             check(!action.perform(direction, expectedPID: 43) && posts == [hid], "A focus change cannot retarget a repeat")
             action.trusted = { false }; check(!action.perform(direction, expectedPID: 42), "No Accessibility grant means no input")
         }
+        // Home must yield before the pointer-based Mouse event. A rejected reveal or
+        // changed foreground cannot send a pair, and cannot activate another app. — GPT-6.1 Sol
+        var homeCoversPointer = true, targetPrepares = 0, historyPosts = 0, focusedPID: Int32 = 42
+        var history = HistoryNavigation(session: { .interactive }, trusted: { true }, frontmost: { focusedPID },
+            makeEvents: HistoryNavigation.events, prepareTarget: { pid in
+                check(pid == 42, "Reveal remains bound to the expected active PID")
+                targetPrepares += 1; homeCoversPointer = false; return true
+            }, post: { _, _ in
+                check(!homeCoversPointer, "Yield our Home before posting the auxiliary button")
+                historyPosts += 1
+            })
+        check(history.perform(.back, expectedPID: 42) && targetPrepares == 1 && historyPosts == 1,
+              "The target preparation runs once before one native pair")
+        homeCoversPointer = true
+        history.prepareTarget = { _ in false }
+        check(!history.perform(.forward, expectedPID: 42) && historyPosts == 1 && homeCoversPointer,
+              "An unconfirmed reveal posts nothing")
+        history.prepareTarget = { _ in focusedPID = 43; return true }
+        check(!history.perform(.back, expectedPID: 42) && historyPosts == 1,
+              "A foreground change during Home yield posts nothing")
+        focusedPID = 42
+        history.trusted = { false }; targetPrepares = 0
+        history.prepareTarget = { _ in targetPrepares += 1; return true }
+        check(!history.perform(.forward, expectedPID: 42) && targetPrepares == 0 && historyPosts == 1,
+              "Permission refusal happens before Home ordering or input")
+        history.trusted = { true }
+        var beforeDeadline = true
+        history.prepareTarget = { _ in homeCoversPointer = false; beforeDeadline = false; return true }
+        check(!history.perform(.back, expectedPID: 42, valid: { beforeDeadline }) && historyPosts == 1,
+              "Home preparation crossing the immutable deadline cannot dispatch")
+        targetPrepares = 0
+        history.prepareTarget = { _ in targetPrepares += 1; return true }
+        check(!history.perform(.forward, expectedPID: 42, valid: { false }) && targetPrepares == 0 && historyPosts == 1,
+              "Already expired permission cannot reorder Home or send input")
+        let revealTarget = AppCandidate(id: "fixture.active", names: ["Fixture"], url: nil, pid: 42)
+        var sameFront = true, revealAllowed = true, reveals = 0
+        var revealEnvironment = DesktopCommands.Environment()
+        revealEnvironment.session = { .interactive }; revealEnvironment.running = { [revealTarget] }
+        revealEnvironment.isFrontmost = { _ in sameFront }
+        revealEnvironment.reveal = { app in check(app == revealTarget, "Reveal keeps the bound app identity"); reveals += 1; return revealAllowed }
+        revealEnvironment.activate = { _ in preconditionFailure("History never activates an app") }
+        revealEnvironment.open = { _ in preconditionFailure("History never launches an app") }
+        let revealer = DesktopCommands(environment: revealEnvironment)
+        check(revealer.revealActiveApp(expectedPID: 42) && reveals == 1, "Reuse existing own-window reveal owner")
+        check(!revealer.revealActiveApp(expectedPID: 43) && reveals == 1, "A missing PID cannot select another running app")
+        sameFront = false
+        check(!revealer.revealActiveApp(expectedPID: 42) && reveals == 1, "No reveal after active app changed")
+        sameFront = true; revealAllowed = false
+        check(!revealer.revealActiveApp(expectedPID: 42) && reveals == 2, "A refused reveal stays refused")
         for slot in [PhraseSlot.nextTrackPhrase, .backPhrase, .forwardPhrase] {
             let config = PhraseConfiguration(rows: [slot: [slot.defaultText]])
             let pattern = PhrasePattern(slot: slot, text: slot.defaultText, similar: true,

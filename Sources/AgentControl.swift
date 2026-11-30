@@ -209,13 +209,13 @@ import Foundation
         add("music.nextTrack", "action") { [model] _ in
             return model.sendNextTrack()
         }
-        add("desktop.navigate", "action", ["direction": .oneOf(["back", "forward"])]) { request in
+        add("desktop.navigate", "action", ["direction": .oneOf(["back", "forward"])]) { [model] request in
             guard let direction = HistoryNavigation.Direction(rawValue: request.string("direction")),
                   let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
                 throw HControlFailure.unavailable("No active app is available.")
             }
             try request.checkExpiry()
-            return .init(HistoryNavigation().perform(direction, expectedPID: pid) ? .sent : .unavailable)
+            return .init(model.sendHistory(direction, expectedPID: pid, valid: { (try? request.checkExpiry()) != nil }) ? .sent : .unavailable)
         }
         add("video.control", "action", ["command": .oneOf(VideoCommand.allCases.map(\.rawValue))]) { [model] request in
             guard let command = VideoCommand(rawValue: request.string("command")) else { throw HControlFailure.invalid("Unknown video command.") }

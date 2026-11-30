@@ -15,11 +15,13 @@ struct HistoryNavigation {
     var trusted: () -> Bool = { AXIsProcessTrusted() }
     var frontmost: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
     var makeEvents: (Direction) -> [CGEvent]? = Self.events
+    var prepareTarget: @MainActor (pid_t) -> Bool = { _ in true }
     var post: ([CGEvent], CGEventTapLocation) -> Void = { events, tap in events.forEach { $0.post(tap: tap) } }
 
-    func perform(_ direction: Direction, expectedPID: pid_t) -> Bool {
-        guard expectedPID > 0, session() == .interactive, trusted(), frontmost() == expectedPID,
-              let events = makeEvents(direction), events.count == 2, frontmost() == expectedPID else { return false }
+    @MainActor func perform(_ direction: Direction, expectedPID: pid_t, valid: () -> Bool = { true }) -> Bool {
+        guard expectedPID > 0, valid(), session() == .interactive, trusted(), frontmost() == expectedPID,
+              prepareTarget(expectedPID), frontmost() == expectedPID,
+              let events = makeEvents(direction), events.count == 2, frontmost() == expectedPID, valid() else { return false }
         post(events, .cghidEventTap)
         return true // Submitted only: the receiving app owns its navigation behavior.
     }

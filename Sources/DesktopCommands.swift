@@ -119,6 +119,16 @@ struct DesktopCommandResult: Equatable {
     init(environment: Environment = Environment()) { self.environment = environment }
     var nameLookupPending: Bool { commandNamesTask != nil }
 
+    // History uses the current pointer. Speech first raises Home, which can cover that
+    // pointer without changing the active app. Reuse the existing app-switch reveal
+    // owner to yield only Home; never activate or select another application. — GPT-6.1 Sol
+    func revealActiveApp(expectedPID: pid_t) -> Bool {
+        guard expectedPID > 0, environment.session() == .interactive,
+              let app = environment.running().first(where: { $0.pid == expectedPID }),
+              environment.isFrontmost(app), environment.reveal(app) else { return false }
+        return environment.isFrontmost(app)
+    }
+
     // Ethan wants every installed app recognized automatically, with the same spelling overrides.
     // Read the existing catalog only on an actual app prefix, then recheck that same transcript.
     // No idle scan, recognizer, polling timer or post-keyword delay. — GPT-6.1 Sol

@@ -1619,11 +1619,25 @@ import SwiftUI
             switchingSpeakerOutput = false
         }
     }
+    // Speech, repeats and the ordinary control API share the same pointer-event owner.
+    // Yield our own Home after phrase feedback and before the unchanged Mouse HID pair.
+    // A submitted pair still does not prove receiving-app history changed. — GPT-6.1 Sol
+    lazy var historyNavigation: HistoryNavigation = {
+        HistoryNavigation(prepareTarget: { [weak self] pid in
+            self?.desktopCommands.revealActiveApp(expectedPID: pid) ?? false
+        })
+    }()
+    func sendHistory(_ direction: HistoryNavigation.Direction, expectedPID: pid_t, valid: () -> Bool = { true }) -> Bool {
+        guard !quitting else { return false }
+        return historyNavigation.perform(direction, expectedPID: expectedPID, valid: { !self.quitting && valid() })
+    }
     private func requestHistory(_ direction: HistoryNavigation.Direction, range: Range<Int>, pid: pid_t?, receipt: UUID? = nil) {
         guard !quitting else { finishCommand(receipt, .superseded); return }
         guard let id = receipt ?? reserveSpeech(direction.slot.rawValue, range: range,
             repeatAction: { [weak self] id in self?.requestHistory(direction, range: range, pid: pid, receipt: id) }) else { return }
-        let sent = pid.map { HistoryNavigation().perform(direction, expectedPID: $0) } ?? false
+        let sent = pid.map { sendHistory(direction, expectedPID: $0, valid: {
+            self.repetitions.dispatchDeadline(for: id).map { Diagnostics.now <= $0 } != false
+        }) } ?? false
         finishCommand(id, sent ? .submitted : .failedBeforeDispatch,
             detail: sent ? direction.slot.settingsTitle + " sent to the active app." : "Couldn’t send navigation to the same active app.")
         if sent, repetitions.isFirst(id) { feedback.play(direction.slot.cue) }
