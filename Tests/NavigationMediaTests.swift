@@ -83,6 +83,25 @@ import Foundation
         check(!revealer.revealActiveApp(expectedPID: 42) && reveals == 1, "No reveal after active app changed")
         sameFront = true; revealAllowed = false
         check(!revealer.revealActiveApp(expectedPID: 42) && reveals == 2, "A refused reveal stays refused")
+        let fixtureURL = URL(fileURLWithPath: "/Applications/Fixture.app")
+        let namedApp = AppCandidate(id: "fixture.app", names: ["Fixture"], url: fixtureURL, pid: 42)
+        let pidApp = AppCandidate(id: "pid:42", names: ["Standalone"], url: nil, pid: 42)
+        func nativeTarget(_ app: AppCandidate, _ pid: Int32 = 42, _ bundle: String? = nil, _ url: URL? = nil) -> Bool {
+            PhraseWindowPresentation.matchesFrontmost(app, pid: pid, bundleID: bundle, bundleURL: url)
+        }
+        check(nativeTarget(pidApp), "An ordinary process-only app retains exact-PID history ownership")
+        check(!nativeTarget(pidApp, 43), "Another process cannot claim the PID fallback")
+        check(!nativeTarget(pidApp, 42, "fixture.app"), "A present different bundle identity cannot claim a process-only row")
+        check(!nativeTarget(.init(id: "pid:43", names: [], url: nil, pid: 42)), "The fallback string must match the exact native PID")
+        check(!nativeTarget(.init(id: "pid:42", names: [], url: nil, pid: nil)), "A fallback string without an expected process is not proof")
+        check(!nativeTarget(.init(id: "fixture.app", names: [], url: nil, pid: 42)), "A named app cannot become process-only after its bundle is missing")
+        check(nativeTarget(namedApp, 42, "fixture.app", fixtureURL), "Normal bundle/PID/URL identity is unchanged")
+        check(!nativeTarget(namedApp, 43, "fixture.app", fixtureURL), "A changed process refuses even for the same bundle")
+        check(!nativeTarget(namedApp, 42, "other.app", fixtureURL), "A different bundle refuses")
+        check(!nativeTarget(namedApp, 42, "fixture.app", URL(fileURLWithPath: "/Applications/Other.app")), "A changed bundle URL refuses")
+        check(!nativeTarget(namedApp, 42, "fixture.app"), "A missing required URL refuses")
+        check(!nativeTarget(pidApp, 0) && !nativeTarget(pidApp, -1), "A nonpositive native process is never an app target")
+        check(nativeTarget(.init(id: "fixture.app", names: [], url: fixtureURL, pid: nil), 42, "fixture.app", fixtureURL), "Existing installed-app bundle/URL identity still works without a frozen PID")
         for slot in [PhraseSlot.nextTrackPhrase, .backPhrase, .forwardPhrase] {
             let config = PhraseConfiguration(rows: [slot: [slot.defaultText]])
             let pattern = PhrasePattern(slot: slot, text: slot.defaultText, similar: true,

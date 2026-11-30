@@ -62,11 +62,21 @@ struct WindowDisplaySettings: View {
     // accept activation without changing window order, leaving Home over the requested app.
     // Yield only our window to that verified foreground app; keep its placement and focus.
     // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    // Extracted from yield's existing bundle/PID/URL guard. runningApps already uses
+    // pid:N for an unbundled app; history must preserve that exact-PID identity too.
+    // A named app, absent expected PID or different URL cannot use the fallback.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    static func matchesFrontmost(_ app: AppCandidate, pid: pid_t, bundleID: String?, bundleURL: URL?) -> Bool {
+        let namedMatch = bundleID == app.id
+        let processOnlyMatch = bundleID == nil && app.pid == pid && app.id == "pid:\(pid)"
+        return pid > 0 && (namedMatch || processOnlyMatch)
+            && (app.pid == nil || app.pid == pid)
+            && (app.url == nil || app.url?.resolvingSymlinksInPath() == bundleURL?.resolvingSymlinksInPath())
+    }
     @discardableResult func yield(to app: AppCandidate) -> Bool {
         guard let front = NSWorkspace.shared.frontmostApplication,
-              front.bundleIdentifier == app.id,
-              app.pid == nil || app.pid == front.processIdentifier,
-              app.url == nil || app.url?.resolvingSymlinksInPath() == front.bundleURL?.resolvingSymlinksInPath() else { return false }
+              Self.matchesFrontmost(app, pid: front.processIdentifier,
+                  bundleID: front.bundleIdentifier, bundleURL: front.bundleURL) else { return false }
         guard let window, window.isVisible else { return true }
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         guard let target = windows.first(where: {

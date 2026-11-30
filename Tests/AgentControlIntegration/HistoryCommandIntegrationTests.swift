@@ -59,6 +59,14 @@ import XCTest
         XCTAssertFalse(model.enabled)
         await model.notificationReplies.shutdown()
     }
+    func testProcessOnlyAppIdentityUsesTheSameNativeOwnershipGuard() throws {
+        try isolated()
+        let app = AppCandidate(id: "pid:42", names: ["Standalone fixture"], url: nil, pid: 42)
+        XCTAssertTrue(PhraseWindowPresentation.matchesFrontmost(app, pid: 42, bundleID: nil, bundleURL: nil))
+        XCTAssertFalse(PhraseWindowPresentation.matchesFrontmost(app, pid: 43, bundleID: nil, bundleURL: nil))
+        XCTAssertFalse(PhraseWindowPresentation.matchesFrontmost(app, pid: 42, bundleID: "another.app", bundleURL: nil))
+        XCTAssertFalse(PhraseWindowPresentation.matchesFrontmost(.init(id: "pid:42", names: [], url: nil, pid: nil), pid: 42, bundleID: nil, bundleURL: nil))
+    }
     func testUnconfirmedOrChangedTargetNeverPostsHistoryOrBorrowsFocus() async throws {
         try isolated()
         let model = GateModel(enableSpotifyControl: false)
