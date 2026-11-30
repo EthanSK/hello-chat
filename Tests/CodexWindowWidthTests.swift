@@ -184,6 +184,42 @@ import Foundation
         check(owned.perform(fraction: 0.5) == .confirmed && sizes == 1 && positions == 1, "The first real effect owns bounded completion past capture expiry")
         permission.invalidate()
         check(owned.perform(fraction: 0.5) == .unavailable && sizes == 1 && positions == 1, "Cancellation still prevents every later write")
+        // Native AX acknowledged the left move before the visible window completed it. A
+        // resize at the intermediate x=1508 was capped to1932,55 short of1987. Model both
+        // measured frame channels, not an arbitrary sleep or extra size write. — GPT-6.1 Sol
+        for paintFinishes in [true, false] {
+            let small = CGRect(x: 1718, y: 169, width: 1722, height: 1176)
+            var ax = small, painted = small, clock = 0.0, moved = false, counts = (moves: 0, sizes: 0)
+            let controller = CodexWindowWidth(environment: .init(read: {
+                var value = target(frame: ax); value.paintedFrame = painted; return value
+            }, resize: { size in
+                counts.sizes += 1
+                let width = min(size.width, 3440 - painted.minX)
+                ax = CGRect(x: 3440 - width, y: ax.minY, width: width, height: size.height)
+                painted = ax; return true
+            }, position: { point in
+                counts.moves += 1; ax = CGRect(origin: point, size: ax.size)
+                painted = CGRect(x: 1508, y: ax.minY, width: ax.width, height: ax.height)
+                moved = true; return true
+            }, now: { clock }, pause: { seconds in
+                clock += seconds
+                if moved && paintFinishes && clock >= 0.3 { painted = ax }
+            }))
+            let result = controller.perform(fraction: 1987.0 / 3440)
+            if paintFinishes {
+                check(result == .confirmed && ax.width == 1987 && ax.maxX == 3440 && counts.moves == 1 && counts.sizes == 1,
+                      "Wait for the same WindowServer move before growing; no repeated write")
+            } else {
+                check(result == .unconfirmed && counts.moves == 1 && counts.sizes == 0 && clock >= 2,
+                      "An unpainted move stops at the existing bound without a resize or retry")
+            }
+        }
+        var onlyAX = target(frame: CGRect(x: 1453, y: 169, width: 1987, height: 1176))
+        onlyAX.paintedFrame = CGRect(x: 1508, y: 169, width: 1932, height: 1176)
+        let unsettled = CodexWindowWidth(environment: .init(read: { onlyAX }, resize: { _ in fatalError("No write to an unsettled existing frame") },
+            position: { _ in fatalError("No write to an unsettled existing frame") }))
+        check(unsettled.perform(fraction: 1987.0 / 3440) == .unconfirmed,
+              "An AX-only match never claims that the painted window is already correct")
         print("Codex window width: \(checks) checks passed")
     }
 }

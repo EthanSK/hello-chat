@@ -14,6 +14,9 @@ struct CodexWindowWidth {
         let usable: CGRect
         let frame: CGRect
         let interaction: [UInt32]
+        // Native AX can publish its new frame before WindowServer finishes a move.
+        // Fixtures may omit this independent channel; Native always supplies it. — GPT-6.1 Sol
+        var paintedFrame: CGRect? = nil
     }
     enum Outcome: String { case confirmed, unchanged, unavailable, unconfirmed }
     struct Environment {
@@ -48,7 +51,9 @@ struct CodexWindowWidth {
     func perform(fraction: Double) -> Outcome {
         let e = environment
         guard e.permitted(), let before = e.read(), let requested = Self.frame(fraction: fraction, target: before) else { return .unavailable }
-        if Self.close(before.frame, requested) { return .unchanged }
+        if Self.close(before.frame, requested) {
+            return before.paintedFrame.map({ Self.close($0, before.frame) }) ?? true ? .unchanged : .unconfirmed
+        }
         guard e.permitted(), e.read() == before else { return .unavailable }
         // Native sizing can cap a growing window at the current screen edge. Move
         // its left edge to the final anchor first, while the old smaller size fits.
@@ -84,7 +89,10 @@ struct CodexWindowWidth {
         let e = environment, deadline = environment.now() + 2
         while true {
             guard e.permitted(), let current = e.read(), Self.sameOwner(owner, current) else { return nil }
-            if matching(current) { return current }
+            // AX acknowledgement may precede the WindowServer move animation. Growing
+            // against an intermediate visible origin can still clip the requested size.
+            // Reuse this same two-second bound until both services agree; never write twice. — GPT-6.1 Sol
+            if matching(current), current.paintedFrame.map({ Self.close($0, current.frame) }) ?? true { return current }
             guard e.now() < deadline else { return nil }
             e.pause(0.015)
         }
@@ -200,8 +208,11 @@ struct CodexWindowWidth {
                 guard matches.count == 1, let matched = matches[0][kCGWindowNumber as String] as? UInt32 else { return nil }
                 number = matched
             }
+            guard let row = owned.first(where: { $0[kCGWindowNumber as String] as? UInt32 == number }),
+                  let data = row[kCGWindowBounds as String] as? NSDictionary,
+                  let painted = CGRect(dictionaryRepresentation: data) else { return nil }
             retained = window; retainedNumber = number
-            return .init(pid: pid, window: number, display: display, usable: usable, frame: rect, interaction: Self.inputCounters())
+            return .init(pid: pid, window: number, display: display, usable: usable, frame: rect, interaction: Self.inputCounters(), paintedFrame: painted)
         }
         private func setSize(_ value: CGSize) -> Bool {
             guard permitted(), let retained else { return false }
