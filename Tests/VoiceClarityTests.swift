@@ -18,6 +18,7 @@ import Foundation
         rampsAndBlocks()
         renderer()
         try engine()
+        otherAudioLevel()
         cleanupFailures()
         await engineQueue()
         discovery()
@@ -293,6 +294,7 @@ import Foundation
         var blockStop: DispatchSemaphore?
         weak var renderer: VoiceClarityRenderer?
         var states: [VoiceClarityEngineState] = []
+        var levels: [VoiceClarityPlaybackReading?] = []
 
         func log(_ operation: String) throws {
             lock.lock(); operations.append(operation); lock.unlock()
@@ -331,7 +333,7 @@ import Foundation
         }
 
         /// One IO cycle of the current session with an audible or silent tap.
-        func callback(audible: Bool, route: VoiceClarityRoute) {
+        func callback(audible: Bool, route: VoiceClarityRoute, capturedAt: TimeInterval? = nil) {
             guard let renderer else { return }
             let frames = 128, channels = route.channels
             let input = AudioBufferList.allocate(maximumBuffers: route.deviceInputStreams + 1)
@@ -342,7 +344,7 @@ import Foundation
             let output = AudioBufferList.allocate(maximumBuffers: 1)
             let data = UnsafeMutablePointer<Float>.allocate(capacity: frames * channels)
             output[0] = AudioBuffer(mNumberChannels: UInt32(channels), mDataByteSize: UInt32(frames * channels * 4), mData: data)
-            _ = renderer.render(input: input.unsafePointer, output: output.unsafeMutablePointer)
+            _ = renderer.render(input: input.unsafePointer, output: output.unsafeMutablePointer, capturedAt: capturedAt ?? clock)
             tap.deallocate(); data.deallocate(); free(input.unsafeMutablePointer); free(output.unsafeMutablePointer)
         }
     }
@@ -350,6 +352,91 @@ import Foundation
     static let teardown = ["stop", "destroy ioproc", "destroy aggregate 42", "destroy tap 41"]
     static let unmutedSetup = ["tap unmuted", "aggregate tap-41", "ioproc", "streams 2", "start"]
     static let mutedSetup = ["tap muted", "aggregate tap-41", "ioproc", "streams 2", "start"]
+
+    static func otherAudioLevel() {
+        let hostClock = VoiceClarityHAL.callbackTime()
+        check(abs(hostClock - ProcessInfo.processInfo.systemUptime) < 0.1,
+              "The bounded Core Audio callback clock shares the policy's uptime domain")
+        let voice = sampleRoute(inputs: 1, channels: 8)
+        let own = VoiceClarityDiscovery.AudioProcess(object: 9, pid: 900, parent: 1,
+            executable: "/fixture/HChat", arguments: nil, runningOutput: false, outputDevices: [])
+        check(VoiceClarityDiscovery.otherAudioRoute(voice, observerPID: 900, processes: []) == nil,
+              "No exact local audio identity means no broad level tap")
+        check(VoiceClarityDiscovery.otherAudioRoute(voice, observerPID: 200, processes: [own]) == nil,
+              "Never treat Codex as the observing process")
+        check(VoiceClarityDiscovery.otherAudioRoute(voice, observerPID: 900, processes: [own, own]) == nil,
+              "Ambiguous duplicate process objects do not become an exclusion scope")
+        let route = VoiceClarityDiscovery.otherAudioRoute(voice, observerPID: 900, processes: [own])!
+        check(route.excludedProcesses == [.init(object: 2, pid: 200), .init(object: 9, pid: 900)],
+              "Broad sample check excludes both Codex Voice and all known local IO")
+        check(route.channels == 8 && route.deviceID == voice.deviceID && route.deviceUID == voice.deviceUID,
+              "The check keeps all eight channels on the same output")
+        let hal = FakeHAL()
+        let engine = VoiceClarityEngine(hardware: hal.hardware, automaticTicks: false,
+            purpose: .otherAudioLevel, playback: { value, _ in hal.levels.append(value) }) { state, _ in hal.states.append(state) }
+        engine.applyNow(route, validUntil: hal.clock + 3)
+        check(hal.take() == unmutedSetup, "Other audio uses the existing unmuted setup and physical-input exclusion")
+        hal.callback(audible: true, route: route); engine.tickNow()
+        check(hal.levels.last! == nil, "One callback does not establish fresh capture")
+        hal.clock += 0.1
+        hal.callback(audible: true, route: route); engine.tickNow()
+        check(hal.levels.last.flatMap({ $0 })?.confirms(voice, now: hal.clock) == true, "Nonzero non-Codex samples establish playback")
+        check(hal.take().isEmpty, "The level monitor never takes over or processes another app")
+        hal.clock += 0.4
+        hal.callback(audible: false, route: route); engine.tickNow()
+        check(hal.levels.last.flatMap({ $0 })?.confirms(voice, now: hal.clock) == true, "One half-second evidence bound bridges short silent audio blocks")
+        hal.clock += 0.2
+        hal.callback(audible: false, route: route); engine.tickNow()
+        check(hal.levels.last! == nil, "Continuing zero samples expire the playback evidence")
+        engine.applyNow(nil)
+        check(hal.take() == teardown && hal.levels.last! == nil, "Bypass clears level evidence and confirms ordinary cleanup")
+
+        // Each uncertain cleanup stage keeps its exact owner; no new tap starts.
+        for operation in teardown {
+            let fake = FakeHAL()
+            let monitor = VoiceClarityEngine(hardware: fake.hardware, automaticTicks: false,
+                purpose: .otherAudioLevel) { state, _ in fake.states.append(state) }
+            monitor.applyNow(route); _ = fake.take()
+            fake.cleanupFailure = operation
+            monitor.applyNow(nil); _ = fake.take()
+            monitor.applyNow(route)
+            check(fake.states.last == .cleanupPending && fake.take().isEmpty,
+                  "Level cleanup at \(operation) refuses a replacement session")
+            fake.cleanupFailure = nil; fake.clock += 1; monitor.tickNow()
+            check(fake.states.last == .idle, "Level cleanup at \(operation) recovers")
+        }
+        let wrong = FakeHAL()
+        let voiceEngine = VoiceClarityEngine(hardware: wrong.hardware, automaticTicks: false) { _, _ in }
+        voiceEngine.applyNow(route)
+        check(wrong.take().isEmpty, "A broad exclusion route can never enter the processing engine")
+        let delayed = FakeHAL()
+        let delayedMonitor = VoiceClarityEngine(hardware: delayed.hardware, automaticTicks: false, purpose: .otherAudioLevel,
+            playback: { value, _ in delayed.levels.append(value) }) { _, _ in }
+        delayedMonitor.applyNow(route); _ = delayed.take()
+        delayed.callback(audible: true, route: route)
+        delayed.callback(audible: true, route: route)
+        delayed.clock += 0.6
+        delayedMonitor.tickNow()
+        check(delayed.levels.last! == nil, "Delayed watchdog consumption never stamps old audio as fresh playback")
+        delayed.callback(audible: true, route: route, capturedAt: delayed.clock + 1)
+        delayedMonitor.tickNow()
+        check(delayed.levels.last! == nil, "A future callback stamp cannot establish current playback")
+        delayed.callback(audible: true, route: route)
+        delayedMonitor.tickNow()
+        check(delayed.levels.last.flatMap({ $0 })?.audibleAt == delayed.clock,
+              "Fresh callbacks recover with their original capture time")
+        delayedMonitor.applyNow(nil)
+        let silent = FakeHAL()
+        let monitor = VoiceClarityEngine(hardware: silent.hardware, automaticTicks: false, purpose: .otherAudioLevel) {
+            state, _ in silent.states.append(state)
+        }
+        monitor.applyNow(route); _ = silent.take()
+        silent.clock += 21
+        silent.callback(audible: false, route: route); monitor.tickNow()
+        check(silent.states.last == .checking(waitingLong: true), "A silent level check preserves the existing conditional permission hint")
+        monitor.applyNow(nil)
+        check(silent.take() == teardown, "The permission hint never changes unmuted ownership or cleanup")
+    }
 
     static func engine() throws {
         let route = sampleRoute(inputs: 1)
@@ -647,6 +734,21 @@ import Foundation
             VoiceClarityMusicRead(playback: playback, outputDeviceUIDs: outputs)
         }
         check(decide(music: true, reading(music: music(.player(.playing, volume: 40)))).route == route, "Local Spotify playback engages")
+        let audible = VoiceClarityPlaybackReading(deviceID: route.deviceID, deviceUID: route.deviceUID, audibleAt: 100.8)
+        func broader(_ evidence: VoiceClarityPlaybackReading?, now: TimeInterval = 101,
+                     call: VoiceClarityCallGate.Verdict = .active, enabled: Bool = true) -> VoiceClarityDecision {
+            VoiceClarityPolicy.decide(enabled: enabled, duringMusicOnly: true, call: call,
+                reading: reading(music: music(.closed)), now: now, otherAudio: evidence)
+        }
+        check(broader(audible).route == route, "Another player's actual same-output audio works without Spotify")
+        check(broader(nil).route == nil, "Active metadata or no sample proof never enables Clarity")
+        check(broader(audible, now: 101.31).route == nil, "Stale audio samples cannot keep processing alive")
+        check(broader(audible, now: 100.7).route == nil, "Future sample times are refused")
+        check(broader(audible, call: .none).route == nil && broader(audible, enabled: false).route == nil,
+              "Broad samples do not override call identity or the master bypass")
+        check(broader(.init(deviceID: 8, deviceUID: route.deviceUID, audibleAt: 100.8)).route == nil
+              && broader(.init(deviceID: route.deviceID, deviceUID: "Other", audibleAt: 100.8)).route == nil,
+              "Neither a different device nor a reused UID alone can prove the same output")
         let cases: [(VoiceClarityMusicRead?, VoiceClarityStatus)] = [
             (nil, .waitingForMusic(.unreadable)),
             (music(.closed), .waitingForMusic(.spotifyClosed)),

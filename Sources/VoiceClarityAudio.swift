@@ -20,6 +20,7 @@ import Synchronization
 /// Owns at most one tap session. Every method ending in `Now` runs on `queue`; the public
 /// wrappers dispatch there, so main-actor callers never wait on HAL work. — Claude Opus 5.5
 final class VoiceClarityEngine: @unchecked Sendable {
+    enum Purpose { case voice, otherAudioLevel }
     struct Timing {
         var tick: TimeInterval = 0.1
         // A device can take a moment to start; once callbacks flow, a short gap is a stall.
@@ -35,6 +36,8 @@ final class VoiceClarityEngine: @unchecked Sendable {
     private let hardware: VoiceClarityHardware
     private let timing: Timing
     private let automaticTicks: Bool
+    private let purpose: Purpose
+    private let playback: @Sendable (VoiceClarityPlaybackReading?, Int) -> Void
     private let report: @Sendable (VoiceClarityEngineState, Int) -> Void
     private var session: Session?
     // Expire stale playback and routing evidence even if a later read stops responding.
@@ -47,9 +50,12 @@ final class VoiceClarityEngine: @unchecked Sendable {
 
     init(hardware: VoiceClarityHardware, timing: Timing = Timing(), automaticTicks: Bool = true,
          queue: DispatchQueue = DispatchQueue(label: "HelloChat.voice-clarity", qos: .userInitiated),
+         purpose: Purpose = .voice,
+         playback: @escaping @Sendable (VoiceClarityPlaybackReading?, Int) -> Void = { _, _ in },
          report: @escaping @Sendable (VoiceClarityEngineState, Int) -> Void) {
         self.hardware = hardware; self.timing = timing; self.automaticTicks = automaticTicks
         self.queue = queue; self.report = report
+        self.purpose = purpose; self.playback = playback
     }
 
     /// Processes `route`, or restores native audio with nil. Same route: no change. — Claude Opus 5.5
@@ -114,10 +120,27 @@ final class VoiceClarityEngine: @unchecked Sendable {
         }
         if renderer.faults > 0 { end(session, .callback, now: now); return }
         let callbacks = renderer.callbacks
-        if callbacks != session.lastCallbacks {
+        let progressed = callbacks != session.lastCallbacks
+        if progressed {
             session.lastCallbacks = callbacks; session.lastProgressAt = now
         } else if now - session.lastProgressAt > (callbacks == 0 && !session.muted ? timing.firstCallback : timing.stall) {
             end(session, .stalled, now: now); return
+        }
+        if purpose == .otherAudioLevel {
+            // Reuse the existing callback watchdog. This path never processes or
+            // mutes a source, and the renderer writes only zeroes to the output.
+            if progressed, callbacks >= 2, let heard = renderer.audibleAt,
+               heard <= now, now - heard <= VoiceClarityPlaybackReading.maximumAge {
+                playback(.init(deviceID: session.route.deviceID, deviceUID: session.route.deviceUID,
+                               audibleAt: heard), revision)
+            } else { playback(nil, revision) }
+            // Silence can mean no playback or missing capture access. Use the
+            // existing conditional hint, never infer denied permission from it.
+            if renderer.audibleAt == nil, !session.longWaitReported, now - session.startedAt > timing.probeHint {
+                session.longWaitReported = true
+                publish(.checking(waitingLong: true))
+            }
+            return
         }
         guard !session.muted else { return }
         if renderer.audible >= 2 {
@@ -133,6 +156,10 @@ final class VoiceClarityEngine: @unchecked Sendable {
 
     private func start(_ route: VoiceClarityRoute, muted: Bool) {
         let began = hardware.now()
+        guard (purpose == .otherAudioLevel) == (route.excludedProcesses != nil),
+              purpose != .otherAudioLevel || !muted else {
+            fail(route, .setup, step: "tap_scope", now: began); return
+        }
         guard let renderer = VoiceClarityRenderer(route: route) else { fail(route, .format, step: "renderer", now: began); return }
         renderer.setProcessing(muted)
         let owned = Session(route: route, renderer: renderer, muted: muted, startedAt: began)
@@ -182,6 +209,7 @@ final class VoiceClarityEngine: @unchecked Sendable {
     /// Stop IO, then release the IOProc, aggregate and tap in that order.
     /// — Claude Opus 5.5; GPT-6.2 Sol
     private func teardown(_ session: Session, fade: Bool, reason: String) -> Bool {
+        if purpose == .otherAudioLevel { playback(nil, revision) }
         session.renderer.setWetTarget(0)
         if fade && session.muted && session.renderer.callbacks > 0 {
             // Release the curve before handing back, so the change is a ramp, not a click.
@@ -313,6 +341,14 @@ struct VoiceClarityRoute: Equatable {
     let sampleRate: Double
     let channels: Int
     let deviceInputStreams: Int
+    // Nil is the original Codex-only processing tap. A level-only tap excludes
+    // these exact process objects and is permanently unmuted. Never swap scopes.
+    var excludedProcesses: [VoiceClarityExcludedProcess]? = nil
+}
+
+struct VoiceClarityExcludedProcess: Equatable {
+    let object: AudioObjectID
+    let pid: pid_t
 }
 
 struct VoiceClarityObject: Equatable {
@@ -374,7 +410,7 @@ struct VoiceClarityHardware {
                 // That keeps the callback safe even if native teardown returns an error.
                 // Found and fixed by GPT-6.2 Sol.
                 let status = AudioDeviceCreateIOProcIDWithBlock(&proc, aggregate, nil) { _, input, _, output, _ in
-                    _ = renderer.render(input: input, output: output)
+                    _ = renderer.render(input: input, output: output, capturedAt: VoiceClarityHAL.callbackTime())
                 }
                 guard status == noErr, let proc else { throw VoiceClarityHALError(failure: .setup, step: "ioproc", status: status) }
                 return proc
@@ -410,6 +446,7 @@ final class VoiceClarityRenderer: @unchecked Sendable {
     private let wetTargetBits = Atomic<UInt32>(Float(1).bitPattern)
     private let callbackCount = Atomic<UInt64>(0)
     private let audibleCount = Atomic<UInt64>(0)
+    private let audibleTimeBits = Atomic<UInt64>(Double.nan.bitPattern)
     private let faultCount = Atomic<UInt64>(0)
 
     init?(route: VoiceClarityRoute) {
@@ -421,6 +458,10 @@ final class VoiceClarityRenderer: @unchecked Sendable {
 
     var callbacks: UInt64 { callbackCount.load(ordering: .relaxed) }
     var audible: UInt64 { audibleCount.load(ordering: .relaxed) }
+    var audibleAt: TimeInterval? {
+        let time = Double(bitPattern: audibleTimeBits.load(ordering: .acquiring))
+        return time.isFinite ? time : nil
+    }
     var faults: UInt64 { faultCount.load(ordering: .relaxed) }
     func setProcessing(_ processing: Bool) { processingFlag.store(processing, ordering: .releasing) }
     func setWetTarget(_ wet: Float) { wetTargetBits.store(wet.bitPattern, ordering: .releasing) }
@@ -429,7 +470,8 @@ final class VoiceClarityRenderer: @unchecked Sendable {
     /// checking, this writes silence and only counts audible tap samples; once processing, it
     /// writes the equalized tap audio. An unexpected buffer shape writes silence and records a
     /// fault, and the watchdog then returns Voice to its native path. — Claude Opus 5.5
-    func render(input: UnsafePointer<AudioBufferList>, output: UnsafeMutablePointer<AudioBufferList>) -> OSStatus {
+    func render(input: UnsafePointer<AudioBufferList>, output: UnsafeMutablePointer<AudioBufferList>,
+                capturedAt: TimeInterval? = nil) -> OSStatus {
         callbackCount.wrappingAdd(1, ordering: .relaxed)
         let outputs = UnsafeMutableAudioBufferListPointer(output)
         let inputs = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
@@ -453,7 +495,12 @@ final class VoiceClarityRenderer: @unchecked Sendable {
             var peak: Float = 0
             for index in 0..<(frames * channels) where samples[index].isFinite { peak = max(peak, abs(samples[index])) }
             // About −80 dBFS: a denied permission or an idle helper delivers exact zeros.
-            if peak > 0.0001 { audibleCount.wrappingAdd(1, ordering: .relaxed) }
+            if peak > 0.0001 {
+                if let capturedAt, capturedAt.isFinite {
+                    audibleTimeBits.store(capturedAt.bitPattern, ordering: .releasing)
+                }
+                audibleCount.wrappingAdd(1, ordering: .relaxed)
+            }
             return silence(outputs, fault: false)
         }
         equalizer.process(samples, into: target.assumingMemoryBound(to: Float.self), frames: frames,
@@ -539,6 +586,20 @@ enum VoiceClarityDiscovery {
         return uids
     }
 
+    /// The same destination, excluding the complete verified Codex audio helper
+    /// and our own IO. Missing local identity leaves the additional check off.
+    static func otherAudioRoute(_ voice: VoiceClarityRoute, observerPID: pid_t,
+                                processes: [AudioProcess]) -> VoiceClarityRoute? {
+        guard observerPID > 0, observerPID != voice.processID, voice.excludedProcesses == nil else { return nil }
+        let own = processes.filter { $0.pid == observerPID }
+        guard !own.isEmpty, Set(own.map(\.object)).count == own.count,
+              own.allSatisfy({ $0.object != kAudioObjectUnknown && $0.object != voice.processObject }) else { return nil }
+        var route = voice
+        route.excludedProcesses = [.init(object: voice.processObject, pid: voice.processID)]
+            + own.sorted { $0.object < $1.object }.map { .init(object: $0.object, pid: observerPID) }
+        return route
+    }
+
     static func isInterleavedFloat(_ format: AudioStreamBasicDescription) -> Bool {
         let unsupportedFlags = kAudioFormatFlagIsNonInterleaved | kAudioFormatFlagIsBigEndian
         return format.mFormatID == kAudioFormatLinearPCM && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
@@ -578,7 +639,9 @@ extension VoiceClarityReader {
         VoiceClarityReader { includeMusic in
             let began = ProcessInfo.processInfo.systemUptime
             let codex = codex(), spotify = includeMusic ? spotify() : nil
-            let processes = VoiceClarityHAL.processes(codexPID: codex?.pid, spotifyPID: spotify?.pid)
+            let ownPID = getpid()
+            let processes = VoiceClarityHAL.processes(codexPID: codex?.pid, spotifyPID: spotify?.pid,
+                                                     observerPID: includeMusic ? ownPID : nil)
             let route: VoiceClarityRouteResult
             if let codex {
                 route = VoiceClarityDiscovery.voiceRoute(codexPID: codex.pid, codexBundlePath: codex.bundlePath,
@@ -593,13 +656,23 @@ extension VoiceClarityReader {
                                                              processes: processes, device: VoiceClarityHAL.outputDevice))
                 } else { music = VoiceClarityMusicRead(playback: .closed, outputDeviceUIDs: []) }
             }
-            return VoiceClarityReading(route: route, music: music, readAt: began)
+            var reading = VoiceClarityReading(route: route, music: music, readAt: began)
+            if includeMusic, case .route(let voice) = route {
+                reading.otherAudioRoute = VoiceClarityDiscovery.otherAudioRoute(voice, observerPID: ownPID, processes: processes)
+            }
+            return reading
         }
     }
 }
 
 /// Thin native wrappers. Each one checks its OSStatus and the format it depends on. — Claude Opus 5.5
 enum VoiceClarityHAL {
+    // Bounded Core Audio C clock only: the realtime callback never calls
+    // Foundation or a dispatch queue to date its samples. — GPT-6.1 Sol
+    static func callbackTime() -> TimeInterval {
+        Double(AudioConvertHostTimeToNanos(AudioGetCurrentHostTime())) / 1_000_000_000
+    }
+
     static func createTap(_ route: VoiceClarityRoute, muted: Bool) throws -> VoiceClarityObject {
         // HAL IDs may be recycled between discovery and setup. Recheck the exact owner and route.
         // Found and fixed by GPT-6.2 Sol.
@@ -611,7 +684,28 @@ enum VoiceClarityHAL {
         }
         // Only this helper's audio for this device stream, in that stream's own format. Private:
         // no other app can see or use it.
-        let description = CATapDescription(processes: [route.processObject], deviceUID: route.deviceUID, stream: 0)
+        let description: CATapDescription
+        if let excluded = route.excludedProcesses {
+            let ownPID = getpid()
+            let currentOwn = objects(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList).filter {
+                let pid: pid_t? = value($0, kAudioProcessPropertyPID)
+                return pid == ownPID
+            }
+            guard !muted, excluded.count >= 2,
+                  excluded.contains(.init(object: route.processObject, pid: route.processID)),
+                  excluded.contains(where: { $0.pid == getpid() }),
+                  Set(excluded.map(\.object)).count == excluded.count,
+                  Set(currentOwn) == Set(excluded.filter { $0.pid == ownPID }.map(\.object)),
+                  excluded.allSatisfy({ process in
+                      process.pid == route.processID || process.pid == getpid()
+                  }), excluded.allSatisfy({ process in
+                      let current: pid_t? = value(process.object, kAudioProcessPropertyPID)
+                      return current == process.pid
+                  }) else { throw VoiceClarityHALError(failure: .setup, step: "level_scope_changed", status: nil) }
+            description = CATapDescription(excludingProcesses: excluded.map(\.object), deviceUID: route.deviceUID, stream: 0)
+        } else {
+            description = CATapDescription(processes: [route.processObject], deviceUID: route.deviceUID, stream: 0)
+        }
         description.name = "Hello Chat Voice Clarity"
         description.uuid = UUID()
         description.isPrivate = true
@@ -730,13 +824,13 @@ enum VoiceClarityHAL {
 
     /// Matching HAL process objects with its ancestry, arguments, output state and output devices.
     /// — Claude Opus 5.5
-    static func processes(codexPID: pid_t?, spotifyPID: pid_t?) -> [VoiceClarityDiscovery.AudioProcess] {
+    static func processes(codexPID: pid_t?, spotifyPID: pid_t?, observerPID: pid_t? = nil) -> [VoiceClarityDiscovery.AudioProcess] {
         objects(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList).compactMap { object in
             guard let raw: pid_t = value(object, kAudioProcessPropertyPID), raw > 0 else { return nil }
             let parentPID = parent(of: raw)
             let isCodexChild = codexPID != nil && parentPID == codexPID
             let isSpotify = spotifyPID != nil && (raw == spotifyPID || parentPID == spotifyPID)
-            guard isCodexChild || isSpotify else { return nil }
+            guard isCodexChild || isSpotify || raw == observerPID else { return nil }
             let running: UInt32 = value(object, kAudioProcessPropertyIsRunningOutput) ?? 0
             let devices = running == 0 ? [] : objects(object, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput)
             return VoiceClarityDiscovery.AudioProcess(object: object, pid: raw, parent: parentPID, executable: executable(of: raw),

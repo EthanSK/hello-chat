@@ -1,5 +1,5 @@
 // Codex Voice Clarity: an opt-in, gentle speech EQ on Codex Voice's own audio, by default only
-// while Spotify is playing on the same output. The setting is a quick bypass: turning it off
+// while Spotify or another audio source is playing on the same output. The quick bypass
 // releases H Chat's audio path. Reads and native audio work stay off the main
 // thread; this class only decides and shows status. — Claude Opus 5.5
 import AppKit
@@ -40,6 +40,15 @@ import SwiftUI
     private lazy var engine = VoiceClarityEngine(hardware: hardware) { [weak self] state, revision in
         DispatchQueue.main.async { MainActor.assumeIsolated { self?.engineReported(state, revision: revision) } }
     }
+    // The existing tap/renderer/cleanup engine also performs an unmuted level
+    // check. It excludes Codex and this app and never replays another app's audio.
+    private lazy var playbackEngine = VoiceClarityEngine(hardware: hardware,
+        queue: DispatchQueue(label: "HelloChat.voice-clarity-level", qos: .utility), purpose: .otherAudioLevel,
+        playback: { [weak self] reading, revision in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.playbackReported(reading, revision: revision) } }
+        }, report: { [weak self] state, revision in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.playbackEngineReported(state, revision: revision) } }
+        })
     private var gate = VoiceClarityCallGate()
     private var started = false
     private var engaged: VoiceClarityRoute?
@@ -48,6 +57,12 @@ import SwiftUI
     private var awaitingRelease = false
     private var decided: VoiceClarityStatus = .off
     private var engineState: VoiceClarityEngineState = .idle
+    private var playbackState: VoiceClarityEngineState = .idle
+    private var playbackRoute: VoiceClarityRoute?
+    private var playbackRevision = 0
+    private var awaitingPlaybackRelease = false
+    private var otherAudio: VoiceClarityPlaybackReading?
+    private var latestReading: VoiceClarityReading?
     private var reads: Task<Void, Never>?
     private var generation = 0
     private var spotifyObserver: NSObjectProtocol?
@@ -102,7 +117,10 @@ import SwiftUI
 
     func shutdown() async {
         if started { stop() }
-        if await engine.shutdown(revision: routeRevision) { return }
+        async let voiceReleased = engine.shutdown(revision: routeRevision)
+        async let playbackReleased = playbackEngine.shutdown(revision: playbackRevision)
+        let released = await (voiceReleased, playbackReleased)
+        if released.0 && released.1 { return }
         engineState = .cleanupPending
         awaitingRelease = false
         publish()
@@ -156,8 +174,24 @@ import SwiftUI
 
     private func decide(reading: VoiceClarityReading?) {
         let now = Diagnostics.now, verdict = gate.verdict
+        latestReading = reading
+        let monitor: VoiceClarityRoute?
+        if started, enabled, duringMusicOnly, verdict != .none, let reading,
+           now >= reading.readAt, now - reading.readAt <= VoiceClarityPolicy.maximumReadAge,
+           case .route(let route) = reading.route,
+           VoiceClarityMusic.evaluate(reading.music, deviceUID: route.deviceUID) != .playing {
+            monitor = reading.otherAudioRoute
+        } else { monitor = nil }
+        if playbackRoute != monitor {
+            playbackRevision += 1
+            if playbackRoute != nil { awaitingPlaybackRelease = true }
+            playbackRoute = monitor
+            otherAudio = nil
+        }
+        playbackEngine.apply(monitor, validUntil: reading.map { $0.readAt + VoiceClarityPolicy.maximumReadAge },
+                             revision: playbackRevision)
         let decision = VoiceClarityPolicy.decide(enabled: started && enabled, duringMusicOnly: duringMusicOnly,
-                                                 call: verdict, reading: reading, now: now)
+                                                 call: verdict, reading: reading, now: now, otherAudio: otherAudio)
         if decision.route != engaged {
             routeRevision += 1
             if engaged != nil {
@@ -169,7 +203,11 @@ import SwiftUI
         }
         // Sent every time: the engine ignores an unchanged route and retries a failed one only
         // after its backoff.
-        let deadline = reading.map { $0.readAt + VoiceClarityPolicy.maximumReadAge }
+        var deadline = reading.map { $0.readAt + VoiceClarityPolicy.maximumReadAge }
+        if let otherAudio, let reading, case .route(let route) = reading.route,
+           duringMusicOnly, VoiceClarityMusic.evaluate(reading.music, deviceUID: route.deviceUID) != .playing {
+            deadline = min(deadline ?? .infinity, otherAudio.audibleAt + VoiceClarityPlaybackReading.maximumAge)
+        }
         engine.apply(decision.route, validUntil: deadline, revision: routeRevision)
         if decision.status != decided, enabled {
             record("voice_clarity.decision", [:], ["status": "\(decision.status)", "call": "\(verdict)"])
@@ -186,8 +224,23 @@ import SwiftUI
         publish()
     }
 
+    private func playbackReported(_ reading: VoiceClarityPlaybackReading?, revision: Int) {
+        guard revision == playbackRevision, playbackRoute != nil else { return }
+        otherAudio = reading
+        decide(reading: latestReading)
+    }
+
+    private func playbackEngineReported(_ state: VoiceClarityEngineState, revision: Int) {
+        guard revision == playbackRevision else { return }
+        playbackState = state
+        awaitingPlaybackRelease = false
+        publish()
+    }
+
     private func publish() {
-        let next = VoiceClarityStatus.combined(decided, engine: engineState, awaitingRelease: awaitingRelease)
+        let next = VoiceClarityStatus.combined(decided, engine: engineState, awaitingRelease: awaitingRelease,
+            otherAudioEngine: playbackState, monitoringOtherAudio: playbackRoute != nil,
+            awaitingOtherAudioRelease: awaitingPlaybackRelease)
         if next != status { status = next }
     }
 
@@ -242,18 +295,22 @@ struct VoiceClaritySettingsSection: View {
             Text("Gently lifts speech frequencies during a Voice chat. Other Codex sounds can also be affected during the chat. Audio stays on this Mac and is never saved. macOS asks to allow system audio recording the first time.")
                 .foregroundStyle(.secondary)
             if clarity.duringMusicOnly {
-                Text("Music playback means Spotify playing on the same output as Voice. Other music apps aren't detected.")
+                Text("Checks Spotify playback or detects audio from other apps on the same output as Voice. The audio check doesn't identify music.")
                     .foregroundStyle(.secondary)
             }
             if let message = Self.message(clarity.status) {
                 Text(message).foregroundStyle(clarity.status == .failed || clarity.status == .cleanupPending ? Color.red : Color.secondary)
                     .accessibilityIdentifier("voiceClarityStatus")
             }
-            if clarity.enabled, clarity.status == .spotifyAccessNeeded {
+            if clarity.enabled, Self.needsSpotifyAccess(clarity.status) {
                 Button("Allow Spotify control") { clarity.requestSpotifyAccess() }
                     .accessibilityIdentifier("voiceClarityAllowSpotify")
             }
         }
+    }
+
+    static func needsSpotifyAccess(_ status: VoiceClarityStatus) -> Bool {
+        status == .spotifyAccessNeeded || status == .otherAudioUnconfirmed(spotifyAccessNeeded: true)
     }
 
     static func message(_ status: VoiceClarityStatus) -> String? {
@@ -264,11 +321,9 @@ struct VoiceClaritySettingsSection: View {
         case .waitingForVoiceAudio: "Waiting for Voice audio."
         case .voiceAudioUnidentified: "Couldn't identify Voice audio, so it's unchanged."
         case .outputUnsupported: "This output isn't supported, so Voice audio is unchanged."
-        case .waitingForMusic(.muted): "Spotify volume is 0, so Voice audio is unchanged."
-        case .waitingForMusic(.otherOutput): "Spotify is playing on another output, so Voice audio is unchanged."
-        case .waitingForMusic(.unreadable): "Couldn't read Spotify, so Voice audio is unchanged."
-        case .waitingForMusic: "Waiting for Spotify playback."
-        case .spotifyAccessNeeded: "Allow Spotify control so H Chat can see when music is playing."
+        case .waitingForMusic: "Waiting for music or other audio on Voice's output."
+        case .spotifyAccessNeeded: "Waiting for other audio. Allow Spotify control to check Spotify playback too."
+        case .otherAudioUnconfirmed: "No other audio detected. If audio is playing, allow H Chat in Screen & System Audio Recording."
         case .starting(false): "Starting…"
         case .starting(true): "Still starting. Allow H Chat in System Settings › Privacy & Security › Screen & System Audio Recording."
         case .on(let device): "On · \(device)"

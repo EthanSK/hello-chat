@@ -2,6 +2,7 @@
 // below is checked offline; VoiceClarity applies the result and VoiceClarityEngine owns the audio.
 // Without current evidence the policy requests native audio. — Claude Opus 5.5
 import Foundation
+import CoreAudio
 
 /// One decision: the route to process, or nil for native audio, and what Settings shows.
 /// — Claude Opus 5.5
@@ -15,7 +16,8 @@ enum VoiceClarityPolicy {
     static let maximumReadAge: TimeInterval = 3
 
     static func decide(enabled: Bool, duringMusicOnly: Bool, call: VoiceClarityCallGate.Verdict,
-                       reading: VoiceClarityReading?, now: TimeInterval) -> VoiceClarityDecision {
+                       reading: VoiceClarityReading?, now: TimeInterval,
+                       otherAudio: VoiceClarityPlaybackReading? = nil) -> VoiceClarityDecision {
         guard enabled else { return VoiceClarityDecision(route: nil, status: .off) }
         guard call != .none else { return VoiceClarityDecision(route: nil, status: .waitingForCall) }
         guard let reading, now - reading.readAt <= maximumReadAge, reading.readAt <= now + 1 else {
@@ -30,6 +32,12 @@ enum VoiceClarityPolicy {
         }
         guard duringMusicOnly else { return VoiceClarityDecision(route: route, status: .engaging) }
         let music = VoiceClarityMusic.evaluate(reading.music, deviceUID: route.deviceUID)
+        // Ethan's “audio playing on top of it” includes other players. A running
+        // stream is insufficient: this separate unmuted check must have measured
+        // nonzero samples on this exact output, excluding Codex and H Chat.
+        if music != .playing, otherAudio?.confirms(route, now: now) == true {
+            return VoiceClarityDecision(route: route, status: .engaging)
+        }
         guard music == .playing else {
             return VoiceClarityDecision(route: nil, status: music == .permissionRequired ? .spotifyAccessNeeded : .waitingForMusic(music))
         }
@@ -86,6 +94,7 @@ enum VoiceClarityStatus: Equatable {
     case outputUnsupported
     case waitingForMusic(VoiceClarityMusic)
     case spotifyAccessNeeded
+    case otherAudioUnconfirmed(spotifyAccessNeeded: Bool)
     // The policy allows processing; the engine's state replaces this once it reports.
     case engaging
     case starting(waitingLong: Bool)
@@ -96,7 +105,19 @@ enum VoiceClarityStatus: Equatable {
 
     /// Release status stays visible even if the switch is off. — Claude Opus 5.5; GPT-6.2 Sol
     static func combined(_ decision: VoiceClarityStatus, engine: VoiceClarityEngineState,
-                         awaitingRelease: Bool = false) -> VoiceClarityStatus {
+                         awaitingRelease: Bool = false,
+                         otherAudioEngine: VoiceClarityEngineState = .idle, monitoringOtherAudio: Bool = false,
+                         awaitingOtherAudioRelease: Bool = false) -> VoiceClarityStatus {
+        // The controller's additional monitor feedback is composed here with the
+        // original Voice release/permission status, rather than a second UI policy.
+        if engine == .cleanupPending || otherAudioEngine == .cleanupPending { return .cleanupPending }
+        if awaitingOtherAudioRelease { return .stopping }
+        if monitoringOtherAudio, decision != .engaging {
+            if otherAudioEngine == .failed { return .failed }
+            if otherAudioEngine == .checking(waitingLong: true) {
+                return .otherAudioUnconfirmed(spotifyAccessNeeded: decision == .spotifyAccessNeeded)
+            }
+        }
         if awaitingRelease && engine != .cleanupPending { return .stopping }
         if engine != .cleanupPending && decision != .engaging { return decision }
         switch engine {
@@ -115,6 +136,23 @@ struct VoiceClarityReading: Equatable {
     // Nil when music wasn't needed for this decision.
     let music: VoiceClarityMusicRead?
     let readAt: TimeInterval
+    // Optional so older injected readers retain their explicit Spotify contract.
+    // Native reads bind this to the same verified Voice route and our own PID.
+    var otherAudioRoute: VoiceClarityRoute? = nil
+}
+
+/// Anonymous level evidence only; no samples, titles, tracks or app history.
+struct VoiceClarityPlaybackReading: Equatable {
+    static let maximumAge: TimeInterval = 0.5
+    let deviceID: AudioObjectID
+    let deviceUID: String
+    let audibleAt: TimeInterval
+
+    func confirms(_ route: VoiceClarityRoute, now: TimeInterval) -> Bool {
+        deviceID == route.deviceID && deviceUID == route.deviceUID
+            && now.isFinite && audibleAt.isFinite && audibleAt <= now
+            && now - audibleAt <= Self.maximumAge
+    }
 }
 
 struct VoiceClarityMusicRead: Equatable {
