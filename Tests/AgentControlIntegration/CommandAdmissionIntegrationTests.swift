@@ -4,6 +4,8 @@ import AppKit
 import XCTest
 @testable import HelloChat
 
+#if DEBUG
+
 @MainActor final class CommandAdmissionIntegrationTests: XCTestCase {
     private final class Player: FeedbackPlayback {
         var currentTime = 0.0
@@ -120,3 +122,4 @@ import XCTest
         await model.notificationReplies.shutdown()
     }
 }
+#endif
