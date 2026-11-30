@@ -98,7 +98,7 @@ import XCTest
     }
     func testForwardRepeatKeepsOneCueAndDisabledCommandsStaySilent() async throws {
         let effects = Effects(), model = try model(effects)
-        XCTAssertTrue(model.commandFixtureFrame("Go forward twice", reset: true))
+        XCTAssertTrue(model.commandFixtureFrame("Go forward two times", reset: true))
         for _ in 0..<200 where effects.buttons.count < 2 { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(effects.buttons, [4, 4]); XCTAssertEqual(effects.cues, ["Forward"])
         model.setCommandEnabled(false, command: try XCTUnwrap(HomeCommand.containing(.forwardPhrase)))
