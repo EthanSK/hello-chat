@@ -208,16 +208,21 @@ import SwiftUI
     func testPrepareRechecksExpiryAtTheStatusPublicationBoundary() async throws {
         let f = try fixture(), m = f.coordinator
         let expires = f.clock.wallBase + f.clock.time + 3
-        var preparingPublications = 0
-        m.showPresentation = { presentation in
-            if presentation?.phase == .preparing {
-                preparingPublications += 1
-                if preparingPublications == 2 { f.clock.time += 4 }
+        let clock = f.clock, origin = f.origin
+        var postOriginWallReads = 0
+        // The unchanged preparing presentation is deduplicated. Drive the two authority
+        // checkpoints after origin capture directly: before flush is valid; after it expires.
+        // Comment author: Codex installation agent; model unverified.
+        m.captureOrigin = { [weak m] _, _, _ in
+            m?.wallClock = {
+                postOriginWallReads += 1
+                return clock.wallBase + clock.time + (postOriginWallReads > 1 ? 4 : 0)
             }
+            return origin
         }
         let result = try await m.prepare(event: UUID(), thread: f.origin.thread, turn: nil, question: "",
             spokenText: "Original fixture.", manualFinish: true, expiresAt: expires)
-        XCTAssertEqual(preparingPublications, 2)
+        XCTAssertEqual(postOriginWallReads, 2)
         XCTAssertEqual(result["phase"] as? String, "unavailable")
         XCTAssertEqual(result["reason"] as? String, "prepare-expired")
         XCTAssertFalse(m.interceptsSpeech)
