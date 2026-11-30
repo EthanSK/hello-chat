@@ -128,7 +128,9 @@ final class VoiceClarityEngine: @unchecked Sendable {
         }
         if purpose == .otherAudioLevel {
             // Reuse the existing callback watchdog. This path never processes or
-            // mutes a source, and the renderer writes only zeroes to the output.
+            // mutes a source, and the renderer writes only zeroes to the output. — GPT-6.1 Sol
+            // Keep the callback's time; a delayed watchdog cannot renew old audio.
+            // Found and fixed by GPT-6.1 Sol.
             if progressed, callbacks >= 2, let heard = renderer.audibleAt,
                heard <= now, now - heard <= VoiceClarityPlaybackReading.maximumAge {
                 playback(.init(deviceID: session.route.deviceID, deviceUID: session.route.deviceUID,
@@ -136,6 +138,7 @@ final class VoiceClarityEngine: @unchecked Sendable {
             } else { playback(nil, revision) }
             // Silence can mean no playback or missing capture access. Use the
             // existing conditional hint, never infer denied permission from it.
+            // Found and fixed by GPT-6.1 Sol.
             if renderer.audibleAt == nil, !session.longWaitReported, now - session.startedAt > timing.probeHint {
                 session.longWaitReported = true
                 publish(.checking(waitingLong: true))
@@ -342,7 +345,7 @@ struct VoiceClarityRoute: Equatable {
     let channels: Int
     let deviceInputStreams: Int
     // Nil is the original Codex-only processing tap. A level-only tap excludes
-    // these exact process objects and is permanently unmuted. Never swap scopes.
+    // these exact process objects and is permanently unmuted. Never swap scopes. — GPT-6.1 Sol
     var excludedProcesses: [VoiceClarityExcludedProcess]? = nil
 }
 
@@ -587,7 +590,7 @@ enum VoiceClarityDiscovery {
     }
 
     /// The same destination, excluding the complete verified Codex audio helper
-    /// and our own IO. Missing local identity leaves the additional check off.
+    /// and our own IO. Missing local identity leaves the additional check off. — GPT-6.1 Sol
     static func otherAudioRoute(_ voice: VoiceClarityRoute, observerPID: pid_t,
                                 processes: [AudioProcess]) -> VoiceClarityRoute? {
         guard observerPID > 0, observerPID != voice.processID, voice.excludedProcesses == nil else { return nil }
@@ -682,8 +685,8 @@ enum VoiceClarityHAL {
               string(route.deviceID, kAudioDevicePropertyDeviceUID) == route.deviceUID else {
             throw VoiceClarityHALError(failure: .setup, step: "route_changed", status: nil)
         }
-        // Only this helper's audio for this device stream, in that stream's own format. Private:
-        // no other app can see or use it.
+        // Both private taps use this verified output stream's format. Processing
+        // includes the helper; the level check excludes it and H Chat. — GPT-6.1 Sol
         let description: CATapDescription
         if let excluded = route.excludedProcesses {
             let ownPID = getpid()

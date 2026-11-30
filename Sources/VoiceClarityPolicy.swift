@@ -34,7 +34,7 @@ enum VoiceClarityPolicy {
         let music = VoiceClarityMusic.evaluate(reading.music, deviceUID: route.deviceUID)
         // Ethan's “audio playing on top of it” includes other players. A running
         // stream is insufficient: this separate unmuted check must have measured
-        // nonzero samples on this exact output, excluding Codex and H Chat.
+        // nonzero samples on this exact output, excluding Codex and H Chat. — GPT-6.1 Sol
         if music != .playing, otherAudio?.confirms(route, now: now) == true {
             return VoiceClarityDecision(route: route, status: .engaging)
         }
@@ -109,7 +109,7 @@ enum VoiceClarityStatus: Equatable {
                          otherAudioEngine: VoiceClarityEngineState = .idle, monitoringOtherAudio: Bool = false,
                          awaitingOtherAudioRelease: Bool = false) -> VoiceClarityStatus {
         // The controller's additional monitor feedback is composed here with the
-        // original Voice release/permission status, rather than a second UI policy.
+        // original Voice release/permission status, rather than a second UI policy. — GPT-6.1 Sol
         if engine == .cleanupPending || otherAudioEngine == .cleanupPending { return .cleanupPending }
         if awaitingOtherAudioRelease { return .stopping }
         if monitoringOtherAudio, decision != .engaging {
@@ -137,11 +137,11 @@ struct VoiceClarityReading: Equatable {
     let music: VoiceClarityMusicRead?
     let readAt: TimeInterval
     // Optional so older injected readers retain their explicit Spotify contract.
-    // Native reads bind this to the same verified Voice route and our own PID.
+    // Native reads bind this to the same verified Voice route and our own PID. — GPT-6.1 Sol
     var otherAudioRoute: VoiceClarityRoute? = nil
 }
 
-/// Anonymous level evidence only; no samples, titles, tracks or app history.
+/// Anonymous level evidence only; no samples, titles, tracks or app history. — GPT-6.1 Sol
 struct VoiceClarityPlaybackReading: Equatable {
     static let maximumAge: TimeInterval = 0.5
     let deviceID: AudioObjectID

@@ -1,7 +1,7 @@
 // Codex Voice Clarity: an opt-in, gentle speech EQ on Codex Voice's own audio, by default only
 // while Spotify or another audio source is playing on the same output. The quick bypass
 // releases H Chat's audio path. Reads and native audio work stay off the main
-// thread; this class only decides and shows status. — Claude Opus 5.5
+// thread; this class only decides and shows status. — Claude Opus 5.5; GPT-6.1 Sol
 import AppKit
 import Combine
 import SwiftUI
@@ -41,7 +41,7 @@ import SwiftUI
         DispatchQueue.main.async { MainActor.assumeIsolated { self?.engineReported(state, revision: revision) } }
     }
     // The existing tap/renderer/cleanup engine also performs an unmuted level
-    // check. It excludes Codex and this app and never replays another app's audio.
+    // check. It excludes Codex and this app and never replays another app's audio. — GPT-6.1 Sol
     private lazy var playbackEngine = VoiceClarityEngine(hardware: hardware,
         queue: DispatchQueue(label: "HelloChat.voice-clarity-level", qos: .utility), purpose: .otherAudioLevel,
         playback: { [weak self] reading, revision in

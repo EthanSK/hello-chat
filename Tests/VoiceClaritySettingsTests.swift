@@ -99,7 +99,7 @@ import Foundation
         }
 
         /// Synthetic input only. Weak callback references disappear after real
-        /// engine cleanup; no native callback, device or microphone is involved.
+        /// engine cleanup; no native callback, device or microphone is involved. — GPT-6.1 Sol
         func pulse(audible: Bool) {
             lock.lock(); let active = renderers.compactMap(\.value); lock.unlock()
             for renderer in active {

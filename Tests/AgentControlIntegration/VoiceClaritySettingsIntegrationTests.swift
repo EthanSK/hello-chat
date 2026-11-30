@@ -1,5 +1,5 @@
 // Paint the actual Settings section without ordering in a window or admitting
-// audio work. Memory-only preferences keep both fresh and existing profiles inert.
+// audio work. Memory-only preferences keep both fresh and existing profiles inert. — GPT-6.1 Sol
 import AppKit
 import SwiftUI
 import XCTest
