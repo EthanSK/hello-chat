@@ -108,6 +108,20 @@ import CoreGraphics
         check(current.frame == half, "Final frame equals the requested plan")
         check(controller().perform(fraction: 0.5) == .unchanged && sizes == 1 && positions == 1, "Already-target never writes again")
 
+        // A native move can refit the old half-width before the requested absolute
+        // grow. Match the reported partial frame without touching a live window.
+        // Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        let halfBeforeGrow = CGRect(x: 1720, y: 253, width: 1720, height: 1097)
+        var moveRefitFrame = target(frame: halfBeforeGrow), moveRefitSizes = 0, moveRefitMoves = 0, moveRefitClock = 0.0
+        let growAfterRefit = CodexWindowWidth(environment: .init(read: { moveRefitFrame }, resize: { size in
+            moveRefitSizes += 1; moveRefitFrame = target(frame: CGRect(origin: moveRefitFrame.frame.origin, size: size)); return true
+        }, position: { point in
+            moveRefitMoves += 1; moveRefitFrame = target(frame: CGRect(origin: point, size: CGSize(width: 1710, height: 1097))); return true
+        }, now: { moveRefitClock }, pause: { moveRefitClock += $0 }))
+        check(growAfterRefit.perform(fraction: 1987.0 / 3440) == .confirmed && moveRefitMoves == 1 && moveRefitSizes == 1
+              && moveRefitFrame.frame == CGRect(x: 1453, y: 253, width: 1987, height: 1097),
+              "Native move refitting the old width still reaches ONE absolute grow and the exact right edge")
+
         // Native setters can accept once before AX publishes the updated bounds.
         // Exercise that sequence through the actual controller, never a live window. — GPT-6.1 Sol
         var delayed = before, requestedSize: CGSize?, delayedReads = 0, delayedSizes = 0, delayedPositions = 0

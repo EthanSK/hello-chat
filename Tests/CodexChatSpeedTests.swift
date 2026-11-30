@@ -69,26 +69,22 @@ import SQLite3
         catch CodexChatSpeed.Failure.wrongChat {}
         let call = VoicePeerCall(token: "\(thread):\(UUID()):123")!
         let other = VoicePeerCall(token: "\(UUID()):\(UUID()):123")!
-        var opened = 0, applied = 0
+        var applied = 0
         let inactive = await CodexChatSpeed.currentVoice(available: { true }, resolve: { .init(status: .inactive) },
-            open: { _, _ in opened += 1; return true }, apply: { _ in fatalError("Inactive call cannot apply speed") })
-        precondition(inactive.status == "inactive" && inactive.thread == nil && opened == 0)
+            apply: { _ in fatalError("Inactive call cannot apply speed") })
+        precondition(inactive.status == "inactive" && inactive.thread == nil)
         var reads = 0
         let replaced = await CodexChatSpeed.currentVoice(available: { true }, resolve: {
             reads += 1; return .init(status: .active, call: reads == 1 ? call : other)
-        }, open: { pid, link in
-            precondition(pid == 123 && link.absoluteString == "codex://threads/" + thread.uuidString.lowercased())
-            opened += 1; return true
         }, apply: { _ in fatalError("Replaced call cannot apply speed") })
-        precondition(replaced.status == "changed" && opened == 1)
+        precondition(replaced.status == "changed")
         var missingBarEffects = 0
         let missingBar = await CodexChatSpeed.currentVoice(available: { false }, resolve: { .init(status: .active, call: call) },
-            open: { _, _ in missingBarEffects += 1; return true },
             apply: { _ in missingBarEffects += 1; return .init(status: "confirmed", thread: call.thread, speed: .ultrafast, model: "model") })
         precondition(missingBar.status == "modelBarUnavailable" && missingBarEffects == 0,
                      "The button needs its dependency before any navigation or mutation")
         let active = await CodexChatSpeed.currentVoice(available: { true }, resolve: { .init(status: .active, call: call) },
-            open: { _, _ in opened += 1; return true }, apply: { received in
+            apply: { received in
                 precondition(received == call); applied += 1
                 return .init(status: "unchanged", thread: received.thread, speed: .ultrafast, model: "GPT-6.2 Sol High")
             })
@@ -96,10 +92,32 @@ import SQLite3
         reads = 0
         let ended = await CodexChatSpeed.currentVoice(available: { true }, resolve: {
             reads += 1; return reads < 3 ? .init(status: .active, call: call) : .init(status: .inactive)
-        }, open: { _, _ in true }, apply: { received in
+        }, apply: { received in
             .init(status: "confirmed", thread: received.thread, speed: .ultrafast, model: "GPT-6.2 Sol High")
         })
-        precondition(ended.status == "changed" && !ended.succeeded && ended.speed == nil)
+        precondition(ended.status == "inactive" && !ended.succeeded && ended.speed == nil)
+        var ownedOpens = 0
+        var ownedEnvironment = ModelBarVoiceSpeed.Environment()
+        ownedEnvironment.available = { true }
+        ownedEnvironment.current = { .init(status: .active, call: call) }
+        ownedEnvironment.title = { _ in "Unique inert Voice" }
+        ownedEnvironment.input = { [0, 0, 0, 0] }
+        ownedEnvironment.open = { received in precondition(received == call); ownedOpens += 1; return true }
+        ownedEnvironment.relay = { _ in nil }
+        let owned = await CodexChatSpeed.currentVoice(available: { true }, resolve: { .init(status: .active, call: call) },
+            apply: { received in await ModelBarVoiceSpeed.perform(call: received, environment: ownedEnvironment) })
+        precondition(!owned.succeeded && ownedOpens == 1, "The actual shared flow owns the only navigation; uncertain inspection never retries")
+        for stage in [2, 3] {
+            reads = 0
+            let unknown = await CodexChatSpeed.currentVoice(available: { true }, resolve: {
+                reads += 1
+                return reads == stage ? .init(status: .unknown) : .init(status: .active, call: call)
+            }, apply: { received in
+                .init(status: "unchanged", thread: received.thread, speed: .ultrafast, model: "gpt-6.2-sol")
+            })
+            precondition(unknown.status == "unavailable" && !unknown.succeeded && unknown.speed == nil,
+                         "Unknown ownership is not proof that the Voice call changed")
+        }
         print("Passed exact-chat speed, no-op, draft/model preservation, interrupted-action, ambiguous-title and current-Voice ownership checks.")
     }
 }

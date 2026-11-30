@@ -32,6 +32,49 @@ import Foundation
                 check(actual == value, "Spoken duration: \(spoken)")
             } else { preconditionFailure("Spoken duration absent: \(spoken)") }
         }
+        // Modelled word spans reproduce a command surrounded by continuous media;
+        // these are synthetic timing fixtures, not recovered speaker attribution. — GPT-6.1 Sol
+        let surrounded = "numbers are different rewind video twenty narration continues"
+        let surroundedWords = PhraseMatcher.words(surrounded)
+        let surroundedTimes = surroundedWords.enumerated().map { index, word in
+            let shift = (index >= 3 ? 0.5 : 0) + (index >= 6 ? 0.5 : 0)
+            return (word: word, start: Double(index) * 0.1 + shift, end: Double(index) * 0.1 + shift + 0.08)
+        }
+        var bounded = VideoPhraseDetectors(); bounded.audio(level: 0.2, seconds: 0.1)
+        bounded.update(surrounded, at: 1, timings: surroundedTimes)
+        let boundedCommands = bounded.poll(at: 1, aliases: all, directOnly: true)
+        check(boundedCommands.map(\.command) == [.rewind] && boundedCommands.first?.range == 3..<6,
+              "A real word-time boundary closes twenty seconds without whole-room silence")
+        check(bounded.poll(at: 2, aliases: all, directOnly: true).isEmpty, "The acoustic boundary never replays the relative seek")
+        for (text, expected) in [
+            ("Rewind video twenty one narration continues", Optional(21)),
+            ("Rewind video twenty minutes narration continues", nil),
+            ("I said rewind video twenty narration continues", nil),
+            ("Do not rewind video twenty narration continues", nil),
+            ("Rewind video twenty tomorrow", nil),
+            ("Rewind video twenty seconds tomorrow", nil) ] {
+            let words = PhraseMatcher.words(text)
+            let rewind = words.firstIndex(of: "rewind")!
+            let number = rewind + 2
+            let times = words.enumerated().map { index, word in
+                let shift = (index >= rewind ? 0.5 : 0) + (index > number ? Double(index - number) * 0.5 : 0)
+                return (word: word, start: Double(index) * 0.1 + shift, end: Double(index) * 0.1 + shift + 0.08)
+            }
+            var detector = VideoPhraseDetectors(); detector.audio(level: 0.2, seconds: 0.1)
+            detector.update(text, at: 1, timings: times)
+            let commands = detector.poll(at: 1, aliases: all, directOnly: true)
+            if let expected, let command = commands.first,
+               case .seconds(let seconds, _, _) = all[.rewind]![0].rewindArgument(in: words, range: command.range) {
+                check(commands.count == 1 && seconds == expected, "A number continuation remains one complete duration")
+            } else {
+                check(expected == nil && commands.isEmpty, "Acoustic boundaries preserve units, quotations and negation: \(text)")
+            }
+        }
+        var logged = initial("Rewind video twenty")
+        var waitingDecisions: [String] = []
+        for moment in 1...20 { _ = logged.poll(at: Double(moment), aliases: all, directOnly: true,
+            onDecision: { _, decision in waitingDecisions.append(decision) }) }
+        check(waitingDecisions == ["waiting_for_pause"], "One unchanged pending decision is logged once, not on every audio frame")
         var streaming = initial("Rewind video")
         check(streaming.poll(at: 1, aliases: all, directOnly: true).isEmpty, "Partial prefix cannot seek the default before the argument")
         streaming.update("Rewind video thirty", at: 2)

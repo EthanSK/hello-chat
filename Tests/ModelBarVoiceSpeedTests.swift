@@ -75,6 +75,21 @@ import Foundation
         check(!ModelBarVoiceSpeed.sameExecutable(folder.appendingPathComponent("Other"), expected: absolute), "Another program refused")
         check(!ModelBarVoiceSpeed.sameExecutable(URL(fileURLWithPath: "/other/Model Bar.app/Contents/MacOS/CodexModelBar"), expected: absolute), "Another bundle refused")
         check(!ModelBarVoiceSpeed.sameExecutable(URL(string: "https://example.invalid/CodexModelBar"), expected: absolute), "Remote URL refused")
+        let duplicate = Fixture()
+        var duplicateEnvironment = duplicate.environment
+        duplicateEnvironment.title = { _ in throw CodexChatSpeed.Failure.ambiguousChat }
+        let duplicateResult = await ModelBarVoiceSpeed.perform(call: duplicate.call, environment: duplicateEnvironment)
+        check(duplicateResult.status == "ambiguousChat" && duplicate.opens == 0 && duplicate.requests.isEmpty,
+              "A duplicate title refuses before navigation and reports the actual binding failure")
+        for status in [VoicePeerReceipt.Status.active, .inactive, .unknown, .changed, .resolved, .endRequested, .ended, .disabled] {
+            let identity = Fixture()
+            var e = identity.environment
+            e.current = { .init(status: status) }
+            let observed = await ModelBarVoiceSpeed.perform(call: identity.call, environment: e)
+            let expected = status == .inactive || status == .ended ? "inactive" : status == .changed ? "changed" : "unavailable"
+            check(observed.status == expected && identity.opens == 0 && identity.requests.isEmpty,
+                  "Identity \(status) refuses without claiming a proved replacement or navigating")
+        }
         let good = Fixture()
         let result = await ModelBarVoiceSpeed.perform(call: good.call, modelPolicy: .latestSupportedSol, environment: good.environment)
         check(result.succeeded && result.speed == .ultrafast && result.model == "gpt-6.2-sol", "6.1 upgrades to current catalogue Sol and Ultrafast")

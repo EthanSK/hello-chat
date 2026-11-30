@@ -843,12 +843,16 @@ struct PhrasePattern: Equatable {
     func matches(in tokens: [String], timings: [(word: String, start: Double, end: Double)]? = nil, forReservation: Bool = false) -> [(start: Int, end: Int)] {
         if !customArgumentKeys.isEmpty && customArgumentKeys.contains(tokens.joined()) { return [] }
         let blockSplitUn = slot.map { [.muteMicrophone, .silenceSpeakers, .pauseVideo].contains($0.action) } ?? false
+        let rewindBoundaries = slot == .rewindVideoPhrase ? DesktopSpeechBoundaries.indices(words: tokens, timings: timings, gap: DesktopSpeechBoundaries.commandGapSeconds) : []
+        func rewindWords(after prefix: Int) -> [String] {
+            RewindDuration.commandWords(tokens, after: prefix, boundaries: rewindBoundaries)
+        }
         return PhraseMatcher.matches(in: tokens, phrase: text, similar: similar, ending: ending, timings: timings,
                                      dictionaries: dictionaries, blockSplitUn: blockSplitUn).filter { match in
             let next = tokens[safe: match.end]
             switch slot {
             case .rewindVideoPhrase:
-                return RewindDuration.argument(tokens, after: match.end) != .invalid
+                return RewindDuration.argument(rewindWords(after: match.end), after: match.end) != .invalid
             case .codexWidthHalfPhrase, .codexWidePhrase:
                 // A preset has no free-form argument: “half baked” and discussion continuations
                 // must not resize a window. Keep the normal explicit repeat count. — GPT-6.1 Sol
@@ -864,7 +868,7 @@ struct PhrasePattern: Equatable {
             }
         }.map { match in
             guard slot == .rewindVideoPhrase,
-                  case .seconds(_, let end, _) = RewindDuration.argument(tokens, after: match.end) else { return match }
+                  case .seconds(_, let end, _) = RewindDuration.argument(rewindWords(after: match.end), after: match.end) else { return match }
             return (start: match.start, end: end)
         }
     }
@@ -874,7 +878,8 @@ struct PhrasePattern: Equatable {
         guard slot == .rewindVideoPhrase,
               let prefix = PhraseMatcher.matches(in: words, phrase: text, similar: similar, ending: ending,
                   dictionaries: dictionaries).first(where: { $0.start == range.lowerBound && $0.end <= range.upperBound }) else { return nil }
-        return RewindDuration.argument(words, after: prefix.end)
+        let command = range.upperBound > prefix.end ? Array(words.prefix(range.upperBound)) : words
+        return RewindDuration.argument(command, after: prefix.end)
     }
     func kind(for candidate: String) -> PhraseMatcher.MatchKind? {
         PhraseMatcher.matchKind(candidate, to: text, similar: similar, ending: ending, dictionaries: dictionaries)
@@ -908,6 +913,20 @@ enum RewindDuration {
             if !unit && !["please", "now"].contains(next) { return .invalid }
         }
         return .seconds(number.value, end: end, hasUnit: unit)
+    }
+    // Continuous playback need not produce a whole-room final. Use the existing
+    // real word-time boundary to close this command, while a following number,
+    // unit or invalid numeric continuation still belongs to its argument.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    static func commandWords(_ words: [String], after prefix: Int, boundaries: [Int]) -> [String] {
+        let continuation: Set<String> = ["and", "hundred", "thousand", "point", "minus", "negative", "plus",
+            "second", "seconds", "sec", "secs", "minute", "minutes", "hour", "hours", "percent"]
+        for end in boundaries where end > prefix && end < words.count {
+            guard number(words, at: end) == nil, !words[end].allSatisfy(\.isNumber),
+                  !continuation.contains(words[end]) else { continue }
+            return Array(words.prefix(end))
+        }
+        return words
     }
     private static func number(_ words: [String], at start: Int) -> (value: Int, words: Int)? {
         guard let first = words[safe: start] else { return nil }
@@ -950,6 +969,9 @@ enum RewindDuration {
 // Use real word spans, never synthesized hypothesis-arrival timestamps, to
 // recognize the same audio boundary already used by the microphone detector.
 enum DesktopSpeechBoundaries {
+    // Extraction of StandaloneWake's existing native word-gap value, now shared by
+    // its context slicing and rewind's local argument boundary. — GPT-6.1 Sol
+    static let commandGapSeconds = 0.35
     // SpeechTimingTracker uses zero-length spans for arrival estimates. They can locate
     // a receipt but cannot replace an already-consumed occurrence's identity.
     // Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol

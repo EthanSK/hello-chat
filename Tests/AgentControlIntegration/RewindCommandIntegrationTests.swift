@@ -50,6 +50,40 @@ import XCTest
         XCTAssertFalse(model.enabled)
         await model.notificationReplies.shutdown()
     }
+    func testUnitlessDurationBoundedByRealWordSpansReachesTheActualBridgeOnce() async throws {
+        try isolated()
+        let sound = UserDefaults.standard.object(forKey: "soundEffects")
+        defer { UserDefaults.standard.set(sound, forKey: "soundEffects") }
+        UserDefaults.standard.set(false, forKey: "soundEffects")
+        let transport = Transport()
+        let actual = VideoBridge(transport: transport, schedule: { _, _ in {} })
+        let model = GateModel(enableSpotifyControl: false, videoBridge: actual)
+        let text = "narration continues rewind video twenty unrelated narration"
+        let words = PhraseMatcher.words(text)
+        let timings = words.enumerated().map { index, word in
+            let shift = (index >= 2 ? 0.5 : 0) + (index >= 5 ? 0.5 : 0)
+            return (word: word, start: Double(index) * 0.1 + shift, end: Double(index) * 0.1 + shift + 0.08)
+        }
+        var detector = VideoPhraseDetectors(); detector.audio(level: 0.2, seconds: 0.1)
+        detector.update(text, at: 1, timings: timings)
+        let patterns = model.patterns(for: .rewindVideoPhrase)
+        let accepted = try XCTUnwrap(detector.poll(at: 1, aliases: [.rewind: patterns], directOnly: true).first)
+        let duration = try XCTUnwrap(patterns.compactMap { pattern -> Int? in
+            if case .seconds(let seconds, _, _) = pattern.rewindArgument(in: words, range: accepted.range) { return seconds }
+            return nil
+        }.first)
+        XCTAssertEqual(duration, 20)
+        model.requestVideo(.rewind, seconds: duration)
+        XCTAssertEqual(transport.posts.map(\.action), ["seekStatus"])
+        transport.reply(0, reason: "custom-seek-supported")
+        XCTAssertEqual(transport.posts.map(\.action), ["seekStatus", "rewind"])
+        XCTAssertEqual(transport.posts[1].seconds, 20)
+        transport.reply(1, reason: nil, moved: 20)
+        XCTAssertTrue(detector.poll(at: 2, aliases: [.rewind: patterns], directOnly: true).isEmpty)
+        XCTAssertEqual(transport.posts.count, 2)
+        await model.notificationReplies.shutdown()
+    }
+
     func testActualDurationEditorKeepsCustomPhrasesAndRendersWithoutLiveControls() async throws {
         try isolated()
         _ = NSApplication.shared

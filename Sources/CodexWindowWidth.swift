@@ -44,6 +44,7 @@ struct CodexWindowWidth {
         var didDispatch: () -> Void = {}
         var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
         var pause: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
+        var report: (String, Target?) -> Void = { _, _ in }
     }
     let environment: Environment
 
@@ -80,16 +81,28 @@ struct CodexWindowWidth {
             guard e.permitted() else { return .unavailable }
             guard e.position(requested.origin) else { return .unconfirmed }
             e.didDispatch()
+            // macOS may trim the old size while moving. The next write sets an absolute
+            // size, so that refit must not prevent it. Keep the original owner/input and
+            // both frame channels; reject unexpected growth and verify the final plan.
+            // Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
             guard let moved = settled(from: before, matching: {
-                Self.close($0.frame.origin, requested.origin) && Self.close($0.frame.size, before.frame.size)
-            }), e.permitted(), e.read() == moved else { return .unconfirmed }
+                Self.close($0.frame.origin, requested.origin)
+                    && $0.frame.width > 0 && $0.frame.width <= before.frame.width + 1
+                    && $0.frame.height > 0 && $0.frame.height <= before.frame.height + 1
+            }) else { e.report("move-settle-unconfirmed", nil); return .unconfirmed }
+            guard e.permitted(), let rechecked = e.read(), Self.sameSnapshot(moved, rechecked) else {
+                e.report("moved-recheck-unconfirmed", moved); return .unconfirmed
+            }
+            e.report("move-confirmed", rechecked)
         }
         if !Self.close(before.frame.size, requested.size) {
-            guard e.permitted() else { return positionFirst ? .unconfirmed : .unavailable }
-            guard e.resize(requested.size) else { return .unconfirmed }
+            guard e.permitted() else { e.report("ineligible-before-size", nil); return positionFirst ? .unconfirmed : .unavailable }
+            guard e.resize(requested.size) else { e.report("size-write-unconfirmed", nil); return .unconfirmed }
             e.didDispatch()
         }
-        guard let resized = settled(from: before, matching: { Self.close($0.frame.size, requested.size) }) else { return .unconfirmed }
+        guard let resized = settled(from: before, matching: { Self.close($0.frame.size, requested.size) }) else {
+            e.report("size-settle-unconfirmed", nil); return .unconfirmed
+        }
         if !Self.close(resized.frame.origin, requested.origin) {
             guard !positionFirst else { return .unconfirmed } // Never issue a second position after an uncertain refit.
             guard e.permitted(), let current = e.read(), Self.sameOwner(before, current),
@@ -97,7 +110,10 @@ struct CodexWindowWidth {
             guard e.permitted(), e.position(requested.origin) else { return .unconfirmed }
             e.didDispatch()
         }
-        guard settled(from: before, matching: { Self.close($0.frame, requested) }) != nil else { return .unconfirmed }
+        guard let final = settled(from: before, matching: { Self.close($0.frame, requested) }) else {
+            e.report("final-settle-unconfirmed", nil); return .unconfirmed
+        }
+        e.report("confirmed", final)
         return .confirmed
     }
 
@@ -120,6 +136,16 @@ struct CodexWindowWidth {
     private static func sameOwner(_ a: Target, _ b: Target) -> Bool {
         a.pid == b.pid && a.window == b.window && a.display == b.display
             && a.usable == b.usable && a.interaction == b.interaction
+    }
+    // Reuse the controller's existing one-point read tolerance without relaxing
+    // process, window, display or input ownership. — GPT-6.1 Sol
+    private static func sameSnapshot(_ a: Target, _ b: Target) -> Bool {
+        guard sameOwner(a, b), close(a.frame, b.frame) else { return false }
+        switch (a.paintedFrame, b.paintedFrame) {
+        case (.some(let left), .some(let right)): return close(left, right) && close(b.frame, right)
+        case (.none, .none): return true
+        default: return false
+        }
     }
     private static func close(_ a: CGRect, _ b: CGRect) -> Bool { close(a.origin, b.origin) && close(a.size, b.size) }
     private static func close(_ a: CGPoint, _ b: CGPoint) -> Bool { abs(a.x - b.x) <= 1 && abs(a.y - b.y) <= 1 }
@@ -187,7 +213,15 @@ struct CodexWindowWidth {
 
         var environment: Environment {
             .init(read: { [self] in read() }, resize: { [self] in setSize($0) },
-                  position: { [self] in setPosition($0) }, permitted: { [self] in permitted() })
+                  position: { [self] in setPosition($0) }, permitted: { [self] in permitted() },
+                  report: { stage, target in
+                      var numbers: [String: Double] = [:]
+                      if let target {
+                          numbers = ["window": Double(target.window), "x": target.frame.minX,
+                                     "y": target.frame.minY, "width": target.frame.width, "height": target.frame.height]
+                      }
+                      Diagnostics.shared.record("desktop.codex_width.stage", numbers: numbers, info: ["stage": stage])
+                  })
         }
         private func permitted() -> Bool {
             guard DesktopSessionState.current == .interactive, AXIsProcessTrusted(),

@@ -96,6 +96,8 @@ struct StandaloneWake {
     private var waitingForPause = false
     private var configuration: [PhrasePattern] = []
     private var rejectsNegated = false
+    private var reportedDecisionRevision = -1
+    private var reportedDecision: String?
     struct Occurrence {
         let words: Range<Int>
         let audio: Range<Double>?
@@ -127,7 +129,7 @@ struct StandaloneWake {
         audioTime = time
         if level < 0.02 { quiet += seconds }
         else {
-            if quiet >= 0.35, heardSpeech {
+            if quiet >= DesktopSpeechBoundaries.commandGapSeconds, heardSpeech {
                 audioBoundary = context.count
                 if directAudioBoundaries.last != context.count {
                     directAudioBoundaries.append(context.count)
@@ -147,7 +149,7 @@ struct StandaloneWake {
             else { starts.append(words.count) }
         }
         wordTimings = timings
-        let boundaries = DesktopSpeechBoundaries.indices(words: words, timings: timings, gap: 0.35)
+        let boundaries = DesktopSpeechBoundaries.indices(words: words, timings: timings, gap: DesktopSpeechBoundaries.commandGapSeconds)
         let sourceChanged = sourceText != text
         sourceText = text
         guard words != context || starts != sentenceStarts || boundaries != desktopBoundaries || sourceChanged else { return }
@@ -165,6 +167,7 @@ struct StandaloneWake {
         let patterns = patterns ?? ([phrase] + alternatives).map { PhrasePattern(text: $0, similar: similar, ending: ending, dictionaries: dictionaries) }
         if configuration != patterns || rejectsNegated != rejectNegated {
             configuration = patterns; rejectsNegated = rejectNegated; checkedRevision = -1
+            reportedDecisionRevision = -1
         }
         guard heardSpeech, checkedRevision != revision || waitingForPause else { return false }
         // Alternative command wording shares one occurrence count, so a revised
@@ -219,12 +222,13 @@ struct StandaloneWake {
                 consumed = index + 1; rememberConsumed(audioRanges[index]); continue
             }
             if let rewind = pattern?.rewindArgument(in: context, range: range) {
-                // Explicit “… seconds” is ready immediately. A bare phrase or number can
-                // still grow into a duration, so use the recognizer's existing final signal,
-                // never a new post-keyword timer or a global silence gate. — GPT-6.1 Sol
+                // Seconds or the existing real word-time boundary close a duration.
+                // An unfinished bare phrase/number still uses the model's final signal;
+                // no post-keyword timer or whole-room silence gate is added.
+                // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
                 let ready: Bool
                 switch rewind {
-                case .seconds(_, _, let hasUnit): ready = hasUnit
+                case .seconds(_, let end, let hasUnit): ready = hasUnit || desktopBoundaries.contains(end)
                 case .bare:
                     if Array(context.dropFirst(range.upperBound)) == ["now"] { ready = true }
                     else if case .value(_, let used) = CommandRepetition.count(in: context, after: range.upperBound) {
@@ -315,8 +319,15 @@ struct StandaloneWake {
             }
             audioRanges.forEach { rememberConsumed($0) }
         }
-        if evaluatedFreshOccurrence {
-            onDecision?(directAddress ? (requiredPause > 0 ? "accepted_after_pause" : "accepted_without_pause") : (waitingForPause ? "waiting_for_pause" : rejection), quiet, time - changedAt)
+        if evaluatedFreshOccurrence, let onDecision {
+            let decision = directAddress ? (requiredPause > 0 ? "accepted_after_pause" : "accepted_without_pause") : (waitingForPause ? "waiting_for_pause" : rejection)
+            // A pending value can be polled on every audio frame. Keep changed
+            // decisions, without repeating the same diagnostic hundreds of times.
+            // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            if reportedDecisionRevision != revision || reportedDecision != decision {
+                onDecision(decision, quiet, time - changedAt)
+                reportedDecisionRevision = revision; reportedDecision = decision
+            }
         }
         return directAddress
     }
@@ -366,6 +377,14 @@ struct StandaloneWake {
     }
     private func isMention(start: Int, end: Int, rejectNegated: Bool, directOnly: Bool) -> Bool {
         if DesktopSpeechBoundaries.introducesQuotation(words: context, before: start, sentences: sentenceStarts) { return true }
+        // A local duration boundary cannot erase a written negation before this
+        // relative seek. Keep other command families' existing scope unchanged.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        if rejectNegated, configuration.contains(where: \.isRewindCommand) {
+            let prefix = context[(sentenceStarts.last(where: { $0 <= start }) ?? 0)..<start].suffix(3)
+            if prefix.contains(where: { ["not", "never", "don", "dont", "don’t", "stop"].contains($0) }) { return true }
+            if end < context.count, Self.deferredOrQualified.contains(context[end]) { return true }
+        }
         let (sentenceStart, sentenceEnd) = contextBounds(start: start, end: end, directOnly: directOnly)
         let boundary = directOnly ? (directAudioBoundaries.last(where: { $0 <= start }) ?? 0) : min(audioBoundary, start)
         let left = Array(context[max(boundary, sentenceStart)..<start].suffix(3))
@@ -392,6 +411,10 @@ struct StandaloneWake {
         return false
     }
 
+    // Extraction of isDirectCommand's existing deferred wording; relative rewinds
+    // also preserve it across a local acoustic boundary. — GPT-6.1 Sol
+    private static let deferredOrQualified: Set<String> = ["later", "tomorrow", "tonight", "after", "when", "if", "unless", "on", "into"]
+
     private func isDirectCommand(start: Int, end: Int, allowEmbedded: Bool = false,
                                  allowLeadingHesitation: Bool = false) -> Bool {
         let (sentenceStart, sentenceEnd) = contextBounds(start: start, end: end, directOnly: true)
@@ -405,8 +428,7 @@ struct StandaloneWake {
         // A fixed command is complete at its last keyword. Requiring an empty tail made
         // continued playback act like a silence gate. Preserve explicit plans and zoom's
         // target-taking prose; ordinary mention/negation checks still run in isMention.
-        let deferredOrQualified: Set<String> = ["later", "tomorrow", "tonight", "after", "when", "if", "unless", "on", "into"]
-        guard !(right.first.map(deferredOrQualified.contains) ?? false) else { return false }
+        guard !(right.first.map(Self.deferredOrQualified.contains) ?? false) else { return false }
         if allowEmbedded, let first = right.first,
            ["never", "did", "didn", "didnt", "won", "wont"].contains(first) { return false }
         // The incident's “um Forward” is still a direct navigation request. Use the

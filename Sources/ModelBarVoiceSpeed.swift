@@ -76,20 +76,34 @@ enum ModelBarVoiceSpeed {
         let input = expectedInput ?? e.input()
         let expiry = min(expiresAt ?? e.now().addingTimeInterval(30), e.now().addingTimeInterval(30))
         let expiresAtMs = Int64(expiry.timeIntervalSince1970 * 1000)
+        var ownershipFailure = "unavailable"
         func failed(_ status: String = "modelBarUnconfirmed") -> CodexChatSpeed.Result {
             .init(status: status, thread: call.thread, speed: nil, model: nil)
         }
         func current() async -> Bool {
-            guard valid(), !Task.isCancelled, e.input() == input, e.now() < expiry else { return false }
+            guard valid(), !Task.isCancelled, e.input() == input else { ownershipFailure = "interrupted"; return false }
+            guard e.now() < expiry else { ownershipFailure = "modelBarUnconfirmed"; return false }
             let state = await e.current()
-            return valid() && !Task.isCancelled && e.input() == input && e.now() < expiry
-                && state.status == .active && state.call == call
+            guard valid(), !Task.isCancelled, e.input() == input else { ownershipFailure = "interrupted"; return false }
+            guard e.now() < expiry else { ownershipFailure = "modelBarUnconfirmed"; return false }
+            if let failure = CodexChatSpeed.ownershipFailure(state, expected: call) {
+                ownershipFailure = failure; return false
+            }
+            return true
         }
-        guard await current() else { return failed("changed") }
+        guard await current() else { return failed(ownershipFailure) }
         // Check the bar before native navigation. Found by Claude Opus 5.5;
         // fixed by GPT-6.1 Sol in the prior speed-only endpoint. — GPT-6.1 Sol
         guard e.available() else { return failed("modelBarUnavailable") }
-        guard await e.open(call), await current(), let title = try? e.title(call.thread) else { return failed("changed") }
+        // Refuse ambiguous/missing catalogue ownership before borrowing focus, as the
+        // existing chat-reuse preflight does. A title failure does not replace a call.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        let title: String
+        do { title = try e.title(call.thread) }
+        catch { return failed((error as? CodexChatSpeed.Failure)?.rawValue ?? "unavailable") }
+        guard await current() else { return failed(ownershipFailure) }
+        guard await e.open(call) else { return failed("unavailable") }
+        guard await current() else { return failed(ownershipFailure) }
         func request(_ phase: Phase, model: String? = nil, reasoning: String? = nil, baselineSpeed: String? = nil) -> Request {
             .init(requestId: UUID(), callToken: call.token, expiresAtMs: expiresAtMs, chatTitle: title,
                   phase: phase, modelPolicy: modelPolicy, speed: speed?.relayValue ?? "preserve",

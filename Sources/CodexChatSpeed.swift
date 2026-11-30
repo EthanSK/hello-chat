@@ -102,12 +102,13 @@ enum CodexChatSpeed {
         catch { return Result(status: (error as? Failure)?.rawValue ?? "unavailable", thread: thread, speed: nil, model: nil) }
     }
 
-    // The menu, Settings and native Shortcuts all enter here. Resolve the actual local call,
-    // open its exact chat, and keep its session identity through every native press. — GPT-6.1 Sol
+    // The menu, Settings and native Shortcuts all enter here. The shared Model Bar
+    // flow owns exact-chat navigation; opening here too caused a second navigation.
+    // Unknown evidence must not be reported as a proved call replacement.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
     @MainActor static func currentVoice(
         available: @MainActor () -> Bool = { ModelBarVoiceSpeed.Environment().available() },
         resolve: () async -> VoicePeerReceipt = { await Task.detached { VoicePeerControl.localStatus() }.value },
-        open: (Int32?, URL) async -> Bool = VoiceBridge.openChat,
         apply: (VoicePeerCall) async -> Result = { call in
             // Keep the button/menu/Shortcuts route on the same draft-free operation
             // as spoken speed. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
@@ -121,21 +122,36 @@ enum CodexChatSpeed {
         // The shared button path needs the same dependency preflight as spoken speed.
         // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
         guard available() else { return Result(status: "modelBarUnavailable", thread: call.thread, speed: nil, model: nil) }
-        guard !Task.isCancelled,
-              let link = URL(string: "codex://threads/" + call.thread.uuidString.lowercased()),
-              await open(call.pid, link) else {
-            return Result(status: "unavailable", thread: call.thread, speed: nil, model: nil)
+        let beforeApply = await resolve()
+        guard !Task.isCancelled else {
+            return Result(status: "interrupted", thread: call.thread, speed: nil, model: nil)
         }
-        let afterOpen = await resolve()
-        guard !Task.isCancelled, afterOpen.status == .active, afterOpen.call == call else {
-            return Result(status: "changed", thread: call.thread, speed: nil, model: nil)
+        if let failure = ownershipFailure(beforeApply, expected: call) {
+            return Result(status: failure, thread: call.thread, speed: nil, model: nil)
         }
         let result = await apply(call)
         let after = await resolve()
-        guard !Task.isCancelled, after.status == .active, after.call == call else {
-            return Result(status: "changed", thread: call.thread, speed: nil, model: nil)
+        guard !Task.isCancelled else {
+            return Result(status: "interrupted", thread: call.thread, speed: nil, model: nil)
+        }
+        if let failure = ownershipFailure(after, expected: call) {
+            return Result(status: failure, thread: call.thread, speed: nil, model: nil)
         }
         return result
+    }
+
+    // Sharing this read classification keeps every speed entry point strict without
+    // turning an incomplete read into evidence of a different call.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    static func ownershipFailure(_ receipt: VoicePeerReceipt, expected: VoicePeerCall) -> String? {
+        switch receipt.status {
+        case .active:
+            guard let call = receipt.call else { return "unavailable" }
+            return call == expected ? nil : "changed"
+        case .changed: return "changed"
+        case .inactive, .ended: return "inactive"
+        case .unknown, .resolved, .endRequested, .disabled: return "unavailable"
+        }
     }
 
     // AX exposes the chat name, not its UUID. Bind a unique live catalogue name to the exact
