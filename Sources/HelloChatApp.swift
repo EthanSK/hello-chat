@@ -1476,6 +1476,12 @@ struct CommandPhrasesView: View {
             if slots.contains(.rewindVideoPhrase) {
                 RewindAmountField(seconds: $model.rewindVideoSeconds, phrase: repeatExample(.rewindVideoPhrase))
             }
+            if slots.contains(.playVideoPhrase) {
+                Toggle("Use previous Spotify state", isOn: $model.restoreVideoMusicState)
+                    .accessibilityIdentifier(VideoMusicResumeContext.preferenceKey)
+                Text("Pause Spotify only if it was paused while watching this video. Leave music that played alongside it alone. Missing history leaves Spotify unchanged.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if slots.contains(.showChatPhrase) {
                 Toggle("Search pinned chats only", isOn: $model.showChatPinnedOnly)
                     .accessibilityIdentifier(ShowChatSettings.pinnedOnlyKey)

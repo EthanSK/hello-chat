@@ -136,6 +136,27 @@ struct VideoBridgeReply: Equatable {
     var muted: Bool? = nil
     var confirmed: Bool? = nil
     var previousVolumePercent: Int? = nil // Relative volume: the bound player's level read before the write.
+    var musicResumeContext: VideoMusicResumeContext? = nil
+    var musicBridge: VideoMusicBridgeIdentity? = nil
+}
+
+// Extracted from the distributed receiver so actual property-list decoding can
+// be checked without registering a live notification listener. — GPT-6.1 Sol
+extension VideoBridgeReply {
+    init?(notificationFields info: [AnyHashable: Any]) {
+        guard let requestId = info["requestId"] as? String, let action = info["action"] as? String,
+              let state = info["state"] as? String else { return nil }
+        self.init(requestId: requestId, action: action, state: state,
+            changed: (info["changed"] as? NSNumber)?.boolValue, reason: info["reason"] as? String,
+            protocolVersion: VideoMusicResumeContext.integer(info["protocolVersion"]),
+            movedSeconds: (info["movedSeconds"] as? NSNumber)?.doubleValue,
+            capabilities: info["capabilities"] as? [String], volumePercent: HControlNumber.integer(info["volumePercent"]),
+            playing: HControlNumber.boolean(info["playing"]), paused: HControlNumber.boolean(info["paused"]),
+            muted: HControlNumber.boolean(info["muted"]), confirmed: HControlNumber.boolean(info["confirmed"]),
+            previousVolumePercent: HControlNumber.integer(info["previousVolumePercent"]),
+            musicResumeContext: (info["musicResumeContext"] as? [String: Any]).flatMap(VideoMusicResumeContext.init(fields:)),
+            musicBridge: VideoMusicBridgeIdentity(instance: info["bridgeInstanceId"], pid: info["bridgePid"]))
+    }
 }
 
 // Volume replies that name a definite refusal before any write. Anything else unconfirmed
@@ -171,11 +192,17 @@ protocol VideoBridgeTransport: AnyObject {
     // Additive: a transport that can't carry a delta never receives a relative request.
     var carriesVolumeDelta: Bool { get }
     func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?, volumeDeltaPercent: Int?)
+    var carriesMusicState: Bool { get }
+    func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?, volumeDeltaPercent: Int?, preserveMusicState: Bool?)
 }
 extension VideoBridgeTransport {
     var carriesVolumeDelta: Bool { false }
+    var carriesMusicState: Bool { false }
     func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?, volumeDeltaPercent: Int?) {
         post(requestId: requestId, action: action, issuedAt: issuedAt, seconds: seconds, volumePercent: volumePercent)
+    }
+    func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?, volumeDeltaPercent: Int?, preserveMusicState: Bool?) {
+        post(requestId: requestId, action: action, issuedAt: issuedAt, seconds: seconds, volumePercent: volumePercent, volumeDeltaPercent: volumeDeltaPercent)
     }
 }
 
@@ -193,29 +220,25 @@ final class DistributedVideoBridgeTransport: NSObject, VideoBridgeTransport {
     }
     deinit { DistributedNotificationCenter.default().removeObserver(self) }
     var carriesVolumeDelta: Bool { true }
+    var carriesMusicState: Bool { true }
     func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?) {
         post(requestId: requestId, action: action, issuedAt: issuedAt, seconds: seconds, volumePercent: volumePercent, volumeDeltaPercent: nil)
     }
     func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?, volumeDeltaPercent: Int?) {
+        post(requestId: requestId, action: action, issuedAt: issuedAt, seconds: seconds, volumePercent: volumePercent,
+             volumeDeltaPercent: volumeDeltaPercent, preserveMusicState: nil)
+    }
+    func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?, volumeDeltaPercent: Int?, preserveMusicState: Bool?) {
         var fields: [String: Any] = ["requestId": requestId, "action": action, "issuedAt": issuedAt]
         if let seconds { fields["seekSeconds"] = -seconds }
         if let volumePercent { fields["volumePercent"] = volumePercent }
         if let volumeDeltaPercent { fields["volumeDeltaPercent"] = volumeDeltaPercent }
+        if let preserveMusicState { fields["preserveMusicState"] = preserveMusicState }
         DistributedNotificationCenter.default().postNotificationName(Self.request, object: nil,
             userInfo: fields, deliverImmediately: true)
     }
     @objc private func received(_ notification: Notification) {
-        guard let info = notification.userInfo, let requestId = info["requestId"] as? String,
-              let action = info["action"] as? String, let state = info["state"] as? String else { return }
-        let reply = VideoBridgeReply(requestId: requestId, action: action, state: state,
-            changed: (info["changed"] as? NSNumber)?.boolValue, reason: info["reason"] as? String,
-            protocolVersion: (info["protocolVersion"] as? NSNumber)?.intValue,
-            movedSeconds: (info["movedSeconds"] as? NSNumber)?.doubleValue,
-            capabilities: info["capabilities"] as? [String],
-            volumePercent: HControlNumber.integer(info["volumePercent"]),
-            playing: HControlNumber.boolean(info["playing"]), paused: HControlNumber.boolean(info["paused"]),
-            muted: HControlNumber.boolean(info["muted"]), confirmed: HControlNumber.boolean(info["confirmed"]),
-            previousVolumePercent: HControlNumber.integer(info["previousVolumePercent"]))
+        guard let info = notification.userInfo, let reply = VideoBridgeReply(notificationFields: info) else { return }
         Task { @MainActor [weak self] in self?.onReply?(reply) }
     }
 }
@@ -248,8 +271,12 @@ private enum HControlNumber {
     private struct Pending {
         let action: String
         let sequence: Int
+        let issuedAt: Int
         let volume: VolumeAdjustment?
         let completion: (@MainActor (VideoCommandOutcome) -> Void)?
+        let musicContext: (@MainActor (VideoMusicResumeContext, Int, VideoMusicBridgeIdentity) -> Void)?
+        let musicBridge: VideoMusicBridgeIdentity?
+        let musicProbe: (@MainActor (VideoMusicBridgeIdentity?) -> Void)?
         var cancelTimer: () -> Void = {}
     }
     private var pending: [String: Pending] = [:]
@@ -257,6 +284,9 @@ private enum HControlNumber {
     private var appliedSequence = 0
     private var supportsYouTubeVolume = false
     private var supportsRelativeYouTubeVolume = false
+    private var supportsVideoMusicResume = false
+    private var musicBridge: VideoMusicBridgeIdentity?
+    private var latestPlaybackSequence = 0
     var pendingCount: Int { pending.count }
 
     init(transport: VideoBridgeTransport = DistributedVideoBridgeTransport(),
@@ -284,12 +314,24 @@ private enum HControlNumber {
 
     // One request, one reply. A timeout reports unconfirmed and checks status; it never resends.
     func send(_ command: VideoCommand, completion: @escaping @MainActor (VideoCommandOutcome) -> Void = { _ in }) {
-        start(action: command.rawValue, completion: completion, timeout: Self.commandTimeout)
+        send(command, preserveMusicState: false, musicContext: nil, completion: completion)
+    }
+    private func send(_ command: VideoCommand, preserveMusicState: Bool,
+                      musicContext: (@MainActor (VideoMusicResumeContext, Int, VideoMusicBridgeIdentity) -> Void)?,
+                      completion: @escaping @MainActor (VideoCommandOutcome) -> Void) {
+        start(action: command.rawValue, preserveMusicState: preserveMusicState, musicContext: musicContext, completion: completion, timeout: Self.commandTimeout)
     }
 
     // Check the live extension immediately before sending an action. A disconnected
     // extension can never receive an old command after it reconnects.
-    func sendIfAvailable(_ command: VideoCommand, seconds: Int = VideoCommand.rewindSeconds(), shouldSend: @escaping @MainActor () -> Bool = { true }, completion: @escaping @MainActor (VideoCommandOutcome) -> Void) {
+    func sendIfAvailable(_ command: VideoCommand, seconds: Int = VideoCommand.rewindSeconds(), shouldSend: @escaping @MainActor () -> Bool = { true },
+                         completion: @escaping @MainActor (VideoCommandOutcome) -> Void) {
+        sendIfAvailable(command, seconds: seconds, shouldSend: shouldSend, preserveMusicState: { false }, musicContext: nil, completion: completion)
+    }
+    func sendIfAvailable(_ command: VideoCommand, seconds: Int = VideoCommand.rewindSeconds(), shouldSend: @escaping @MainActor () -> Bool = { true },
+                         preserveMusicState: @escaping @MainActor () -> Bool,
+                         musicContext: (@MainActor (VideoMusicResumeContext, Int, VideoMusicBridgeIdentity) -> Void)?,
+                         completion: @escaping @MainActor (VideoCommandOutcome) -> Void) {
         if command == .rewind {
             guard VideoCommand.durationRange.contains(seconds) else { completion(.rejected); return }
             probeRewind(custom: true) { [weak self] ready in
@@ -301,13 +343,13 @@ private enum HControlNumber {
             probeRewind { [weak self] ready in
                 guard ready, let self else { completion(.unavailable); return }
                 guard shouldSend() else { completion(.rejected); return }
-                self.send(command, completion: completion)
+                self.send(command, preserveMusicState: preserveMusicState(), musicContext: musicContext, completion: completion)
             }
         } else {
             start(action: "status", completion: { [weak self] status in
                 guard status == .unchanged("connected"), let self else { completion(.unavailable); return }
                 guard shouldSend() else { completion(.rejected); return }
-                self.send(command, completion: completion)
+                self.send(command, preserveMusicState: preserveMusicState(), musicContext: musicContext, completion: completion)
             }, timeout: Self.statusTimeout)
         }
     }
@@ -341,9 +383,16 @@ private enum HControlNumber {
         }, timeout: Self.statusTimeout)
     }
 
+    // Passive music reads must establish this exact native bridge afresh. A
+    // snapshot request's own claimed identity never grants that capability. — GPT-6.1 Sol
+    func probeMusicBridge(_ completion: @escaping @MainActor (VideoMusicBridgeIdentity?) -> Void) {
+        start(action: "status", musicProbe: completion, completion: nil, timeout: Self.statusTimeout)
+    }
+
     func stop() {
         for entry in pending.values { entry.cancelTimer() }
         pending.removeAll()
+        supportsVideoMusicResume = false; musicBridge = nil
     }
 
     func receive(_ reply: VideoBridgeReply) {
@@ -352,12 +401,18 @@ private enum HControlNumber {
         pending[reply.requestId] = nil
         entry.cancelTimer()
         let compatible = reply.protocolVersion == Self.protocolVersion
+        let currentStatus = entry.sequence >= appliedSequence
         switch (reply.state, entry.action == "status") {
         case ("available", true):
             apply(compatible ? .available : .unavailable(.incompatible), sequence: entry.sequence)
             supportsYouTubeVolume = compatible && reply.capabilities?.contains("youtubeAbsoluteVolume") == true
             supportsRelativeYouTubeVolume = compatible && supportsYouTubeVolume &&
                 YouTubeVolumeReply.relativeCapabilities.isSubset(of: reply.capabilities ?? [])
+            if currentStatus {
+                supportsVideoMusicResume = compatible && reply.capabilities?.contains(VideoMusicResumeContext.capability) == true && reply.musicBridge != nil
+                musicBridge = supportsVideoMusicResume ? reply.musicBridge : nil
+            }
+            entry.musicProbe?(currentStatus && supportsVideoMusicResume ? musicBridge : nil)
             entry.completion?(compatible ? .unchanged("connected") : .unavailable)
         case ("done", false) where compatible:
             apply(.available, sequence: entry.sequence)
@@ -366,7 +421,14 @@ private enum HControlNumber {
             } else if reply.changed == true, let seconds = reply.movedSeconds, seconds.isFinite, seconds > 0 {
                 entry.completion?(.rewound(seconds))
             } else {
-                entry.completion?(reply.changed == true ? .changed : .unchanged(reply.reason ?? "no-video"))
+                let outcome: VideoCommandOutcome = reply.changed == true ? .changed : .unchanged(reply.reason ?? "no-video")
+                entry.completion?(outcome)
+                if entry.action == "play", entry.sequence == latestPlaybackSequence, outcome.confirms(.play),
+                   reply.capabilities?.contains(VideoMusicResumeContext.capability) == true,
+                   let boundBridge = entry.musicBridge, reply.musicBridge == boundBridge,
+                   let context = reply.musicResumeContext, context.isCurrent(issuedAt: entry.issuedAt, now: now()) {
+                    entry.musicContext?(context, entry.issuedAt, boundBridge)
+                }
             }
         case ("unavailable", _):
             apply(.unavailable(.notConnected), sequence: entry.sequence)
@@ -382,6 +444,10 @@ private enum HControlNumber {
         default:
             apply(.unavailable(.incompatible), sequence: entry.sequence)
             entry.completion?(entry.volume == nil ? .unavailable : .unconfirmed)
+        }
+        if entry.action == "status", reply.state != "available" {
+            if currentStatus { supportsVideoMusicResume = false; musicBridge = nil }
+            entry.musicProbe?(nil)
         }
     }
 
@@ -403,24 +469,31 @@ private enum HControlNumber {
         return .volume(after)
     }
 
-    private func start(action: String, seconds: Int? = nil, volume: VolumeAdjustment? = nil, completion: (@MainActor (VideoCommandOutcome) -> Void)?, timeout: TimeInterval) {
+    private func start(action: String, seconds: Int? = nil, volume: VolumeAdjustment? = nil,
+                       preserveMusicState: Bool = false,
+                       musicContext: (@MainActor (VideoMusicResumeContext, Int, VideoMusicBridgeIdentity) -> Void)? = nil,
+                       musicProbe: (@MainActor (VideoMusicBridgeIdentity?) -> Void)? = nil,
+                       completion: (@MainActor (VideoCommandOutcome) -> Void)?, timeout: TimeInterval) {
         let id = makeID()
+        let issuedAt = now()
         sequence += 1
-        pending[id] = Pending(action: action, sequence: sequence, volume: volume, completion: completion)
+        if action == "play" || action == "pause" { latestPlaybackSequence = sequence }
+        let preserve = action == "play" && preserveMusicState && supportsVideoMusicResume && transport.carriesMusicState
+        pending[id] = Pending(action: action, sequence: sequence, issuedAt: issuedAt, volume: volume, completion: completion,
+                              musicContext: preserve ? musicContext : nil, musicBridge: preserve ? musicBridge : nil, musicProbe: musicProbe)
         let cancel = schedule(timeout) { [weak self] in self?.expire(id) }
         if pending[id] != nil { pending[id]?.cancelTimer = cancel } else { cancel() }
         let absolute = volume.flatMap { $0.isRelative ? nil : $0.amount }
         let delta = volume.flatMap { $0.isRelative ? $0.amount : nil }
-        if let delta {
-            transport.post(requestId: id, action: action, issuedAt: now(), seconds: seconds, volumePercent: nil, volumeDeltaPercent: delta)
-        } else {
-            transport.post(requestId: id, action: action, issuedAt: now(), seconds: seconds, volumePercent: absolute)
-        }
+        transport.post(requestId: id, action: action, issuedAt: issuedAt, seconds: seconds, volumePercent: absolute,
+                       volumeDeltaPercent: delta, preserveMusicState: preserve ? true : nil)
     }
 
     private func expire(_ id: String) {
         guard let entry = pending.removeValue(forKey: id) else { return }
         if entry.action == "status" {
+            if entry.sequence >= appliedSequence { supportsVideoMusicResume = false; musicBridge = nil }
+            entry.musicProbe?(nil)
             apply(.unavailable(.noReply), sequence: entry.sequence)
             entry.completion?(.unavailable)
         } else {

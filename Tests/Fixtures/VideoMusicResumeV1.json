@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "protocolVersion": 1,
+  "capability": "videoMusicResumeContextV1",
+  "identitySpecification": "spotify-identity-v1.json",
+  "transport": "DistributedNotificationCenter userInfo property-list dictionary; no JSON string wrapper",
+  "integerRule": "Finite exact integers within 0...9007199254740991; CFBoolean is not an integer",
+  "uuidRule": "36-character hyphenated UUID, case-insensitive input, normalized with UUID.uuidString",
+  "statusAndPlayReplyIdentity": {
+    "requiredWhenMusicCapabilityPresent": true,
+    "fields": {
+      "bridgeInstanceId": "UUID stable for the native bridge application process lifetime",
+      "bridgePid": "positive Int, matched against the live bridge application by the receiver"
+    }
+  },
+  "playRequest": {
+    "preserveMusicState": "optional actual Boolean, absent=false; true only for enabled setting plus fresh end-to-end support",
+    "originalValidityMilliseconds": 2500,
+    "knownPausePrerequisite": "Same-source old AF restoration is superseded and in-flight acquisition/resume settled before the original deadline; unknown otherwise"
+  },
+  "playReply": {
+    "musicResumeContext": {
+      "version": 1,
+      "videoContextId": "UUID",
+      "contextId": "UUID",
+      "policy": [
+        "allowCurrentMusic",
+        "pauseCurrentMusic",
+        "unknown"
+      ],
+      "spotifyFingerprint": "optional lowercase64hex; required for a known policy",
+      "observationEpoch": "bridge-local nonnegative safe Int, never compared to an independent caller counter",
+      "observedAt": "original evidence Unix milliseconds",
+      "validUntil": "Unix milliseconds no later than ORIGINAL Play issuedAt+2500"
+    }
+  },
+  "providerObservation": {
+    "notification": "com.ethansk.hellochat.video.musicObservation.v1",
+    "requiredFields": {
+      "protocolVersion": 1,
+      "bridgeInstanceId": "UUID from fresh bridge status",
+      "observerInstanceId": "UUID for H Chat provider observer lifetime",
+      "observerPid": "positive Int",
+      "observationSequence": "nonnegative safe Int, advanced on observed provider changes before coalescing, not on publications",
+      "observedAt": "Unix milliseconds at the actual fresh read",
+      "state": [
+        "playing",
+        "paused",
+        "stopped",
+        "notRunning",
+        "unknown"
+      ]
+    },
+    "optionalFields": {
+      "spotifyFingerprint": "lowercase64hex when available",
+      "requestId": "UUID echoed only for a correlated snapshot request"
+    },
+    "gapRule": "A gap, instance replacement, unknown state or changed identity invalidates retained history. Equal-sequence correlated reads may answer requests without manufacturing a provider-change event."
+  },
+  "providerSnapshotRequest": {
+    "notification": "com.ethansk.hellochat.video.musicObservationRequest.v1",
+    "requiredFields": {
+      "protocolVersion": 1,
+      "requestId": "UUID",
+      "bridgeInstanceId": "UUID for the requesting native bridge process lifetime",
+      "bridgePid": "positive Int",
+      "issuedAt": "Unix milliseconds",
+      "expiresAt": "Unix milliseconds, greater than issuedAt and at most issuedAt+2500",
+      "purpose": [
+        "seed",
+        "play"
+      ]
+    },
+    "optionalFields": {
+      "playRequestId": "UUID required for purpose=play, identifying the original Play request"
+    },
+    "playRule": "For purpose=play, issuedAt is the ORIGINAL Play issuedAt and expiresAt is no later than that original issuedAt+2500. No new write window.",
+    "readerGate": "Verify a fresh compatible native bridge status and matching bridge instance/PID before a passive read; never infer support from this request alone. Recheck deadline after the read.",
+    "reply": "Publish providerObservation with the same requestId and bridgeInstanceId; expired requests produce no late correlated reply."
+  },
+  "policyRules": [
+    "Allow leaves current music alone; it never restarts an old track.",
+    "Only the same confirmed Play reply plus fresh status capability can authorize the caller to consider a music policy.",
+    "Freeze the pre-resume video context before Play; a fresh post-Play observation must not replace it with an invented previous preference.",
+    "The bridge can request one bounded fresh provider snapshot per enabled Play, without repeating Play or adding a poller.",
+    "While the exact video is paused, same-fingerprint playing/paused changes update current provider evidence but retain its pre-pause co-play choice; they invalidate any already-issued Play snapshot.",
+    "While the exact video is playing, a fresh observed music state establishes its next co-play preference.",
+    "Newer recording, unknown facts, observation gaps, observer/process/track replacement, document/player/source replacement or supersession makes an old issued context unknown.",
+    "Persistent history is invalidated by actual evidence changes, not by a guessed resume timer.",
+    "No raw track identifiers, transcript text, delayed action replay or automatic consent."
+  ],
+  "publication": "Initial/event/app-lifetime reads are coalesced and setting/capability gated. The passive request is a bounded reconnect/Play read, not a heartbeat."
+}

@@ -67,19 +67,69 @@ enum SpotifyVolumeControl {
         return (code, level)
     }
 
+    // Exact-source reads for Ethan's Play-video music policy. Only native facts are
+    // returned in memory; no track identifiers enter diagnostics or preferences.
+    // Reads and the single directional Pause share the existing serial controller. — GPT-6.1 Sol
+    static func readMusicSource(before deadline: Int) throws -> SpotifyVideoMusicResume.Snapshot? {
+        guard let app = application(), let launch = app.launchDate,
+              let micros = SpotifyMusicIdentity.launchMicroseconds(launch.timeIntervalSince1970) else { return nil }
+        try authorize(ask: false)
+        func read(_ property: OSType, container: OSType? = nil) throws -> NSAppleEventDescriptor {
+            let remaining = Double(deadline) / 1000 - Date().timeIntervalSince1970
+            guard remaining > 0 else { throw SpotifyControlError.volumeChanged }
+            return try send(eventID: AEEventID(kAEGetData), processIdentifier: app.processIdentifier,
+                            property: property, containerProperty: container, timeout: min(0.35, remaining))
+        }
+        let trackProperty: OSType = 0x49442020 // Spotify track ID: 'ID  ', inside current track pTrk.
+        let currentTrack: OSType = 0x7054726b
+        guard let track = try read(trackProperty, container: currentTrack).paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
+              SpotifyMusicIdentity.validTrack(track),
+              let state = try read(playerStateProperty).paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.enumCodeValue,
+              try read(trackProperty, container: currentTrack).paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue == track,
+              let after = application(), after.processIdentifier == app.processIdentifier, after.launchDate == launch else { return nil }
+        let facts = SpotifyMusicIdentity.Facts(bundleIdentifier: "com.spotify.client", pid: app.processIdentifier,
+                                             launchUnixMicroseconds: micros, trackIdentifier: track)
+        let playing: SpotifyVideoMusicResume.State = state == 0x6b505350 ? .playing : state == 0x6b505370 ? .paused : state == 0x6b505353 ? .stopped : .other
+        return .init(identity: facts, state: playing)
+    }
+
+    static func pauseMusicSource(_ expected: SpotifyVideoMusicResume.Snapshot, before deadline: Int,
+                                 stillCurrent: () -> Bool) throws {
+        guard let app = application(), app.processIdentifier == expected.identity.pid,
+              let launch = app.launchDate,
+              SpotifyMusicIdentity.launchMicroseconds(launch.timeIntervalSince1970) == expected.identity.launchUnixMicroseconds else {
+            throw SpotifyControlError.volumeChanged
+        }
+        let event = NSAppleEventDescriptor(eventClass: 0x73706679, eventID: 0x50617573, // spfy / Paus, never playpause.
+            targetDescriptor: NSAppleEventDescriptor(processIdentifier: app.processIdentifier),
+            returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+        let remaining = Double(deadline) / 1000 - Date().timeIntervalSince1970
+        guard remaining > 0, stillCurrent(), !app.isTerminated else { throw SpotifyControlError.volumeChanged }
+        let reply = try event.sendEvent(options: [.waitForReply, .neverInteract], timeout: min(0.35, remaining))
+        if let error = reply.paramDescriptor(forKeyword: AEKeyword(keyErrorNumber)), error.int32Value != 0 {
+            throw SpotifyControlError.appleEvent(error.int32Value)
+        }
+    }
+
     private static func send(eventID: AEEventID, volume: Int? = nil, processIdentifier: pid_t? = nil,
-                             property propertyCode: OSType = volumeProperty, timeout: TimeInterval = 2) throws -> NSAppleEventDescriptor {
+                             property propertyCode: OSType = volumeProperty, containerProperty: OSType? = nil,
+                             timeout: TimeInterval = 2) throws -> NSAppleEventDescriptor {
         // Address the existing process, so a quit race cannot launch Spotify.
         guard let app = application() else { throw SpotifyControlError.unavailable }
         guard processIdentifier == nil || processIdentifier == app.processIdentifier else { throw SpotifyControlError.volumeChanged }
-        let property = NSAppleEventDescriptor.record()
-        property.setDescriptor(NSAppleEventDescriptor(typeCode: OSType(typeProperty)), forKeyword: AEKeyword(keyAEDesiredClass))
-        property.setDescriptor(NSAppleEventDescriptor(enumCode: OSType(formPropertyID)), forKeyword: AEKeyword(keyAEKeyForm))
-        property.setDescriptor(NSAppleEventDescriptor(typeCode: propertyCode), forKeyword: AEKeyword(keyAEKeyData))
-        property.setDescriptor(NSAppleEventDescriptor.null(), forKeyword: AEKeyword(keyAEContainer))
-        guard let object = property.coerce(toDescriptorType: OSType(typeObjectSpecifier)) else {
-            throw SpotifyControlError.invalidReply
+        // Shared native property construction; current-track ID nests one property
+        // under pTrk while existing volume/state reads retain a null container. — GPT-6.1 Sol
+        func property(_ code: OSType, in container: NSAppleEventDescriptor) throws -> NSAppleEventDescriptor {
+            let value = NSAppleEventDescriptor.record()
+            value.setDescriptor(NSAppleEventDescriptor(typeCode: OSType(typeProperty)), forKeyword: AEKeyword(keyAEDesiredClass))
+            value.setDescriptor(NSAppleEventDescriptor(enumCode: OSType(formPropertyID)), forKeyword: AEKeyword(keyAEKeyForm))
+            value.setDescriptor(NSAppleEventDescriptor(typeCode: code), forKeyword: AEKeyword(keyAEKeyData))
+            value.setDescriptor(container, forKeyword: AEKeyword(keyAEContainer))
+            guard let object = value.coerce(toDescriptorType: OSType(typeObjectSpecifier)) else { throw SpotifyControlError.invalidReply }
+            return object
         }
+        let container = try containerProperty.map { try property($0, in: .null()) } ?? .null()
+        let object = try property(propertyCode, in: container)
         let event = NSAppleEventDescriptor(eventClass: AEEventClass(kAECoreSuite), eventID: eventID,
             targetDescriptor: NSAppleEventDescriptor(processIdentifier: app.processIdentifier),
             returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
@@ -111,10 +161,21 @@ enum SpotifyVolumeControl {
     private(set) var callEpoch = 0
     private var generation = 0
     private var spotifyLaunchObserver: NSObjectProtocol?
+    private var spotifyTerminationObserver: NSObjectProtocol?
+    private var musicObservation: VideoMusicObservation?
+    private var musicObservationRequests: DistributedVideoMusicObservationRequests?
+    private var musicObservationEnabled = false
+    let videoMusicGate = VideoMusicResumeGate()
+    private let videoMusicAccess: SpotifyVideoMusicResume.Access
+    private let musicBridgeCurrent: (VideoMusicBridgeIdentity) -> Bool
 
     init(monitor: VoiceCallMonitor, receiptURL: URL = AppPaths.support.appendingPathComponent("SpotifyVolume/restore.json"),
-         access: SpotifyVolumeSession.Access? = nil) {
+         access: SpotifyVolumeSession.Access? = nil, videoMusicAccess: SpotifyVideoMusicResume.Access? = nil,
+         musicBridgeCurrent: @escaping (VideoMusicBridgeIdentity) -> Bool = SpotifyVoiceVolume.musicBridgeIsCurrent) {
         self.monitor = monitor
+        self.musicBridgeCurrent = musicBridgeCurrent
+        self.videoMusicAccess = videoMusicAccess ?? .init(now: { Int(Date().timeIntervalSince1970 * 1000) },
+            read: SpotifyVolumeControl.readMusicSource, pause: SpotifyVolumeControl.pauseMusicSource)
         let receipt = SpotifyVolumeReceipt(url: receiptURL)
         session = SpotifyVolumeSession(access: access ?? .init(read: SpotifyVolumeControl.read, write: SpotifyVolumeControl.write,
             load: receipt.load, save: receipt.save))
@@ -186,7 +247,7 @@ enum SpotifyVolumeControl {
             catch { granted = false; Diagnostics.shared.failure("spotify.permission.failed", error) }
             Task { @MainActor [weak self] in
                 guard let self, self.generation == generation else { return }
-                if granted { self.permissionRequired = false }
+                if granted { self.permissionRequired = false; self.musicObservation?.refresh() }
                 self.reconcile(); self.monitor.refresh()
             }
         }
@@ -200,8 +261,77 @@ enum SpotifyVolumeControl {
                 guard app?.bundleIdentifier == "com.spotify.client" else { return }
                 // Even after the setting is disabled, a receipt can be waiting
                 // for Spotify to reopen. Restore it without restarting H Chat.
-                Task { @MainActor [weak self] in self?.reconcile() }
+                Task { @MainActor [weak self] in self?.reconcile(); self?.videoMusicProviderChanged() }
             }
+        spotifyTerminationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] notification in
+                let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard app?.bundleIdentifier == "com.spotify.client" else { return }
+                Task { @MainActor [weak self] in self?.videoMusicProviderChanged() }
+            }
+    }
+
+    // Reuse the one native reader and serial queue. No bridge Automation grant,
+    // new Spotify listener, timer or automatic consent prompt. — GPT-6.1 Sol
+    func startVideoMusicObservation(enabled: Bool,
+        probe: @escaping (@escaping @MainActor (VideoMusicBridgeIdentity?) -> Void) -> Void) {
+        musicObservationEnabled = enabled
+        guard musicObservation == nil else { musicObservation?.setEnabled(enabled); return }
+        let access = videoMusicAccess
+        musicObservation = VideoMusicObservation(access: .init(now: access.now, probe: probe,
+            bridgeIsCurrent: musicBridgeCurrent, read: { [weak self] deadline, completion in
+                guard let self else { return }
+                self.queue.async {
+                    let observedAt = access.now()
+                    let snapshot: VideoMusicObservation.Snapshot
+                    var permissionDenied = false
+                    do {
+                        if let source = try access.read(deadline) {
+                            let state: VideoMusicObservation.State
+                            switch source.state {
+                            case .playing: state = .playing
+                            case .paused: state = .paused
+                            case .stopped: state = .stopped
+                            case .other: state = .unknown
+                            }
+                            snapshot = .init(state: state, fingerprint: SpotifyMusicIdentity.fingerprint(source.identity), observedAt: observedAt)
+                        } else {
+                            let absent = NSRunningApplication.runningApplications(withBundleIdentifier: "com.spotify.client").allSatisfy(\.isTerminated)
+                            snapshot = .init(state: absent ? .notRunning : .unknown, fingerprint: nil, observedAt: observedAt)
+                        }
+                    } catch {
+                        if case SpotifyControlError.permissionRequired = error { permissionDenied = true }
+                        snapshot = .init(state: .unknown, fingerprint: nil, observedAt: observedAt)
+                    }
+                    Task { @MainActor [weak self] in
+                        if permissionDenied, self?.musicObservationEnabled == true {
+                            self?.permissionRequired = true
+                            self?.message = "Allow Spotify control to use the video’s previous music state."
+                        }
+                        completion(snapshot)
+                    }
+                }
+            }, publish: { fields in
+                DistributedNotificationCenter.default().postNotificationName(Notification.Name(VideoMusicObservationRequest.response),
+                    object: nil, userInfo: fields, deliverImmediately: true)
+            }))
+        musicObservationRequests = DistributedVideoMusicObservationRequests { [weak self] fields in self?.musicObservation?.receive(fields) }
+        musicObservation?.setEnabled(enabled)
+    }
+    func setVideoMusicObservationEnabled(_ enabled: Bool) {
+        musicObservationEnabled = enabled; musicObservation?.setEnabled(enabled)
+    }
+    func videoMusicProviderChanged() {
+        videoMusicGate.invalidate()
+        musicObservation?.providerChanged()
+    }
+    // Bind the claimed PID to the installed bridge's actual native application.
+    // An absent/replaced process never permits a read or a music write. — GPT-6.1 Sol
+    nonisolated static func musicBridgeIsCurrent(_ identity: VideoMusicBridgeIdentity) -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: identity.pid), !app.isTerminated,
+              app.bundleIdentifier == "com.ethan.youtubeSpotifyMediaKey", app.launchDate != nil,
+              app.executableURL?.lastPathComponent == "AgentFlowBridge" else { return false }
+        return true
     }
 
     func volumeLimitChanged() {
@@ -217,6 +347,7 @@ enum SpotifyVolumeControl {
     // Extraction of existing setVolume dispatch; relative values now use the
     // same serial owner and permission result without changing automatic lowering.
     private func changeVolume(_ adjustment: VolumeAdjustment, beforeWrite: (() throws -> Void)?) async throws -> Int {
+        videoMusicGate.invalidate()
         generation += 1 // Older automatic checks cannot replace this command's permission result.
         let generation = self.generation
         let session = self.session
@@ -249,6 +380,7 @@ enum SpotifyVolumeControl {
     }
 
     func setPreset(_ preset: SpotifyVolumePreset, beforeWrite: (() throws -> Void)? = nil) async throws -> Int {
+        videoMusicGate.invalidate()
         guard enabled, presence == .active else {
             throw SpotifyVolumeOperationFailure(underlying: SpotifyControlError.voiceUnavailable, beforeDispatch: true)
         }
@@ -321,10 +453,36 @@ enum SpotifyVolumeControl {
         await withCheckedContinuation { continuation in queue.async { continuation.resume() } }
     }
 
+    // Additive playback policy on this same queue; volume leases and automatic
+    // call caps keep their existing owner and restoration behavior. — GPT-6.1 Sol
+    func restoreVideoMusic(_ context: VideoMusicResumeContext, issuedAt: Int, ticket: UInt64,
+                           bridge: VideoMusicBridgeIdentity) async -> SpotifyVideoMusicResume.Outcome {
+        let gate = videoMusicGate, access = videoMusicAccess, bridgeCurrent = musicBridgeCurrent
+        guard bridgeCurrent(bridge) else { return .stale }
+        return await withCheckedContinuation { continuation in
+            queue.async {
+                let guardedAccess = SpotifyVideoMusicResume.Access(now: access.now, read: { before in
+                    guard bridgeCurrent(bridge) else { return nil }
+                    return try access.read(before)
+                }, pause: { expected, before, current in
+                    try access.pause(expected, before, { current() && bridgeCurrent(bridge) })
+                })
+                let result = SpotifyVideoMusicResume.perform(context, issuedAt: issuedAt, gate: gate, ticket: ticket,
+                    access: guardedAccess)
+                continuation.resume(returning: result)
+            }
+        }
+    }
+
     func shutdown(preservingVolume: Bool) async {
+        videoMusicGate.invalidate()
+        musicObservation?.setEnabled(false); musicObservation = nil; musicObservationRequests = nil
+        musicObservationEnabled = false
         generation += 1; callEpoch += 1
         if let spotifyLaunchObserver { NSWorkspace.shared.notificationCenter.removeObserver(spotifyLaunchObserver) }
         spotifyLaunchObserver = nil
+        if let spotifyTerminationObserver { NSWorkspace.shared.notificationCenter.removeObserver(spotifyTerminationObserver) }
+        spotifyTerminationObserver = nil
         let session = self.session
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             queue.async {

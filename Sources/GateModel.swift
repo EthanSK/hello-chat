@@ -508,6 +508,13 @@ import SwiftUI
     @Published var rewindVideoSeconds = VideoCommand.rewindSeconds() {
         didSet { UserDefaults.standard.set(rewindVideoSeconds, forKey: VideoCommand.rewindSecondsPreference) }
     }
+    @Published var restoreVideoMusicState = VideoMusicResumeContext.enabled() {
+        didSet {
+            UserDefaults.standard.set(restoreVideoMusicState, forKey: VideoMusicResumeContext.preferenceKey)
+            spotifyVolume.videoMusicGate.invalidate()
+            spotifyVolume.setVideoMusicObservationEnabled(restoreVideoMusicState)
+        }
+    }
     @Published var rewindFivePhrase = PhraseSlot.rewindFivePhrase.savedValue() {
         didSet { UserDefaults.standard.set(rewindFivePhrase, forKey: "rewindFivePhrase"); updatePhrases() }
     }
@@ -922,6 +929,7 @@ import SwiftUI
     // Browser video control through Agent Flow Bridge. Independent of Codex Voice.
     let videoBridge: VideoBridge
     @Published private(set) var videoCommandStatus: String?
+    private var videoCommandRevision = 0
     private var videoPhraseDetectors = VideoPhraseDetectors()
     private var videoPatterns: [VideoCommand: [PhrasePattern]] {
         Dictionary(uniqueKeysWithValues: VideoCommand.allCases.map { ($0, patterns(for: $0.slot)) })
@@ -1174,7 +1182,9 @@ import SwiftUI
     init(enableSpotifyControl: Bool = true, voice: NativeVoice? = nil,
          speechModels suppliedSpeechModels: SpeechModelLibrary? = nil,
          videoBridge: VideoBridge? = nil,
-         listeningAccess: ListeningAccess = .init()) {
+         listeningAccess: ListeningAccess = .init(),
+         spotifyMusicAccess: SpotifyVideoMusicResume.Access? = nil,
+         spotifyMusicBridgeValidator: ((VideoMusicBridgeIdentity) -> Bool)? = nil) {
         self.videoBridge = videoBridge ?? VideoBridge()
         self.listeningAccess = listeningAccess
         let permission = listeningAccess.permission()
@@ -1184,7 +1194,14 @@ import SwiftUI
         self.speechModels = speechModels
         speechSelection = SpeechModelSelection(saved: .saved(), canRun: speechModels.canRun)
         self.voice = voice ?? NativeVoice(diagnostics: .shared)
-        spotifyVolume = SpotifyVoiceVolume(monitor: voiceCalls)
+        spotifyVolume = SpotifyVoiceVolume(monitor: voiceCalls, videoMusicAccess: spotifyMusicAccess,
+            musicBridgeCurrent: spotifyMusicBridgeValidator ?? SpotifyVoiceVolume.musicBridgeIsCurrent)
+        let videoMusicGate = spotifyVolume.videoMusicGate
+        let spotifyMusicOwner = spotifyVolume
+        voiceClarity.onSpotifyPlaybackChange = { [weak spotifyMusicOwner] in
+            videoMusicGate.invalidate()
+            Task { @MainActor in spotifyMusicOwner?.videoMusicProviderChanged() }
+        }
         repetitions.onProgress = { [weak self] progress in
             guard let self else { return }
             if let outcome = progress.outcome, let phase = SpokenCommandJournal.Phase(rawValue: outcome.rawValue) {
@@ -1487,6 +1504,9 @@ import SwiftUI
             }
             voiceCalls.onMetadataChanged = { [weak self] in self?.applyPendingModelBarSpeed() }
             spotifyVolume.setEnabled(lowerSpotifyDuringChat)
+            spotifyVolume.startVideoMusicObservation(enabled: restoreVideoMusicState) { [weak self] completion in
+                self?.videoBridge.probeMusicBridge(completion)
+            }
             voiceClarity.start()
             if voicePeerPriority.enabled { voicePeerMailbox.start() }
             updateVoiceCallMonitoring()
@@ -1499,17 +1519,43 @@ import SwiftUI
     }
     // Spoken or button video control. Sent once; Agent Flow Bridge picks the browser video and
     // answers with the outcome. Nothing here changes Voice, the microphone or the busy state.
-    func requestVideo(_ requested: VideoCommand, seconds spokenSeconds: Int? = nil, receipt: UUID? = nil) {
-        guard !quitting else { return }
+    func requestVideo(_ requested: VideoCommand, seconds spokenSeconds: Int? = nil, receipt: UUID? = nil,
+                      shouldSend: @escaping @MainActor () -> Bool = { true },
+                      completion: (@MainActor (VideoCommandOutcome) -> Void)? = nil) {
+        guard !quitting else { completion?(.rejected); return }
+        videoCommandRevision += 1
+        let revision = videoCommandRevision
+        spotifyVolume.videoMusicGate.invalidate()
+        let musicTicket = spotifyVolume.videoMusicGate.ticket()
         let seconds = spokenSeconds ?? rewindVideoSeconds
         let command = requested.resolved(rewindSeconds: seconds)
         Diagnostics.shared.record("video.command.requested", info: ["action": command.rawValue,
             "bridge": videoBridge.availability.isAvailable ? "available" : "unavailable"])
         videoBridge.sendIfAvailable(command, seconds: seconds, shouldSend: { [weak self] in
-            guard let self, !self.quitting else { return false }
+            guard let self, !self.quitting, shouldSend() else { return false }
             guard let receipt, self.repetitions.root(for: receipt) != nil else { return true }
             return self.repetitions.shouldRun(receipt)
+        }, preserveMusicState: { [weak self] in self?.restoreVideoMusicState == true }, musicContext: { [weak self] context, issuedAt, bridge in
+            guard let self, !self.quitting, self.restoreVideoMusicState, requested == .play else { return }
+            Task { @MainActor [weak self] in
+                guard let self, !self.quitting, self.restoreVideoMusicState else { return }
+                let outcome = await self.spotifyVolume.restoreVideoMusic(context, issuedAt: issuedAt, ticket: musicTicket, bridge: bridge)
+                Diagnostics.shared.record("video.music_resume.result", info: ["outcome": outcome.rawValue])
+                guard !self.quitting, self.restoreVideoMusicState, revision == self.videoCommandRevision,
+                      context.policy == .pauseCurrentMusic else { return }
+                let detail: String
+                switch outcome {
+                case .paused: detail = "Spotify paused"
+                case .unconfirmed: detail = "Spotify pause unconfirmed"
+                case .unchanged, .stale: detail = "Spotify unchanged"
+                }
+                self.videoCommandStatus = VideoCommand.play.successMessage + " · " + detail
+                if let receipt, self.latestCommandID == (self.repetitions.root(for: receipt) ?? receipt) {
+                    self.lastCommandDetail = detail
+                }
+            }
         }) { [weak self] outcome in
+            defer { completion?(outcome) }
             let phase: SpokenCommandJournal.Phase
             switch outcome {
             case _ where outcome.confirms(command): phase = .confirmed
@@ -1580,6 +1626,7 @@ import SwiftUI
         if sent, repetitions.isFirst(id) { feedback.play(direction.slot.cue) }
     }
     func sendNextTrack() -> HControlOutcome {
+        spotifyVolume.videoMusicGate.invalidate()
         let result = desktopCommands.toggleCurrentMedia(nextTrack: true)
         return .init(result.diagnostic == "sent" ? .sent : .unavailable, message: result.message)
     }
@@ -1587,6 +1634,7 @@ import SwiftUI
         guard !quitting else { finishCommand(receipt, .superseded); return }
         guard let id = receipt ?? reserveSpeech(slot.rawValue, range: slot == .nextTrackPhrase ? nextTrackDetector.acceptedRange : musicPhraseDetector.acceptedRange,
             repeatAction: { [weak self] id in self?.requestMusic(slot, receipt: id) }) else { return }
+        spotifyVolume.videoMusicGate.invalidate()
         let result = desktopCommands.toggleCurrentMedia(nextTrack: slot == .nextTrackPhrase) { if repetitions.isFirst(id) { feedback.play(slot.cue) } }
         finishCommand(id, result.diagnostic == "sent" ? .submitted : .failedBeforeDispatch, detail: result.message)
         Diagnostics.shared.record("media.play_pause", info: ["phrase_slot": slot.rawValue, "outcome": result.diagnostic])
@@ -3208,6 +3256,9 @@ import SwiftUI
         quitting = false; busy = false; voiceTask = nil
         outputVolumeCommands.resume()
         spotifyVolume.setEnabled(lowerSpotifyDuringChat)
+        spotifyVolume.startVideoMusicObservation(enabled: restoreVideoMusicState) { [weak self] completion in
+            self?.videoBridge.probeMusicBridge(completion)
+        }
         voiceClarity.start()
         if voicePeerPriority.enabled { voicePeerMailbox.start() }
         updateVoiceCallMonitoring()
@@ -3223,6 +3274,7 @@ import SwiftUI
         updateListeningDelay = dockDelay
         if enabled { updateListeningDelay?.resumeActiveSession() }
         quitting = true
+        spotifyVolume.videoMusicGate.invalidate()
         permissionRecoveryPending = false; permissionRecoveryTask?.cancel(); permissionRecoveryTask = nil
         // Begin releasing H Chat's Voice audio path before other quit work. — Claude Opus 5.5; GPT-6.2 Sol
         voiceClarity.stop()

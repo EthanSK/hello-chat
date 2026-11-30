@@ -51,6 +51,9 @@ import SwiftUI
     private var reads: Task<Void, Never>?
     private var generation = 0
     private var spotifyObserver: NSObjectProtocol?
+    // The same payload-free Spotify event also invalidates pending video/music
+    // policy. The recipient owns a thread-safe counter; no new polling loop. — GPT-6.1 Sol
+    var onSpotifyPlaybackChange: @Sendable () -> Void = {}
 
     /// Production uses the defaults; checks inject every outside effect. — Claude Opus 5.5
     init(defaults: UserDefaults = .standard, reader: VoiceClarityReader = .live, hardware: VoiceClarityHardware? = nil,
@@ -192,9 +195,11 @@ import SwiftUI
     // notification's contents (track details) are never used. — Claude Opus 5.5
     private func observeSpotifyPlayback() {
         guard spotifyObserver == nil else { return }
+        let observedChange = onSpotifyPlaybackChange
         spotifyObserver = DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.spotify.client.PlaybackStateChanged"), object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
+            forName: Notification.Name("com.spotify.client.PlaybackStateChanged"), object: nil, queue: nil) { [weak self] _ in
+                observedChange()
+                Task { @MainActor [weak self] in
                     guard let self, self.started, self.enabled, self.duringMusicOnly, self.reads != nil else { return }
                     self.restartReads()
                 }

@@ -19,7 +19,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.9.27</string>
 	<key>CFBundleVersion</key>
-	<string>1159</string>
+	<string>1160</string>
 	<key>HChatAgentControlProtocol</key>
 	<integer>1</integer>
 	<key>HChatCommandReceiptVersion</key>
@@ -29,7 +29,7 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Lower Spotify volume during chat, restore it when chat ends, and see when Spotify is playing for Voice Clarity.</string>
+	<string>Control Spotify volume, restore it when chat ends, check playback for Voice Clarity, and pause Spotify when resuming a video.</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Process Codex audio during Voice chats for Voice Clarity. Audio stays on this Mac and is never saved.</string>
 	<key>NSHighResolutionCapable</key>

@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "identityVersion": 1,
+  "owner": "AgentFlow video bridge portable protocol",
+  "purpose": "Canonical Spotify source identity encoding; derived fixtures pin the SHA256 of this file. No runtime capability is implied by this specification.",
+  "digest": "SHA256 lowercase hexadecimal",
+  "encoding": {
+    "domainASCII": "AgentFlow.SpotifySource.v1",
+    "domainTerminatedByZeroByte": true,
+    "fieldsInOrder": [
+      {
+        "name": "bundleIdentifier",
+        "encoding": "UInt32BE UTF8 byte length followed by UTF8 bytes",
+        "exactValue": "com.spotify.client"
+      },
+      {
+        "name": "pid",
+        "encoding": "UInt32BE",
+        "minimum": 1,
+        "maximum": 2147483647
+      },
+      {
+        "name": "launchUnixMicroseconds",
+        "encoding": "UInt64BE",
+        "derivation": "floor(NSRunningApplication.launchDate.timeIntervalSince1970 * 1000000)",
+        "minimum": 1,
+        "maximum": 9007199254740991
+      },
+      {
+        "name": "trackIdentifier",
+        "encoding": "UInt32BE UTF8 byte length followed by exact case-preserved UTF8 bytes",
+        "maximumUTF8Bytes": 256,
+        "requiredPrefix": "spotify:",
+        "allowedUnicodeScalars": "CharacterSet.alphanumerics union :%._-"
+      }
+    ]
+  },
+  "unknownWhen": [
+    "Missing or unstable running-process identity before/after the exact track read",
+    "Missing or invalid process launch date",
+    "Missing or invalid track identifier",
+    "Unavailable permission or read"
+  ],
+  "privacy": "Raw track identifiers remain in memory and synthetic fixtures only; do not log, persist or publish real track identifiers. Identity digests are not authentication or secrets.",
+  "fixturesAreSynthetic": true,
+  "goldenVectors": [
+    {
+      "name": "baseline",
+      "facts": {
+        "bundleIdentifier": "com.spotify.client",
+        "pid": 4242,
+        "launchUnixMicroseconds": 1796000000123456,
+        "trackIdentifier": "spotify:track:0123456789ABCDEFGHIJKL"
+      },
+      "encodedHex": "4167656e74466c6f772e53706f74696679536f757263652e76310000000012636f6d2e73706f746966792e636c69656e740000109200066173d60622400000002473706f746966793a747261636b3a303132333435363738394142434445464748494a4b4c",
+      "fingerprint": "ae1b0625ce6a60e7d4fba278a30ea9d2eaa7703dfe29aa6bff7638a3ef2f9216"
+    },
+    {
+      "name": "different-process",
+      "facts": {
+        "bundleIdentifier": "com.spotify.client",
+        "pid": 4243,
+        "launchUnixMicroseconds": 1796000000123456,
+        "trackIdentifier": "spotify:track:0123456789ABCDEFGHIJKL"
+      },
+      "encodedHex": "4167656e74466c6f772e53706f74696679536f757263652e76310000000012636f6d2e73706f746966792e636c69656e740000109300066173d60622400000002473706f746966793a747261636b3a303132333435363738394142434445464748494a4b4c",
+      "fingerprint": "0656c58bbcd0006436fa116181d84cfa47185de7eec3b345388e980a3e36c340"
+    },
+    {
+      "name": "reused-pid-new-launch",
+      "facts": {
+        "bundleIdentifier": "com.spotify.client",
+        "pid": 4242,
+        "launchUnixMicroseconds": 1796000001123456,
+        "trackIdentifier": "spotify:track:0123456789ABCDEFGHIJKL"
+      },
+      "encodedHex": "4167656e74466c6f772e53706f74696679536f757263652e76310000000012636f6d2e73706f746966792e636c69656e740000109200066173d61564800000002473706f746966793a747261636b3a303132333435363738394142434445464748494a4b4c",
+      "fingerprint": "89f61b029b43510d5eb7201b4b2c6411670f8067bd86e57ece891a7015326087"
+    },
+    {
+      "name": "different-track",
+      "facts": {
+        "bundleIdentifier": "com.spotify.client",
+        "pid": 4242,
+        "launchUnixMicroseconds": 1796000000123456,
+        "trackIdentifier": "spotify:track:ABCDEFGHIJKLMNOPQRSTUV"
+      },
+      "encodedHex": "4167656e74466c6f772e53706f74696679536f757263652e76310000000012636f6d2e73706f746966792e636c69656e740000109200066173d60622400000002473706f746966793a747261636b3a4142434445464748494a4b4c4d4e4f50515253545556",
+      "fingerprint": "0d23aa2edffd3e9dd159a3d2ef1d82117bb1dbd292761b2929ff5c90e874d2a8"
+    }
+  ]
+}

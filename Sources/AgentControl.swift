@@ -220,7 +220,10 @@ import Foundation
         add("video.control", "action", ["command": .oneOf(VideoCommand.allCases.map(\.rawValue))]) { [model] request in
             guard let command = VideoCommand(rawValue: request.string("command")) else { throw HControlFailure.invalid("Unknown video command.") }
             let result = await withCheckedContinuation { continuation in
-                model.videoBridge.sendIfAvailable(command, seconds: model.rewindVideoSeconds, shouldSend: { request.current(at: Date().timeIntervalSince1970) }) { continuation.resume(returning: $0) }
+                // The same command owner as Home and speech, including its saved
+                // previous-music choice and action-time request guard. — GPT-6.1 Sol
+                model.requestVideo(command, shouldSend: { request.current(at: Date().timeIntervalSince1970) },
+                    completion: { continuation.resume(returning: $0) })
             }
             return .init(result.confirms(command) ? .confirmed : (result == .unconfirmed ? .unknown : .unavailable), message: result.summary(for: command))
         }
