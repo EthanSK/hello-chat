@@ -145,14 +145,21 @@ import Foundation
         let suite = "HChatHeadsetDefault-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        let seeded = SpeakerOutputSettings().addingHeadsetDefault(in: defaults, avoiding: [])!
-        check(seeded.receiptTarget("headset") == "jlab go work pop" && seeded.receiptTarget("headphones") == "jlab go work pop", "Headset is a shipped default")
+        let fresh = SpeakerOutputSettings()
+        check(fresh.addingHeadsetDefault(in: defaults, avoiding: []) == nil && defaults.data(forKey: SpeakerOutputSettings.defaultsKey) == nil,
+              "A fresh profile never saves a personal JLab destination")
+        check(!defaults.bool(forKey: "speakerHeadsetDefault20261128"), "A missing mapping does not consume its alias upgrade")
+        var configured = fresh
+        configured.destinations = [.init(names: "Desk headset", output: "JLab GO Work Pop")]
+        let seeded = configured.addingHeadsetDefault(in: defaults, avoiding: [])!
+        check(seeded.receiptTarget("headset") == "jlab go work pop" && seeded.receiptTarget("headphones") == "jlab go work pop", "Headset aliases upgrade the configured JLab destination")
         var deleted = seeded; deleted.destinations = []
         check(deleted.addingHeadsetDefault(in: defaults, avoiding: []) == nil, "A later deletion stays effective")
         defaults.removePersistentDomain(forName: suite)
         var custom = SpeakerOutputSettings(); custom.destinations = [.init(names: "Headset", output: "User’s other headset")]
         let merged = custom.addingHeadsetDefault(in: defaults, avoiding: []) ?? custom
-        check(merged.receiptTarget("Headset") == "user’s other headset" && merged.destinations.first == custom.destinations.first, "Saved personal routing wins")
+        check(merged.receiptTarget("Headset") == "user’s other headset" && merged == custom,
+              "Another user's headset remains exact without an extra JLab row")
         print("Passed \(checks) native navigation, Next Track and shipped-default checks; no event posted")
     }
 }

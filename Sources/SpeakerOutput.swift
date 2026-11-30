@@ -113,19 +113,16 @@ struct SpeakerOutputSettings: Codable, Equatable {
         return next
     }
     // Ethan wants requested dictionary additions in every build, not only his local settings.
-    // Add the Headset row once; conflicting/custom destinations and later deletions win. — GPT-6.1 Sol
+    // Upgrade aliases on the configured headset once, without inserting personal hardware.
+    // Other destinations and later deletions win. Found by Gemini 4 Neon.
+    // Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
     func addingHeadsetDefault(in defaults: UserDefaults, avoiding otherPatterns: [PhrasePattern]) -> Self? {
         let key = "speakerHeadsetDefault20261128"
         guard !defaults.bool(forKey: key) else { return nil }
+        let output = "JLab GO Work Pop"
+        guard let index = destinations.firstIndex(where: { $0.output == output }) else { return nil }
         defer { defaults.set(true, forKey: key) }
         var next = self
-        let output = "JLab GO Work Pop"
-        let index: Int
-        if let existing = next.destinations.firstIndex(where: { $0.output == output }) { index = existing }
-        else {
-            next.destinations.append(.init(id: UUID(uuidString: "8C59DC3D-E619-405A-A7E9-C82D78638359")!, names: "", output: output))
-            index = next.destinations.count - 1
-        }
         for name in ["Headset", "Headphones", "JLab", output] where !Self.lines(next.destinations[index].names).contains(name) {
             let before = next.destinations[index].names
             next.destinations[index].names = ([before, name].filter { !$0.isEmpty }).joined(separator: "\n")
