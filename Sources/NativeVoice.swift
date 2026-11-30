@@ -188,8 +188,21 @@ import Foundation
         guard state.accessibilityAllowed else {
             throw BridgeError.message("Allow Accessibility for Hello Chat in System Settings.")
         }
-        let waitForApplication = state.pid == nil || state.applicationLaunching || !state.applicationHasWindow
+        guard state.pid != nil || state.applicationAbsent else {
+            throw BridgeError.message("Couldn't identify the active Codex window.")
+        }
+        let windowStateKnown = state.applicationWindowStateKnown ?? state.controlsComplete
+        let waitForApplication = state.pid == nil || state.applicationLaunching
+            || (windowStateKnown && !state.applicationHasWindow)
             || (!state.applicationReady && state.controlsComplete)
+        // Waiting for an existing renderer is not permission to reopen it.
+        // Ethan's no-extra-window requirement also applies when AX is unreadable
+        // or process discovery is ambiguous. Only proven absence or a confirmed
+        // closed last window permits launch; fresh Voice controls still win.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        let openApplication = state.pid == nil && state.applicationAbsent
+            || (!state.applicationLaunching && windowStateKnown && !state.applicationHasWindow
+                && state.microphone == nil && !state.endControlAvailable)
         // A newly launched desktop can read its saved speed as soon as its renderer starts.
         let prepareBeforeLaunch = state.pid == nil && transport.launch != nil
         if prepareBeforeLaunch {
@@ -201,7 +214,7 @@ import Foundation
         var relaunchedAfterExit = false
         var launchedAt = transport.now()
         var launchDeadline = launchedAt + launchTimeout
-        if waitForApplication, let launch = transport.launch {
+        if openApplication, let launch = transport.launch {
             try checkStartAllowed()
             diagnostics?.record("voice.application.launch_requested")
             try opening.beforeRemoteDispatch?()
@@ -225,7 +238,8 @@ import Foundation
                 throw BridgeError.message("Codex didn't open. Try again.")
             }
             try checkStartAllowed()
-            if state.pid == nil, lastObservedPID != nil, !relaunchedAfterExit, let launch = transport.launch {
+            if state.pid == nil, state.applicationAbsent, lastObservedPID != nil,
+               !relaunchedAfterExit, let launch = transport.launch {
                 // A user restart can remove the old process after our first
                 // reopen request. Retry launch once, never retry the Voice key.
                 relaunchedAfterExit = true

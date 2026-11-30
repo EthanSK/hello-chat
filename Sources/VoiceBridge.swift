@@ -167,7 +167,8 @@ struct VoiceBridge {
                              applicationLaunching: app.map { !$0.isFinishedLaunching } ?? false,
                              applicationHasWindow: controls.hasWindow,
                              applicationHasWebContent: controls.webContentReady,
-                             applicationAbsent: candidates.isEmpty)
+                             applicationAbsent: candidates.isEmpty,
+                             applicationWindowStateKnown: controls.windowStateKnown)
     }
 
     // Passive, one-shot reads only. No AXPress, focus/activation writes or pointer automation.
@@ -315,6 +316,7 @@ struct VoiceBridge {
         var windowReady = false
         var webContentReady = false
         var hasWindow = false
+        var windowStateKnown = false
     }
     private struct Identity: Hashable {
         let element: AXUIElement
@@ -401,7 +403,14 @@ struct VoiceBridge {
         // controls. Electron's nested web content can be deeper than native controls.
         // A real Codex window reaches depth 46 and exceeds 3,000 nodes even idle.
         // Keep the two-second deadline while allowing that complete negative scan.
-        let windows = read(kAXWindowsAttribute, root) as? [AXUIElement] ?? []
+        let windowList = read(kAXWindowsAttribute, root) as? [AXUIElement]
+        result.windowStateKnown = windowList != nil
+        // Unsupported, missing or malformed windows cannot establish a complete
+        // negative scan or authorize a native reopen. Preserve an existing AX
+        // failure so its bounded stale-element recovery still applies.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        if windowList == nil && !readFailed { fail("windows_unavailable") }
+        let windows = windowList ?? []
         result.hasWindow = !windows.isEmpty
         var queue: [(AXUIElement, Int)] = (windows.isEmpty ? [root] : windows).map { ($0, 0) }
         var seen = Set<Identity>()

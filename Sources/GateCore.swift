@@ -1242,6 +1242,10 @@ struct VoiceSnapshot: Codable {
     var applicationHasWindow = true
     var applicationHasWebContent = true
     var applicationAbsent = false
+    // A failed AX window read is unknown, not proof that the last window closed.
+    // Optional for older snapshots; production always supplies the actual fact.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    var applicationWindowStateKnown: Bool? = nil
     var callPresent: Bool { pid != nil && inputRunning }
 
     // Codex exposes End on a pending Voice panel before audio is connected.

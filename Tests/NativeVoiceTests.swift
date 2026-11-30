@@ -406,11 +406,84 @@ import Foundation
         precondition(recoveredInitialApp == .muted && lookupReads == 2,
                      "A transient initial application lookup recovers before deciding Voice is absent")
 
+        var unknownWindowOpens = 0, unknownWindowStarts = 0
+        let unreadableWindow = NativeVoice(transport: .init(snapshot: {
+            if unknownWindowStarts > 0 { return state(.listening) }
+            var value = state()
+            value.applicationHasWindow = false
+            value.applicationReady = false
+            value.controlsComplete = false
+            if unknownWindowOpens > 0 { value = state() }
+            return value
+        }, send: { _, _ in unknownWindowStarts += 1 }, activate: { _ in fatalError("No activation") },
+        launch: { unknownWindowOpens += 1 }), minimumLaunchWait: 0)
+        _ = try await unreadableWindow.start()
+        precondition(unknownWindowOpens == 0 && unknownWindowStarts == 1,
+                     "An unreadable window list must not reopen an already identified Codex process")
+
+        for alreadyLaunching in [false, true] {
+            var clock: TimeInterval = 0, reopens = 0, starts = 0
+            let waitingRenderer = NativeVoice(transport: .init(snapshot: {
+                if starts > 0 { return state(.listening) }
+                var value = state()
+                value.applicationLaunching = alreadyLaunching && clock < 1
+                value.applicationHasWindow = !alreadyLaunching || clock >= 1
+                value.applicationReady = clock >= 1
+                value.applicationWindowStateKnown = true
+                return value
+            }, send: { _, _ in
+                precondition(clock >= 5, "Existing launch readiness keeps the original settling bound")
+                starts += 1
+            }, activate: { _ in fatalError("No activation") }, launch: { reopens += 1 },
+            now: { clock }, wait: { clock += $0 }))
+            _ = try await waitingRenderer.start()
+            precondition(reopens == 0 && starts == 1,
+                         "A launching process or unready existing renderer is awaited without another reopen")
+        }
+        var ambiguousLaunches = 0, ambiguousPrepares = 0
+        let ambiguousApp = NativeVoice(transport: .init(snapshot: {
+            var value = state(); value.pid = nil; value.controlsComplete = false
+            return value
+        }, send: { _, _ in fatalError("No Start with ambiguous process identity") }, activate: { _ in },
+        launch: { ambiguousLaunches += 1 }, prepareNewVoiceSpeed: { _, _ in ambiguousPrepares += 1 }))
+        do { _ = try await ambiguousApp.start(); fatalError("Ambiguous identity must refuse") }
+        catch { precondition(error.localizedDescription == "Couldn't identify the active Codex window.") }
+        precondition(ambiguousLaunches == 0 && ambiguousPrepares == 0,
+                     "Remaining application candidates are not permission to launch or change defaults")
+
+        var lookupClock: TimeInterval = 0, lookupOpens = 0
+        let uncertainAfterReopen = NativeVoice(transport: .init(snapshot: {
+            var value = state(); value.applicationReady = false; value.applicationHasWindow = false
+            value.applicationWindowStateKnown = lookupOpens == 0
+            if lookupOpens > 0 { value.pid = nil; value.controlsComplete = false }
+            return value
+        }, send: { _, _ in fatalError("No Start while identity remains unknown") }, activate: { _ in },
+        launch: { lookupOpens += 1 }, now: { lookupClock }, wait: { lookupClock += $0 }),
+        launchTimeout: 0.9, minimumLaunchWait: 0)
+        do { _ = try await uncertainAfterReopen.start(); fatalError("Unknown identity must time out") } catch { }
+        precondition(lookupOpens == 1, "An unknown lookup after reopen is not proof that a second launch is needed")
+
+        let unreadableActive = NativeVoice(transport: .init(snapshot: {
+            var value = state(.listening); value.applicationHasWindow = false
+            value.applicationWindowStateKnown = false; value.controlsComplete = false
+            return value
+        }, send: { _, _ in fatalError("Existing call receives no Start") }, activate: { _ in },
+        launch: { fatalError("Positive Voice controls must not reopen Codex") }))
+        _ = try await unreadableActive.start()
+        precondition(unreadableActive.connected)
+
+        var oldWire = try JSONSerialization.jsonObject(with: JSONEncoder().encode(state())) as! [String: Any]
+        oldWire.removeValue(forKey: "applicationWindowStateKnown")
+        let oldSnapshot = try JSONDecoder().decode(VoiceSnapshot.self, from: JSONSerialization.data(withJSONObject: oldWire))
+        precondition(oldSnapshot.applicationWindowStateKnown == nil && oldSnapshot.pid == 123,
+                     "Older snapshot envelopes remain decodable without the optional window fact")
+        print("Startup window decisions: unknown windows, existing launch/renderer, ambiguous process, uncertain exit, active call and legacy snapshot passed")
+
         var preparedForColdLaunch = false
         var launched = false, launchCount = 0, readinessReads = 0, launchCommands: [String] = []
         let closedApp = NativeVoice(transport: .init(snapshot: {
             var value = state()
-            if !launched { value.pid = nil; value.controlsComplete = false; return value }
+            if !launched { value.pid = nil; value.applicationAbsent = true; value.controlsComplete = false; return value }
             readinessReads += 1
             value.applicationReady = readinessReads >= 3
             if !launchCommands.isEmpty { value = state(.listening) }
@@ -438,6 +511,7 @@ import Foundation
             let settled = NativeVoice(transport: .init(snapshot: {
                 var value = state()
                 value.pid = opened ? 123 : nil
+                value.applicationAbsent = !opened
                 value.applicationReady = opened && clock >= readyAt
                 value.applicationHasWebContent = opened
                 if commands > 0 { value = state(.listening) }
@@ -469,6 +543,7 @@ import Foundation
                 value.pid = 456
                 if replacementSends > 0 { value.microphone = .listening }
             }
+            value.applicationAbsent = value.pid == nil
             return value
         }, send: { _, pid in
             precondition(pid == 456 && replacementClock >= 11, "Replacement receives its full five-second minimum")
@@ -481,7 +556,7 @@ import Foundation
         var launchFoundCall = false, adoptedLaunches = 0
         let launchAdoption = NativeVoice(transport: .init(snapshot: {
             if launchFoundCall { return state(.listening) }
-            var value = state(); value.pid = nil; return value
+            var value = state(); value.pid = nil; value.applicationAbsent = true; return value
         }, send: { _, _ in fatalError("Never send Start when launch discovers an existing call") },
         activate: { _ in }, launch: { launchFoundCall = true; adoptedLaunches += 1 }))
         _ = try await launchAdoption.start()
@@ -501,7 +576,7 @@ import Foundation
         let exitsDuringReopen = NativeVoice(transport: .init(snapshot: {
             var value = state()
             if raceLaunches == 0 { value.applicationHasWindow = false; value.applicationReady = false }
-            else if raceLaunches == 1 { value.pid = nil; value.applicationReady = false }
+            else if raceLaunches == 1 { value.pid = nil; value.applicationAbsent = true; value.applicationReady = false }
             else { value.pid = 456; if !raceCommands.isEmpty { value.microphone = .listening } }
             return value
         }, send: { command, pid in
@@ -523,6 +598,7 @@ import Foundation
         var readinessLaunches = 0, unreadyCommands = 0
         let neverReady = NativeVoice(transport: .init(snapshot: {
             var value = state(); value.pid = readinessLaunches == 0 ? nil : 123
+            value.applicationAbsent = value.pid == nil
             value.applicationReady = false; return value
         }, send: { _, _ in unreadyCommands += 1 }, activate: { _ in },
         launch: { readinessLaunches += 1 }), launchTimeout: 0.01)
@@ -530,7 +606,7 @@ import Foundation
         precondition(readinessLaunches == 1 && unreadyCommands == 0, "A launch timeout neither relaunches nor sends blindly")
 
         let launchFailure = NativeVoice(transport: .init(snapshot: {
-            var value = state(); value.pid = nil; return value
+            var value = state(); value.pid = nil; value.applicationAbsent = true; return value
         }, send: { _, _ in fatalError("Failed launch must send nothing") }, activate: { _ in },
         launch: { throw BridgeError.message("not installed") }))
         do { _ = try await launchFailure.start(); fatalError("Missing installation must fail") }
@@ -539,7 +615,7 @@ import Foundation
         var finishLaunch: CheckedContinuation<Void, Never>?
         var launchCancelledCommands = 0
         let cancelledLaunch = NativeVoice(transport: .init(snapshot: {
-            var value = state(); value.pid = nil; return value
+            var value = state(); value.pid = nil; value.applicationAbsent = true; return value
         }, send: { _, _ in launchCancelledCommands += 1 }, activate: { _ in }, launch: {
             await withCheckedContinuation { finishLaunch = $0 }
         }))

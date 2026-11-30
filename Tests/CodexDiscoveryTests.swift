@@ -15,6 +15,7 @@ import ApplicationServices
         precondition(!allowed("/Applications/Codex.app", "/Applications/Codex.app/Contents/MacOS/Codex", id: "com.example.other"))
         precondition(!allowed("/Applications/Codex.app", "/Applications/Codex.app/Contents/MacOS/Changed", reported: "/Applications/Codex.app/Contents/MacOS/Codex"))
         controlRecovery()
+        windowReadEvidence()
         print("Codex discovery: standard, legacy, relocated, and rejected identity checks passed")
     }
     // Exercise the production collector with detached AX handles and injected
@@ -114,6 +115,33 @@ import ApplicationServices
         let search = Fixture(); search.searchStale = true
         check(search.scan().complete); check(search.passes == 2)
         print("Codex detached-control collector: \(checks) checks passed; no native reads or UI actions")
+    }
+
+    // Exercise actual collector failures without live AX reads. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    static func windowReadEvidence() {
+        let root = AXUIElementCreateApplication(80000)
+        let cases: [(AXError, CFTypeRef?, Bool)] = [
+            (.success, [] as CFArray, true),
+            (.success, "malformed" as CFString, false),
+            (.cannotComplete, nil, false), (.attributeUnsupported, nil, false), (.noValue, nil, false)
+        ]
+        for (error, value, known) in cases {
+            var e = VoiceBridge.ControlReadEnvironment()
+            e.allowed = { _ in true }; e.lifetime = { _ in Date(timeIntervalSince1970: 1) }
+            e.now = { Date(timeIntervalSince1970: 100) }; e.application = { _ in root }
+            e.timeout = { _, _ in }; e.enableUI = { _ in }; e.recovered = { _ in fatalError("No stale recovery") }
+            e.attribute = { name, _ in
+                if name == kAXWindowsAttribute { return (error, value) }
+                if name == kAXRoleAttribute { return (.success, "AXApplication" as CFString) }
+                if [kAXChildrenAttribute, "AXChildrenInNavigationOrder"].contains(name) { return (.success, [] as CFArray) }
+                return (.noValue, nil)
+            }
+            let controls = VoiceBridge.voiceControls(123, environment: e)
+            precondition(controls.windowStateKnown == known && !controls.hasWindow)
+            precondition(controls.complete == known,
+                         "Only a successful empty array proves no windows; failed or malformed reads stay unknown")
+        }
+        print("Codex window collector: five actual empty/malformed/failed read cases passed; no native reads")
     }
 
 }
