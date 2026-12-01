@@ -21,6 +21,8 @@ import XCTest
         var cues: [String] = []
         var mediaPairs = 0
         var allowTarget = true
+        var homeShows = 0
+        var events: [String] = []
     }
     private func model(_ effects: Effects) throws -> GateModel {
         guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
@@ -32,7 +34,17 @@ import XCTest
         UserDefaults.standard.removeObject(forKey: "disabledCommands")
         let feedback = FeedbackSounds(locate: { URL(fileURLWithPath: "/fixture/" + $0.rawValue) },
             createPlayer: { url in Player { effects.cues.append(url.lastPathComponent) } }, record: { _, _, _ in })
-        let model = GateModel(enableSpotifyControl: false, feedback: feedback)
+        // Even an unexpected Wake/End/audio match must stay inside inert ports.
+        // New mixed-command fixtures must never use NativeVoice.live. — GPT-6.1 Sol
+        let native = NativeVoice(transport: .init(snapshot: {
+            VoiceSnapshot(pid: 123, inputRunning: true, recorderRunning: false,
+                microphone: .listening, accessibilityAllowed: true)
+        }, send: { _, _ in XCTFail("No real Voice shortcut"); throw CancellationError() },
+            activate: { _ in XCTFail("No activation"); throw CancellationError() },
+            requestEnd: { XCTFail("No real End"); throw CancellationError() },
+            startSession: { .interactive }, physicalInput: { [0] }))
+        let model = GateModel(enableSpotifyControl: false, voice: native, feedback: feedback)
+        model.openHome = { effects.homeShows += 1; effects.events.append("Home") }
         model.bringHomeForward = false
         let pid = try XCTUnwrap(NSWorkspace.shared.frontmostApplication?.processIdentifier)
         let target = AppCandidate(id: "fixture.active", names: ["Fixture"], url: nil, pid: pid)
@@ -48,8 +60,85 @@ import XCTest
         model.desktopCommands = DesktopCommands(environment: environment)
         model.historyNavigation.session = { .interactive }; model.historyNavigation.trusted = { true }
         model.historyNavigation.frontmost = { pid }
-        model.historyNavigation.post = { pair, _ in effects.buttons.append(pair[0].getIntegerValueField(.mouseEventButtonNumber)) }
+        model.historyNavigation.post = { pair, _ in
+            let button = pair[0].getIntegerValueField(.mouseEventButtonNumber)
+            effects.buttons.append(button); effects.events.append(button == 3 ? "Back" : "Forward")
+        }
         return model
+    }
+    private func journalEntries() throws -> [SpokenCommandJournal.Entry] {
+        let file = AppPaths.support.appendingPathComponent("CommandReceipts/recent.json")
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        return try JSONDecoder().decode([SpokenCommandJournal.Entry].self, from: Data(contentsOf: file))
+    }
+    func testFirstOpeningShowsLiveTranscriptionWithoutQuietOrDuplicateCallback() async throws {
+        for timed in [false, true] {
+            let effects = Effects(), model = try model(effects)
+            let before = Set(try journalEntries().map(\.id))
+            let opening = "Hello chat show live transcription. Hello chat"
+            let spans = timed ? PhraseMatcher.words(opening).enumerated().map {
+                (word: $0.element, start: Double($0.offset) * 0.08, end: Double($0.offset) * 0.08 + 0.07)
+            } : []
+            XCTAssertTrue(model.commandFixtureFrame(opening, reset: true, timings: spans))
+            XCTAssertEqual(effects.homeShows, 1)
+            XCTAssertEqual(model.homeRevealRequest?.section, .liveTranscription)
+            let sent = try journalEntries().filter { !before.contains($0.id) && $0.action == PhraseSlot.showTranscriptionPhrase.rawValue }
+            XCTAssertEqual(sent.count, 1); XCTAssertEqual(sent.first?.phase, .submitted)
+            let cue = PhraseSlot.showTranscriptionPhrase.cue.rawValue
+            XCTAssertEqual(effects.cues.filter { $0 == cue }.count, 1)
+            XCTAssertTrue(effects.cues.allSatisfy { $0 == cue || $0 == PhraseSlot.wakePhrase.cue.rawValue }, "A later distinct Wake retains its own established behavior")
+            XCTAssertTrue(model.commandFixtureFrame(opening, timings: spans))
+            XCTAssertEqual(effects.homeShows, 1); XCTAssertEqual(effects.cues.filter { $0 == cue }.count, 1)
+            await model.notificationReplies.shutdown()
+        }
+    }
+    func testRapidDifferentCommandsRunFromSuccessiveFramesWithoutSilentCooldown() async throws {
+        let effects = Effects(), model = try model(effects)
+        for (index, text) in ["Hello chat show live transcription", "Hello chat show live transcription go forward",
+                              "Hello chat show live transcription go forward next track"].enumerated() {
+            XCTAssertTrue(model.commandFixtureFrame(text, reset: index == 0))
+            XCTAssertEqual(effects.homeShows, 1)
+            XCTAssertEqual(effects.buttons.count, min(index, 1))
+            XCTAssertEqual(effects.mediaPairs, index == 2 ? 1 : 0)
+            XCTAssertEqual(effects.cues.count, index + 1)
+            XCTAssertTrue(model.commandFixtureFrame(text))
+            XCTAssertEqual(effects.cues.count, index + 1)
+        }
+        XCTAssertEqual(effects.buttons, [4])
+        XCTAssertEqual(effects.cues, [PhraseSlot.showTranscriptionPhrase.cue.rawValue, "Forward", "NextTrack"])
+        await model.notificationReplies.shutdown()
+    }
+    func testCoalescedDifferentCommandsAreAllAdmittedOnceAndMentionGuardsStayClosed() async throws {
+        let effects = Effects(), model = try model(effects)
+        let text = "Hello chat show live transcription go forward next track"
+        XCTAssertTrue(model.commandFixtureFrame(text, reset: true))
+        XCTAssertEqual(effects.homeShows, 1); XCTAssertEqual(effects.buttons, [4]); XCTAssertEqual(effects.mediaPairs, 1)
+        XCTAssertEqual(effects.cues.count, 3)
+        XCTAssertTrue(model.commandFixtureFrame(text))
+        XCTAssertEqual(effects.cues.count, 3)
+        for mention in ["I said hello chat show live transcription", "don't hello chat show live transcription"] {
+            XCTAssertTrue(model.commandFixtureFrame(mention, reset: true))
+            XCTAssertEqual(effects.homeShows, 1)
+            XCTAssertEqual(effects.cues.filter { $0 == PhraseSlot.showTranscriptionPhrase.cue.rawValue }.count, 1)
+            XCTAssertEqual(effects.buttons, [4]); XCTAssertEqual(effects.mediaPairs, 1)
+        }
+        model.setCommandEnabled(false, command: try XCTUnwrap(HomeCommand.containing(.showTranscriptionPhrase)))
+        XCTAssertTrue(model.commandFixtureFrame("Hello chat show live transcription", reset: true))
+        XCTAssertEqual(effects.homeShows, 1)
+        model.setCommandEnabled(true, command: try XCTUnwrap(HomeCommand.containing(.showTranscriptionPhrase)))
+        await model.notificationReplies.shutdown()
+    }
+    func testRepeatCountDoesNotSwallowTheFollowingDifferentCommandOrReorderItsEffects() async throws {
+        let effects = Effects(), model = try model(effects)
+        let text = "Go forward two times show live transcription"
+        XCTAssertTrue(model.commandFixtureFrame(text, reset: true))
+        for _ in 0..<200 where effects.homeShows == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(effects.buttons, [4, 4]); XCTAssertEqual(effects.homeShows, 1)
+        XCTAssertEqual(effects.events, ["Forward", "Forward", "Home"])
+        XCTAssertEqual(effects.cues, ["Forward", PhraseSlot.showTranscriptionPhrase.cue.rawValue])
+        XCTAssertTrue(model.commandFixtureFrame(text))
+        XCTAssertEqual(effects.events.count, 3)
+        await model.notificationReplies.shutdown()
     }
     func testArchivedPrefixTraversesSpeechReceiptMouseAndCueOncePerOccurrence() async throws {
         for timed in [false, true] {

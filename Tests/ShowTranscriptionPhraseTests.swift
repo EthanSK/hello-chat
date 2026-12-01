@@ -30,6 +30,59 @@ import Foundation
         once.audio(level: 0.2, seconds: 0.1, at: 0); once.update(slot.defaultText, at: 1)
         check(once.poll(at: 1, phrase: slot.defaultText, similar: false, rejectNegated: true, patterns: patterns, directOnly: true), "Accept once")
         check(!once.poll(at: 2, phrase: slot.defaultText, similar: false, rejectNegated: true, patterns: patterns, directOnly: true), "A repeated hypothesis does not reopen Home")
+        // Ethan's first request followed Start in the same recognizer context; no
+        // post-keyword silence may be required while playback keeps supplying words.
+        // Preserve the production all-configured-pattern sequence path. — GPT-6.1 Sol
+        let sequencePatterns = PhraseSlot.allCases.flatMap { row in stock.phrases(for: row).map {
+            PhrasePattern(slot: row, text: $0, similar: true, dictionaries: .init())
+        } }
+        func acceptsSequence(_ text: String) -> Bool {
+            var detector = StandaloneWake()
+            detector.audio(level: 0.2, seconds: 0.1, at: 0)
+            detector.update(text, at: 1, commandSequence: DirectCommandSequence(text: text, patterns: sequencePatterns))
+            return detector.poll(at: 1, phrase: slot.defaultText, similar: true,
+                rejectNegated: true, patterns: patterns, directOnly: true)
+        }
+        check(acceptsSequence("Hello chat show live transcription. Hello chat"), "First saved opening accepts the distinct Show command immediately")
+        for earlier in ["Hello chat", "Mute chat", "Unmute chat", "Silence voice", "Silence chat", "Unsilence voice", "Codex width half", "Codex wide"] {
+            check(acceptsSequence(earlier + " show live transcription"), "A complete fixed command separates the next different command: " + earlier)
+        }
+        for text in ["I said hello chat show live transcription", "don't hello chat show live transcription",
+                     "the phrase hello chat show live transcription", "show chat hello chat show live transcription",
+                     "switch app hello chat show live transcription", "set volume hello chat show live transcription", "codex width half baked show live transcription",
+                     "codex wide if show live transcription"] {
+            check(!acceptsSequence(text), "Reference, negation or unfinished argument cannot authorize the following command: " + text)
+        }
+        // Cross-family coverage catches a fixed preset whose own continuation
+        // policy accidentally makes it a missing boundary for the next command.
+        let fixedSlots = PhraseSlot.allCases.filter {
+            ![PhraseSlot.switchAppPhrase, .openAppPhrase, .showChatPhrase, .spotifyVolumePhrase,
+              .outputVolumePhrase, .youtubeVolumePhrase, .setSpeedPhrase, .rewindVideoPhrase,
+              .rewindFivePhrase, .rewindTenPhrase, .sleepPhrase].contains($0)
+        }
+        let exactPatterns = PhraseSlot.allCases.map { PhrasePattern(slot: $0, text: $0.defaultText, similar: false, dictionaries: .init()) }
+        for repeated in [false, true] { for left in fixedSlots { for right in fixedSlots {
+            let text = left.defaultText + (repeated ? " two times " : " ") + right.defaultText
+            let target = PhrasePattern(slot: right, text: right.defaultText, similar: false, dictionaries: .init())
+            var detector = StandaloneWake()
+            detector.audio(level: 0.2, seconds: 0.1, at: 0)
+            detector.update(text, at: 1, commandSequence: DirectCommandSequence(text: text, patterns: exactPatterns))
+            check(detector.poll(at: 1, phrase: target.text, similar: false, rejectNegated: true,
+                patterns: [target], directOnly: true, collectOccurrences: true), "No quiet gate between fixed commands: " + left.rawValue + " → " + right.rawValue)
+        } } }
+        for text in ["Go forward zero times show live transcription", "Go forward 101 times show live transcription",
+                     "Codex width half two times baked show live transcription"] {
+            check(!acceptsSequence(text), "Invalid repeats and intervening prose cannot clear the context guard")
+        }
+        var streaming = StandaloneWake()
+        streaming.audio(level: 0.2, seconds: 0.1, at: 0)
+        for (index, text) in ["Hello chat show live transcription", "Hello chat show live transcription go forward",
+                              "Hello chat show live transcription go forward next track"].enumerated() {
+            streaming.update(text, at: 1, commandSequence: DirectCommandSequence(text: text, patterns: sequencePatterns))
+            let accepted = streaming.poll(at: 1, phrase: slot.defaultText, similar: true, rejectNegated: true,
+                patterns: patterns, directOnly: true, collectOccurrences: true)
+            check(accepted == (index == 0), "An expanded hypothesis cannot replay the earlier Show request")
+        }
         print("Show live transcription: \(checks) shared-matcher/default checks passed; no window or audio action.")
     }
 }

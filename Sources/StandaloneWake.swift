@@ -14,7 +14,7 @@ struct DirectCommandSequence {
     // Extraction of the existing mention vocabulary; hesitation and sequence roots
     // use the same words rather than maintaining another editable policy. — GPT-6.1 Sol
     static let protectedLead = referenceWords.union(["not", "never", "don", "dont", "t", "stop", "command", "configured", "literal"])
-    let ranges: [Range<Int>]
+    private let completedRanges: Set<Range<Int>>
     private let starts: [Int]
     private let ends: [Int]
     init(text: String, timings: [(word: String, start: Double, end: Double)]? = nil, patterns: [PhrasePattern],
@@ -26,7 +26,11 @@ struct DirectCommandSequence {
         for range in completeArguments where range.lowerBound >= 0 && range.upperBound <= words.count && !range.isEmpty {
             matches[range.lowerBound] = max(matches[range.lowerBound] ?? 0, range.upperBound)
         }
+        var widthCandidates = Set<Range<Int>>()
         for pattern in patterns where pattern.separatesDirectCommands {
+            if pattern.isWidthPreset {
+                widthCandidates.formUnion(pattern.matches(in: words, timings: timings, commandContinuation: { _ in true }).map { $0.start..<$0.end })
+            }
             for match in pattern.matches(in: words, timings: timings) {
                 // A spoken duration is complete only with its unit. Bare rewind
                 // keeps its existing final-frame/argument policy. — GPT-6.1 Sol
@@ -36,7 +40,17 @@ struct DirectCommandSequence {
                 matches[match.start] = max(matches[match.start] ?? 0, match.end)
             }
         }
+        // Width formerly accepted only an utterance ending or a conjunction. A
+        // complete next command also ends its argument; resolve backwards so two
+        // adjacent presets work without treating “half baked” as a command. — GPT-6.1 Sol
+        for candidate in widthCandidates.sorted(by: { $0.lowerBound > $1.lowerBound }) {
+            var next = candidate.upperBound
+            if case .value(_, let used) = CommandRepetition.count(in: words, after: next) { next += used }
+            while next < words.count && Self.polite.contains(words[next]) { next += 1 }
+            if matches[next] != nil { matches[candidate.lowerBound] = max(matches[candidate.lowerBound] ?? 0, candidate.upperBound) }
+        }
         var found = Set<Range<Int>>()
+        var commandEnds = Set<Int>()
         var visited = Set<Int>() // Many sentence/gap roots must not rescan the same long chain.
         var protectedCounts = [0]
         for word in words { protectedCounts.append(protectedCounts.last! + (Self.protectedLead.contains(word) ? 1 : 0)) }
@@ -56,11 +70,15 @@ struct DirectCommandSequence {
                 found.insert(cursor..<end)
                 cursor = end
                 if case .value(_, let used) = CommandRepetition.count(in: words, after: cursor) { cursor += used }
+                // The next request starts after this command's validated repeat
+                // count, not before “two times”. No extra pause. — GPT-6.1 Sol
+                commandEnds.insert(cursor)
             }
         }
-        ranges = found.sorted { $0.lowerBound < $1.lowerBound }
-        starts = ranges.map(\.lowerBound).sorted(); ends = ranges.map(\.upperBound).sorted()
+        completedRanges = found
+        starts = found.map(\.lowerBound).sorted(); ends = commandEnds.sorted()
     }
+    func contains(_ range: Range<Int>) -> Bool { completedRanges.contains(range) }
     private func insertion(_ value: Int, in values: [Int], afterEqual: Bool) -> Int {
         var lower = 0, upper = values.count
         while lower < upper {
@@ -270,7 +288,8 @@ struct StandaloneWake {
         var patternByRange: [Range<Int>: (index: Int, exact: Bool)] = [:]
         for (index, pattern) in patterns.enumerated() {
             let phraseWords = PhraseMatcher.words(pattern.text)
-            for match in pattern.matches(in: context, timings: wordTimings) {
+            for match in pattern.matches(in: context, timings: wordTimings,
+                commandContinuation: { commandSequence.contains($0) }) {
                 let range = match.start..<match.end
                 let exact = context[range].elementsEqual(phraseWords)
                 // Keep one occurrence for a shared action. The exact wording

@@ -799,14 +799,17 @@ struct PhrasePattern: Equatable {
     }
     var isBareNavigation: Bool { slot == .backPhrase || slot == .forwardPhrase }
     var isRewindCommand: Bool { slot?.isRewind == true }
+    var isWidthPreset: Bool { slot == .codexWidthHalfPhrase || slot == .codexWidePhrase }
     // A prefix awaiting an app/title/value is not a completed command boundary.
     // Derive wording from PhraseConfiguration, never a second list of triggers. — GPT-6.1 Sol
     var separatesDirectCommands: Bool {
         guard let slot else { return true }
-        return ![PhraseSlot.wakePhrase, .sleepPhrase, .mutePhrase, .unmutePhrase, .silentPhrase,
-                 .silencePhrase, .unsilencePhrase, .switchAppPhrase, .openAppPhrase,
-                 .showChatPhrase, .spotifyVolumePhrase, .outputVolumePhrase,
-                 .youtubeVolumePhrase, .setSpeedPhrase].contains(slot)
+        // Fixed Voice commands can precede another complete request in the same
+        // recognizer update (Ethan's Start then Show live transcription). Only
+        // prefixes with an unfinished argument stay excluded. — GPT-6.1 Sol
+        return ![PhraseSlot.switchAppPhrase, .openAppPhrase, .showChatPhrase,
+                 .spotifyVolumePhrase, .outputVolumePhrase, .youtubeVolumePhrase,
+                 .setSpeedPhrase].contains(slot)
     }
     // Existing exact custom commands could already own these formerly unsupported durations.
     // Cache only derived recognition ownership, never a second editable phrase store. — GPT-6.1 Sol
@@ -852,7 +855,8 @@ struct PhrasePattern: Equatable {
         let spoken = words.joined()
         return spoken == "unmute" || spoken == "unsilence"
     }
-    func matches(in tokens: [String], timings: [(word: String, start: Double, end: Double)]? = nil, forReservation: Bool = false) -> [(start: Int, end: Int)] {
+    func matches(in tokens: [String], timings: [(word: String, start: Double, end: Double)]? = nil, forReservation: Bool = false,
+                 commandContinuation: (Range<Int>) -> Bool = { _ in false }) -> [(start: Int, end: Int)] {
         if !customArgumentKeys.isEmpty && customArgumentKeys.contains(tokens.joined()) { return [] }
         let blockSplitUn = slot.map { [.muteMicrophone, .silenceSpeakers, .pauseVideo].contains($0.action) } ?? false
         let rewindBoundaries = slot == .rewindVideoPhrase ? DesktopSpeechBoundaries.indices(words: tokens, timings: timings, gap: DesktopSpeechBoundaries.commandGapSeconds) : []
@@ -866,6 +870,9 @@ struct PhrasePattern: Equatable {
             case .rewindVideoPhrase:
                 return RewindDuration.argument(rewindWords(after: match.end), after: match.end) != .invalid
             case .codexWidthHalfPhrase, .codexWidePhrase:
+                // A following validated command closes this fixed preset without a
+                // pause. Ordinary target-taking prose keeps the original guard. — GPT-6.1 Sol
+                if commandContinuation(match.start..<match.end) { return true }
                 // A preset has no free-form argument: “half baked” and discussion continuations
                 // must not resize a window. Keep the normal explicit repeat count. — GPT-6.1 Sol
                 if match.end == tokens.count || Array(tokens.dropFirst(match.end)) == ["please"] { return true }
