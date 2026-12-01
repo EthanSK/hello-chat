@@ -377,7 +377,7 @@ enum PhraseAction: String, CaseIterable {
 struct HomeCommand: Identifiable, Equatable {
     let id: String
     let slots: [PhraseSlot]
-    var title: String { slots.first?.settingsTitle ?? "Switch Output" }
+    var title: String { slots.first?.settingsTitle ?? "Switch audio" }
     // Captions show saved phrases in order, even when the first repeats the fixed title.
     // Spellings stay in their own editor; this is not a second matching rule. — GPT-6.1 Sol
     func phrases(in configuration: PhraseConfiguration) -> [String] {

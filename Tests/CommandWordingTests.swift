@@ -86,23 +86,55 @@ import Foundation
         reset()
         var speaker = SpeakerOutputSettings()
         speaker.destinations = [.init(names: "Kitchen", output: "Soundcore"), .init(names: "Headset", output: "JLab"), .init(names: "Computer", output: "Scarlett")]
-        check(SpeakerOutputSettings.lines(speaker.prefixes).first == "Switch output" && HomeCommand.speakerOutput.title == "Switch Output", "Output has the canonical title and prefix")
+        let stockPrefixes = SpeakerOutputSettings.lines(speaker.prefixes)
+        check(stockPrefixes == ["Switch audio", "Switch output", "Switch speakers", "Change audio", "Switch speaker", "Switch back"]
+            && HomeCommand.speakerOutput.title == "Switch audio", "Audio has the canonical title, prefix and aliases")
         for similar in [false, true] {
             let commands = speaker.commands(alternateSpellings: similar)
-            for text in ["Switch output Kitchen", "Switch output to Headset", "Switch speakers Computer"] {
-                check(commands.filter { $0.pattern.kind(for: text) != nil }.count == 1, "New and legacy output forms are unambiguous: " + text)
+            for text in ["Switch audio Kitchen", "Switch audio to Headset", "Switch output to Headset", "Switch speakers Computer",
+                         "Change audio Kitchen", "Switch speaker Kitchen", "Switch back to Kitchen"] {
+                check(commands.filter { $0.pattern.kind(for: text) != nil }.count == 1, "Stock output forms are unambiguous: " + text)
             }
         }
-        speaker.prefixes = "Switch speakers\nSwitch audio\nChange audio\nSwitch speaker\nSwitch back"
-        speaker.prefixSpellings = ["switchaudio": ["My old output words"]]
-        let upgraded = speaker.addingOutputDefault(in: defaults, avoiding: [])!
-        check(upgraded.destinations == speaker.destinations && upgraded.prefixSpellings == speaker.prefixSpellings, "Output upgrade preserves devices, aliases and dictionaries")
-        check(upgraded.prefixes == "Switch output\n" + speaker.prefixes, "Stock upgrade adds the primary without reordering older prefixes")
-        check(upgraded.addingOutputDefault(in: defaults, avoiding: []) == nil, "Output migration cannot restore a later deletion")
-        reset(); speaker.prefixes = "Route my audio"
-        check(speaker.addingOutputDefault(in: defaults, avoiding: []) == nil, "Custom prefixes remain exact")
-        reset(); speaker.prefixes = "Switch speakers\nSwitch audio\nChange audio\nSwitch speaker\nSwitch back"
-        check(speaker.addingOutputDefault(in: defaults, avoiding: [PhrasePattern(text: "Switch output Kitchen", similar: false)]) == nil, "An existing command prevents the stock prefix from taking over")
+
+        let preOutputPrefixes = "Switch speakers\nSwitch audio\nChange audio\nSwitch speaker\nSwitch back"
+        let previousOutputPrefixes = "Switch output\n" + preOutputPrefixes
+        let previousOutputMigration = "speakerOutputPrimary20261128"
+        speaker.prefixes = previousOutputPrefixes
+        speaker.prefixSpellings = ["switchaudio": ["My old output words"], "switchoutput": []]
+        defaults.set(true, forKey: previousOutputMigration)
+        speaker.save(to: defaults)
+        let upgraded = speaker.promotingAudioDefault(in: defaults, avoiding: [])!
+        check(upgraded.destinations == speaker.destinations && upgraded.prefixSpellings == speaker.prefixSpellings,
+            "Audio upgrade preserves devices and custom spellings, including an empty override")
+        check(upgraded.prefixes == SpeakerOutputSettings.defaultPrefixes, "Stock upgrade moves audio to the first row")
+        check(SpeakerOutputSettings.load(from: defaults) == upgraded, "Stock upgrade persists the complete settings")
+        var deleted = upgraded
+        deleted.prefixes = stockPrefixes.dropFirst().joined(separator: "\n")
+        deleted.save(to: defaults)
+        check(deleted.promotingAudioDefault(in: defaults, avoiding: []) == nil
+            && SpeakerOutputSettings.load(from: defaults) == deleted, "Audio migration cannot restore a later deletion")
+
+        reset()
+        speaker.prefixes = preOutputPrefixes
+        check(speaker.promotingAudioDefault(in: defaults, avoiding: [])?.prefixes == SpeakerOutputSettings.defaultPrefixes,
+            "Installations that missed the output upgrade get both the new primary and the output alias")
+        reset()
+        defaults.set(true, forKey: previousOutputMigration)
+        speaker.save(to: defaults)
+        check(speaker.promotingAudioDefault(in: defaults, avoiding: []) == nil
+            && SpeakerOutputSettings.load(from: defaults) == speaker, "A deleted output alias stays deleted")
+
+        reset()
+        speaker.prefixes = "Route my audio\n" + previousOutputPrefixes
+        speaker.save(to: defaults)
+        check(speaker.promotingAudioDefault(in: defaults, avoiding: []) == nil
+            && SpeakerOutputSettings.load(from: defaults) == speaker, "Custom priority and aliases remain exact")
+        reset()
+        speaker.prefixes = preOutputPrefixes
+        speaker.save(to: defaults)
+        check(speaker.promotingAudioDefault(in: defaults, avoiding: [PhrasePattern(text: "Switch output Kitchen", similar: false)]) == nil
+            && SpeakerOutputSettings.load(from: defaults) == speaker, "An existing command keeps ownership of the older output alias")
         print("Command wording: \(checks) checks passed")
     }
 }

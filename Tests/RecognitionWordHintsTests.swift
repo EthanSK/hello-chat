@@ -8,7 +8,7 @@ import Foundation
         let stock = PhraseConfiguration(rows: rows)
         let enabled = Set(PhraseSlot.allCases)
         func hints(_ configuration: PhraseConfiguration = stock, enabled: Set<PhraseSlot> = enabled,
-                   speaker: String? = "Switch output", custom: [String] = [], notification: [String] = []) -> [String] {
+                   speaker: String? = "Switch audio", custom: [String] = [], notification: [String] = []) -> [String] {
             RecognitionWordHints.phrases(configuration: configuration, enabledSlots: enabled,
                 speakerPrefix: speaker, customMainPhrases: custom, notificationPhrases: notification)
         }
@@ -22,14 +22,14 @@ import Foundation
         let all = hints(custom: ["Open Torvane"], notification: ["Reply", "Cancel reply"])
         precondition(PhraseSlot.allCases.allSatisfy { all.contains($0.defaultText) })
         precondition(!all.contains { $0.hasPrefix("Alternate ") })
-        precondition(all.contains("Switch output") && !all.contains("headset"))
+        precondition(all.contains("Switch audio") && !all.contains("Switch output") && !all.contains("Switch speakers") && !all.contains("headset"))
         precondition(all.suffix(3) == ["Open Torvane", "Reply", "Cancel reply"])
 
         var active = enabled
         active.remove(.pauseVideoPhrase); active.remove(.sleepPhrase)
         let disabled = hints(enabled: active, speaker: nil)
         precondition(!disabled.contains("Pause video") && !disabled.contains(PhraseSlot.sleepPhrase.defaultText))
-        precondition(!disabled.contains("Switch output"))
+        precondition(!disabled.contains("Switch audio"))
 
         var conflict = rows
         conflict[.playVideoPhrase] = [PhraseSlot.pauseVideoPhrase.defaultText, "Still an alternate"]

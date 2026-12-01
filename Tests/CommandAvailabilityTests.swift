@@ -8,7 +8,7 @@ import Foundation
         precondition(Set(commands.map(\.id)).count == commands.count)
         precondition(Set(commands.flatMap(\.slots)) == Set(PhraseSlot.allCases), "Every current phrase slot inherits a command switch")
         // Ethan moved Dot below the ordinary commands; availability still covers
-        // the same identities and keeps Switch Output before that final pair.
+        // the same identities and keeps Switch audio before that final pair.
         precondition(commands.suffix(2).map(\.id) == [PhraseSlot.callDotPhrase.rawValue, PhraseSlot.hangUpDotPhrase.rawValue])
         precondition(commands.dropLast(2).last == .speakerOutput)
         precondition(HomeCommand.containing(.openAppPhrase) == HomeCommand.containing(.switchAppPhrase))

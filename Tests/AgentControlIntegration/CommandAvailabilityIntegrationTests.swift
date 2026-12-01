@@ -57,7 +57,7 @@ import SwiftUI
         XCTAssertEqual(Set(names).count, names.count, "Native choices exclude ambiguous duplicate names; a headless host may have none")
         let initial = SpeakerOutputSettings(destinations: [.init(names: "This Mac", output: names.first ?? "Example output")])
         XCTAssertEqual(initial.prefixes, SpeakerOutputSettings.defaultPrefixes)
-        XCTAssertTrue(initial.commands(alternateSpellings: false).contains { $0.pattern.text.lowercased().hasPrefix("switch output") })
+        XCTAssertTrue(initial.commands(alternateSpellings: false).contains { $0.pattern.text.lowercased().hasPrefix("switch audio") })
         let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 600, height: 1100), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
@@ -344,7 +344,7 @@ import SwiftUI
         try capture(Form { PhraseFields(model: model, configuration: model.phraseConfiguration, slots: [.playVideoPhrase]) }.formStyle(.grouped), name: "matching-first-phrase", width: 480, height: 160)
         try capture(Form { PhraseFields(model: model, configuration: model.phraseConfiguration) }.formStyle(.grouped), name: "voice-command-order", width: 540, height: 620)
         var speakerPreview = SpeakerOutputSettings()
-        speakerPreview.prefixes = "Switch output"
+        speakerPreview.prefixes = "Switch audio"
         try capture(SpeakerOutputEditor(initial: speakerPreview, otherPatterns: [],
             preview: { _ in XCTFail("A cue preview is render-only") },
             save: { _ in XCTFail("A cue preview cannot save"); return false }), name: "speaker-output-cue")

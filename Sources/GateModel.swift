@@ -808,7 +808,7 @@ import SwiftUI
         if let upgraded = speakerOutputSettings.upgradingDefaultPrefixes(in: .standard, avoiding: otherPatterns) {
             speakerOutputSettings = upgraded
         }
-        if let upgraded = speakerOutputSettings.addingOutputDefault(in: .standard, avoiding: otherPatterns) {
+        if let upgraded = speakerOutputSettings.promotingAudioDefault(in: .standard, avoiding: otherPatterns) {
             speakerOutputSettings = upgraded
         }
         let effective = similarPhrases ? speakerOutputSettings.omittingConflictingBuiltIns(avoiding: otherPatterns) : speakerOutputSettings

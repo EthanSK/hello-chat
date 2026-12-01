@@ -246,7 +246,7 @@ import Foundation
         let failure = SpeakerOutput.run("Example device", helper: fake)
         precondition(!failure.verified && failure.message == "Output unavailable")
         try! "import json\nprint(json.dumps({'status':'failed','errors':[]}))\n".write(to: fake, atomically: true, encoding: .utf8)
-        precondition(SpeakerOutput.run("Example device", helper: fake).message == "Couldn't switch speakers.")
+        precondition(SpeakerOutput.run("Example device", helper: fake).message == "Couldn't switch audio.")
         print("Speaker output configuration, recognition and helper results passed")
     }
 }

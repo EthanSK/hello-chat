@@ -12,7 +12,8 @@ struct SpeakerOutputSettings: Codable, Equatable {
     private static let previousPrefixes = "Switch speakers\nSwitch audio\nChange audio"
     private static let singularPrefixes = previousPrefixes + "\nSwitch speaker"
     private static let returnPrefixes = singularPrefixes + "\nSwitch back"
-    static let defaultPrefixes = "Switch output\n" + returnPrefixes
+    private static let outputPrimaryPrefixes = "Switch output\n" + returnPrefixes
+    static let defaultPrefixes = "Switch audio\nSwitch output\nSwitch speakers\nChange audio\nSwitch speaker\nSwitch back"
     var prefixes = defaultPrefixes
     var destinations: [SpeakerDestination] = []
     var prefixSpellings: [String: [String]]?
@@ -97,14 +98,14 @@ struct SpeakerOutputSettings: Codable, Equatable {
         upgraded.save(to: defaults)
         return upgraded
     }
-    // “Switch output” is now the stock primary, not a spelling gated by the alternate
-    // toggle. Keep custom prefix lists, dictionaries, mappings and subsequent deletions.
-    // An existing command's ownership wins over this one-time stock upgrade. — GPT-6.1 Sol
-    func addingOutputDefault(in defaults: UserDefaults, avoiding otherPatterns: [PhrasePattern]) -> Self? {
-        let key = "speakerOutputPrimary20261128"
+    // Promote Ethan's “Switch audio” on stock lists while keeping the older phrases usable
+    // with alternate spellings off. A previously removed “Switch output” stays removed.
+    func promotingAudioDefault(in defaults: UserDefaults, avoiding otherPatterns: [PhrasePattern]) -> Self? {
+        let key = "speakerAudioPrimary20261201"
         guard !defaults.bool(forKey: key) else { return nil }
         defer { defaults.set(true, forKey: key) }
-        guard prefixes == Self.returnPrefixes else { return nil }
+        let needsOutputAlias = prefixes == Self.returnPrefixes && !defaults.bool(forKey: "speakerOutputPrimary20261128")
+        guard prefixes == Self.outputPrimaryPrefixes || needsOutputAlias else { return nil }
         var next = self
         next.prefixes = Self.defaultPrefixes
         let effective = next.omittingConflictingBuiltIns(avoiding: otherPatterns)
@@ -411,7 +412,7 @@ enum SpeakerOutput {
                 return SpeakerSwitchOutcome(phase: .confirmed, message: message)
             }
             let errors = (result.errors ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            return .failure(errors.isEmpty ? "Couldn't switch speakers." : errors.joined(separator: " "))
+            return .failure(errors.isEmpty ? "Couldn't switch audio." : errors.joined(separator: " "))
         } catch { return .failure("Couldn't start audio switch: \(error.localizedDescription)", beforeDispatch: true) }
     }
 }

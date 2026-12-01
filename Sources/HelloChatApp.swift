@@ -753,7 +753,7 @@ struct MainView: View {
                     }
                     // A configuration error, not a command outcome, so it stays beside its command.
                     if model.commandAvailability.isEnabled(.speakerOutput), let phrase = model.speakerOutputConflict {
-                        Label("Switch Output is off because another command already uses “\(phrase)”.", systemImage: "exclamationmark.triangle")
+                        Label("\(HomeCommand.speakerOutput.title) is off because another command already uses “\(phrase)”.", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red).accessibilityIdentifier("speakerOutputConflict")
                     }
                     PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.dotSlots).equatable()
@@ -1007,10 +1007,10 @@ struct SpeakerOutputEditor: View {
                         .disabled(problem != nil && !onlyDisabling)
                         .keyboardShortcut(.defaultAction).accessibilityIdentifier("speakerOutputSave")
                 }
-                Text("Say a phrase, then a speaker name, such as “Switch output to Kitchen”.")
+                Text("Say a phrase, then a speaker name, such as “Switch audio to Kitchen”.")
                     .foregroundStyle(.secondary)
                 CommandEnabledToggle(command: .speakerOutput, isOn: $enabledDraft)
-                RepeatCountToggle(command: RepeatCountToggle.speakerOutput, example: "Switch output to Kitchen", draft: $repeatDraft)
+                RepeatCountToggle(command: RepeatCountToggle.speakerOutput, example: "Switch audio to Kitchen", draft: $repeatDraft)
                 if !alternateSpellings { AlternateSpellingsOffNote() }
                 if !loadingDevices && devices.isEmpty {
                     Label("Couldn't list audio outputs. Check macOS Sound settings, then reopen this gear.", systemImage: "exclamationmark.triangle")
@@ -1130,7 +1130,7 @@ struct SpeakerOutputEditor: View {
             dismiss()
         } else {
             // The model rechecks against the current commands, which can change while this is open.
-            saveError = "Another command changed while this was open. Cancel, then open Switch Output again."
+            saveError = "Another command changed while this was open. Cancel, then open \(HomeCommand.speakerOutput.title) again."
         }
     }
 }
@@ -1249,7 +1249,7 @@ struct CommandSettingsButton: View {
 
 // Ethan's repeat count for every command, on by default. The key is the pane's first slot (or
 // speakerOutput), matching GateModel's repeat lookup. Phrase panes save at once like their rows;
-// Switch speakers passes a draft that only its Done saves. One original for the in-app wording;
+// Switch audio passes a draft that only its Done saves. One original for the in-app wording;
 // README's How It Works repeat row uses the same sentences, and the website derives from README.
 private struct RepeatCountToggle: View {
     static let speakerOutput = HomeCommand.speakerOutput.id

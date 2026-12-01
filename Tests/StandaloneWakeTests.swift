@@ -40,9 +40,9 @@ import Foundation
         // Synthetic ASR batches, not recorded YouTube: speech stays loud and narration keeps
         // arriving after the command. No quiet frame or sentence-ending punctuation is supplied.
         expect(StandaloneWake.commandPauseSeconds == 0, "Playback commands have no added silence wait")
-        for phrase in ["Hello Chat", "Bye Chat", "Mute Chat", "Unmute Chat", "Silence Chat", "Unsilence Chat", "Pause video", "Play video", "Pause music", "Play music", "Zoom in", "Zoom out", "Switch speakers kitchen"] {
+        for phrase in ["Hello Chat", "Bye Chat", "Mute Chat", "Unmute Chat", "Silence Chat", "Unsilence Chat", "Pause video", "Play video", "Pause music", "Play music", "Zoom in", "Zoom out", "Switch audio kitchen", "Switch speakers kitchen"] {
             var detector = StandaloneWake()
-            let direct = ["Pause music", "Play music", "Zoom in", "Zoom out", "Switch speakers kitchen"].contains(phrase)
+            let direct = ["Pause music", "Play music", "Zoom in", "Zoom out", "Switch audio kitchen", "Switch speakers kitchen"].contains(phrase)
             let text = phrase + " the narrator keeps talking about the next scene"
             detector.audio(level: 0.2, seconds: 0.1, at: 1)
             detector.update(text, at: 1)
