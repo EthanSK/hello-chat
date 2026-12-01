@@ -184,7 +184,10 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     // display groups only; matching order, saved slots and sound identities stay put. — GPT-6.1 Sol
     static let homeVoiceSlots: [PhraseSlot] = [.wakePhrase, .sleepPhrase, .showVoicePhrase]
         + voiceSlots.filter { $0 != .wakePhrase && $0 != .sleepPhrase }
-    static let homeDesktopSlots = desktopSlots.filter { $0 != .showVoicePhrase }
+    // Ethan uses Switch audio and Switch app frequently and asked for them nearer the top.
+    // This is a stable Home order, not an inferred ranking from short diagnostic logs. — GPT-6.1 Sol
+    static let homeAppSlots: [PhraseSlot] = [.switchAppPhrase, .openAppPhrase]
+    static let homeDesktopSlots = desktopSlots.filter { $0 != .showVoicePhrase && !homeAppSlots.contains($0) }
     // Refactor of fieldGroups: Ethan’s “one setting” for Switch/Open now applies to
     // every command, retaining all saved slots, dictionaries and sounds. — GPT-6.1 Sol
     static func settingsGroups(_ slots: [PhraseSlot]) -> [[PhraseSlot]] {
@@ -384,9 +387,9 @@ struct HomeCommand: Identifiable, Equatable {
         slots.flatMap { configuration.rows[$0] ?? [] }.filter { !PhraseMatcher.words($0).isEmpty }
     }
     static let speakerOutput = HomeCommand(id: "speakerOutput", slots: [])
-    static let all: [HomeCommand] = PhraseSlot.settingsGroups(
-        PhraseSlot.homeVoiceSlots + PhraseSlot.videoSlots + PhraseSlot.musicSlots + PhraseSlot.homeDesktopSlots
-    ).compactMap { slots in slots.first.map { HomeCommand(id: $0.rawValue, slots: slots) } } + [speakerOutput]
+    static let all: [HomeCommand] = [speakerOutput] + PhraseSlot.settingsGroups(
+        PhraseSlot.homeAppSlots + PhraseSlot.homeVoiceSlots + PhraseSlot.videoSlots + PhraseSlot.musicSlots + PhraseSlot.homeDesktopSlots
+    ).compactMap { slots in slots.first.map { HomeCommand(id: $0.rawValue, slots: slots) } }
         + PhraseSlot.settingsGroups(PhraseSlot.dotSlots).compactMap { slots in
             slots.first.map { HomeCommand(id: $0.rawValue, slots: slots) }
         }

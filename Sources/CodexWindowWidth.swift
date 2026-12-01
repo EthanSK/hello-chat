@@ -45,6 +45,9 @@ struct CodexWindowWidth {
         var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
         var pause: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
         var report: (String, Target?) -> Void = { _, _ in }
+        // Only a classified unreadable AX sample may remain pending. Unknown fixture
+        // failures retain the existing immediate refusal. — GPT-6.1 Sol
+        var readTemporarilyUnavailable: () -> Bool = { false }
     }
     let environment: Environment
 
@@ -100,13 +103,16 @@ struct CodexWindowWidth {
             guard e.resize(requested.size) else { e.report("size-write-unconfirmed", nil); return .unconfirmed }
             e.didDispatch()
         }
-        guard let resized = settled(from: before, matching: { Self.close($0.frame.size, requested.size) }) else {
+        let sizeDeadline = e.now() + 2
+        guard let resized = settled(from: before, before: sizeDeadline, matching: { Self.close($0.frame.size, requested.size) }) else {
             e.report("size-settle-unconfirmed", nil); return .unconfirmed
         }
         if !Self.close(resized.frame.origin, requested.origin) {
             guard !positionFirst else { return .unconfirmed } // Never issue a second position after an uncertain refit.
-            guard e.permitted(), let current = e.read(), Self.sameOwner(before, current),
-                  Self.close(current.frame.size, requested.size) else { return .unconfirmed }
+            // The final positive read shares the SAME size-settle deadline. A temporary
+            // unreadable sample never buys another window or permits a blind move. — GPT-6.1 Sol
+            guard e.permitted(), settled(from: before, before: sizeDeadline,
+                matching: { Self.close($0.frame.size, requested.size) }) != nil else { return .unconfirmed }
             guard e.permitted(), e.position(requested.origin) else { return .unconfirmed }
             e.didDispatch()
         }
@@ -119,16 +125,35 @@ struct CodexWindowWidth {
 
     // AX accepting a size does not mean Electron has published the new geometry yet.
     // Follow the existing bounded native-readback pattern; NEVER repeat either write.
-    // Unknown identity, physical input or missing data still refuses immediately. — GPT-6.1 Sol
-    private func settled(from owner: Target, matching: (Target) -> Bool) -> Target? {
-        let e = environment, deadline = environment.now() + 2
+    // Changed identity/input and unclassified missing data still refuse immediately. — GPT-6.1 Sol
+    private func settled(from owner: Target, before deadline: TimeInterval? = nil, matching: (Target) -> Bool) -> Target? {
+        let e = environment, limit = deadline ?? environment.now() + 2
+        var last: Target?
         while true {
-            guard e.permitted(), let current = e.read(), Self.sameOwner(owner, current) else { return nil }
+            guard e.permitted() else { e.report("settle-ineligible", last); return nil }
+            guard let current = e.read() else {
+                // Native distinguishes AX cannot-complete from a changed/unknown owner.
+                // Keep only that missing sample pending inside the existing bound; never
+                // repeat either setter. Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
+                guard e.readTemporarilyUnavailable(), e.now() < limit else {
+                    e.report("settle-read-unavailable", last); return nil
+                }
+                e.pause(0.015)
+                continue
+            }
+            guard Self.sameOwner(owner, current) else {
+                e.report(owner.interaction == current.interaction ? "settle-owner-changed" : "settle-input-changed", current)
+                return nil
+            }
+            last = current
+            // A native read can itself cross the deadline. Its late success cannot
+            // authorize the next write beyond this same readback boundary. — GPT-6.1 Sol
+            guard e.now() <= limit else { e.report("settle-deadline", current); return nil }
             // AX acknowledgement may precede the WindowServer move animation. Growing
             // against an intermediate visible origin can still clip the requested size.
             // Reuse this same two-second bound until both services agree; never write twice. — GPT-6.1 Sol
             if matching(current), current.paintedFrame.map({ Self.close($0, current.frame) }) ?? true { return current }
-            guard e.now() < deadline else { return nil }
+            guard e.now() < limit else { e.report("settle-deadline", current); return nil }
             e.pause(0.015)
         }
     }
@@ -177,6 +202,9 @@ struct CodexWindowWidth {
         private let usable: CGRect
         private var retained: AXUIElement?
         private var retainedNumber: CGWindowID?
+        private var lastReadError: AXError?
+        private var readErrorCount = 0
+        private var permissionRefusal: String?
 
         init?(display requestedDisplay: String, screens: [(id: String, usable: CGRect)]) {
             guard DesktopSessionState.current == .interactive, AXIsProcessTrusted(),
@@ -214,28 +242,44 @@ struct CodexWindowWidth {
         var environment: Environment {
             .init(read: { [self] in read() }, resize: { [self] in setSize($0) },
                   position: { [self] in setPosition($0) }, permitted: { [self] in permitted() },
-                  report: { stage, target in
-                      var numbers: [String: Double] = [:]
+                  report: { [self] stage, target in
+                      var numbers: [String: Double] = ["readErrors": Double(readErrorCount)]
                       if let target {
-                          numbers = ["window": Double(target.window), "x": target.frame.minX,
-                                     "y": target.frame.minY, "width": target.frame.width, "height": target.frame.height]
+                          numbers.merge(["window": Double(target.window), "x": target.frame.minX,
+                                         "y": target.frame.minY, "width": target.frame.width, "height": target.frame.height]) { _, new in new }
+                          if let painted = target.paintedFrame {
+                              numbers.merge(["paintedX": painted.minX, "paintedY": painted.minY,
+                                             "paintedWidth": painted.width, "paintedHeight": painted.height]) { _, new in new }
+                          }
                       }
-                      Diagnostics.shared.record("desktop.codex_width.stage", numbers: numbers, info: ["stage": stage])
-                  })
+                      var info = ["stage": stage]
+                      if let permissionRefusal { info["reason"] = permissionRefusal }
+                      Diagnostics.shared.record("desktop.codex_width.stage", numbers: numbers, info: info)
+                  }, readTemporarilyUnavailable: { [self] in lastReadError == .cannotComplete })
         }
         private func permitted() -> Bool {
-            guard DesktopSessionState.current == .interactive, AXIsProcessTrusted(),
-                  let current = VoiceBridge.currentApplication() else { return false }
-            guard current.processIdentifier == pid && current.launchDate == launched && current.executableURL == executable,
-                  Self.activeDisplay(display) == displayNumber, CGDisplayBounds(displayNumber) == displayFrame else { return false }
+            permissionRefusal = nil
+            guard DesktopSessionState.current == .interactive else { permissionRefusal = "desktop"; return false }
+            guard AXIsProcessTrusted() else { permissionRefusal = "accessibility"; return false }
+            guard let current = VoiceBridge.currentApplication() else { permissionRefusal = "application-lookup"; return false }
+            guard current.processIdentifier == pid && current.launchDate == launched && current.executableURL == executable else {
+                permissionRefusal = "application-changed"; return false
+            }
+            guard Self.activeDisplay(display) == displayNumber, CGDisplayBounds(displayNumber) == displayFrame else {
+                permissionRefusal = "display-changed"; return false
+            }
             // Last native gate in read AND both setters: no cached input state, and
             // no wait/retry after a held button or modifier is observed. — GPT-6.1 Sol
-            return PhysicalInput.current().isClear
+            guard PhysicalInput.current().isClear else { permissionRefusal = "physical-input"; return false }
+            return true
         }
         private func read() -> Target? {
+            lastReadError = nil
             guard permitted(), let focused = attribute(app, kAXFocusedWindowAttribute),
                   CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
             let window = unsafeBitCast(focused, to: AXUIElement.self)
+            // A positively changed window is a refusal even if its frame cannot be read.
+            if let retained, !CFEqual(retained, window) { return nil }
             guard attribute(window, "AXFullScreen") as? Bool == false,
                   attribute(window, kAXMinimizedAttribute) as? Bool == false,
                   // The saved display is the destination. The exact retained Codex window
@@ -247,7 +291,6 @@ struct CodexWindowWidth {
                       row[kCGWindowLayer as String] as? Int == 0 else { return false }
                 return true
             }
-            if let retained, !CFEqual(retained, window) { return nil }
             let number: CGWindowID
             if let retainedNumber {
                 // AX reports the completed size write before WindowServer necessarily paints it.
@@ -292,7 +335,17 @@ struct CodexWindowWidth {
         }
         private func attribute(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
             var value: CFTypeRef?
-            return AXUIElementCopyAttributeValue(node, key as CFString, &value) == .success ? value : nil
+            let error = AXUIElementCopyAttributeValue(node, key as CFString, &value)
+            if error != .success {
+                lastReadError = error
+                readErrorCount += 1
+                // One detailed error per native owner; later stages carry the count.
+                // A two-second unavailable interval must not flood the rotating log. — GPT-6.1 Sol
+                if readErrorCount == 1 {
+                    Diagnostics.shared.record("desktop.codex_width.read", numbers: ["error": Double(error.rawValue)], info: ["attribute": key])
+                }
+            }
+            return error == .success ? value : nil
         }
         private static func sameRect(_ a: CGRect, _ b: CGRect) -> Bool {
             abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1 && abs(a.width - b.width) <= 1 && abs(a.height - b.height) <= 1

@@ -7,10 +7,11 @@ import Foundation
         precondition(commands.count == 28) // Width's shared group and Show chat are new distinct commands.
         precondition(Set(commands.map(\.id)).count == commands.count)
         precondition(Set(commands.flatMap(\.slots)) == Set(PhraseSlot.allCases), "Every current phrase slot inherits a command switch")
-        // Ethan moved Dot below the ordinary commands; availability still covers
-        // the same identities and keeps Switch audio before that final pair.
+        // Ethan moved his frequently used audio/app commands first and Dot last.
+        // The remaining commands retain their previous relative order.
+        precondition(commands.prefix(2).map(\.id) == ["speakerOutput", PhraseSlot.switchAppPhrase.rawValue])
+        precondition(commands.dropFirst(2).prefix(3).flatMap(\.slots) == [.wakePhrase, .sleepPhrase, .showVoicePhrase])
         precondition(commands.suffix(2).map(\.id) == [PhraseSlot.callDotPhrase.rawValue, PhraseSlot.hangUpDotPhrase.rawValue])
-        precondition(commands.dropLast(2).last == .speakerOutput)
         precondition(HomeCommand.containing(.openAppPhrase) == HomeCommand.containing(.switchAppPhrase))
         precondition(HomeCommand.containing(.rewindFivePhrase) == HomeCommand.containing(.rewindVideoPhrase))
         precondition(HomeCommand.containing(.rewindTenPhrase) == HomeCommand.containing(.rewindVideoPhrase))

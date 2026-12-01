@@ -19,7 +19,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.9.38</string>
 	<key>CFBundleVersion</key>
-	<string>1179</string>
+	<string>1180</string>
 	<key>HChatAgentControlProtocol</key>
 	<integer>1</integer>
 	<key>HChatCommandReceiptVersion</key>

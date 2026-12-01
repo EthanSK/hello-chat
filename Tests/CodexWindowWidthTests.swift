@@ -137,6 +137,64 @@ import CoreGraphics
         position: { value in delayedPositions += 1; delayed = target(frame: CGRect(origin: value, size: delayed.frame.size)); return true }))
         check(asynchronousBounds.perform(fraction: 0.5) == .confirmed && delayed.frame == half && delayedSizes == 1 && delayedPositions == 1,
               "Accepted size settles before the single right-edge position write")
+        // A temporary AX cannot-complete sample after one accepted size must not
+        // strand Half at its old x. No live native controls are exercised. — GPT-6.1 Sol
+        for unreadableAt in [3, 4] {
+            var transientFrame = before, transientReads = 0, transientSizes = 0, transientPositions = 0, transientClock = 0.0
+            let temporaryAX = CodexWindowWidth(environment: .init(read: {
+                transientReads += 1
+                return transientReads == unreadableAt ? nil : transientFrame
+            }, resize: { size in
+                transientSizes += 1; transientFrame = target(frame: CGRect(origin: transientFrame.frame.origin, size: size)); return true
+            }, position: { point in
+                transientPositions += 1; transientFrame = target(frame: CGRect(origin: point, size: transientFrame.frame.size)); return true
+            }, now: { transientClock }, pause: { transientClock += $0 }, readTemporarilyUnavailable: { transientReads == unreadableAt }))
+            check(temporaryAX.perform(fraction: 0.5) == .confirmed && transientFrame.frame == half && transientSizes == 1 && transientPositions == 1,
+                  "Temporary unreadable AX sample stays within the original settle boundary and still positions Half once")
+        }
+        var unreadableReads = 0, unreadableSizes = 0, unreadablePositions = 0, unreadableClock = 0.0
+        let alwaysUnreadable = CodexWindowWidth(environment: .init(read: {
+            unreadableReads += 1; return unreadableReads <= 2 ? before : nil
+        }, resize: { _ in unreadableSizes += 1; return true }, position: { _ in unreadablePositions += 1; return true },
+        now: { unreadableClock }, pause: { unreadableClock += $0 }, readTemporarilyUnavailable: { true }))
+        check(alwaysUnreadable.perform(fraction: 0.5) == .unconfirmed && unreadableSizes == 1 && unreadablePositions == 0 && unreadableClock <= 2.02,
+              "AX unavailable throughout the original bound never causes a blind move or another size write")
+        var unknownReads = 0, unknownPositions = 0, unknownClock = 0.0
+        let unknownRead = CodexWindowWidth(environment: .init(read: {
+            unknownReads += 1; return unknownReads <= 2 ? before : nil
+        }, resize: { _ in true }, position: { _ in unknownPositions += 1; return true },
+        now: { unknownClock }, pause: { unknownClock += $0 }))
+        check(unknownRead.perform(fraction: 0.5) == .unconfirmed && unknownPositions == 0 && unknownClock == 0,
+              "Unclassified missing reads retain the immediate refusal")
+        var budgetClock = 0.0, budgetReads = 0, budgetPositions = 0, publishedSize = false
+        let sharedBudget = CodexWindowWidth(environment: .init(read: {
+            budgetReads += 1
+            if budgetReads <= 2 || budgetClock < 1.98 { return before }
+            if !publishedSize { publishedSize = true; return target(frame: CGRect(origin: before.frame.origin, size: half.size)) }
+            return nil
+        }, resize: { _ in true }, position: { _ in budgetPositions += 1; return true },
+        now: { budgetClock }, pause: { budgetClock += $0 }, readTemporarilyUnavailable: { true }))
+        check(sharedBudget.perform(fraction: 0.5) == .unconfirmed && budgetPositions == 0 && budgetClock <= 2.02,
+              "The fresh pre-position read shares the original budget rather than starting another two seconds")
+        var lateReadCount = 0, lateReadClock = 0.0, latePositions = 0
+        let slowPositiveRead = CodexWindowWidth(environment: .init(read: {
+            lateReadCount += 1
+            if lateReadCount <= 2 { return before }
+            lateReadClock = max(lateReadClock, 3)
+            return target(frame: CGRect(origin: before.frame.origin, size: half.size))
+        }, resize: { _ in true }, position: { _ in latePositions += 1; return true },
+        now: { lateReadClock }, pause: { lateReadClock += $0 }))
+        check(slowPositiveRead.perform(fraction: 0.5) == .unconfirmed && latePositions == 0,
+              "A native read returning after the original deadline cannot authorize a late position write")
+        for replacement in [target(pid: 9), target(window: 9), target(input: [1])] {
+            var reads = 0, sizes = 0, positions = 0, clock = 0.0
+            let takeoverAfterUnreadable = CodexWindowWidth(environment: .init(read: {
+                reads += 1; return reads <= 2 ? before : (reads == 3 ? nil : replacement)
+            }, resize: { _ in sizes += 1; return true }, position: { _ in positions += 1; return true },
+            now: { clock }, pause: { clock += $0 }, readTemporarilyUnavailable: { true }))
+            check(takeoverAfterUnreadable.perform(fraction: 0.5) == .unconfirmed && sizes == 1 && positions == 0 && clock < 0.1,
+                  "Positive owner/input change after unreadable AX still stops immediately")
+        }
         var clock = 0.0, pendingWrites = 0, pendingPositions = 0
         let neverSettled = CodexWindowWidth(environment: .init(read: { before }, resize: { _ in pendingWrites += 1; return true },
             position: { _ in pendingPositions += 1; return true }, now: { clock }, pause: { clock += $0 }))

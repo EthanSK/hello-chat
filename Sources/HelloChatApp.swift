@@ -739,6 +739,15 @@ struct MainView: View {
                 }
                 Section("Commands") {
                     // Rows take value snapshots, so live transcript updates don't rebuild every command row.
+                    if model.isCommandListed(.speakerOutput, on: .home) {
+                        SpeakerOutputCommandRow(model: model, origin: .home)
+                    }
+                    // A configuration error, not a command outcome, so it stays beside its command.
+                    if model.commandAvailability.isEnabled(.speakerOutput), let phrase = model.speakerOutputConflict {
+                        Label("\(HomeCommand.speakerOutput.title) is off because another command already uses “\(phrase)”.", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red).accessibilityIdentifier("speakerOutputConflict")
+                    }
+                    PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.homeAppSlots).equatable()
                     PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.homeVoiceSlots).equatable()
                     VideoControls(model: model, bridge: model.videoBridge, configuration: model.phraseConfiguration,
                                   rewindSeconds: model.rewindVideoSeconds).equatable()
@@ -747,14 +756,6 @@ struct MainView: View {
                     if model.transcriptionPhraseConflict {
                         Text("A custom command already uses a Show live transcription phrase. Change that phrase in its gear to use both commands.")
                             .foregroundStyle(.orange).accessibilityIdentifier("transcriptionPhraseConflict")
-                    }
-                    if model.isCommandListed(.speakerOutput, on: .home) {
-                        SpeakerOutputCommandRow(model: model, origin: .home)
-                    }
-                    // A configuration error, not a command outcome, so it stays beside its command.
-                    if model.commandAvailability.isEnabled(.speakerOutput), let phrase = model.speakerOutputConflict {
-                        Label("\(HomeCommand.speakerOutput.title) is off because another command already uses “\(phrase)”.", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.red).accessibilityIdentifier("speakerOutputConflict")
                     }
                     PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.dotSlots).equatable()
                 }.id(GateModel.HomeSection.commands.rawValue)
