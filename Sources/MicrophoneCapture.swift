@@ -34,6 +34,8 @@ final class MicrophoneCapture {
     // Set once in start() before any callback can run; never changed after.
     private var bufferFrames: AVAudioFrameCount = 4096
     private var onBuffer: ((AVAudioPCMBuffer) -> Void)?
+    private var onLevel: ((InputAudioLevel) -> Void)?
+    private var meter: MeterState?
     private var onConfigurationChange: (@Sendable () -> Void)?
     // Touched only by the input thread between AudioOutputUnitStart and
     // AudioOutputUnitStop, and by stop() after the unit is disposed.
@@ -61,9 +63,12 @@ final class MicrophoneCapture {
     /// `onConfigurationChange` runs on a Core Audio notification thread when
     /// the device, its hardware format or the running state changes.
     func start(bufferFrames: AVAudioFrameCount, onBuffer: @escaping (AVAudioPCMBuffer) -> Void,
+               onLevel: ((InputAudioLevel) -> Void)? = nil,
                onConfigurationChange: @escaping @Sendable () -> Void) throws {
         guard !stopped, unitReference == nil, bufferFrames > 0 else { throw BridgeError.message("Microphone capture can't be restarted.") }
         self.bufferFrames = bufferFrames; self.onBuffer = onBuffer; self.onConfigurationChange = onConfigurationChange
+        self.onLevel = onLevel
+        meter = onLevel == nil ? nil : MeterState(sampleRate: format.sampleRate)
         let reference = Unmanaged.passRetained(self)
         unitReference = reference
         do {
@@ -140,6 +145,34 @@ final class MicrophoneCapture {
         }
     }
 
+    // Ethan wants the meter before transcription. At 16kHz, a 4096-frame
+    // recognition chunk adds256ms before onBuffer. Observe the SAME rendered
+    // first-channel samples here, before that unchanged recognition batching.
+    // No extra capture, smaller speech buffers or additional sample pass.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    struct MeterState {
+        let framesPerUpdate: Int
+        var frames = 0
+        var samples = InputAudioLevelAccumulator()
+        init(sampleRate: Double) { framesPerUpdate = max(1, Int(sampleRate / 10)) }
+    }
+    static func deliver(_ source: AVAudioPCMBuffer, to pending: inout AVAudioPCMBuffer?,
+                        capacity: AVAudioFrameCount, meter: inout MeterState?, capturedAt: Double,
+                        onLevel: ((InputAudioLevel) -> Void)?, emit: (AVAudioPCMBuffer) -> Void) {
+        if let onLevel, var level = meter, let samples = source.floatChannelData?[0], source.frameLength > 0 {
+            level.samples.add(samples, frames: Int(source.frameLength), stride: source.stride, capturedAt: capturedAt)
+            level.frames += Int(source.frameLength)
+            let reading: InputAudioLevel?
+            if level.frames >= level.framesPerUpdate {
+                level.frames %= level.framesPerUpdate
+                reading = level.samples.take(capturedAt: capturedAt)
+            } else { reading = nil }
+            meter = level
+            if let reading { onLevel(reading) }
+        }
+        append(source, to: &pending, capacity: capacity, emit: emit)
+    }
+
     private static let inputCallback: AURenderCallback = { refCon, flags, timeStamp, bus, frames, _ in
         Unmanaged<MicrophoneCapture>.fromOpaque(refCon).takeUnretainedValue().render(flags, timeStamp, bus, frames)
     }
@@ -153,7 +186,10 @@ final class MicrophoneCapture {
         scratch.frameLength = frames
         let status = AudioUnitRender(unit, flags, timeStamp, bus, frames, scratch.mutableAudioBufferList)
         guard status == noErr else { return status }
-        if let onBuffer { Self.append(scratch, to: &pending, capacity: bufferFrames, emit: onBuffer) }
+        if let onBuffer {
+            Self.deliver(scratch, to: &pending, capacity: bufferFrames, meter: &meter,
+                         capturedAt: ProcessInfo.processInfo.systemUptime, onLevel: onLevel, emit: onBuffer)
+        }
         return noErr
     }
 

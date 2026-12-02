@@ -104,6 +104,59 @@ import Foundation
         check(custom(transcript, accepted: []).allSatisfy { $0.kind == nil }, "Mention text alone cannot highlight as a custom command")
         check(custom("We said finger bought. Now testing. Finger Bought!", accepted: [mark]).allSatisfy { $0.kind == nil },
               "A changed transcript cannot inherit a mark from another occurrence")
+        // Incremental display matching must be identical to a fresh full scan,
+        // including greedy aliases, following-word filters and ASR rewrites. — GPT-6.1 Sol
+        let incremental = PhraseHighlights.Cache()
+        let longDictionary = PhraseDictionaries(["startlantern": ["one two three four five six seven eight nine ten eleven twelve"]])
+        let contextual = [
+            PhrasePattern(slot: .rewindVideoPhrase, text: "Rewind video", similar: true, dictionaries: .init()).reservingCustomRewinds(["Rewind video twenty seconds lantern"]),
+            PhrasePattern(slot: .codexWidthHalfPhrase, text: "Codex width half", similar: true, dictionaries: .init()),
+            PhrasePattern(slot: .showVoicePhrase, text: "Show voice", similar: true, dictionaries: .init()),
+            PhrasePattern(text: "Start lantern", similar: true, dictionaries: longDictionary),
+            PhrasePattern(text: "hello", similar: false), PhrasePattern(text: "hello chat", similar: false)
+        ] + listedPatterns
+        var texts = ["", "Hello", "Hello chat", "Hello chat un mute", "Hello chat un mute chat",
+                     "Hello chat mute chat", "Hello chat MUTE, CHAT! 🎙️ Café.", "hello hello chat hello",
+                     "H E L L O C H A T", "one two three four five six seven eight nine ten eleven twelve",
+                     "Codex width half", "Codex width half please", "Codex width half ordinary prose",
+                     "Rewind video twenty seconds lantern", "Rewind video twenty seconds",
+                     "Show voice", "Show voice settings", "Show voice memos", "Show voice again"]
+        let baseWords = Array(repeating: "ordinary", count: 180) + ["hello", "chat", "un", "mute", "chat"]
+        for index in 0...baseWords.count { texts.append(baseWords.prefix(index).joined(separator: " ")) }
+        for index in stride(from: baseWords.count, through: 0, by: -3) { texts.append(baseWords.prefix(index).joined(separator: " ")) }
+        var seed: UInt64 = 41
+        let pieces = ["hello", "chat", "chad", "un", "mute", "show", "voice", "settings", "memos", "rewind", "video", "twenty", "seconds", "codex", "width", "half", "please", "ordinary", "café", "🎙️"]
+        var words: [String] = []
+        for _ in 0..<500 {
+            seed = seed &* 6364136223846793005 &+ 1
+            let at = Int(seed % UInt64(max(1, words.count)))
+            switch seed % 4 {
+            case 0 where !words.isEmpty: words.removeSubrange(at...)
+            case 1 where !words.isEmpty: words[at] = pieces[Int((seed >> 8) % UInt64(pieces.count))]
+            default: words.append(pieces[Int((seed >> 8) % UInt64(pieces.count))])
+            }
+            texts.append(words.joined(separator: seed % 2 == 0 ? " / " : " "))
+        }
+        for text in texts {
+            check(incremental.runs(in: text, patterns: contextual) == PhraseHighlights.runs(in: text, phrase: "", similar: true, patterns: contextual),
+                  "Incremental append/rewrite/source boundaries equal a full rescan: \(text)")
+        }
+        let efficient = PhraseHighlights.Cache()
+        let efficientPatterns = listedPatterns.filter { $0.highlightContextWords != nil }
+        let first = String(repeating: "ordinary words ", count: 256) + " Hello chat"
+        _ = efficient.runs(in: first, patterns: efficientPatterns)
+        let fullCost = efficient.scannedTokenCount
+        _ = efficient.runs(in: first + " another word", patterns: efficientPatterns)
+        check(efficient.scannedTokenCount < fullCost / 4, "A short append scans bounded phrase context, not the old transcript")
+        let acceptedText = "Finger Bought " + first
+        _ = efficient.runs(in: acceptedText, patterns: efficientPatterns)
+        let acceptedMark = PhraseHighlights.Accepted(phrase: "Finger Bought", range: 0..<2, in: acceptedText)!
+        check(efficient.runs(in: acceptedText, patterns: efficientPatterns, accepted: [acceptedMark]) == PhraseHighlights.runs(in: acceptedText, phrase: "", similar: true, patterns: efficientPatterns, accepted: [acceptedMark]),
+              "Accepted marks reuse text matches and retain full-rescan colours")
+        check(efficient.scannedTokenCount == 0, "Accepted-mark-only updates do zero phrase scans")
+        let changedPatterns = [PhrasePattern(text: "ordinary words", similar: false)]
+        check(efficient.runs(in: first, patterns: changedPatterns) == PhraseHighlights.runs(in: first, phrase: "", similar: false, patterns: changedPatterns),
+              "Pattern changes invalidate old matches immediately")
         print("\(checks) phrase highlight checks passed")
     }
 }

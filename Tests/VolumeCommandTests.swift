@@ -59,7 +59,7 @@ import Foundation
             check(detector.poll(at: 1, phrase: hush.text, similar: true, rejectNegated: true, patterns: [hush], directOnly: true), "One immediate Voice-silence spelling: " + text)
             check(!detector.poll(at: 2, phrase: hush.text, similar: true, rejectNegated: true, patterns: [hush], directOnly: true), "No duplicate silence dispatch")
         }
-        for text in ["Don't shut up", "I said shut up", "The words shut up", "Shut up is a spelling", "Unshut up", "Add shut up as a spelling"] {
+        for text in ["Don't shut up", "I said shut up", "The words shut up", "Shut up is a spelling", "Unshut up", "Un shut up", "U N shut up", "Add shut up as a spelling"] {
             var detector = StandaloneWake(); detector.audio(level: 0.2, seconds: 0.1, at: 0); detector.update(text, at: 1)
             check(!detector.poll(at: 1, phrase: hush.text, similar: true, rejectNegated: true, patterns: [hush], directOnly: true), "Do not execute mentioned or negated silence: " + text)
         }

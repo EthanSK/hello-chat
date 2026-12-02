@@ -34,9 +34,71 @@ enum PhraseHighlights {
     static func runs(in text: String, phrase: String, endPhrase: String = "", similar: Bool, limit: Int? = nil,
                      controlPhrases: [String] = PhraseMatcher.controlPhrases, dictionaries: PhraseDictionaries = .init(),
                      patterns: [PhrasePattern]? = nil, accepted: [Accepted] = []) -> [Run] {
-        let visibleLimit = limit ?? text.count
-        guard !text.isEmpty, visibleLimit > 0 else { return [] }
-        let visibleStart = text.index(text.endIndex, offsetBy: -min(visibleLimit, text.count))
+        let phrases = patterns ?? configuredPatterns(phrase: phrase, endPhrase: endPhrase, similar: similar,
+                                                    controlPhrases: controlPhrases, dictionaries: dictionaries)
+        let source = tokenize(text)
+        return render(text, source: source, candidates: phrases.flatMap { spans($0, in: source.tokens) },
+                      accepted: accepted, limit: limit)
+    }
+
+    // The current recognition segment keeps matches separately from accepted
+    // command marks. Append/rewrite scans include the matcher's own left context;
+    // unchanged text and accepted-mark-only changes never rerun phrase matching.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    final class Cache {
+        private var text: String?
+        private var source = Tokenized(tokens: [], ranges: [])
+        private var patterns: [PhrasePattern] = []
+        private var matches: [[Span]] = []
+        private(set) var scannedTokenCount = 0
+
+        func runs(in text: String, patterns: [PhrasePattern], accepted: [Accepted] = []) -> [Run] {
+            scannedTokenCount = 0
+            if self.patterns != patterns {
+                self.text = nil; self.patterns = patterns; matches = []
+            }
+            if self.text != text {
+                let next = tokenize(text)
+                var common = 0
+                while common < min(source.tokens.count, next.tokens.count),
+                      source.tokens[common] == next.tokens[common] { common += 1 }
+                for (index, pattern) in patterns.enumerated() {
+                    var start = 0
+                    var retained: [Span] = []
+                    if self.text != nil, index < matches.count, let context = pattern.highlightContextWords {
+                        if source.tokens == next.tokens { continue }
+                        start = max(0, common - context)
+                        // Resume before a greedy match crossing the context edge.
+                        // Its earlier start must keep ownership over nested aliases.
+                        if let crossing = matches[index].first(where: { $0.start < start && $0.end > start }) {
+                            start = crossing.start
+                        }
+                        retained = matches[index].filter { $0.end <= start }
+                    }
+                    scannedTokenCount += next.tokens.count - start
+                    let updated = retained + spans(pattern, in: next.tokens, startingAt: start)
+                    if index < matches.count { matches[index] = updated } else { matches.append(updated) }
+                }
+                self.text = text; source = next
+            }
+            return render(text, source: source, candidates: matches.flatMap { $0 }, accepted: accepted, limit: nil)
+        }
+    }
+
+    static func configuredPatterns(phrase: String, endPhrase: String, similar: Bool,
+                                   controlPhrases: [String], dictionaries: PhraseDictionaries = .init()) -> [PhrasePattern] {
+        [PhrasePattern(text: phrase, similar: similar, dictionaries: dictionaries),
+         PhrasePattern(text: endPhrase, similar: similar, ending: true, dictionaries: dictionaries)]
+            + controlPhrases.map { PhrasePattern(text: $0, similar: similar, dictionaries: dictionaries) }
+    }
+
+    private struct Tokenized {
+        let tokens: [String]
+        let ranges: [Range<String.Index>]
+    }
+    // Extraction of runs' original tokenizer and source ranges. Preserve exact
+    // punctuation/Unicode and the detector's normalization in both scan paths. — GPT-6.1 Sol
+    private static func tokenize(_ text: String) -> Tokenized {
         var ranges: [Range<String.Index>] = []
         var tokens: [String] = []
         var cursor = text.startIndex
@@ -49,25 +111,27 @@ enum PhraseHighlights {
             }
             cursor = end
         }
-        var candidates: [Span] = []
+        return Tokenized(tokens: tokens, ranges: ranges)
+    }
+    private static func spans(_ pattern: PhrasePattern, in tokens: [String], startingAt: Int = 0) -> [Span] {
+        pattern.matches(in: tokens, startingAt: startingAt).compactMap { match in
+            guard let kind = pattern.kind(for: tokens[match.start..<match.end].joined()) else { return nil }
+            return Span(start: match.start, end: match.end, kind: kind)
+        }
+    }
+    // Extraction of the original overlap/colour policy. Full scans and reused
+    // matches share rendering, while tests compare their independently found spans. — GPT-6.1 Sol
+    private static func render(_ text: String, source: Tokenized, candidates: [Span], accepted: [Accepted], limit: Int?) -> [Run] {
+        let visibleLimit = limit ?? text.count
+        guard !text.isEmpty, visibleLimit > 0 else { return [] }
+        let visibleStart = text.index(text.endIndex, offsetBy: -min(visibleLimit, text.count))
+        let tokens = source.tokens, ranges = source.ranges
+        var candidates = candidates.filter { ranges[$0.start].lowerBound >= visibleStart }
         for mark in accepted where tokens.prefix(mark.prefix.count).elementsEqual(mark.prefix) {
             let range = mark.range
             guard ranges[range.lowerBound].lowerBound >= visibleStart else { continue }
-            candidates.append(Span(start: range.lowerBound, end: range.upperBound, kind: .exact))
+            candidates.insert(Span(start: range.lowerBound, end: range.upperBound, kind: .exact), at: 0)
         }
-        let phrases = patterns ?? ([PhrasePattern(text: phrase, similar: similar, dictionaries: dictionaries),
-            PhrasePattern(text: endPhrase, similar: similar, ending: true, dictionaries: dictionaries)]
-            + controlPhrases.map { PhrasePattern(text: $0, similar: similar, dictionaries: dictionaries) })
-        // End patterns retain the closing dictionary, so detection and highlighting agree.
-        for pattern in phrases {
-            for match in pattern.matches(in: tokens) {
-                guard ranges[match.start].lowerBound >= visibleStart,
-                      let kind = pattern.kind(for: tokens[match.start..<match.end].joined()) else { continue }
-                candidates.append(Span(start: match.start, end: match.end, kind: kind))
-            }
-        }
-        // Custom phrases can overlap, including while a field is being edited.
-        // Prefer exact matches, then longer spans, without duplicating text.
         candidates.sort {
             if $0.priority != $1.priority { return $0.priority < $1.priority }
             if $0.end - $0.start != $1.end - $1.start { return $0.end - $0.start > $1.end - $1.start }
@@ -78,15 +142,14 @@ enum PhraseHighlights {
             matches.append(candidate)
         }
         matches.sort { $0.start < $1.start }
-        var result: [Run] = []
-        cursor = visibleStart
+        var result: [Run] = [], cursor = visibleStart
         for match in matches {
             let range = ranges[match.start].lowerBound..<ranges[match.end - 1].upperBound
             if cursor < range.lowerBound { result.append(Run(text: String(text[cursor..<range.lowerBound]))) }
             result.append(Run(text: String(text[range]), kind: match.kind))
             cursor = range.upperBound
         }
-        if cursor < text.endIndex { result.append(Run(text: String(text[cursor...])) ) }
+        if cursor < text.endIndex { result.append(Run(text: String(text[cursor...]))) }
         return result
     }
 }

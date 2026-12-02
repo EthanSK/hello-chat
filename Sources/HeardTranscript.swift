@@ -41,20 +41,22 @@ struct HeardTranscript: View, Equatable {
         private var configuration: Configuration?
         private var sources: [String] = []
         private var rendered: [AttributedString] = []
+        private var matchCaches: [PhraseHighlights.Cache] = []
 
         func render(_ segments: [String], configuration: Configuration) -> AttributedString {
-            if self.configuration != configuration {
-                sources = []; rendered = []; self.configuration = configuration
-            }
+            let configurationChanged = self.configuration != configuration
+            self.configuration = configuration
             for (index, text) in segments.enumerated() {
-                if index < sources.count, sources[index] == text { continue }
-                let value = style(text, configuration: configuration)
+                if index < sources.count, sources[index] == text, !configurationChanged { continue }
+                if index >= matchCaches.count { matchCaches.append(PhraseHighlights.Cache()) }
+                let value = style(text, configuration: configuration, cache: matchCaches[index])
                 if index < sources.count { sources[index] = text; rendered[index] = value }
                 else { sources.append(text); rendered.append(value) }
             }
             if sources.count > segments.count {
                 sources.removeLast(sources.count - segments.count)
                 rendered.removeLast(rendered.count - segments.count)
+                matchCaches.removeLast(matchCaches.count - segments.count)
             }
             var result = AttributedString()
             for (index, value) in rendered.enumerated() {
@@ -63,11 +65,11 @@ struct HeardTranscript: View, Equatable {
             }
             return result
         }
-        private func style(_ text: String, configuration: Configuration) -> AttributedString {
+        private func style(_ text: String, configuration: Configuration, cache: PhraseHighlights.Cache) -> AttributedString {
             var result = AttributedString()
-            for run in PhraseHighlights.runs(in: text, phrase: configuration.phrase, endPhrase: configuration.endPhrase,
-                                            similar: configuration.similar, controlPhrases: configuration.controlPhrases,
-                                            patterns: configuration.patterns, accepted: configuration.accepted) {
+            let patterns = configuration.patterns ?? PhraseHighlights.configuredPatterns(phrase: configuration.phrase,
+                endPhrase: configuration.endPhrase, similar: configuration.similar, controlPhrases: configuration.controlPhrases)
+            for run in cache.runs(in: text, patterns: patterns, accepted: configuration.accepted) {
                 var part = AttributedString(run.text)
                 if let kind = run.kind {
                     let color: Color = kind == .exact ? .green : (kind == .dictionary ? .orange : .purple)

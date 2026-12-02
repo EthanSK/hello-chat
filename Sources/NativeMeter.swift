@@ -20,10 +20,11 @@ struct NativeMeter: View {
                 Text(active && meter.display.clipping ? "Clip" : "")
                     .foregroundStyle(.red).frame(width: 26, alignment: .trailing)
             }.font(.caption).foregroundStyle(.secondary)
-            MicrophoneLevelIndicator(level: active ? meter.display.shownDBFS : MicrophoneMeterScale.minimumDBFS)
+            MicrophoneLevelIndicator(level: active ? meter.display.shownDBFS : MicrophoneMeterScale.minimumDBFS,
+                                     active: active && (meter.display.rmsDBFS?.isFinite == true))
                 .overlay {
-                    // The native capacity bar owns drawing; only the brief sample peak
-                    // needs an overlay. No animation or separate update timer. — GPT-6.1 Sol
+                    // The native capacity bar owns its local fall animation; the
+                    // sample peak remains exact. No extra capture/UI publisher. — GPT-6.1 Sol
                     if active, let peak = meter.display.peakDBFS {
                         GeometryReader { geometry in
                             Rectangle().fill(.primary).frame(width: 1.5)
@@ -59,10 +60,16 @@ struct NativeMeter: View {
 
 // NSLevelIndicator is macOS's native read-only capacity/level bar. Keep the
 // actual dBFS range and thresholds, rather than passing a scaled percentage. — GPT-6.1 Sol
-private struct MicrophoneLevelIndicator: NSViewRepresentable {
+struct MicrophoneLevelIndicator: NSViewRepresentable {
     let level: Double
-    func makeNSView(context: Context) -> NSLevelIndicator {
-        let indicator = NSLevelIndicator()
+    let active: Bool
+    final class Coordinator {
+        var target: Double?
+        var animationAllowed = false
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> MicrophoneLevelView {
+        let indicator = MicrophoneLevelView()
         indicator.levelIndicatorStyle = .continuousCapacity
         indicator.isEditable = false
         indicator.minValue = MicrophoneMeterScale.minimumDBFS
@@ -73,7 +80,51 @@ private struct MicrophoneLevelIndicator: NSViewRepresentable {
         indicator.setAccessibilityElement(false)
         return indicator
     }
-    func updateNSView(_ indicator: NSLevelIndicator, context: Context) {
-        if indicator.doubleValue != level { indicator.doubleValue = level }
+    func updateNSView(_ indicator: MicrophoneLevelView, context: Context) {
+        let visible = indicator.window?.occlusionState.contains(.visible) == true
+            && !indicator.isHiddenOrHasHiddenAncestor && !indicator.visibleRect.isEmpty
+        let animate = active && visible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard context.coordinator.target != level || context.coordinator.animationAllowed != animate else { return }
+        let initialized = context.coordinator.target != nil
+        context.coordinator.target = level; context.coordinator.animationAllowed = animate
+        Self.apply(level, to: indicator, animate: initialized && animate)
+    }
+    @MainActor static func apply(_ value: Double, to indicator: MicrophoneLevelView, animate: Bool) {
+        indicator.show(value, animate: animate)
+    }
+}
+
+// Ethan's “move a little smoothly” stays local to the native control. NSAnimation
+// runs only during a 100 ms fall; a new peak, reset or hidden update stops it.
+// The first animator-proxy fixture exposed deferred attack even at zero duration,
+// so attacks use the direct value setter and falls have explicit cancellation.
+// Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+final class MicrophoneLevelView: NSLevelIndicator {
+    private var fall: Fall?
+    func show(_ value: Double, animate: Bool) {
+        fall?.stop(); fall = nil
+        guard animate, value < doubleValue else { doubleValue = value; return }
+        let animation = Fall(indicator: self, target: value)
+        fall = animation
+        animation.start()
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { fall?.stop(); fall = nil }
+    }
+    private final class Fall: NSAnimation {
+        weak var indicator: NSLevelIndicator?
+        let from: Double
+        let target: Double
+        init(indicator: NSLevelIndicator, target: Double) {
+            self.indicator = indicator; from = indicator.doubleValue; self.target = target
+            super.init(duration: 0.1, animationCurve: .linear)
+            animationBlockingMode = .nonblocking
+            frameRate = 30
+        }
+        required init?(coder: NSCoder) { fatalError("Not archived") }
+        override var currentProgress: NSAnimation.Progress {
+            didSet { indicator?.doubleValue = from + (target - from) * Double(currentProgress) }
+        }
     }
 }

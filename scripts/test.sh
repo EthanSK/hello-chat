@@ -83,12 +83,14 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCor
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/InputAudioLevel.swift Sources/SpeechPCM.swift Tests/SpeechPCMTests.swift -o "$build_dir/SpeechPCMTests" -framework AVFoundation
 "$build_dir/SpeechPCMTests"
 swiftc -swift-version 5 -parse-as-library Sources/InputAudioLevel.swift Sources/AudioMeter.swift Tests/AudioMeterTests.swift -o "$build_dir/AudioMeterTests"
+swiftc -swift-version 5 -parse-as-library Sources/InputAudioLevel.swift Sources/AudioMeter.swift Sources/NativeMeter.swift Tests/MicrophoneMeterNativeTests.swift -o "$build_dir/MicrophoneMeterNativeTests" -framework SwiftUI -framework AppKit
+"$build_dir/MicrophoneMeterNativeTests"
 "$build_dir/AudioMeterTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/VoiceBridge.swift Sources/Diagnostics.swift Sources/SpotifyVolumeSession.swift Sources/VoiceCallMonitor.swift Sources/VoiceObserverRegistration.swift Sources/VoicePeerPriority.swift Sources/VoicePeerMailbox.swift Sources/VoiceChatReuse.swift Sources/CodexChatSpeed.swift Sources/CodexVoiceDraft.swift Sources/ModelBarVoiceSpeed.swift Sources/CodexConfigClient.swift Sources/CodexVoiceSpeed.swift Sources/NativeVoice.swift Tests/NativeVoiceTests.swift -o "$build_dir/NativeVoiceTests" -framework AppKit -framework ApplicationServices -framework CoreAudio -lsqlite3
 # Keep the real configuration protocol's diagnostics in the fixture's home.
 mkdir -p "$build_dir/native-test-home"
 CFFIXED_USER_HOME="${build_dir:A}/native-test-home" "$build_dir/NativeVoiceTests"
-swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Sources/MicrophoneInputs.swift Sources/MicrophoneCapture.swift Sources/DockMonitor.swift Sources/ResourceUsage.swift Tests/InputPolicyTests.swift -o "$build_dir/InputPolicyTests" -framework AppKit -framework ApplicationServices -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework IOKit
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/InputAudioLevel.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Sources/MicrophoneInputs.swift Sources/MicrophoneCapture.swift Sources/DockMonitor.swift Sources/ResourceUsage.swift Tests/InputPolicyTests.swift -o "$build_dir/InputPolicyTests" -framework AppKit -framework ApplicationServices -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework IOKit
 "$build_dir/InputPolicyTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/InputAudioLevel.swift Sources/SpeechContinuity.swift Tests/SpeechContinuityTests.swift -o "$build_dir/SpeechContinuityTests"
 "$build_dir/SpeechContinuityTests"

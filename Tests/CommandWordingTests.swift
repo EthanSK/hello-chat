@@ -40,6 +40,12 @@ import Foundation
             check(actions("Do not silence voice", similar: similar).isEmpty, "Negated new name cannot mute")
             check(actions("The phrase silence voice", similar: similar).isEmpty, "Mentioned new name cannot mute")
         }
+        for text in ["Un-shut up", "Un shut up", "U N shut up", "Please U N shut up now"] {
+            check(actions(text, similar: true) == [.unsilenceSpeakers], "Split un-prefix restores Voice, never embedded silence: " + text)
+        }
+        for text in ["I said U N shut up", "Don't un-shut up", "The phrase un shut up", "U N shut up is a spelling"] {
+            check(actions(text, similar: true).isEmpty, "Mentioned/negated restore stays silent: " + text)
+        }
         let voice = PhraseSlot.settingsGroups(PhraseSlot.voiceSlots).compactMap { $0.first?.action }
         check(voice == [.wake, .end, .muteMicrophone, .unmuteMicrophone, .silenceSpeakers, .unsilenceSpeakers], "The pair is adjacent; other rows retain relative order")
         let home = HomeCommand.all.compactMap { $0.slots.first?.action }

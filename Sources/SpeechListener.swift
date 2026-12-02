@@ -197,9 +197,6 @@ import CoreAudio
         let capacity = capture == nil ? 12 : SpeechContinuity.liveBufferCount(sampleRate: format.sampleRate)
         let (stream, continuation) = AsyncStream<Frame>.makeStream(bufferingPolicy: .bufferingNewest(capacity))
         self.continuation = continuation
-        var meterFrames = 0
-        var meterSamples = InputAudioLevelAccumulator()
-        let framesPerUpdate = max(1, Int(format.sampleRate / 10))
         var reportedBufferFormat = false
         let captureDiagnostics = diagnostics
         if let capture {
@@ -214,17 +211,13 @@ import CoreAudio
                 guard let mono = SpeechPCM.mono(buffer) else { return }
                 let mark = captureCursor.capture()
                 continuation.yield(Frame(buffer: mono, sequence: mark.sequence, capturedAt: mark.capturedAt, audioEnd: nil))
-                SpeechPCM.accumulateLevel(mono, capturedAt: mark.capturedAt, into: &meterSamples)
-                meterFrames += Int(mono.frameLength)
-                if meterFrames >= framesPerUpdate {
-                    meterFrames %= framesPerUpdate
-                    let level = meterSamples.take(capturedAt: mark.capturedAt)
-                    if captureCursor.offerMeter(level) {
-                        Task { @MainActor [weak self] in
-                            let latest = captureCursor.takeMeter()
-                            guard self?.session == token, let latest else { return }
-                            self?.onLevel?(latest)
-                        }
+            }
+            let level: (InputAudioLevel) -> Void = { [weak self] reading in
+                if captureCursor.offerMeter(reading) {
+                    Task { @MainActor [weak self] in
+                        let latest = captureCursor.takeMeter()
+                        guard self?.session == token, let latest else { return }
+                        self?.onLevel?(latest)
                     }
                 }
             }
@@ -248,7 +241,7 @@ import CoreAudio
             // Observe before starting: a stop/configuration event during start
             // must not leave a running-looking listener with no audio.
             self.capture = capture
-            do { try capture.start(bufferFrames: SpeechContinuity.captureFrames, onBuffer: deliver, onConfigurationChange: configurationChanged) }
+            do { try capture.start(bufferFrames: SpeechContinuity.captureFrames, onBuffer: deliver, onLevel: level, onConfigurationChange: configurationChanged) }
             catch { stop(); await worker.close(); throw error }
             diagnostics?.record("speech.capture.formats", numbers: capture.formatDiagnostics(), info: ["phase": "after_start"])
         }

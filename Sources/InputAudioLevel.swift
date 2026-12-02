@@ -64,6 +64,11 @@ struct InputAudioLevelAccumulator {
         energy += amplitude * amplitude
         if abs(amplitude) >= peak { peak = abs(amplitude); peakAt = capturedAt }
     }
+    // Extraction of SpeechPCM.accumulateLevel's first-channel loop. Both the raw
+    // capture meter and PCM fixtures use this same calculation. — GPT-6.1 Sol
+    mutating func add(_ samples: UnsafePointer<Float>, frames: Int, stride: Int, capturedAt: Double) {
+        for frame in 0..<frames { add(samples[frame * stride], capturedAt: capturedAt) }
+    }
     mutating func take(capturedAt: Double) -> InputAudioLevel {
         defer { self = .init() }
         return .init(rmsAmplitude: count > 0 ? sqrt(energy / Double(count)) : 0,

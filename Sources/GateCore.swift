@@ -287,6 +287,9 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         rows[.unsilencePhrase, default: [:]]["Unshush"] = (rows[.silentPhrase]?["Shush"] ?? [])
             .filter { !["shutup", "bequiet"].contains(PhraseList.key($0)) }.map { "Un" + $0 }
             .filter { $0.count <= 120 }
+        // Ethan's “un-shut up”, including ASR's “U N” split, restores the same
+        // Voice speaker channel. Keep it in Unshush's editable spelling owner. — GPT-6.1 Sol
+        rows[.unsilencePhrase, default: [:]]["Unshush", default: []] += ["Unshut up", "Un shut up", "U N shut up"]
         return rows.mapValues { forms in Dictionary(uniqueKeysWithValues: forms.map { (PhraseList.key($0.key), $0.value) }) }
     }()
     func savedValue(in defaults: UserDefaults = .standard) -> String {
@@ -857,7 +860,7 @@ struct PhrasePattern: Equatable {
         return spoken == "unmute" || spoken == "unsilence"
     }
     func matches(in tokens: [String], timings: [(word: String, start: Double, end: Double)]? = nil, forReservation: Bool = false,
-                 commandContinuation: (Range<Int>) -> Bool = { _ in false }) -> [(start: Int, end: Int)] {
+                 commandContinuation: (Range<Int>) -> Bool = { _ in false }, startingAt: Int = 0) -> [(start: Int, end: Int)] {
         if !customArgumentKeys.isEmpty && customArgumentKeys.contains(tokens.joined()) { return [] }
         let blockSplitUn = slot.map { [.muteMicrophone, .silenceSpeakers, .pauseVideo].contains($0.action) } ?? false
         let rewindBoundaries = slot == .rewindVideoPhrase ? DesktopSpeechBoundaries.indices(words: tokens, timings: timings, gap: DesktopSpeechBoundaries.commandGapSeconds) : []
@@ -865,7 +868,7 @@ struct PhrasePattern: Equatable {
             RewindDuration.commandWords(tokens, after: prefix, boundaries: rewindBoundaries)
         }
         return PhraseMatcher.matches(in: tokens, phrase: text, similar: similar, ending: ending, timings: timings,
-                                     dictionaries: dictionaries, blockSplitUn: blockSplitUn).filter { match in
+                                     dictionaries: dictionaries, blockSplitUn: blockSplitUn, startingAt: startingAt).filter { match in
             let next = tokens[safe: match.end]
             switch slot {
             case .rewindVideoPhrase:
@@ -891,6 +894,14 @@ struct PhrasePattern: Equatable {
                   case .seconds(_, let end, _) = RewindDuration.argument(rewindWords(after: match.end), after: match.end) else { return match }
             return (start: match.start, end: end)
         }
+    }
+    // Transcript-only reuse must retain the detector's scan bound and context.
+    // Argument/custom-owner and width filters inspect the whole suffix, so those
+    // few patterns deliberately keep full scans. Detection still starts at zero. — GPT-6.1 Sol
+    var highlightContextWords: Int? {
+        guard customArgumentKeys.isEmpty, slot != .rewindVideoPhrase,
+              slot != .codexWidthHalfPhrase, slot != .codexWidePhrase else { return nil }
+        return PhraseMatcher.maximumMatchSpan(expected: PhraseMatcher.words(text), similar: similar, ending: ending, dictionaries: dictionaries) + 1
     }
     // Ethan's “rewind video <any number of seconds>” is an argument, not a list of
     // new phrases. Keep legacy fixed-distance owners and their cues. — GPT-6.1 Sol
@@ -1176,18 +1187,27 @@ struct PhraseMatcher {
         // spellings. Edited/custom phrases never acquire generated alternatives.
         return videoVariants[expected.joined(separator: " ")]?.contains(actual) == true
     }
+    // Extraction of the existing matches scan bound, shared with transcript
+    // invalidation so longer dictionary/spelled-letter aliases cannot be missed. — GPT-6.1 Sol
+    static func maximumMatchSpan(expected: [String], similar: Bool, ending: Bool, dictionaries: PhraseDictionaries) -> Int {
+        let common = similar && (expected == ["hello", "chat"] && !ending || expected == ["bye", "chat"] && ending)
+        return max(common ? maximumDefaultSpan : expected.count + 1,
+                   similar ? dictionaries.maximumSpan(for: expected.joined()) : 0)
+    }
     static func matches(in tokens: [String], phrase: String, similar: Bool, ending: Bool = false,
                         timings: [(word: String, start: Double, end: Double)]? = nil, dictionaries: PhraseDictionaries = .init(),
-                        blockSplitUn: Bool = false) -> [(start: Int, end: Int)] {
+                        blockSplitUn: Bool = false, startingAt: Int = 0) -> [(start: Int, end: Int)] {
         let expected = words(phrase)
         guard !expected.isEmpty else { return [] }
         let compact = expected.joined()
-        let common = similar && (expected == ["hello", "chat"] && !ending || expected == ["bye", "chat"] && ending)
-        let overrideSpan = similar ? dictionaries.maximumSpan(for: compact) : 0
-        let maxSpan = max(common ? maximumDefaultSpan : expected.count + 1, overrideSpan) // Explicit aliases can be longer; preserve existing scan bounds for every unmodified phrase.
-        var result: [(start: Int, end: Int)] = [], start = 0
+        let maxSpan = maximumMatchSpan(expected: expected, similar: similar, ending: ending, dictionaries: dictionaries)
+        var result: [(start: Int, end: Int)] = [], start = min(tokens.count, max(0, startingAt))
         while start < tokens.count {
-            if start > 0, tokens[start - 1] == "un",
+            // A letter-split inverse cannot execute its embedded silence command.
+            // Found and fixed by GPT-6.1 Sol.
+            let splitUn = start > 0 && tokens[start - 1] == "un"
+                || start > 1 && tokens[start - 2] == "u" && tokens[start - 1] == "n"
+            if splitUn,
                blockSplitUn || controlPhrases.contains(expected.joined(separator: " ")) || videoPhrases.contains(expected.joined(separator: " ")),
                expected.first?.hasPrefix("un") == false {
                 start += 1; continue // A split "un mute" / "un silence" / "un pause" must never also match the opposite command.

@@ -31,9 +31,7 @@ enum SpeechPCM {
     static func accumulateLevel(_ buffer: AVAudioPCMBuffer, capturedAt: Double,
                                 into accumulator: inout InputAudioLevelAccumulator) {
         guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
-        for frame in 0..<Int(buffer.frameLength) {
-            accumulator.add(samples[frame * buffer.stride], capturedAt: capturedAt)
-        }
+        accumulator.add(samples, frames: Int(buffer.frameLength), stride: buffer.stride, capturedAt: capturedAt)
     }
 
     static func level(_ buffer: AVAudioPCMBuffer) -> Double {

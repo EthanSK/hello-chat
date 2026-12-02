@@ -178,12 +178,54 @@ import Foundation
             precondition(chunks[0].floatChannelData![1][frame] == -1 - Float(frame), "Other channels keep their order")
         }
         for frame in 0..<Int(pending!.frameLength) { precondition(pending!.floatChannelData![0][frame] == Float(4_096 + frame)) }
+        meterCaptureChecks()
         try microphonePriorityChecks()
         let inputs = MicrophoneInputs()
         print("Input routing and dock policy checks passed; available inputs: \(inputs.devices.map(\.name).joined(separator: ", "))")
         let dock = DockMonitor()
         print("Live status: \(dock.powerText); \(dock.externalDisplays) external displays")
         var resource = ResourceUsage(); print(resource.sample())
+    }
+
+    // Ten-millisecond synthetic HAL buffers, including the actual16kHz JLab
+    // shape. Meter publication must not wait for the4096-frame speech chunk. — GPT-6.1 Sol
+    static func meterCaptureChecks() {
+        for rate in [16_000.0, 48_000.0] {
+            let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 2, interleaved: false)!
+            let frames = Int(rate / 100)
+            var meter: MicrophoneCapture.MeterState? = .init(sampleRate: rate)
+            var pending: AVAudioPCMBuffer?, legacyPending: AVAudioPCMBuffer?
+            var levels: [InputAudioLevel] = []
+            var chunks: [AVAudioPCMBuffer] = [], legacyChunks: [AVAudioPCMBuffer] = []
+            var chunkTimes: [Double] = []
+            for index in 1...30 {
+                let raw = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames))!
+                raw.frameLength = AVAudioFrameCount(frames)
+                for frame in 0..<frames {
+                    raw.floatChannelData![0][frame] = 0.125
+                    raw.floatChannelData![1][frame] = 1 // Another channel must not drive this meter.
+                }
+                if index == 4 { raw.floatChannelData![0][0] = 1 }
+                let at = Double(index) / 100
+                MicrophoneCapture.deliver(raw, to: &pending, capacity: 4096, meter: &meter, capturedAt: at,
+                    onLevel: { levels.append($0) }, emit: { chunks.append($0); chunkTimes.append(at) })
+                MicrophoneCapture.append(raw, to: &legacyPending, capacity: 4096) { legacyChunks.append($0) }
+                raw.floatChannelData![0][0] = .nan // Neither measurements nor emitted chunks retain borrowed input.
+            }
+            precondition(levels.count == 3 && levels[0].capturedAt <= 0.11, "Raw capture publishes at100ms, not256ms")
+            precondition(levels[0].peakAmplitude == 1 && levels[0].peakCapturedAt == 0.04, "Between-update peak keeps its actual callback time")
+            let count = rate / 10
+            let expectedRMS = sqrt(((count - 1) * 0.125 * 0.125 + 1) / count)
+            precondition(abs(levels[0].rmsAmplitude - expectedRMS) < 0.000001, "RMS uses only the measured first-channel samples")
+            precondition(levels[1].rmsAmplitude == 0.125 && levels[1].peakAmplitude == 0.125, "The later window resets without importing another channel")
+            if rate == 16_000 { precondition(levels[0].capturedAt < chunkTimes[0] && chunkTimes[0] == 0.26) }
+            precondition(chunks.count == legacyChunks.count && chunks.allSatisfy { $0.frameLength == 4096 })
+            for (actual, old) in zip(chunks, legacyChunks) {
+                for channel in 0..<2 { for frame in 0..<4096 {
+                    precondition(actual.floatChannelData![channel][frame] == old.floatChannelData![channel][frame], "Recognition buffers remain byte-for-byte equivalent")
+                } }
+            }
+        }
     }
 
     /// Command microphone priority order through the real MicrophoneInputs rules, with injected
