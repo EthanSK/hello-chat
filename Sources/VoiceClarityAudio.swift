@@ -183,6 +183,7 @@ final class VoiceClarityEngine: @unchecked Sendable {
             }
             owned.needsStop = true
             try hardware.start(aggregate.id, proc)
+            recordInputUsage(owned, phase: .afterStart)
         } catch {
             // Even a failed start can leave HAL ownership unconfirmed.
             _ = teardown(owned, fade: false, reason: "setup")
@@ -199,8 +200,39 @@ final class VoiceClarityEngine: @unchecked Sendable {
     }
 
     private func end(_ session: Session, _ reason: VoiceClarityFailure, now: TimeInterval) {
+        if reason == .callback { recordInputUsage(session, phase: .beforeFaultRelease) }
         _ = teardown(session, fade: false, reason: reason.rawValue)
         fail(session.route, reason, step: "running", now: now)
+    }
+
+    // Ethan's failing Scarlett check needs the actual post-start stream mask,
+    // not a guess from the successful pre-start setter. Read once per boundary,
+    // outside the audio callback; this never enables, disables or captures audio. — Codex
+    private enum InputUsagePhase: String { case afterStart = "after_start", beforeFaultRelease = "before_fault_release" }
+    private func recordInputUsage(_ session: Session, phase: InputUsagePhase) {
+        // Never insert diagnostic HAL work into an engaged/muted audio path or
+        // its failure cleanup. The reported failure occurred in dry checking.
+        guard purpose == .voice, !session.muted, session.route.deviceInputStreams > 0, let inspect = hardware.inspectInputUsage,
+              let aggregate = session.aggregate, let proc = session.proc else { return }
+        let count = session.route.deviceInputStreams + 1
+        var numbers = ["input_streams": Double(count)]
+        var info = ["phase": phase.rawValue, "engine_phase": "checking"]
+        do {
+            let flags = try inspect(aggregate, proc, count)
+            guard flags.count == count else {
+                throw VoiceClarityHALError(failure: .streams, step: "stream_usage_count", status: nil)
+            }
+            info["result"] = "read"
+            info["enabled_flags"] = flags.prefix(64).map { $0 == 0 ? "0" : "1" }.joined(separator: ",")
+            numbers["reported_streams"] = Double(flags.count)
+            numbers["reported_flags"] = Double(min(flags.count, 64))
+        } catch {
+            let failure = error as? VoiceClarityHALError
+            info["result"] = "unavailable"
+            info["step"] = failure?.step ?? "unknown"
+            if let status = failure?.status { numbers["status"] = Double(status) }
+        }
+        hardware.record("voice_clarity.engine.input_usage", numbers, info)
     }
 
     private func fail(_ route: VoiceClarityRoute, _ reason: VoiceClarityFailure, step: String, status: OSStatus? = nil, now: TimeInterval) {
@@ -262,10 +294,17 @@ final class VoiceClarityEngine: @unchecked Sendable {
             if case .unconfirmed(let status) = hardware.destroyTap(tap) { return pending("tap", status) }
             session.tap = nil
         }
-        hardware.record("voice_clarity.engine.stopped", [
+        var numbers = [
             "seconds": hardware.now() - session.startedAt, "callbacks": Double(session.renderer.callbacks),
             "faults": Double(session.renderer.faults)
-        ], ["reason": cleanup.reason, "phase": session.muted ? "processing" : "checking",
+        ]
+        if session.renderer.callbackFault == "physical_input_active", let shape = session.renderer.physicalInputFault {
+            numbers["fault_input_index"] = Double(shape.index)
+            numbers["fault_input_channels"] = Double(shape.channels)
+            numbers["fault_input_bytes"] = Double(shape.bytes)
+        }
+        hardware.record("voice_clarity.engine.stopped", numbers,
+            ["reason": cleanup.reason, "phase": session.muted ? "processing" : "checking",
             "callback_fault": session.renderer.callbackFault])
         if self.session === session { self.session = nil }
         if self.session == nil { cancelTimer() }
@@ -390,6 +429,7 @@ struct VoiceClarityHardware {
     var destroyIOProc: (VoiceClarityObject, AudioDeviceIOProcID) -> VoiceClarityRelease
     var sleep: (TimeInterval) -> Void
     var record: (String, [String: Double], [String: String]) -> Void
+    var inspectInputUsage: ((VoiceClarityObject, AudioDeviceIOProcID, Int) throws -> [UInt32])? = nil
 
     static func native(record: @escaping (String, [String: Double], [String: String]) -> Void) -> VoiceClarityHardware {
         VoiceClarityHardware(
@@ -436,7 +476,7 @@ struct VoiceClarityHardware {
                 }
             },
             sleep: { Thread.sleep(forTimeInterval: $0) },
-            record: record)
+            record: record, inspectInputUsage: VoiceClarityHAL.inspectInputUsage)
     }
 }
 
@@ -456,6 +496,14 @@ final class VoiceClarityRenderer: @unchecked Sendable {
     // logs, captures a new source or weakens a format guard. This distinguishes
     // the previously opaque “11 faults in 11 callbacks” report. — GPT-6.1 Sol
     private let faultCode = Atomic<UInt32>(0)
+    // One coherent numeric shape, no buffer contents, allocation or logging on
+    // the realtime thread. Read after native stop has joined the callback. — Codex
+    private let physicalFaultShape = Atomic<UInt64>(UInt64.max)
+    var physicalInputFault: (index: Int, channels: UInt32, bytes: UInt32)? {
+        let bits = physicalFaultShape.load(ordering: .acquiring)
+        guard bits != UInt64.max else { return nil }
+        return (Int(bits >> 48), UInt32((bits >> 32) & 0xffff), UInt32(bits & 0xffff_ffff))
+    }
     var callbackFault: String {
         switch faultCode.load(ordering: .acquiring) {
         case 1: "output_buffer_count"
@@ -512,6 +560,11 @@ final class VoiceClarityRenderer: @unchecked Sendable {
         // active input is a route fault, even when the tap looks valid.
         // Found and fixed by GPT-6.2 Sol.
         for index in 0..<(inputBuffers - 1) where inputs[index].mData != nil {
+            let input = inputs[index]
+            if index < Int(UInt16.max), input.mNumberChannels < UInt32(UInt16.max) {
+                physicalFaultShape.store((UInt64(index) << 48) | (UInt64(input.mNumberChannels) << 32)
+                    | UInt64(input.mDataByteSize), ordering: .releasing)
+            } else { physicalFaultShape.store(UInt64.max, ordering: .releasing) }
             return silence(outputs, fault: 9)
         }
         let frames = outputBytes / bytesPerFrame
@@ -822,6 +875,25 @@ enum VoiceClarityHAL {
     /// Marks every aggregate input stream except the last (the tap) unused by this IOProc, then
     /// reads the setting back. — Claude Opus 5.5
     static func useOnlyLastInput(_ aggregate: AudioObjectID, proc: AudioDeviceIOProcID, streams count: Int) throws {
+        let flags = try inputUsage(aggregate, proc: proc, streams: count, operation: .configureTap)
+        guard flags.enumerated().allSatisfy({ ($0.element != 0) == ($0.offset == count - 1) }) else {
+            throw VoiceClarityHALError(failure: .streams, step: "stream_usage_readback", status: noErr)
+        }
+    }
+
+    static func inspectInputUsage(_ aggregate: VoiceClarityObject, proc: AudioDeviceIOProcID, streams count: Int) throws -> [UInt32] {
+        guard string(aggregate.id, kAudioDevicePropertyDeviceUID) == aggregate.uid else {
+            throw VoiceClarityHALError(failure: .streams, step: "stream_usage_owner", status: nil)
+        }
+        return try inputUsage(aggregate.id, proc: proc, streams: count, operation: .read)
+    }
+
+    private enum InputUsageOperation { case configureTap, read }
+
+    /// Extraction of existing useOnlyLastInput allocation, setter and readback.
+    /// The new read operation shares its exact C layout and never calls the setter. — Codex
+    private static func inputUsage(_ aggregate: AudioObjectID, proc: AudioDeviceIOProcID, streams count: Int,
+                                   operation: InputUsageOperation) throws -> [UInt32] {
         guard let flagsOffset = MemoryLayout<AudioHardwareIOProcStreamUsage>.offset(of: \AudioHardwareIOProcStreamUsage.mStreamIsOn) else {
             throw VoiceClarityHALError(failure: .streams, step: "stream_usage_layout", status: nil)
         }
@@ -837,17 +909,19 @@ enum VoiceClarityHAL {
             for index in 0..<count { flags[index] = on && index == count - 1 ? 1 : 0 }
             return flags
         }
-        _ = prepare(on: true)
-        var status = AudioObjectSetPropertyData(aggregate, &address, 0, nil, UInt32(size), raw)
-        guard status == noErr else { throw VoiceClarityHALError(failure: .streams, step: "stream_usage", status: status) }
+        if case .configureTap = operation {
+            _ = prepare(on: true)
+            let status = AudioObjectSetPropertyData(aggregate, &address, 0, nil, UInt32(size), raw)
+            guard status == noErr else { throw VoiceClarityHALError(failure: .streams, step: "stream_usage", status: status) }
+        }
         let flags = prepare(on: false)
         var readSize = UInt32(size)
-        status = AudioObjectGetPropertyData(aggregate, &address, 0, nil, &readSize, raw)
+        let status = AudioObjectGetPropertyData(aggregate, &address, 0, nil, &readSize, raw)
         let reportedCount = raw.load(fromByteOffset: MemoryLayout<UnsafeMutableRawPointer>.size, as: UInt32.self)
-        guard status == noErr, readSize == UInt32(size), reportedCount == UInt32(count),
-              (0..<count).allSatisfy({ (flags[$0] != 0) == ($0 == count - 1) }) else {
+        guard status == noErr, readSize == UInt32(size), reportedCount == UInt32(count) else {
             throw VoiceClarityHALError(failure: .streams, step: "stream_usage_readback", status: status)
         }
+        return Array(UnsafeBufferPointer(start: flags, count: count))
     }
 
     /// Matching HAL process objects with its ancestry, arguments, output state and output devices.

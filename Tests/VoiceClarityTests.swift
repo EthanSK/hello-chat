@@ -17,6 +17,7 @@ import Foundation
         channelsSilenceAndTime()
         rampsAndBlocks()
         renderer()
+        inputUsageDiagnostics()
         try engine()
         otherAudioLevel()
         cleanupFailures()
@@ -220,7 +221,7 @@ import Foundation
         let renderer = VoiceClarityRenderer(route: route)!
         let audible = sine(2_000, rate: 48_000, frames: 256, amplitude: 0.2)
         func cycle(_ tap: [Float]?, tapChannels: Int = 2, outputs: Int = 1, inputs: Int = 2, outputChannels: Int = 2,
-                   tapBytes: Int? = nil, physicalInput: Bool = false,
+                   tapBytes: Int? = nil, physicalInput: Bool = false, physicalBytes: UInt32 = 4,
                    using testRenderer: VoiceClarityRenderer? = nil) -> (OSStatus, [Float]) {
             let frames = 256
             let input = AudioBufferList.allocate(maximumBuffers: inputs)
@@ -233,7 +234,7 @@ import Foundation
                 input[inputs - 1] = AudioBuffer(mNumberChannels: UInt32(tapChannels), mDataByteSize: UInt32(tapBytes ?? samples.count * 4), mData: tapData)
             }
             if physicalInput, let tapData {
-                input[0] = AudioBuffer(mNumberChannels: 20, mDataByteSize: 4, mData: tapData)
+                input[0] = AudioBuffer(mNumberChannels: 20, mDataByteSize: physicalBytes, mData: tapData)
             }
             let output = AudioBufferList.allocate(maximumBuffers: outputs)
             let outputData = UnsafeMutablePointer<Float>.allocate(capacity: frames * outputChannels * outputs)
@@ -279,6 +280,13 @@ import Foundation
         let unexpectedInput = cycle(audible, tapChannels: 8, outputChannels: 8, physicalInput: true, using: scarlett)
         check(unexpectedInput.1.allSatisfy { $0 == 0 } && scarlett.faults == 1, "A live physical input faults even when the tap format is valid")
         check(scarlett.callbackFault == "physical_input_active", "Physical-input rejection stays distinct from a tap format failure")
+        check(scarlett.physicalInputFault?.index == 0 && scarlett.physicalInputFault?.channels == 20
+              && scarlett.physicalInputFault?.bytes == 4, "The fault records bounded layout metadata without reading physical samples")
+        let zeroSizedInput = cycle(audible, tapChannels: 8, outputChannels: 8, physicalInput: true,
+                                  physicalBytes: 0, using: scarlett)
+        check(zeroSizedInput.1.allSatisfy { $0 == 0 } && scarlett.faults == 2
+              && scarlett.physicalInputFault?.bytes == 0,
+              "A nonnull zero-byte physical buffer remains rejected and is distinguishable in diagnostics")
         check(VoiceClarityRenderer(route: sampleRoute(channels: 32)) == nil, "Unsupported layout has no renderer")
     }
 
@@ -335,7 +343,8 @@ import Foundation
         }
 
         /// One IO cycle of the current session with an audible or silent tap.
-        func callback(audible: Bool, route: VoiceClarityRoute, capturedAt: TimeInterval? = nil) {
+        func callback(audible: Bool, route: VoiceClarityRoute, capturedAt: TimeInterval? = nil,
+                      physicalInputBytes: UInt32? = nil) {
             guard let renderer else { return }
             let frames = 128, channels = route.channels
             let input = AudioBufferList.allocate(maximumBuffers: route.deviceInputStreams + 1)
@@ -343,6 +352,9 @@ import Foundation
             let tap = UnsafeMutablePointer<Float>.allocate(capacity: frames * channels)
             tap.initialize(repeating: audible ? 0.1 : 0, count: frames * channels)
             input[route.deviceInputStreams] = AudioBuffer(mNumberChannels: UInt32(channels), mDataByteSize: UInt32(frames * channels * 4), mData: tap)
+            if let physicalInputBytes, route.deviceInputStreams > 0 {
+                input[0] = AudioBuffer(mNumberChannels: 20, mDataByteSize: physicalInputBytes, mData: tap)
+            }
             let output = AudioBufferList.allocate(maximumBuffers: 1)
             let data = UnsafeMutablePointer<Float>.allocate(capacity: frames * channels)
             output[0] = AudioBuffer(mNumberChannels: UInt32(channels), mDataByteSize: UInt32(frames * channels * 4), mData: data)
@@ -354,6 +366,82 @@ import Foundation
     static let teardown = ["stop", "destroy ioproc", "destroy aggregate 42", "destroy tap 41"]
     static let unmutedSetup = ["tap unmuted", "aggregate tap-41", "ioproc", "streams 2", "start"]
     static let mutedSetup = ["tap muted", "aggregate tap-41", "ioproc", "streams 2", "start"]
+
+    static func inputUsageDiagnostics() {
+        // A post-start mask reset and a nonnull zero-byte buffer are different
+        // hypotheses. Observe both without relaxing rejection or adding native IO.
+        let masks: [[UInt32]] = [[1, 1], [0, 1]]
+        for faultMask in masks {
+            let hal = FakeHAL(), route = sampleRoute(inputs: 1, channels: 8)
+            var reads = 0
+            var events: [(String, [String: Double], [String: String])] = []
+            var hardware = hal.hardware
+            hardware.inspectInputUsage = { object, _, count in
+                check(object == .init(id: 42, uid: "aggregate-42") && count == 2, "Inspection remains bound to the owned aggregate and stream count")
+                try hal.log("inspect")
+                reads += 1
+                return reads == 1 ? [0, 1] : faultMask
+            }
+            hardware.record = { events.append(($0, $1, $2)) }
+            let engine = VoiceClarityEngine(hardware: hardware, automaticTicks: false) { state, _ in hal.states.append(state) }
+            engine.applyNow(route)
+            check(hal.take() == unmutedSetup + ["inspect"], "First mask observation is after the unchanged one Start")
+            let initial = events.first { $0.0 == "voice_clarity.engine.input_usage" }
+            check(initial?.2["phase"] == "after_start" && initial?.2["enabled_flags"] == "0,1",
+                  "Post-start telemetry preserves the actual observed mask")
+            hal.callback(audible: true, route: route, physicalInputBytes: 0)
+            check(reads == 1, "The realtime callback performs no property read or logging")
+            engine.tickNow()
+            check(hal.take() == ["inspect"] + teardown, "Fault inspection precedes ordinary ordered release and performs no extra setter/Start")
+            let fault = events.last { $0.0 == "voice_clarity.engine.input_usage" }
+            let expectedFlags = faultMask.map { $0 == 0 ? "0" : "1" }.joined(separator: ",")
+            check(fault?.2["phase"] == "before_fault_release"
+                  && fault?.2["enabled_flags"] == expectedFlags,
+                  "A changed mask is retained, never inferred from the prepared value")
+            let stopped = events.last { $0.0 == "voice_clarity.engine.stopped" }
+            check(stopped?.1["fault_input_channels"] == 20 && stopped?.1["fault_input_bytes"] == 0
+                  && stopped?.2["callback_fault"] == "physical_input_active" && hal.states.last == .failed,
+                  "Zero-byte fault metadata survives Stop without treating the rejected route as processing")
+        }
+        let unavailable = FakeHAL()
+        var hardware = unavailable.hardware
+        var readings: [[String: String]] = []
+        hardware.inspectInputUsage = { _, _, _ in throw VoiceClarityHALError(failure: .streams, step: "stream_usage_owner", status: -50) }
+        hardware.record = { event, _, info in if event == "voice_clarity.engine.input_usage" { readings.append(info) } }
+        let engine = VoiceClarityEngine(hardware: hardware, automaticTicks: false) { state, _ in unavailable.states.append(state) }
+        engine.applyNow(sampleRoute())
+        check(readings.first?["result"] == "unavailable" && readings.first?["step"] == "stream_usage_owner"
+              && unavailable.states.last == .checking(waitingLong: false), "Unavailable diagnostics remain unknown and preserve the dry checking path")
+        engine.applyNow(nil)
+        check(unavailable.take() == unmutedSetup + teardown, "Unknown diagnostic evidence cannot introduce another tap or setter")
+        let failedStart = FakeHAL()
+        var failedHardware = failedStart.hardware
+        var earlyReads = 0
+        failedHardware.inspectInputUsage = { _, _, _ in earlyReads += 1; return [0, 1] }
+        failedStart.failing = "start"
+        let refused = VoiceClarityEngine(hardware: failedHardware, automaticTicks: false) { _, _ in }
+        refused.applyNow(sampleRoute())
+        check(earlyReads == 0, "A failed Start never reports a post-start observation")
+        let noInputs = FakeHAL()
+        var outputHardware = noInputs.hardware
+        outputHardware.inspectInputUsage = { _, _, _ in earlyReads += 1; return [] }
+        let outputOnly = VoiceClarityEngine(hardware: outputHardware, automaticTicks: false) { _, _ in }
+        outputOnly.applyNow(sampleRoute(inputs: 0)); outputOnly.applyNow(nil)
+        check(earlyReads == 0, "Output-only devices do not acquire an unnecessary input-property query")
+        let processing = FakeHAL(), route = sampleRoute()
+        var activeHardware = processing.hardware
+        var dryReads = 0
+        activeHardware.inspectInputUsage = { _, _, _ in dryReads += 1; return [0, 1] }
+        let engaged = VoiceClarityEngine(hardware: activeHardware, automaticTicks: false) { state, _ in processing.states.append(state) }
+        engaged.applyNow(route)
+        processing.callback(audible: true, route: route); processing.callback(audible: true, route: route)
+        engaged.tickNow()
+        check(dryReads == 1 && processing.states.last == .processing(deviceName: route.deviceName),
+              "Verified muted processing adds no diagnostic HAL read")
+        processing.callback(audible: true, route: route, physicalInputBytes: 4); engaged.tickNow()
+        check(dryReads == 1 && processing.states.last == .failed,
+              "Engaged failure cleanup is never held behind a diagnostic HAL query")
+    }
 
     static func otherAudioLevel() {
         let hostClock = VoiceClarityHAL.callbackTime()
