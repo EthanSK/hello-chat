@@ -1,0 +1,73 @@
+// Actual selected-input amplitude for the Command microphone meter. Samples stay
+// in the existing capture path; only RMS/peak numbers reach the UI. — GPT-6.1 Sol
+import Foundation
+
+struct InputAudioLevel: Equatable, Sendable {
+    let rmsAmplitude: Double
+    let peakAmplitude: Double
+    let capturedAt: Double
+    let peakCapturedAt: Double
+    let isValid: Bool
+
+    init(rmsAmplitude: Double, peakAmplitude: Double, capturedAt: Double,
+         peakCapturedAt: Double? = nil, isValid: Bool = true) {
+        let peakTime = peakCapturedAt ?? capturedAt
+        self.isValid = isValid && rmsAmplitude.isFinite && rmsAmplitude >= 0
+            && peakAmplitude.isFinite && peakAmplitude >= 0 && capturedAt.isFinite
+            && peakTime.isFinite && peakTime <= capturedAt
+        self.rmsAmplitude = self.isValid ? rmsAmplitude : 0
+        self.peakAmplitude = self.isValid ? peakAmplitude : 0
+        self.capturedAt = capturedAt.isFinite ? capturedAt : 0
+        self.peakCapturedAt = peakTime.isFinite ? peakTime : self.capturedAt
+    }
+    var rmsDBFS: Double? { isValid ? decibels(rmsAmplitude) : nil }
+    var peakDBFS: Double? { isValid ? decibels(peakAmplitude) : nil }
+    static func silence(at time: Double) -> Self { .init(rmsAmplitude: 0, peakAmplitude: 0, capturedAt: time) }
+
+    // Preserve a recent peak while the existing single UI task is pending. Its
+    // original capture time survives; consuming it cannot renew an old clip. — GPT-6.1 Sol
+    func preservingPeak(from previous: Self?) -> Self {
+        guard let previous, previous.isValid, isValid, previous.peakAmplitude > peakAmplitude,
+              capturedAt >= previous.peakCapturedAt,
+              capturedAt - previous.peakCapturedAt <= MicrophoneMeterScale.peakHoldSeconds else { return self }
+        return .init(rmsAmplitude: rmsAmplitude, peakAmplitude: previous.peakAmplitude,
+            capturedAt: capturedAt, peakCapturedAt: previous.peakCapturedAt)
+    }
+    private func decibels(_ amplitude: Double) -> Double { amplitude > 0 ? 20 * log10(amplitude) : -.infinity }
+}
+
+// One display scale: 0 dBFS is full-scale amplitude, not the previous RMS×8
+// percentage. The brief peak hold affects display only, never recognition. — GPT-6.1 Sol
+enum MicrophoneMeterScale {
+    static let minimumDBFS = -60.0
+    static let releaseDBPerSecond = 48.0
+    static let peakHoldSeconds = 0.6
+    static let maximumReadingAge = 0.5
+    static func fraction(_ decibels: Double?) -> Double {
+        guard let decibels, !decibels.isNaN else { return 0 }
+        return min(1, max(0, (decibels - minimumDBFS) / -minimumDBFS))
+    }
+}
+
+// Accumulate every selected-channel sample between the existing roughly10Hz
+// meter publications, so a short full-scale peak between callbacks is retained. — GPT-6.1 Sol
+struct InputAudioLevelAccumulator {
+    private var energy = 0.0
+    private var count = 0
+    private var peak = 0.0
+    private var peakAt = 0.0
+    private var valid = true
+    mutating func add(_ sample: Float, capturedAt: Double) {
+        count += 1
+        guard sample.isFinite else { valid = false; return }
+        let amplitude = Double(sample)
+        energy += amplitude * amplitude
+        if abs(amplitude) >= peak { peak = abs(amplitude); peakAt = capturedAt }
+    }
+    mutating func take(capturedAt: Double) -> InputAudioLevel {
+        defer { self = .init() }
+        return .init(rmsAmplitude: count > 0 ? sqrt(energy / Double(count)) : 0,
+            peakAmplitude: peak, capturedAt: capturedAt, peakCapturedAt: count > 0 ? peakAt : capturedAt,
+            isValid: valid)
+    }
+}

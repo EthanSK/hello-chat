@@ -149,6 +149,7 @@ enum SpotifyVolumeControl {
     private let monitor: VoiceCallMonitor
     private let queue = DispatchQueue(label: "HelloChat.spotify-volume", qos: .utility)
     private let session: SpotifyVolumeSession
+    private let requestAuthorization: @Sendable () throws -> Void
     private var enabled = false
     private var presence: VoiceCallPresence = .unknown
     private var callIdentifier: String?
@@ -170,9 +171,12 @@ enum SpotifyVolumeControl {
     private let musicBridgeCurrent: (VideoMusicBridgeIdentity) -> Bool
 
     init(monitor: VoiceCallMonitor, receiptURL: URL = AppPaths.support.appendingPathComponent("SpotifyVolume/restore.json"),
-         access: SpotifyVolumeSession.Access? = nil, videoMusicAccess: SpotifyVideoMusicResume.Access? = nil,
+         access: SpotifyVolumeSession.Access? = nil,
+         requestAuthorization: @escaping @Sendable () throws -> Void = { try SpotifyVolumeControl.authorize(ask: true) },
+         videoMusicAccess: SpotifyVideoMusicResume.Access? = nil,
          musicBridgeCurrent: @escaping (VideoMusicBridgeIdentity) -> Bool = SpotifyVoiceVolume.musicBridgeIsCurrent) {
         self.monitor = monitor
+        self.requestAuthorization = requestAuthorization
         self.musicBridgeCurrent = musicBridgeCurrent
         self.videoMusicAccess = videoMusicAccess ?? .init(now: { Int(Date().timeIntervalSince1970 * 1000) },
             read: SpotifyVolumeControl.readMusicSource, pause: SpotifyVolumeControl.pauseMusicSource)
@@ -241,9 +245,10 @@ enum SpotifyVolumeControl {
 
     func requestPermission() {
         let generation = self.generation
+        let requestAuthorization = self.requestAuthorization
         queue.async { [weak self] in
             let granted: Bool
-            do { try SpotifyVolumeControl.authorize(ask: true); granted = true }
+            do { try requestAuthorization(); granted = true }
             catch { granted = false; Diagnostics.shared.failure("spotify.permission.failed", error) }
             Task { @MainActor [weak self] in
                 guard let self, self.generation == generation else { return }
@@ -429,7 +434,7 @@ enum SpotifyVolumeControl {
                     guard let self, self.generation == generation else { return }
                     if [.lowered, .restored, .manualChange, .unchanged].contains(result) { self.permissionRequired = false }
                     switch result {
-                    case .lowered: self.message = "Spotify chat volume limit is \(limit)%."
+                    case .lowered: self.message = "Spotify volume during Voice is at most \(limit)%."
                     case .restored: self.message = "Spotify volume restored."
                     case .manualChange: self.message = "Spotify volume changed manually."
                     case .spotifyClosed: self.message = "Spotify is closed."

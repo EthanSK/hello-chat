@@ -77,7 +77,11 @@ import SwiftUI
     private var finalValueFrame = false
     @Published private(set) var lastCommandMessage: String?
     @Published private(set) var lastCommandDetail: String?
+    @Published private(set) var spotifyPermissionReceiptID: UUID?
     private var latestCommandID: UUID?
+    var lastCommandNeedsSpotifyPermission: Bool {
+        latestCommandID != nil && spotifyPermissionReceiptID == latestCommandID
+    }
     private let notificationHUD = NotificationReplyHUD()
 
     // Shared desktop/Voice gates for both inputs. Only an already-admitted typed
@@ -307,11 +311,17 @@ import SwiftUI
                 let phase: SpokenCommandJournal.Phase = failure?.beforeDispatch == true ? .failedBeforeDispatch : .unknown
                 switch failure?.underlying ?? error {
                 case SpotifyControlError.unavailable: detail = "Open Spotify, then try again."
-                case SpotifyControlError.voiceUnavailable: detail = "Start Voice and enable Lower volume during chat to use Normal or Lower."
-                case SpotifyControlError.permissionRequired: detail = "Allow Spotify control in Settings."
+                case SpotifyControlError.voiceUnavailable: detail = "Start Voice and turn on Set volume during Voice to use Normal or Lower."
+                case SpotifyControlError.permissionRequired: detail = "Allow Spotify control to set its volume."
                 default: detail = "Couldn’t set Spotify volume."
                 }
                 self.finishCommand(id, phase, detail: detail)
+                // Bind the recovery button to this failed spoken command, never a later
+                // command or a global permission warning. Consent does not replay it. — GPT-6.1 Sol
+                if case SpotifyControlError.permissionRequired = failure?.underlying ?? error,
+                   let root = request.root, self.latestCommandID == root {
+                    self.spotifyPermissionReceiptID = root
+                }
                 Diagnostics.shared.failure("spotify.volume.command_failed", error)
             }
         }
@@ -1183,6 +1193,8 @@ import SwiftUI
          speechModels suppliedSpeechModels: SpeechModelLibrary? = nil,
          videoBridge: VideoBridge? = nil,
          listeningAccess: ListeningAccess = .init(),
+         spotifyVolumeAccess: SpotifyVolumeSession.Access? = nil,
+         spotifyAuthorization: @escaping @Sendable () throws -> Void = { try SpotifyVolumeControl.authorize(ask: true) },
          spotifyMusicAccess: SpotifyVideoMusicResume.Access? = nil,
          spotifyMusicBridgeValidator: ((VideoMusicBridgeIdentity) -> Bool)? = nil,
          feedback: FeedbackSounds? = nil) {
@@ -1196,7 +1208,8 @@ import SwiftUI
         self.speechModels = speechModels
         speechSelection = SpeechModelSelection(saved: .saved(), canRun: speechModels.canRun)
         self.voice = voice ?? NativeVoice(diagnostics: .shared)
-        spotifyVolume = SpotifyVoiceVolume(monitor: voiceCalls, videoMusicAccess: spotifyMusicAccess,
+        spotifyVolume = SpotifyVoiceVolume(monitor: voiceCalls, access: spotifyVolumeAccess,
+            requestAuthorization: spotifyAuthorization, videoMusicAccess: spotifyMusicAccess,
             musicBridgeCurrent: spotifyMusicBridgeValidator ?? SpotifyVoiceVolume.musicBridgeIsCurrent)
         let videoMusicGate = spotifyVolume.videoMusicGate
         let spotifyMusicOwner = spotifyVolume

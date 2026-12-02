@@ -26,6 +26,16 @@ enum SpeechPCM {
         return output
     }
 
+    // New meter readings retain real RMS and peaks before display scaling. The
+    // existing SpeechPCM.level below remains unchanged for recognition/onset callers. — GPT-6.1 Sol
+    static func accumulateLevel(_ buffer: AVAudioPCMBuffer, capturedAt: Double,
+                                into accumulator: inout InputAudioLevelAccumulator) {
+        guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+        for frame in 0..<Int(buffer.frameLength) {
+            accumulator.add(samples[frame * buffer.stride], capturedAt: capturedAt)
+        }
+    }
+
     static func level(_ buffer: AVAudioPCMBuffer) -> Double {
         guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
         var energy: Float = 0

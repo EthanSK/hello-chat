@@ -34,6 +34,7 @@ Read [LEARNINGS.md](../../../LEARNINGS.md) before fragile changes. Inspect the a
 
 ## Home and settings design
 
+- User-requested — 2026-12-02: put each explanation immediately below the control it describes, rather than floating below multiple controls. Keep the control and its explanation grouped together, including in shared Settings and command editors.
 
 - Ethan wants “a settings cog icon button where you can configure each one” and an info icon beside each Home title. Keep one Home entry per distinct command. Combine interchangeable app prefixes and the single configurable rewind action. Keep directional commands distinct. Use Codex Voice in brackets for microphone/speed controls and make Mac output selection distinguishable; the exact Start/End Voice Phrase and Silence/Unsilence Voice titles below supersede the older bracketed names for those four rows.
 - Put what H Chat heard under **Live transcription** and the most recent command outcome directly below it, with access to command history. A highlighted phrase means it was heard. Show “sent”, confirmed effects, failures and uncertain results accurately.

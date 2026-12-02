@@ -205,11 +205,11 @@ import Foundation
         let cursor = SpeechCaptureCursor(clock: { clock.now })
         _ = cursor.capture()
         for level in 0..<1000 {
-            precondition(cursor.offerMeter(Double(level)) == (level == 0), "Only one pending meter task during a UI stall")
+            precondition(cursor.offerMeter(.init(rmsAmplitude: Double(level), peakAmplitude: Double(level), capturedAt: 26)) == (level == 0), "Only one pending meter task during a UI stall")
         }
         clock.now = 52
-        precondition(cursor.lastCapturedAt == 26 && cursor.takeMeter() == 999, "A delayed meter cannot renew capture time")
-        precondition(cursor.offerMeter(1), "The next real meter update may schedule again")
+        precondition(cursor.lastCapturedAt == 26 && cursor.takeMeter()?.rmsAmplitude == 999, "A delayed meter cannot renew capture time")
+        precondition(cursor.offerMeter(.init(rmsAmplitude: 1, peakAmplitude: 1, capturedAt: 26)), "The next real meter update may schedule again")
     }
 }
 

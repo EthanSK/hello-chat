@@ -399,18 +399,23 @@ import Darwin
                 let model = GateModel(enableSpotifyControl: false)
                 var wholeWindowUpdates = 0
                 let observation = model.objectWillChange.sink { wholeWindowUpdates += 1 }
-                for index in 0..<100 { model.meter.show(Double(index) / 100) }
+                for index in 0..<100 {
+                    let time = Double(index) / 10
+                    model.meter.show(.init(rmsAmplitude: 0.1, peakAmplitude: 0.2, capturedAt: time), now: time)
+                }
                 model.meter.reset()
-                model.meter.show(0.87)
-                let softened = model.meter.level > 0 && model.meter.level < 0.87
-                for _ in 0..<10 { model.meter.show(0.87) }
-                let settled = model.meter.level == 0.87
-                for _ in 0..<12 { model.meter.show(0) }
-                let silent = model.meter.level == 0
-                model.meter.show(1); model.meter.reset()
+                model.meter.show(.init(rmsAmplitude: 0.125, peakAmplitude: 0.25, capturedAt: 20), now: 20)
+                let accurate = abs((model.meter.display.rmsDBFS ?? 0) - 20 * log10(0.125)) < 0.001
+                model.meter.show(.init(rmsAmplitude: 0.01, peakAmplitude: 0.02, capturedAt: 20.1), now: 20.1)
+                let releasing = model.meter.display.shownDBFS > -40
+                model.meter.show(.silence(at: 20.2), now: 20.2)
+                let silent = model.meter.display.rmsDBFS == -.infinity && model.meter.display.shownDBFS == MicrophoneMeterScale.minimumDBFS
+                model.meter.show(.init(rmsAmplitude: 0.5, peakAmplitude: 1, capturedAt: 21), now: 21)
+                let clipped = model.meter.display.clipping
+                model.meter.reset()
                 withExtendedLifetime(observation) {}
                 print("100 meter updates; \(wholeWindowUpdates) whole-window updates")
-                exit(wholeWindowUpdates == 0 && softened && settled && silent && model.meter.level == 0 ? 0 : 1)
+                exit(wholeWindowUpdates == 0 && accurate && releasing && silent && clipped && model.meter.display == .init() ? 0 : 1)
             }
             RunLoop.main.run()
             return
@@ -633,7 +638,6 @@ struct MainView: View {
     @State private var editingMicrophonePriority = false
     @State private var speechModelDownload: SpeechModel?
     private var preparing: Bool { (model.busy && model.status == "Starting") || model.changingModel }
-    private var connecting: Bool { model.status == "Connecting" }
     var body: some View {
         GeometryReader { viewport in
             ScrollViewReader { scroll in
@@ -647,16 +651,13 @@ struct MainView: View {
                         .id(model.transcriptBatchID) // A new recognition batch releases held text and selection from the previous batch.
                     // One place for command outcomes. The model words each result; this row shows it
                     // as written, with any reason from the command, and links to the history.
-                    LastCommandRow(message: model.lastCommandMessage, detail: model.lastCommandDetail) { model.openCommandHistory() }
+                    LastCommandRow(message: model.lastCommandMessage, detail: model.lastCommandDetail,
+                        spotifyPermission: model.lastCommandNeedsSpotifyPermission ? model.spotifyVolume : nil) { model.openCommandHistory() }
                 } header: {
                     HStack {
                         Text("Live transcription").accessibilityIdentifier("liveTranscriptionTitle")
                         CommandInfoButton(title: "Live transcription", detail: "Shows what H Chat heard on this Mac. Green marks an exact phrase and orange an alternate spelling. A highlight means the phrase was heard. Last command shows what happened next.")
                         Spacer()
-                        Button(model.chatActionTitle) { model.toggleChat() }
-                            .buttonStyle(.bordered)
-                            .disabled(model.busy && !connecting)
-                            .accessibilityIdentifier("voiceButton")
                         Button { model.refreshVoice() } label: {
                             Image(systemName: "arrow.clockwise")
                         }
@@ -803,9 +804,10 @@ struct MainView: View {
 
 // The most recent command outcome, directly under what was heard. The text is shown as the
 // model words it; the history opens as a text file with recent outcomes in order.
-private struct LastCommandRow: View {
+struct LastCommandRow: View {
     let message: String?
     let detail: String?
+    var spotifyPermission: SpotifyVoiceVolume? = nil
     let openHistory: () -> Void
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -821,6 +823,9 @@ private struct LastCommandRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                         .accessibilityIdentifier("lastCommandDetail")
+                }
+                if let spotifyPermission {
+                    SpotifyPermissionButton(volume: spotifyPermission, identifier: "lastCommandAllowSpotifyControl")
                 }
             }
             Spacer(minLength: 8)
@@ -1188,24 +1193,6 @@ private struct SpeakerPhraseRows<Accessory: View>: View {
 // every trigger and its spellings while retaining the existing saved rows. — GPT-6.1 Sol
 private enum PhraseFocus: Hashable { case main(PhraseSlot), row(UUID) }
 
-struct CommandInfoButton: View {
-    let title: String
-    let detail: String
-    @State private var showing = false
-
-    var body: some View {
-        Button { showing = true } label: { Image(systemName: "info.circle") }
-            .buttonStyle(.borderless)
-            .help("About " + title)
-            .accessibilityLabel("About " + title)
-            .popover(isPresented: $showing) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(title).font(.headline).accessibilityAddTraits(.isHeader)
-                    Text(detail).fixedSize(horizontal: false, vertical: true)
-                }.padding().frame(width: 270, alignment: .leading)
-            }
-    }
-}
 
 private extension PhraseSlot {
     var commandHelp: String {
@@ -1236,7 +1223,7 @@ private extension PhraseSlot {
         case .forwardPhrase: return "Say “Go forward” or “Go forth” to send the standard Forward mouse button, like Agentic Mouse. The active app decides how to handle it."
         case .youtubeVolumePhrase: return "Sets the chosen YouTube player’s volume from 0 to 100 through Agent Flow. \(PhraseSlot.volumeChangeHelp) Playing, paused and mute states stay the same. Requires the updated bridge and extension."
         case .outputVolumePhrase: return "Sets the current Mac output volume from 0 to 100. \(PhraseSlot.volumeChangeHelp) Microphone, alerts, playback and output selection aren’t changed. Outputs without software volume keep their own volume control."
-        case .spotifyVolumePhrase: return "Sets Spotify’s volume from 0 to 100. \(PhraseSlot.volumeChangeHelp) During Voice, Normal restores the saved pre-chat volume; Lower or Lowered uses your Voice volume limit. Spotify must already be running. System volume and playback aren’t changed."
+        case .spotifyVolumePhrase: return "Sets Spotify’s volume from 0 to 100. \(PhraseSlot.volumeChangeHelp) During Voice, Normal restores the saved pre-chat volume; Lower or Lowered uses your maximum volume during Voice. Spotify must already be running. System volume and playback aren’t changed."
         }
     }
 }
@@ -1383,23 +1370,25 @@ struct PhraseFields: View, Equatable {
 }
 
 // The command gear and Settings compose the same Spotify controls and saved limit. — GPT-6.1 Sol
-private struct SpotifyVolumeSettings: View {
+struct SpotifyVolumeSettings: View {
     @ObservedObject var model: GateModel
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             let limit = $model.spotifyVolumeLimit.changes(in: 0...100)
-            Toggle("Lower volume during chat", isOn: $model.lowerSpotifyDuringChat)
+            Toggle("Set volume during Voice", isOn: $model.lowerSpotifyDuringChat)
                 .accessibilityIdentifier("lowerSpotifyDuringChat")
             HStack {
-                Text("Voice volume limit")
+                Text("Maximum volume")
                 Spacer()
                 TextField("Percent", value: limit, format: .number)
                     .labelsHidden().multilineTextAlignment(.trailing).frame(width: 48)
-                    .accessibilityLabel("Spotify Voice volume limit percent").accessibilityIdentifier("spotifyVolumeLimit")
+                    .accessibilityLabel("Maximum Spotify volume during Voice, percent").accessibilityIdentifier("spotifyVolumeLimit")
                 Text("%")
-                Stepper("Voice volume limit", value: limit, in: 0...100).labelsHidden()
+                Stepper("Maximum Spotify volume during Voice", value: limit, in: 0...100).labelsHidden()
             }
-            Text("Normal uses the saved volume from before Voice lowered it. Lower or Lowered uses this limit. Muting the microphone or silencing Voice restores normal volume. A number is a manual choice that stays after the call.")
+            Text("This is the maximum Spotify volume during Voice. A louder starting volume is lowered to this number; a quieter starting volume stays lower.")
+                .foregroundStyle(.secondary).accessibilityIdentifier("spotifyVoiceVolumeExplanation")
+            Text("Normal uses the saved volume from before Voice lowered it. Lower or Lowered uses this maximum. Muting the microphone or silencing Voice restores normal volume. A number is a manual choice that stays after the call.")
                 .foregroundStyle(.secondary)
             SpotifyVolumeStatus(volume: model.spotifyVolume)
         }
@@ -1473,7 +1462,7 @@ struct CommandPhrasesView: View {
             }
             if slots.contains(.codexWidthHalfPhrase) { CodexWidthSettingsView(model: model) }
             if slots.contains(.spotifyVolumePhrase) {
-                GroupBox("Voice Volume Presets") { SpotifyVolumeSettings(model: model).padding(4) }
+                GroupBox("Spotify volume during Voice") { SpotifyVolumeSettings(model: model).padding(4) }
             }
             if !model.similarPhrases { AlternateSpellingsOffNote() }
             if slots.contains(.rewindVideoPhrase) {
@@ -2269,9 +2258,19 @@ private struct SpotifyVolumeStatus: View {
     @ObservedObject var volume: SpotifyVoiceVolume
     var body: some View {
         if !volume.message.isEmpty { Text(volume.message).foregroundStyle(.secondary) }
+        SpotifyPermissionButton(volume: volume)
+    }
+}
+
+// Extraction of the existing Settings consent button; Last command uses the same
+// explicit macOS permission request, without retaining or replaying a volume action. — GPT-6.1 Sol
+struct SpotifyPermissionButton: View {
+    @ObservedObject var volume: SpotifyVoiceVolume
+    var identifier = "allowSpotifyControl"
+    var body: some View {
         if volume.permissionRequired {
             Button("Allow Spotify control") { volume.requestPermission() }
-                .accessibilityIdentifier("allowSpotifyControl")
+                .accessibilityIdentifier(identifier)
         }
     }
 }
@@ -2285,8 +2284,7 @@ struct DiagnosticsView: View {
             NSWorkspace.shared.activateFileViewerSelecting([Diagnostics.shared.directory.appendingPathComponent("events.jsonl")])
         }.accessibilityIdentifier("showDiagnosticLogs")
         DisclosureGroup("Recent events", isExpanded: $showingRecent) {
-            Text(recent.isEmpty ? "No events yet" : recent).fontDesign(.monospaced).textSelection(.enabled)
-                .accessibilityIdentifier("diagnosticEvents")
+            DiagnosticEventHistory(events: Diagnostics.recentEvents(in: recent))
         }
         // Read the log only while it's shown.
         .task(id: showingRecent) {
@@ -2295,6 +2293,36 @@ struct DiagnosticsView: View {
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
         }
+    }
+}
+
+// Presentation of the existing JSONL tail, with technical fields kept under Details.
+// The log producer, payloads, rotation and command-history export stay unchanged. — GPT-6.1 Sol
+struct DiagnosticEventHistory: View {
+    let events: [Diagnostics.RecentEvent]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if events.isEmpty { Text("No recent events yet.").foregroundStyle(.secondary) }
+            ForEach(events) { event in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(event.title).fontWeight(.medium)
+                    if let time = event.time {
+                        Text(time.formatted(date: .abbreviated, time: .standard)).font(.caption).foregroundStyle(.secondary)
+                    } else { Text("Time unavailable").font(.caption).foregroundStyle(.secondary) }
+                    if let summary = event.summary { Text(summary).fixedSize(horizontal: false, vertical: true) }
+                    if !event.details.isEmpty {
+                        DisclosureGroup("Details") {
+                            ForEach(event.details) { field in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(field.title).font(.caption).foregroundStyle(.secondary)
+                                    Text(field.value).fontDesign(.monospaced).fixedSize(horizontal: false, vertical: true)
+                                }.padding(.vertical, 2)
+                            }
+                        }
+                    }
+                }.textSelection(.enabled)
+            }
+        }.accessibilityIdentifier("diagnosticEvents")
     }
 }
 
@@ -2478,22 +2506,14 @@ struct ResourceStatus: View {
     }
 }
 
-struct NativeMeter: View {
-    @ObservedObject var meter: AudioMeter
-    let active: Bool
-    var body: some View {
-        ProgressView(value: active ? meter.level : 0)
-            .accessibilityLabel("Microphone level")
-            .accessibilityValue(active ? "\(Int(meter.level * 100)) percent" : "Off")
-    }
-}
 
 struct MenuView: View {
     @ObservedObject var model: GateModel
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         // Menu identity uses the same runtime bundle version as Home and Settings. — GPT-6.1 Sol
-        Text("H Chat \(AppVersion.display)")
+        Button("H Chat \(AppVersion.display)", action: showHome)
+            .accessibilityIdentifier("menuAppIdentity")
         Text(model.status)
         Button(model.listeningToggleOn ? "Stop listening" : "Start listening") { model.toggle() }
             .disabled(model.busy && !model.enabled)
@@ -2506,11 +2526,16 @@ struct MenuView: View {
         Divider()
         // The Voice action keeps its configured phrase; this item only opens Home.
         // Found by Claude Opus 5.5; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-        Button("Open Home") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
+        Button("Open Home", action: showHome)
         // The history opens in the default text editor, so H Chat doesn't take focus back.
         Button("Show Command History") { model.openCommandHistory() }
         Button("Settings…") { openWindow(id: "settings"); NSApp.activate(ignoringOtherApps: true) }
         Button("Quit H Chat") { model.quit() }
+    }
+    // Extraction of the existing Open Home action. The identity row opens that
+    // same normal window and changes no listener, call or recording state. — GPT-6.1 Sol
+    private func showHome() {
+        openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true)
     }
 }
 

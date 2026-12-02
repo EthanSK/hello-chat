@@ -4,7 +4,10 @@ import Foundation
     static func main() {
         for (words, shouldShow) in [("show voice", true), ("please show voice", true),
                                      ("I said show voice", false), ("don't show voice", false),
-                                     ("show voice settings", false)] {
+                                     ("show voice settings", false), ("Show voice. Now continue", true),
+                                     ("Now show voice. Now continue", true),
+                                     ("I'm also separating show voice crime shows", false),
+                                     ("H chat detected show voice but it didn't", false)] {
             var detector = StandaloneWake()
             detector.audio(level: 0.2, seconds: 0.1)
             detector.update(words, at: 1)

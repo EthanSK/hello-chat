@@ -5,7 +5,7 @@ import CoreAudio
 
 @MainActor final class SpeechListener {
     var onText: ((String, [(word: String, start: Double, end: Double)]) -> Void)?
-    var onLevel: ((Double) -> Void)?
+    var onLevel: ((InputAudioLevel) -> Void)?
     var onError: ((Error) -> Void)?
     var onSession: (() -> Void)?
     var onWaiting: (() -> Void)?
@@ -198,6 +198,7 @@ import CoreAudio
         let (stream, continuation) = AsyncStream<Frame>.makeStream(bufferingPolicy: .bufferingNewest(capacity))
         self.continuation = continuation
         var meterFrames = 0
+        var meterSamples = InputAudioLevelAccumulator()
         let framesPerUpdate = max(1, Int(format.sampleRate / 10))
         var reportedBufferFormat = false
         let captureDiagnostics = diagnostics
@@ -213,10 +214,11 @@ import CoreAudio
                 guard let mono = SpeechPCM.mono(buffer) else { return }
                 let mark = captureCursor.capture()
                 continuation.yield(Frame(buffer: mono, sequence: mark.sequence, capturedAt: mark.capturedAt, audioEnd: nil))
+                SpeechPCM.accumulateLevel(mono, capturedAt: mark.capturedAt, into: &meterSamples)
                 meterFrames += Int(mono.frameLength)
                 if meterFrames >= framesPerUpdate {
                     meterFrames %= framesPerUpdate
-                    let level = SpeechPCM.level(mono)
+                    let level = meterSamples.take(capturedAt: mark.capturedAt)
                     if captureCursor.offerMeter(level) {
                         Task { @MainActor [weak self] in
                             let latest = captureCursor.takeMeter()
@@ -531,6 +533,6 @@ import CoreAudio
         let old = processing
         processing = nil; old?.cancel()
         if let old { cleanup = Task { await old.value } }
-        onLevel?(0)
+        onLevel?(.silence(at: ProcessInfo.processInfo.systemUptime))
     }
 }

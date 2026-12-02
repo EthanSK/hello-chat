@@ -288,15 +288,24 @@ struct VoiceClaritySettingsSection: View {
 
     var body: some View {
         Section("Voice Clarity") {
-            Toggle("Improve Codex Voice clarity", isOn: $clarity.enabled)
-                .accessibilityIdentifier("voiceClarity")
-            Toggle("Only during music playback", isOn: $clarity.duringMusicOnly)
-                .disabled(!clarity.enabled).accessibilityIdentifier("voiceClarityDuringMusic")
-            Text("Gently lifts speech frequencies during a Voice chat. Other Codex sounds can also be affected during the chat. Audio stays on this Mac and is never saved. macOS asks to allow system audio recording the first time.")
-                .foregroundStyle(.secondary)
-            if clarity.duringMusicOnly {
-                Text("Checks Spotify playback or detects audio from other apps on the same output as Voice. The audio check doesn't identify music.")
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text("Improve Codex Voice clarity")
+                    CommandInfoButton(title: "Improve Codex Voice clarity", detail: Self.explanation)
+                        .accessibilityIdentifier("voiceClarityInfo")
+                    Spacer()
+                    Toggle("Improve Codex Voice clarity", isOn: $clarity.enabled).labelsHidden()
+                        .accessibilityIdentifier("voiceClarity")
+                }
+                Text("Gently lifts speech frequencies in Codex Voice audio. Audio stays on this Mac and is never saved.")
+                    .font(.caption).foregroundStyle(.secondary)
+                DisclosureGroup("Frequency changes") { VoiceClarityResponseView() }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Only during music playback", isOn: $clarity.duringMusicOnly)
+                    .disabled(!clarity.enabled).accessibilityIdentifier("voiceClarityDuringMusic")
+                Text("When on, waits for Spotify playback or other audio on the same output as Voice. The audio check doesn't identify music.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let message = Self.message(clarity.status) {
                 Text(message).foregroundStyle(clarity.status == .failed || clarity.status == .cleanupPending ? Color.red : Color.secondary)
@@ -308,6 +317,8 @@ struct VoiceClaritySettingsSection: View {
             }
         }
     }
+
+    static let explanation = "Gently boosts speech frequencies in Codex audio during a Voice chat. With Only during music playback on, it also waits for Spotify or other audio on the same output. Other Codex sounds can be affected. Audio stays on this Mac and is never saved. macOS may ask for Screen & System Audio Recording permission; the Spotify check may also need Allow Spotify control."
 
     static func needsSpotifyAccess(_ status: VoiceClarityStatus) -> Bool {
         status == .spotifyAccessNeeded || status == .otherAudioUnconfirmed(spotifyAccessNeeded: true)
@@ -331,5 +342,34 @@ struct VoiceClaritySettingsSection: View {
         case .stopping: "Releasing Voice audio…"
         case .cleanupPending: "Couldn't confirm Voice audio has returned to normal. H Chat will try again."
         }
+    }
+}
+
+// A static response curve from the SAME coefficients as the audio processor.
+// This is the proposed EQ shape, never a claim that processing is active or an
+// extra audio capture/animated meter. — GPT-6.1 Sol, 2 December 2026
+struct VoiceClarityResponseView: View {
+    private static let sampleRate = 48_000.0
+    private static let frequencies = (0...160).map { 40 * pow(400, Double($0) / 160) }
+    private static let gains = frequencies.map { VoiceClarityProfile.speech.responseDecibels(at: $0, sampleRate: sampleRate) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Canvas { context, size in
+                func y(_ gain: Double) -> CGFloat { size.height * (4 - max(-12, min(4, gain))) / 16 }
+                var zero = Path(); zero.move(to: .init(x: 0, y: y(0))); zero.addLine(to: .init(x: size.width, y: y(0)))
+                context.stroke(zero, with: .color(.secondary.opacity(0.35)), lineWidth: 1)
+                var curve = Path()
+                for (index, gain) in Self.gains.enumerated() {
+                    let point = CGPoint(x: size.width * Double(index) / 160, y: y(gain))
+                    if index == 0 { curve.move(to: point) } else { curve.addLine(to: point) }
+                }
+                context.stroke(curve, with: .color(.accentColor), lineWidth: 2)
+            }.frame(height: 62).accessibilityHidden(true)
+            HStack { Text("40 Hz"); Spacer(); Text("16 kHz") }.font(.caption2).foregroundStyle(.secondary)
+            Text("Less low rumble and boxiness; a gentle lift around speech consonants. Approximate response at 48 kHz.")
+                .font(.caption).foregroundStyle(.secondary)
+        }.accessibilityElement(children: .ignore)
+            .accessibilityLabel("Voice clarity frequency response")
+            .accessibilityValue("Rumble below 80 hertz reduced; 300 hertz reduced by about 1 decibel; speech around 2.8 kilohertz lifted by about 3 decibels. Processing status is shown separately.")
     }
 }

@@ -30,8 +30,15 @@ import AVFoundation
             precondition(mono.format.channelCount == 1 && !mono.format.isInterleaved)
             precondition(mono.format.sampleRate == 48000 && mono.frameLength == 3)
             for frame in 0..<3 { precondition(mono.floatChannelData![0][frame] == expected[frame]) }
-            let level = min(1, Double(sqrt(expected.reduce(0) { $0 + $1 * $1 } / 3)) * 8)
-            precondition(abs(SpeechPCM.level(mono) - level) < 0.00001)
+            var accumulator = InputAudioLevelAccumulator()
+            SpeechPCM.accumulateLevel(mono, capturedAt: 1, into: &accumulator)
+            let reading = accumulator.take(capturedAt: 1)
+            let rms = sqrt(expected.reduce(0.0) { $0 + Double($1) * Double($1) } / 3)
+            precondition(abs(reading.rmsAmplitude - rms) < 0.00001)
+            precondition(abs(reading.peakAmplitude - 0.08) < 0.00001)
+            precondition(abs((reading.rmsDBFS ?? 0) - 20 * log10(rms)) < 0.00001)
+            let recognitionLevel = min(1, Double(sqrt(expected.reduce(0) { $0 + $1 * $1 } / 3)) * 8)
+            precondition(abs(SpeechPCM.level(mono) - recognitionLevel) < 0.00001, "Recognition/onset keeps its original normalization")
         }
         print("Passed speech PCM checks: 20-channel input, interleaved stereo, mono and meter consistency. No microphone or playback used.")
     }

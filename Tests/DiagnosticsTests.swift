@@ -48,6 +48,25 @@ import Darwin
         precondition(log.latestCommandSummary() == "Switch speakers · Confirmed")
         let exported = try String(contentsOf: log.exportCommandHistory(), encoding: .utf8)
         precondition(!exported.contains("Rewind video · Heard") && exported.contains("Rewound the video by 6 seconds"))
-        print("Passed diagnostics checks: valid ordered JSON, bounded rotation, private file permissions and bounded recent events.")
+        let readable = Diagnostics.recentEvents(in: """
+        {"time":"2026-12-02T15:56:48Z","event":"voice_clarity.engine.failed","reason":"callback","callbacks":11,"enabled":false,"nested":{"value":1}}
+        {"time":"2026-12-02T15:56:48.123Z","event":"command.history","summary":"Spotify volume · Couldn’t run"}
+        {"event":"partial
+        {"event":"unknown.event","time":"not-a-date","value":null}
+        """)
+        precondition(readable.count == 4 && readable[0].title == "Voice clarity engine failed")
+        precondition(readable[0].time != nil && readable[1].time != nil && readable[3].time == nil)
+        precondition(readable[0].summary == "callback" && readable[1].summary == "Spotify volume · Couldn’t run")
+        precondition(readable[0].details.first { $0.id == "callbacks" }?.value == "11")
+        precondition(readable[0].details.first { $0.id == "enabled" }?.value == "false")
+        precondition(readable[0].details.first { $0.id == "nested" }?.value == "{\"value\":1}")
+        precondition(readable[2].title == "Incomplete event" && readable[3].details.first { $0.id == "value" }?.value == "null")
+        let duplicate = "{\"event\":\"same.event\"}"
+        let duplicates = Diagnostics.recentEvents(in: duplicate + "\n" + duplicate)
+        precondition(duplicates.count == 2 && duplicates[0].id != duplicates[1].id)
+        precondition(Diagnostics.recentEvents(in: "\n   \n").isEmpty)
+        let shifted = Diagnostics.recentEvents(in: "{\"event\":\"earlier\"}\n" + duplicate)
+        precondition(shifted.last?.id == duplicates.first?.id, "Refresh preserves the exact event disclosure identity")
+        print("Passed diagnostics checks: valid ordered JSON, bounded rotation, private file permissions, readable events and malformed-entry recovery.")
     }
 }

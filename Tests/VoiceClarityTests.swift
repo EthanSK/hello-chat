@@ -266,6 +266,7 @@ import Foundation
             check(shape.0 == noErr && shape.1.allSatisfy { $0 == 0 }, "\(name) writes silence")
         }
         check(renderer.faults == before + 6, "Every unexpected shape is a fault")
+        check(renderer.callbackFault == "output_channel_count", "The saved callback reason identifies the rejected channel guard")
 
         // Reproduce the Scarlett's eight-channel output with one disabled 20-channel input.
         // The callback must keep all output lanes and refuse an unexpected physical input.
@@ -277,6 +278,7 @@ import Foundation
         check(full.0 == noErr && full.1 == fullExpected && scarlett.faults == 0, "Scarlett layout preserves all eight output lanes")
         let unexpectedInput = cycle(audible, tapChannels: 8, outputChannels: 8, physicalInput: true, using: scarlett)
         check(unexpectedInput.1.allSatisfy { $0 == 0 } && scarlett.faults == 1, "A live physical input faults even when the tap format is valid")
+        check(scarlett.callbackFault == "physical_input_active", "Physical-input rejection stays distinct from a tap format failure")
         check(VoiceClarityRenderer(route: sampleRoute(channels: 32)) == nil, "Unsupported layout has no renderer")
     }
 

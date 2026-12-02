@@ -61,6 +61,58 @@ final class Diagnostics: @unchecked Sendable {
         recentLock.lock(); defer { recentLock.unlock() }
         return recent.suffix(8).joined(separator: "\n")
     }
+
+    struct RecentEvent: Identifiable {
+        struct Field: Identifiable {
+            let id: String
+            let title: String
+            let value: String
+        }
+        let id: String
+        let time: Date?
+        let title: String
+        let summary: String?
+        let details: [Field]
+    }
+
+    // Readable presentation of the same bounded JSONL tail, not another event store.
+    // Exact lines identify disclosures across refreshes; malformed lines remain visible. — GPT-6.1 Sol
+    static func recentEvents(in tail: String) -> [RecentEvent] {
+        let seconds = ISO8601DateFormatter(), fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var occurrences: [String: Int] = [:]
+        return tail.split(whereSeparator: \.isNewline).compactMap { raw in
+            let line = String(raw).trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { return nil }
+            let occurrence = occurrences[line, default: 0]; occurrences[line] = occurrence + 1
+            let id = line + "#\(occurrence)"
+            guard let data = line.data(using: .utf8),
+                  let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let name = fields["event"] as? String, !name.isEmpty else {
+                return RecentEvent(id: id, time: nil, title: "Incomplete event",
+                    summary: "Couldn’t read this event.",
+                    details: [.init(id: "raw", title: "Raw entry", value: String(line.prefix(240)))])
+            }
+            let time = (fields["time"] as? String).flatMap { seconds.date(from: $0) ?? fractional.date(from: $0) }
+            let summary = ["summary", "result", "status", "reason"].compactMap { fields[$0] as? String }.first
+            let details: [RecentEvent.Field] = fields.keys.sorted().compactMap { key in
+                guard let rawValue = fields[key] else { return nil }
+                let value: String
+                if let string = rawValue as? String { value = string }
+                else if let data = try? JSONSerialization.data(withJSONObject: rawValue, options: [.fragmentsAllowed, .sortedKeys]),
+                        let encoded = String(data: data, encoding: .utf8) { value = encoded }
+                else { value = "Unavailable" }
+                return RecentEvent.Field(id: key, title: readableEventLabel(key), value: value)
+            }
+            return RecentEvent(id: id, time: time, title: readableEventLabel(name), summary: summary, details: details)
+        }
+    }
+
+    private static func readableEventLabel(_ value: String) -> String {
+        let words = value.components(separatedBy: CharacterSet(charactersIn: "._")).filter { !$0.isEmpty }.joined(separator: " ")
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+
     private struct CommandRecord {
         var at: Double
         var time: String

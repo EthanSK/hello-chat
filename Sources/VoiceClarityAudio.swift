@@ -265,7 +265,8 @@ final class VoiceClarityEngine: @unchecked Sendable {
         hardware.record("voice_clarity.engine.stopped", [
             "seconds": hardware.now() - session.startedAt, "callbacks": Double(session.renderer.callbacks),
             "faults": Double(session.renderer.faults)
-        ], ["reason": cleanup.reason, "phase": session.muted ? "processing" : "checking"])
+        ], ["reason": cleanup.reason, "phase": session.muted ? "processing" : "checking",
+            "callback_fault": session.renderer.callbackFault])
         if self.session === session { self.session = nil }
         if self.session == nil { cancelTimer() }
         return true
@@ -451,6 +452,24 @@ final class VoiceClarityRenderer: @unchecked Sendable {
     private let audibleCount = Atomic<UInt64>(0)
     private let audibleTimeBits = Atomic<UInt64>(Double.nan.bitPattern)
     private let faultCount = Atomic<UInt64>(0)
+    // Bounded numeric classification only. The audio callback never allocates,
+    // logs, captures a new source or weakens a format guard. This distinguishes
+    // the previously opaque “11 faults in 11 callbacks” report. — GPT-6.1 Sol
+    private let faultCode = Atomic<UInt32>(0)
+    var callbackFault: String {
+        switch faultCode.load(ordering: .acquiring) {
+        case 1: "output_buffer_count"
+        case 2: "output_channel_count"
+        case 3: "output_data_missing"
+        case 4: "input_buffer_count"
+        case 5: "output_frame_size"
+        case 6: "tap_channel_count"
+        case 7: "tap_data_missing"
+        case 8: "tap_output_byte_count"
+        case 9: "physical_input_active"
+        default: "none"
+        }
+    }
 
     init?(route: VoiceClarityRoute) {
         guard let equalizer = VoiceClarityEqualizer(sampleRate: route.sampleRate, channels: route.channels) else { return nil }
@@ -479,18 +498,21 @@ final class VoiceClarityRenderer: @unchecked Sendable {
         let outputs = UnsafeMutableAudioBufferListPointer(output)
         let inputs = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
         let bytesPerFrame = channels * MemoryLayout<Float>.size
-        guard outputs.count == 1, Int(outputs[0].mNumberChannels) == channels, let target = outputs[0].mData,
-              inputs.count == inputBuffers else { return silence(outputs, fault: true) }
+        guard outputs.count == 1 else { return silence(outputs, fault: 1) }
+        guard Int(outputs[0].mNumberChannels) == channels else { return silence(outputs, fault: 2) }
+        guard let target = outputs[0].mData else { return silence(outputs, fault: 3) }
+        guard inputs.count == inputBuffers else { return silence(outputs, fault: 4) }
         let tap = inputs[inputBuffers - 1]
         let outputBytes = Int(outputs[0].mDataByteSize)
-        guard outputBytes > 0, outputBytes.isMultiple(of: bytesPerFrame),
-              Int(tap.mNumberChannels) == channels, let source = tap.mData,
-              Int(tap.mDataByteSize) == outputBytes else { return silence(outputs, fault: true) }
+        guard outputBytes > 0, outputBytes.isMultiple(of: bytesPerFrame) else { return silence(outputs, fault: 5) }
+        guard Int(tap.mNumberChannels) == channels else { return silence(outputs, fault: 6) }
+        guard let source = tap.mData else { return silence(outputs, fault: 7) }
+        guard Int(tap.mDataByteSize) == outputBytes else { return silence(outputs, fault: 8) }
         // Core Audio supplies nil for every disabled physical input. An unexpected
         // active input is a route fault, even when the tap looks valid.
         // Found and fixed by GPT-6.2 Sol.
         for index in 0..<(inputBuffers - 1) where inputs[index].mData != nil {
-            return silence(outputs, fault: true)
+            return silence(outputs, fault: 9)
         }
         let frames = outputBytes / bytesPerFrame
         let samples = source.assumingMemoryBound(to: Float.self)
@@ -504,16 +526,19 @@ final class VoiceClarityRenderer: @unchecked Sendable {
                 }
                 audibleCount.wrappingAdd(1, ordering: .relaxed)
             }
-            return silence(outputs, fault: false)
+            return silence(outputs)
         }
         equalizer.process(samples, into: target.assumingMemoryBound(to: Float.self), frames: frames,
                           wetTarget: Float(bitPattern: wetTargetBits.load(ordering: .acquiring)))
         return noErr
     }
 
-    private func silence(_ outputs: UnsafeMutableAudioBufferListPointer, fault: Bool) -> OSStatus {
+    private func silence(_ outputs: UnsafeMutableAudioBufferListPointer, fault: UInt32 = 0) -> OSStatus {
         for buffer in outputs { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
-        if fault { faultCount.wrappingAdd(1, ordering: .relaxed) }
+        if fault != 0 {
+            faultCode.store(fault, ordering: .releasing)
+            faultCount.wrappingAdd(1, ordering: .relaxed)
+        }
         return noErr
     }
 }

@@ -78,7 +78,13 @@ private struct NativeTranscript: NSViewRepresentable {
         let configuration = HeardTranscript.HighlightCache.Configuration(phrase: phrase, endPhrase: endPhrase, similar: similar,
                                                                         controlPhrases: controlPhrases, patterns: patterns, accepted: accepted)
         let appearanceChanged = coordinator.configuration != configuration || coordinator.scale != scale
+        // A parent publication (for example command status) is not new speech.
+        // Retain the native text, selection and highlight result when every styling
+        // input is unchanged. Scroll/resize notifications still own following.
+        // Found and fixed by GPT-6.1 Sol, 2 December 2026.
+        guard appearanceChanged || coordinator.latestSegments != segments || coordinator.enabled != enabled else { return }
         coordinator.configuration = configuration; coordinator.scale = scale
+        coordinator.enabled = enabled
         coordinator.latestSegments = segments
         coordinator.latest = nativeText(segments, cache: coordinator.cache, configuration: configuration)
         if segments.isEmpty || coordinator.isAtBottom { coordinator.followsLatest = true }
@@ -114,6 +120,7 @@ private struct NativeTranscript: NSViewRepresentable {
         var displayedSegments: [String] = []
         var configuration: HeardTranscript.HighlightCache.Configuration?
         var scale: Double?
+        var enabled: Bool?
         private var applying = false
         private var viewportSize = NSSize.zero
         private var documentHeight: CGFloat = 0

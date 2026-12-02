@@ -79,7 +79,7 @@ final class SpeechCaptureCursor: @unchecked Sendable {
     private let lock = NSLock()
     private var next: UInt64 = 0
     private var latest: Double?
-    private var meter: Double?
+    private var meter: InputAudioLevel?
     private let clock: () -> Double
     init(clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }) { self.clock = clock }
     func capture() -> Mark {
@@ -98,11 +98,11 @@ final class SpeechCaptureCursor: @unchecked Sendable {
     }
     // At most one pending UI meter task. The producer retains the current level
     // and capture clock while MainActor is busy, rather than queuing old meters.
-    func offerMeter(_ level: Double) -> Bool {
+    func offerMeter(_ level: InputAudioLevel) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        let needsTask = meter == nil; meter = level; return needsTask
+        let needsTask = meter == nil; meter = level.preservingPeak(from: meter); return needsTask
     }
-    func takeMeter() -> Double? {
+    func takeMeter() -> InputAudioLevel? {
         lock.lock(); defer { lock.unlock() }
         defer { meter = nil }; return meter
     }
