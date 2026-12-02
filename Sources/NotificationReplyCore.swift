@@ -320,6 +320,11 @@ struct NotificationReplyCore {
     }
 
     mutating func cancel(_ value: String, unavailable: Bool = false) {
+        // Keep the already accepted, negotiated speaker-stop result readable until
+        // its native owner consumes it. Generic client/owner cleanup must not erase
+        // this exact stop request; ordinary cancellation behavior stays unchanged.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        guard !(phase == .cancelled && reason == "user-stop-speaking" && acceptedControls.contains(.stop)) else { return }
         guard phase != .queued && phase != .delivered else { return }
         phase = unavailable ? .unavailable : .cancelled
         reason = value; body = nil; retireRecognition()

@@ -1213,18 +1213,25 @@ struct PhraseMatcher {
                 start += 1; continue // A split "un mute" / "un silence" / "un pause" must never also match the opposite command.
             }
             var found = false
-            var candidate = ""
-            let lengths = Array(1...min(maxSpan, tokens.count - start))
-            let exactLength = lengths.first { tokens[start..<(start + $0)].joined() == compact }
-            for length in exactLength.map({ [$0] }) ?? lengths { // Preserve a full spelled-out command before a shorter dictionary prefix such as H E L L O C H.
+            var candidate = "", exactEnd: Int?, firstVariantEnd: Int?
+            // Preserve exact-over-shorter-dictionary precedence while growing each
+            // candidate once; repeated slice joins were in the live main-thread sample.
+            // A timed-out exact match still cannot fall back to a shorter spelling.
+            // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            for length in 1...min(maxSpan, tokens.count - start) {
                 let end = start + length
-                // Tokens are already normalized; don't tokenize the growing
-                // candidate and saved phrase again for every possible span.
-                candidate = tokens[start..<end].joined()
-                guard equivalentCompact(candidate, expected: expected, compact: compact,
-                                        similar: similar, allowEndAddressEdit: ending, dictionaries: dictionaries) else { continue }
-                guard closeInTime(start: start, end: end, tokens: tokens, timings: timings) else { continue }
-                result.append((start, end)); start = end; found = true; break
+                candidate += tokens[end - 1]
+                if candidate == compact { exactEnd = end; break }
+                if firstVariantEnd == nil,
+                   equivalentCompact(candidate, expected: expected, compact: compact,
+                                     similar: similar, allowEndAddressEdit: ending, dictionaries: dictionaries),
+                   closeInTime(start: start, end: end, tokens: tokens, timings: timings) {
+                    firstVariantEnd = end
+                }
+            }
+            if let end = exactEnd ?? firstVariantEnd,
+               closeInTime(start: start, end: end, tokens: tokens, timings: timings) {
+                result.append((start, end)); start = end; found = true
             }
             // "Good bye Chat" must be one command, not a second nested "bye Chat".
             if !found { start += 1 }

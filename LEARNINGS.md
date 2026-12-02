@@ -689,3 +689,12 @@ A JSONL file watcher may fire after a writer has begun its next row but before t
 
 - Keep phrase match results independent of accepted-command colouring. A mark-only update needs no new matching. A changed transcript can reuse each pattern's unchanged prefix, resuming with that matcher's own maximum span plus following-word context, before a crossing greedy match. Whole-suffix argument/width filters and custom whole-utterance ownership retain full scans. Full-rescan parity covers append, rewrite, deletion, punctuation, dictionary/config changes and accepted prefixes.
 - The 4096-frame recognizer input chunk takes256ms at16kHz. Meter the existing raw first-channel callback before that unchanged batching; keep the same accumulator/one pending latest-value UI task. Synthetic16k/48k checks proved100ms publication and byte-equivalent recognizer buffers. Native NSAnimation can smooth a short display fall locally; direct attacks and explicit cancellation preserve new peaks. A zero-duration animator proxy still deferred the immediate setter in the actual native fixture. No live-input latency or CPU claim follows from offscreen timing alone.
+
+
+## 2 December 2026 — Preserve command outcomes and native notification stops
+
+An expired captured command must retain the existing deadline and stay unsent/silent, but its accepted occurrence still needs the normal failed-before-dispatch receipt and Last Command result. Keep the claim durable so a later revision with a fresher clock cannot replay that old occurrence. Exercise the actual listener callbacks, journal and inert sender, rather than only the matching highlight.
+
+The shared phrase scan can grow each candidate once while preserving a full exact spelling before a shorter dictionary alias. An exact match that fails acoustic timing must not fall back to that shorter alias. Compare complete match ranges against the original scanner, including custom dictionaries, inverse prefixes, changed-span bounds and timing negatives, before treating a performance result as behavior-preserving.
+
+A negotiated, accepted notification speech-stop is a terminal request to its exact native speaker. Later generic client/owner cleanup must not overwrite cancelled/user-stop-speaking before that reader sees it. Preserve only that accepted stop outcome; ordinary cancellation remains a hold release and never becomes a new playback-stop authority. Test the serialized original status after canonical client cancellation as well as late audio completion.

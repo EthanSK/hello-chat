@@ -41,6 +41,16 @@ import CoreAudio
     private(set) var resultWasFlushed = false
     private(set) var recordingError: String?
     init(diagnostics: Diagnostics? = .shared) { self.diagnostics = diagnostics }
+#if DEBUG
+    // The existing isolated GateModel callback fixture supplies a real admission
+    // clock without opening capture. Release has no test clock or control route. — GPT-6.1 Sol
+    func commandFixtureClock(capturedAt: Double?, deadline: Double?, perform: () -> Void) {
+        let previousCapture = resultCapturedAt, previousDeadline = liveFrameDeadline
+        resultCapturedAt = capturedAt; liveFrameDeadline = deadline
+        defer { resultCapturedAt = previousCapture; liveFrameDeadline = previousDeadline }
+        perform()
+    }
+#endif
     // Live input, pinned to the selected microphone before its unit starts.
     // AVAudioEngine's input node followed default-input changes (the Bose
     // call-profile bug described in MicrophoneCapture), so each start builds a

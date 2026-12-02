@@ -30,6 +30,14 @@ import Foundation
         core.observe(recognition("Reply yes End reply", [13, 13.2, 14, 14.2]), now: 14.5)
         check(core.reason == "user-stop-speaking" && core.phase == .cancelled, "Late callbacks cannot reopen or submit the stopped attempt")
 
+        for cleanup in ["client-cancelled", "app-closing", "voiceUnknown", "audio-end-stale"] {
+            core.cancel(cleanup, unavailable: true)
+            check(core.phase == .cancelled && core.reason == "user-stop-speaking", "Later cleanup preserves the negotiated native stop: \(cleanup)")
+            check(core.releaseRequested && !core.canDispatch && core.body == nil, "Preserving stop never authorizes a reply")
+        }
+        var ordinary = announcing(); ordinary.cancel("client-cancelled"); ordinary.cancel("voiceUnknown", unavailable: true)
+        check(ordinary.phase == .unavailable && ordinary.reason == "voiceUnknown", "An unrelated cancellation keeps its original update behavior")
+
         core = announcing(false); core.observe(command, now: 11.4)
         check(core.phase == .announcing && core.finalizeThrough == nil, "Legacy false cannot promise a speech stop")
         core.audioEnded(at: 12, completed: true, now: 12)

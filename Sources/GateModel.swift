@@ -179,14 +179,23 @@ import SwiftUI
         let finalizationPause = finalizedArgument && finalValueFrame && runningSpeechModel.usesTimedCommandGrouping ? SpeechOnset.pauseSeconds : 0
         let dispatchBefore = SpeechFrameFreshness.commandDeadline(frameDeadline: listener.liveFrameDeadline,
             modelAge: age, finalizationPause: finalizationPause)
-        guard dispatchBefore.map({ Diagnostics.now <= $0 }) != false else {
+        let expired = dispatchBefore.map({ Diagnostics.now <= $0 }) == false
+        if expired {
             Diagnostics.shared.record("command.admission.expired", numbers: ["model_age_ms": age * 1000,
                 "finalization_pause_ms": finalizationPause * 1000], info: ["action": action])
-            return nil
         }
         do {
             switch try receipts.begin(action, target: target, session: receiptSession, at: spokenAt) {
             case .run(let id):
+                // Ethan saw orange words with no outcome when captured speech expired.
+                // Reuse the normal failed receipt/Last Command path without a dispatch,
+                // cue, repeat reservation or extension of the original audio deadline.
+                // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+                if expired {
+                    latestCommandID = id
+                    finishCommand(id, .failedBeforeDispatch)
+                    return nil
+                }
                 onReserved(id)
                 latestCommandID = id
                 let title = commandTitle(action)
@@ -3283,7 +3292,8 @@ import SwiftUI
     // Feed the real listener callbacks only in an owned, isolated app-test profile.
     // This is absent from Release and exposes no IPC or native-input test route. — GPT-6.1 Sol
     func commandFixtureFrame(_ text: String, reset: Bool = false, enabled: Bool = true,
-                             timings: [(word: String, start: Double, end: Double)]? = nil, finalized: Bool = false) -> Bool {
+                             timings: [(word: String, start: Double, end: Double)]? = nil, finalized: Bool = false,
+                             capturedAt: Double? = nil, liveDeadline: Double? = nil) -> Bool {
         guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
               home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
@@ -3294,9 +3304,11 @@ import SwiftUI
         // Real onText always receives SpeechTimingTracker's aligned words, even
         // when the backend has no native spans. Empty timings are not that route.
         let aligned = commandFixtureTiming.update(text, at: commandFixtureAudioTime, supplied: timings)
-        listener.onAudioActivity?(0.2, 0.1, aligned.last?.end ?? commandFixtureAudioTime)
-        listener.onText?(text, aligned)
-        listener.onFrame?(finalized)
+        listener.commandFixtureClock(capturedAt: capturedAt, deadline: liveDeadline) {
+            listener.onAudioActivity?(0.2, 0.1, aligned.last?.end ?? commandFixtureAudioTime)
+            listener.onText?(text, aligned)
+            listener.onFrame?(finalized)
+        }
         return true
     }
 #endif

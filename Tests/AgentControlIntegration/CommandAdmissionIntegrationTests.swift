@@ -20,11 +20,12 @@ import XCTest
         var buttons: [Int64] = []
         var cues: [String] = []
         var mediaPairs = 0
+        var voiceCommands: [String] = []
         var allowTarget = true
         var homeShows = 0
         var events: [String] = []
     }
-    private func model(_ effects: Effects) throws -> GateModel {
+    private func model(_ effects: Effects, allowAudio: Bool = false) throws -> GateModel {
         guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
               home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
@@ -39,10 +40,13 @@ import XCTest
         let native = NativeVoice(transport: .init(snapshot: {
             VoiceSnapshot(pid: 123, inputRunning: true, recorderRunning: false,
                 microphone: .listening, accessibilityAllowed: true)
-        }, send: { _, _ in XCTFail("No real Voice shortcut"); throw CancellationError() },
+        }, send: { command, _ in
+            guard allowAudio else { XCTFail("No real Voice shortcut"); throw CancellationError() }
+            effects.voiceCommands.append(command)
+        },
             activate: { _ in XCTFail("No activation"); throw CancellationError() },
             requestEnd: { XCTFail("No real End"); throw CancellationError() },
-            startSession: { .interactive }, physicalInput: { [0] }))
+            startSession: { .interactive }, audioTargetPID: { allowAudio ? 123 : nil }, physicalInput: { [0] }))
         let model = GateModel(enableSpotifyControl: false, voice: native, feedback: feedback)
         model.openHome = { effects.homeShows += 1; effects.events.append("Home") }
         model.bringHomeForward = false
@@ -71,6 +75,27 @@ import XCTest
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }
         return try JSONDecoder().decode([SpokenCommandJournal.Entry].self, from: Data(contentsOf: file))
     }
+    func testExpiredSilenceIsReportedWithoutDispatchAndFreshNextPhraseStillRuns() async throws {
+        let effects = Effects(), model = try model(effects, allowAudio: true)
+        let before = Set(try journalEntries().map(\.id)), now = Diagnostics.now
+        XCTAssertTrue(model.commandFixtureFrame("Shut up", reset: true, capturedAt: now - 3, liveDeadline: now - 1))
+        let failed = try journalEntries().filter { !before.contains($0.id) && $0.action == VoiceAudioAction.silenceSpeakers.rawValue }
+        XCTAssertEqual(failed.count, 1); XCTAssertEqual(failed.first?.phase, .failedBeforeDispatch)
+        XCTAssertTrue(model.lastCommandMessage?.contains("Couldn’t run") == true)
+        XCTAssertTrue(effects.voiceCommands.isEmpty); XCTAssertTrue(effects.cues.isEmpty)
+        for _ in 0..<200 where model.busy { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(model.commandFixtureFrame("Shut up", capturedAt: Diagnostics.now, liveDeadline: Diagnostics.now + 2))
+        XCTAssertTrue(effects.voiceCommands.isEmpty, "The already-consumed stale occurrence cannot replay when its clock changes")
+        XCTAssertEqual(try journalEntries().filter { !before.contains($0.id) }.count, 1)
+        XCTAssertTrue(model.commandFixtureFrame("Shut up", reset: true, capturedAt: Diagnostics.now, liveDeadline: Diagnostics.now + 2))
+        for _ in 0..<200 where model.busy { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(effects.voiceCommands, [VoiceBridge.outputMuteCommand])
+        let all = try journalEntries().filter { !before.contains($0.id) && $0.action == VoiceAudioAction.silenceSpeakers.rawValue }
+        XCTAssertEqual(all.count, 2); XCTAssertEqual(all.filter { $0.phase == .submitted }.count, 1)
+        XCTAssertTrue(model.lastCommandMessage?.contains("Sent") == true)
+        await model.notificationReplies.shutdown()
+    }
+
     func testFirstOpeningShowsLiveTranscriptionWithoutQuietOrDuplicateCallback() async throws {
         for timed in [false, true] {
             let effects = Effects(), model = try model(effects)

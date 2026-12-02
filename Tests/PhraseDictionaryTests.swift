@@ -5,6 +5,31 @@ import Foundation
     static func main() throws {
         var checks = 0
         func check(_ condition: Bool, _ message: String) { precondition(condition, message); checks += 1 }
+        // Exact long/spelled commands outrank a shorter dictionary prefix even
+        // when the exact word span later fails its acoustic timing check. — GPT-6.1 Sol
+        let spelled = PhraseMatcher.words("h e l l o c h a t")
+        let overlap = PhraseDictionaries(["hellochat": ["h e l l o c h"]])
+        check(PhraseMatcher.matches(in: spelled, phrase: "Hello chat", similar: true, dictionaries: overlap)
+            .map { $0.start..<$0.end } == [0..<9], "A full exact spelling wins over its shorter dictionary prefix")
+        var gapClock = 0.0
+        let separated = spelled.enumerated().map { index, word -> (word: String, start: Double, end: Double) in
+            gapClock += index == 8 ? 3 : 0.08
+            return (word, gapClock, gapClock + 0.07)
+        }
+        check(PhraseMatcher.matches(in: spelled, phrase: "Hello chat", similar: true, timings: separated, dictionaries: overlap).isEmpty,
+              "An exact spelling separated by a long pause cannot fall back to its shorter dictionary prefix")
+        let variants = PhraseDictionaries(["lanternroad": ["lamp", "lamp lane", "l a n t e r n road"]])
+        check(PhraseMatcher.matches(in: ["lamp", "lane"], phrase: "Lantern road", similar: true, dictionaries: variants)
+            .map { $0.start..<$0.end } == [0..<1], "The first usable spelling keeps the existing greedy range")
+        check(PhraseMatcher.matches(in: ["lantern", "road"], phrase: "Lantern road", similar: true, dictionaries: variants)
+            .map { $0.start..<$0.end } == [0..<2], "An exact custom phrase retains its complete range")
+        check(PhraseMatcher.matches(in: ["lamp", "lane"], phrase: "Lantern road", similar: false, dictionaries: variants).isEmpty,
+              "Disabling alternate spellings keeps exact-only matching")
+        check(PhraseMatcher.matches(in: ["lamp", "lane"], phrase: "Lantern road", similar: true, dictionaries: variants, startingAt: 1).isEmpty,
+              "A changed-span scan cannot look behind its existing start bound")
+        check(PhraseMatcher.matches(in: PhraseMatcher.words("café route"), phrase: "Café route", similar: false)
+            .map { $0.start..<$0.end } == [0..<2], "Accented tokens keep exact concatenation")
+
         for slot in PhraseSlot.allCases {
             let custom = "My lantern"
             let scoped = PhraseDictionaries(savedByTrigger: [

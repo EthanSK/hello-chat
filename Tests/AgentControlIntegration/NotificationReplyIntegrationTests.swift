@@ -505,6 +505,12 @@ import SwiftUI
             XCTAssertEqual(result["reason"] as? String, supported ? "user-stop-speaking" : "")
             XCTAssertTrue(cues.isEmpty, "A stop cue must wait for actual cleanup")
             if supported {
+                let cleanup = try m.cancel(event: event, instance: m.instance, reason: "native-owner-cleanup")
+                XCTAssertEqual(cleanup["phase"] as? String, "cancelled")
+                XCTAssertEqual(cleanup["reason"] as? String, "user-stop-speaking", "Generic client cleanup cannot erase the exact native stop before its next read")
+                await m.waitForPendingDelivery()
+                let persisted = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: try XCTUnwrap(initial["statusFile"] as? String)))) as? [String: Any]
+                XCTAssertEqual(persisted?["reason"] as? String, "user-stop-speaking")
                 _ = try await m.mediaReleased(event: event, instance: m.instance, released: true)
                 XCTAssertEqual(cues, [.stop])
                 _ = try await m.mediaReleased(event: event, instance: m.instance, released: true)
