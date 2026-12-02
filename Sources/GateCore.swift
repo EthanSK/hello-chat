@@ -471,7 +471,8 @@ enum PhraseList {
             // Ethan also says “Codex width wide”; keep the same preset/cue and editable row store. — GPT-6.1 Sol
             ("codexWidthWidePhrase20261129", [(.codexWidePhrase, ["Codex width wide"])]),
             // An editable alias of the existing video-volume action; deletion stays effective. — Claude Opus 5.5
-            ("videoVolumePhrase20261129", [(.youtubeVolumePhrase, ["Video volume"])])
+            ("videoVolumePhrase20261129", [(.youtubeVolumePhrase, ["Video volume"])]),
+            ("speakerNoShutUpPhrase20261202", [(.unsilencePhrase, ["No shut up"])])
         ]
         for batch in batches where !defaults.bool(forKey: batch.key) {
             let saved = defaults.object(forKey: defaultsKey)

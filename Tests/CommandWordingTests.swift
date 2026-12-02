@@ -34,6 +34,9 @@ import Foundation
             for text in ["Unsilence Voice", "Unsilence Chat", "Unsilence speakers", "Unshush"] {
                 check(actions(text, similar: similar) == [.unsilenceSpeakers], "Restore compatibility: " + text)
             }
+            check(actions("No shut up", similar: similar) == [.unsilenceSpeakers], "The full alias only restores Voice speakers")
+            check(actions("I said no shut up", similar: similar).isEmpty, "Mentioning the alias cannot toggle Voice speakers")
+            check(actions("Shut up", similar: similar) == (similar ? [.silenceSpeakers] : []), "The original silence spelling retains its existing behavior")
             check(actions("Do not silence voice", similar: similar).isEmpty, "Negated new name cannot mute")
             check(actions("The phrase silence voice", similar: similar).isEmpty, "Mentioned new name cannot mute")
         }
@@ -51,6 +54,20 @@ import Foundation
         let command = HomeCommand.containing(.playVideoPhrase)!
         let savedRows = PhraseConfiguration(rows: [.playVideoPhrase: ["Play video", "Resume my clip", "Play video"]])
         check(command.title == "Play video" && command.phrases(in: savedRows) == ["Play video", "Resume my clip", "Play video"], "Caption retains the matching first phrase and saved order independently from title")
+
+        reset()
+        defaults.set(true, forKey: "speakerUnshushPhrase20261128")
+        defaults.set(["unsilencePhrase": ["Unshush", "Restore Voice audio"]], forKey: PhraseList.defaultsKey)
+        PhraseList.seedDefaults(in: defaults)
+        let upgradedRestore = PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))[.unsilencePhrase] ?? []
+        check(upgradedRestore.prefix(2) == ["Unshush", "Restore Voice audio"]
+            && upgradedRestore.filter { $0 == "No shut up" }.count == 1, "Existing installs gain one editable alias and keep their saved order")
+        let saved = defaults.object(forKey: PhraseList.defaultsKey)
+        var edited = PhraseList.decode(saved)
+        edited[.unsilencePhrase]?.removeAll { $0 == "No shut up" }
+        defaults.set(PhraseList.encode(edited, preserving: saved), forKey: PhraseList.defaultsKey)
+        PhraseList.seedDefaults(in: defaults)
+        check(actions("No shut up", similar: true).isEmpty, "A deleted alias stays deleted and never becomes silence")
 
         reset()
         defaults.set("Silent Chat", forKey: "silentPhrase")

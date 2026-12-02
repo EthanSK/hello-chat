@@ -87,7 +87,7 @@ import Foundation
         core.observe(recognition("Revised earlier announcement words. Shut up", [1, 2, 3, 4, 11, 11.2], batch: batch), now: 11.6)
         check(core.reason == "user-stop-speaking", "Retokenized words wholly before actual audio do not invalidate the unchanged command")
 
-        for text in ["do not shut up", "don't shut up", "never shut up", "say shut up", "say. Shut up", "said shut up", "the command shut up", "the phrase shut up", "\"Shut up\"", "‘Shut up’"] {
+        for text in ["no shut up", "do not shut up", "don't shut up", "never shut up", "say shut up", "say. Shut up", "said shut up", "the command shut up", "the phrase shut up", "\"Shut up\"", "‘Shut up’"] {
             let words = text.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
             core = announcing(); core.observe(recognition(text, words.indices.map { 11 + Double($0) * 0.2 }), now: 14)
             assertNoStop(core, "Negation, mention or quoted command stays silent: \(text)")

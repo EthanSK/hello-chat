@@ -1,5 +1,9 @@
 # Hello Chat engineering notes
 
+## 2 December 2026 — “No shut up” restores Voice playback
+
+The editable “No shut up” alias belongs to Unsilence Voice and uses its existing speaker toggle. The Voice detector's direct-address rule rejects the contained “Shut up” spelling. The announcement listener also checks the preceding word because it can otherwise accept the same shorter phrase as a suffix. Injected text tests exercise both owners without sending a shortcut or stopping real audio.
+
 ## 30 November 2026 — Bounded Voice evidence and native defaults
 
 - Current-call setup must distinguish an incomplete identity read from a proved different active token. Keep all refusals strict, preflight title ownership before focus and let the shared Model Bar flow own the single navigation. Native acceptance and opening-turn backend settings remain separate evidence.

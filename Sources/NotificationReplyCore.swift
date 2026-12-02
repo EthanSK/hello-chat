@@ -495,6 +495,8 @@ struct NotificationReplyCore {
         // Found and fixed by GPT-6.1 Sol.
         let preceding = all.prefix { $0.position != span.first.position }
             .suffix(4).filter { $0.word.end >= started - 0.05 || span.first.word.start - $0.word.end <= 0.6 }.map { $0.word.text }
+        // The Voice speaker alias “No shut up” must not stop an announcement.
+        if preceding.last == "no", span.tokens.map({ $0.word.text }) == Commands.canonicalStopSpeakingForm { return false }
         guard !preceding.contains(where: {
             ["not", "never", "say", "says", "said", "saying", "phrase", "command", "word", "words", "called", "named"].contains($0)
         }), !zip(preceding, preceding.dropFirst()).contains(where: {
