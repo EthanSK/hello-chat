@@ -563,8 +563,10 @@ struct HelloChatApp: App {
         }
         .defaultSize(width: 560, height: 660)
         .windowResizability(.contentMinSize)
-        MenuBarExtra("Hello Chat", systemImage: model.enabled ? "waveform.circle.fill" : "waveform.circle") {
+        MenuBarExtra {
             MenuView(model: model).modifier(HControlWindow(control: agentControl))
+        } label: {
+            MenuBarIcon(enabled: model.enabled)
         }
     }
 }

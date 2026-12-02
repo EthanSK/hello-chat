@@ -37,6 +37,7 @@ PY
   local_release=true
 fi
 swift scripts/make-icon.swift "$build_dir/icons"
+install -m 644 "$build_dir"/icons/MenuBar*.png "$app/Contents/Resources/"
 for spec in '16 16' '16@2x 32' '32 32' '32@2x 64' '128 128' '128@2x 256' '256 256' '256@2x 512' '512 512' '512@2x 1024'; do
   parts=(${=spec})
   cp "$build_dir/icons/icon-${parts[2]}.png" "$build_dir/HelloChat.iconset/icon_${parts[1]%%@*}x${parts[1]%%@*}${parts[1]#${parts[1]%%@*}}.png"
