@@ -698,3 +698,8 @@ An expired captured command must retain the existing deadline and stay unsent/si
 The shared phrase scan can grow each candidate once while preserving a full exact spelling before a shorter dictionary alias. An exact match that fails acoustic timing must not fall back to that shorter alias. Compare complete match ranges against the original scanner, including custom dictionaries, inverse prefixes, changed-span bounds and timing negatives, before treating a performance result as behavior-preserving.
 
 A negotiated, accepted notification speech-stop is a terminal request to its exact native speaker. Later generic client/owner cleanup must not overwrite cancelled/user-stop-speaking before that reader sees it. Preserve only that accepted stop outcome; ordinary cancellation remains a hold release and never becomes a new playback-stop authority. Test the serialized original status after canonical client cancellation as well as late audio completion.
+
+
+## 2 December 2026 — Retry release transport without weakening published-byte checks
+
+A published package can be intact even when a later download fails with curl HTTP/2 protocol error 92. A subsequent green workflow does not itself prove that transport path was repaired. Keep GitHub downloads on HTTP/1.1 with bounded all-error retries, and retain the existing pinned digest, checksum and byte-equality gates. A tiny loopback server can prove recovery after a truncated response, bounded refusal for persistent truncation and rejection of complete but corrupted bytes without publishing or downloading a real release.

@@ -63,7 +63,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail --location --retry 3 https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz -o "$RUNNER_TEMP/Sparkle.tar.xz"
+          curl --fail --location --http1.1 --retry 3 --retry-all-errors --retry-max-time 900 --connect-timeout 20 --max-time 900 https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz -o "$RUNNER_TEMP/Sparkle.tar.xz"
           python3 scripts/verify-sparkle-tools.py "$RUNNER_TEMP/Sparkle.tar.xz"
           tar -xf "$RUNNER_TEMP/Sparkle.tar.xz" -C "$RUNNER_TEMP/Sparkle.noindex"
           tools="$RUNNER_TEMP/Sparkle.noindex/bin"
@@ -259,8 +259,11 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/downloaded.noindex"
           cd "$RUNNER_TEMP/downloaded.noindex"
+          # HTTP/2 protocol/partial-transfer failures need a bounded retry too;
+          # checksums and byte equality still decide verification after download.
+          # Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
           for name in HelloChat-macOS-arm64.zip SHA256SUMS appcast.xml release-manifest.json; do
-            curl --fail --silent --show-error --location --retry 3 --connect-timeout 20 --max-time 900 \
+            curl --fail --silent --show-error --location --http1.1 --retry 3 --retry-all-errors --retry-max-time 900 --connect-timeout 20 --max-time 900 \
               "https://github.com/$GITHUB_REPOSITORY/releases/download/$HELLOCHAT_RELEASE_TAG/$name" -o "$name"
           done
           shasum -a 256 -c SHA256SUMS

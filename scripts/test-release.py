@@ -7,6 +7,10 @@ import importlib.util
 import json
 from pathlib import Path
 import plistlib
+import hashlib
+import http.server
+import shlex
+import threading
 import subprocess
 import sys
 import tempfile
@@ -27,6 +31,64 @@ feeds = load("release_feed", "create-appcast.py")
 
 
 class Releases(unittest.TestCase):
+    def published_download_commands(self) -> list[list[str]]:
+        # Exercise both real workflow curl invocations; never a separate download helper. — GPT-6.1 Sol
+        workflow = (Path(__file__).resolve().parent.parent / '.github/workflows/release.yml').read_text()
+        return [shlex.split(line.strip()) for line in workflow.replace('\\\n', ' ').splitlines()
+                if line.strip().startswith('curl ')]
+
+    def test_workflow_github_downloads_bound_transport_retries(self):
+        commands = self.published_download_commands()
+        self.assertGreaterEqual(len(commands), 2)
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertIn('--http1.1', command)
+                self.assertIn('--retry-all-errors', command)
+                self.assertEqual(command[command.index('--retry') + 1], '3')
+                self.assertEqual(command[command.index('--connect-timeout') + 1], '20')
+                self.assertEqual(command[command.index('--max-time') + 1], '900')
+                self.assertEqual(command[command.index('--retry-max-time') + 1], '900')
+
+    def test_published_download_recovers_disconnect_but_rejects_bad_bytes(self):
+        # Actual curl and checksum tools, tiny loopback fixtures only. A transport
+        # retry cannot turn partial/corrupt published bytes into verified success.
+        # Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        payload = b'pinned signed-release transport fixture' * 32
+        counts: dict[str, int] = {}
+        versions: list[str] = []
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+            def do_GET(self):
+                versions.append(self.request_version)
+                counts[self.path] = counts.get(self.path, 0) + 1
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                if self.path == '/partial' or self.path == '/recover' and counts[self.path] == 1:
+                    self.wfile.write(payload[:7]); self.wfile.flush(); self.close_connection = True
+                else:
+                    self.wfile.write(b'x' * len(payload) if self.path == '/corrupt' else payload)
+        with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server, tempfile.TemporaryDirectory() as temp:
+            thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)
+            thread.start()
+            try:
+                root = Path(temp); destination = root / 'asset.zip'
+                (root / 'SHA256SUMS').write_text(hashlib.sha256(payload).hexdigest() + '  asset.zip\n')
+                command = self.published_download_commands()[-1]
+                url_index = next(index for index, value in enumerate(command) if value.startswith('https://'))
+                flags = command[1:url_index]
+                for route, expected_success in [('recover', True), ('corrupt', False), ('partial', False)]:
+                    with self.subTest(route=route):
+                        result = subprocess.run(['curl', *flags, f'http://127.0.0.1:{server.server_port}/{route}', '-o', str(destination)], capture_output=True, text=True, timeout=15)
+                        verified = result.returncode == 0 and subprocess.run(['shasum', '-a', '256', '-c', 'SHA256SUMS'], cwd=root, capture_output=True).returncode == 0
+                        self.assertEqual(verified, expected_success, result.stderr)
+                self.assertEqual(counts['/recover'], 2)
+                self.assertEqual(counts['/partial'], 4, 'Initial attempt plus exactly three bounded retries')
+                self.assertTrue(all(version == 'HTTP/1.1' for version in versions))
+            finally:
+                server.shutdown(); thread.join(timeout=2)
+                self.assertFalse(thread.is_alive())
+
     def test_asr_only_resource_packaging_accepts_clean_and_reused_outputs(self):
         # Exercise the production packaging boundary with no dependency bundle,
         # as a clean FluidAudio 0.18.4 ASR-only build actually produces. Cached
