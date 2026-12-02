@@ -1,0 +1,23 @@
+# H Chat local replacement callbacks
+
+Read the shared [temporary-staging policy](/Users/ethansarif-kattan/.codex/skills/development-workflow/references/macos-app-artifacts.md#temporary-staging-for-installed-apps) and [local-first installation](/Users/ethansarif-kattan/.codex/skills/development-workflow/references/local-installation.md). They own cross-app policy. This file owns only H Chat's integration points.
+
+Import `scripts/install-staging.py` through Python's `importlib.util.spec_from_file_location`. Call `install_transaction` from the existing sole guarded installation owner, holding the current shared speech FIFO and legacy speaker lock through completion. It is a library with no standalone install command. Use the exact reviewed module hash in a prepared transaction.
+
+The required callbacks are the existing installer operations:
+
+- `copy_app(candidate, staged)` copies and verifies the exact artifact source/build, Developer ID identity/entitlements, resources and pinned bundled model before Quit. The incoming destination is supplied by the boundary; never override it with an Applications path.
+- `prepare_replacement()` performs fresh own-operation/Reply/speech-check/97-operation catalogue, exact installed process/source, native window/input/foreground, saved microphone/route/preferences and parent FIFO checks. It sends normal appQuit once, verifies detach/flush exit, and repeats the final before-swap checks. An uncertain Quit is not replayed.
+- `verify_installed(app)` uses the existing background launch and actual source/build/signature/settings/routes/window/native-control/recognizer-readiness verification. Finish that verification before returning. A successful copy or PID alone is insufficient.
+- `stop_failed_candidate()` safely quiesces only the exact owned failed candidate through the same normal guards. If it cannot, raise and preserve the active recovery transaction.
+- `resume_restored_app(app)` restores the original normal runtime disposition through the existing supported background path, preserving a deliberate closed state. It does not start or end Codex Voice.
+
+Supply a task-private `transaction_record` outside Applications with a stable path for that transaction. Keep it for interrupted re-entry; do not erase it to force another attempt. Record source/build/artifact and live-state receipts beside it. The helper uses one locked journal inode and recorded filesystem identities. On interrupted re-entry it reconciles the recorded state and returns an explicit refusal, requiring the owner to inspect the changed baseline rather than automatically repeat Quit/install.
+
+The maintained filesystem fixtures exercise the real mechanical boundary with disposable fake bundles, injected app callbacks and one actual Foundation directory request. They never call a production H Chat control, native Quit, build/sign/release or real app launch. Run:
+
+```sh
+python3 .agents/skills/hello-chat/scripts/test-install-staging.py -v
+```
+
+The Model Bar comparison was an implementation reference, not a runtime dependency. H Chat owns this module and its callback contract. Preserve its current source and all existing H Chat app safeguards when adapting a prepared installer.
