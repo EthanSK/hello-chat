@@ -32,14 +32,22 @@ final class TranscriptArchive: @unchecked Sendable {
     init(directory: URL = TranscriptArchive.directory, onError: @escaping @Sendable (Error) -> Void = { _ in }) {
         root = directory; self.onError = onError
     }
-    func update(_ text: String, model: String, microphone: String, at date: Date = Date()) {
+    func update(_ text: String, model: String, microphone: String, at date: Date = Date(),
+                contextID: UUID? = nil, startedAt: Date? = nil) {
         queue.async { [self] in
+            // The native reader and this existing archive share the recognizer
+            // context's identity. A live page therefore becomes its saved page,
+            // including across an in-flight atomic write. — GPT-6.1 Sol
+            if let contextID, let current = document, current.id != contextID {
+                pending?.cancel(); pending = nil
+                document?.endedAt = date; save(); document = nil; currentURL = nil
+            }
             guard document?.text != text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             if document == nil {
-                let id = UUID()
-                document = Document(id: id, startedAt: date, updatedAt: date, model: model, microphone: microphone, text: "", phrases: [])
+                let id = contextID ?? UUID(), start = startedAt ?? date
+                document = Document(id: id, startedAt: start, updatedAt: date, model: model, microphone: microphone, text: "", phrases: [])
                 let formatter = ISO8601DateFormatter(); formatter.formatOptions = [.withFullDate]
-                currentURL = root.appendingPathComponent(formatter.string(from: date), isDirectory: true).appendingPathComponent("\(id.uuidString).json")
+                currentURL = root.appendingPathComponent(formatter.string(from: start), isDirectory: true).appendingPathComponent("\(id.uuidString).json")
             }
             guard var value = document else { return }
             let old = value.text.split(whereSeparator: \.isWhitespace).map(String.init)

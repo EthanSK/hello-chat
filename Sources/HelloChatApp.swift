@@ -647,8 +647,8 @@ struct MainView: View {
                                    similar: model.similarPhrases, enabled: model.enabled,
                                    viewportHeight: viewport.size.height, scale: zoom.scale,
                                    controlPhrases: model.controlPhrases, patterns: model.phrasePatterns,
-                                   accepted: model.customTranscriptHighlights)
-                        .id(model.transcriptBatchID) // A new recognition batch releases held text and selection from the previous batch.
+                                   accepted: model.customTranscriptHighlights,
+                                   history: model.transcriptHistory, liveDocument: model.transcriptDocument)
                     // One place for command outcomes. The model words each result; this row shows it
                     // as written, with any reason from the command, and links to the history.
                     LastCommandRow(message: model.lastCommandMessage, detail: model.lastCommandDetail,

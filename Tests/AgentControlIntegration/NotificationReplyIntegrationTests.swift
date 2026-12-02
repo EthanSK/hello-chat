@@ -2092,4 +2092,101 @@ import SwiftUI
         XCTAssertEqual(try model.status(event: event, instance: model.instance)["phase"] as? String, "releasing")
         await model.shutdown()
     }
+
+    // Reuse the coordinator's existing process/executable validator with a tiny
+    // inert Codex-shaped bundle; this helper never executes that file. — GPT-6.1 Sol
+    private func bindOpenChatDesktop(_ f: Fixture) throws -> (bundle: URL, tool: URL, executable: String, launched: Date) {
+        let bundle = f.root.appendingPathComponent("NavigationCodex.app")
+        let executable = bundle.appendingPathComponent("Contents/MacOS/Codex").path
+        let tool = bundle.appendingPathComponent("Contents/Resources/codex")
+        try FileManager.default.createDirectory(at: tool.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: tool)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+        let launched = Date(timeIntervalSince1970: 1000)
+        f.coordinator.currentDesktop = { (tool, getpid()) }
+        f.coordinator.readDesktopProcess = { _ in
+            .init(bundleIdentifier: "com.openai.codex", bundle: bundle, reportedExecutable: executable,
+                  actualExecutable: executable, launched: launched, terminated: false)
+        }
+        return (bundle, tool, executable, launched)
+    }
+    func testOpenChatUsesRenderedEventWithoutChangingTypedDraft() async throws {
+        let f = try fixture(), event = UUID(), m = f.coordinator
+        _ = try bindOpenChatDesktop(f)
+        var presented: NotificationReplyCoordinator.Presentation?
+        m.showPresentation = { presented = $0 }
+        _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "", spokenText: "Original fixture.", manualFinish: true)
+        _ = try await fallback(f, event: event)
+        m.beginTyping(event: event); m.updateTypedText(event: event, text: "Keep my exact draft")
+        let before = try m.status(event: event, instance: m.instance)
+        XCTAssertEqual(presented?.canOpenChat, true)
+        var opened: [(Int32, UUID)] = []
+        m.openOrigin = { pid, thread in opened.append((pid, thread)); return true }
+        let unrelated = await m.openPresentedOrigin(event: UUID())
+        XCTAssertFalse(unrelated); XCTAssertTrue(opened.isEmpty)
+        let result = await m.openPresentedOrigin(event: event)
+        XCTAssertTrue(result); XCTAssertEqual(opened.count, 1)
+        XCTAssertEqual(opened.first?.0, getpid()); XCTAssertEqual(opened.first?.1, f.origin.thread)
+        let after = try m.status(event: event, instance: m.instance)
+        XCTAssertEqual(try JSONSerialization.data(withJSONObject: before, options: .sortedKeys),
+                       try JSONSerialization.data(withJSONObject: after, options: .sortedKeys))
+        XCTAssertEqual(presented?.replyText, "Keep my exact draft"); XCTAssertEqual(presented?.phase, .composing)
+        XCTAssertEqual(f.calls.count, 0)
+        await m.shutdown()
+    }
+    func testOpenChatSurvivesHeavyRetirementButRejectsReplacedAndDismissedPanels() async throws {
+        let f = try fixture(), event = UUID(), m = f.coordinator
+        _ = try bindOpenChatDesktop(f)
+        _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "", spokenText: "Original fixture.", manualFinish: true)
+        _ = try await fallback(f, event: event); m.beginTyping(event: event)
+        m.updateTypedText(event: event, text: "Never send this")
+        _ = try m.cancel(event: event, instance: m.instance, reason: "fixture-cancel")
+        _ = try await m.mediaReleased(event: event, instance: m.instance, released: true)
+        var opened: [UUID] = []
+        m.openOrigin = { _, thread in opened.append(thread); return true }
+        m.currentReadiness = { .voiceActive }
+        let terminal = await m.openPresentedOrigin(event: event)
+        XCTAssertTrue(terminal, "Explicit reference navigation needs no new Reply/Voice eligibility")
+        XCTAssertEqual(opened, [f.origin.thread]); XCTAssertEqual(f.calls.count, 0)
+        m.currentReadiness = { .ready }
+        let next = UUID()
+        _ = try await m.prepare(event: next, thread: f.origin.thread, turn: nil, question: "", spokenText: "New reference.", manualFinish: true)
+        let stale = await m.openPresentedOrigin(event: event)
+        XCTAssertFalse(stale); XCTAssertEqual(opened.count, 1)
+        m.dismiss(event: next)
+        let dismissed = await m.openPresentedOrigin(event: next)
+        XCTAssertFalse(dismissed); XCTAssertEqual(opened.count, 1)
+        await m.shutdown()
+    }
+    func testOpenChatRefusesUnavailableOrUnverifiedDesktopAndDuplicateInflightClick() async throws {
+        for unavailable in ["desktop", "missing", "identity"] {
+            let f = try fixture(), event = UUID(), m = f.coordinator
+            _ = try bindOpenChatDesktop(f)
+            _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "", spokenText: "Original fixture.", manualFinish: true)
+            if unavailable == "desktop" { m.currentReadiness = { .desktopUnavailable } }
+            if unavailable == "missing" { m.currentDesktop = { nil } }
+            if unavailable == "identity" { m.readDesktopProcess = { _ in nil } }
+            m.openOrigin = { _, _ in XCTFail("No navigation without exact current process proof"); return false }
+            let result = await m.openPresentedOrigin(event: event)
+            XCTAssertFalse(result); XCTAssertEqual(f.calls.count, 0)
+            await m.shutdown()
+        }
+        let f = try fixture(), event = UUID(), m = f.coordinator
+        _ = try bindOpenChatDesktop(f)
+        _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "", spokenText: "Original fixture.", manualFinish: true)
+        let entered = expectation(description: "one explicit navigation admitted")
+        var finish: CheckedContinuation<Bool, Never>?, opens = 0
+        m.openOrigin = { _, _ in
+            opens += 1
+            return await withCheckedContinuation { finish = $0; entered.fulfill() }
+        }
+        let first = Task { await m.openPresentedOrigin(event: event) }
+        await fulfillment(of: [entered], timeout: 2)
+        let duplicate = await m.openPresentedOrigin(event: event)
+        XCTAssertFalse(duplicate); XCTAssertEqual(opens, 1)
+        finish?.resume(returning: true)
+        let done = await first.value
+        XCTAssertTrue(done); XCTAssertEqual(f.calls.count, 0)
+        await m.shutdown()
+    }
 }

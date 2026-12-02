@@ -446,7 +446,14 @@ import SwiftUI
     let meter = AudioMeter()
     @Published private(set) var transcript = ""
     @Published private(set) var customTranscriptHighlights: [PhraseHighlights.Accepted] = []
-    @Published private(set) var transcriptBatchID = UUID() // Reset the reader at the recognizer’s existing batch boundary; scrolling must not retain earlier batches.
+    @Published private(set) var transcriptBatchID = UUID()
+    @Published private(set) var transcriptStartedAt: Date?
+    private var pendingTranscriptBatchID: UUID? = UUID()
+    let transcriptHistory = TranscriptHistoryReader(directory: TranscriptArchive.directory)
+    var transcriptDocument: TranscriptHistoryDocument? {
+        guard !transcript.isEmpty, let transcriptStartedAt else { return nil }
+        return .init(id: transcriptBatchID, startedAt: transcriptStartedAt, text: transcript)
+    }
     @Published private(set) var archiveError: String?
     @Published var saveTranscripts = UserDefaults.standard.object(forKey: "saveTranscripts") as? Bool ?? true {
         didSet {
@@ -1279,7 +1286,9 @@ import SwiftUI
             Diagnostics.shared.failure("voice.shortcuts.failed", error)
         }
         listener.onSession = { [weak self] in
-            self?.transcriptBatchID = UUID()
+            // Admit the new archive/display identity with its first actual words,
+            // rather than relabelling the previous batch's held text. — GPT-6.1 Sol
+            self?.pendingTranscriptBatchID = UUID()
             self?.customTranscriptHighlights.removeAll()
             self?.archive.boundary(); self?.endPhrase.resetContext(); self?.standaloneWake.resetContext(); self?.resetAudioPhrases(); self?.detectionRunning = true
             // A context reset is not the end of the opening. Keep both the M5's
@@ -1391,6 +1400,9 @@ import SwiftUI
         notificationHUD.onBeginTyping = { [weak self] in self?.notificationReplies.beginTyping(event: $0) }
         notificationHUD.onTypedTextChanged = { [weak self] in self?.notificationReplies.updateTypedText(event: $0, text: $1) }
         notificationHUD.onSubmitTyped = { [weak self] in self?.notificationReplies.submitTypedReply(event: $0) }
+        notificationHUD.onOpenChat = { [weak self] event in
+            Task { @MainActor [weak self] in _ = await self?.notificationReplies.openPresentedOrigin(event: event) }
+        }
         notificationReplies.acceptedControl = { [weak self] in self?.feedback.play(command: $0.feedbackCommand) }
         notificationReplies.outcome = { [weak self] event, phase, reason, first in
             guard let self else { return }
@@ -2283,7 +2295,7 @@ import SwiftUI
             guard generation == token, !quitting else { return }
             refreshPermissions(); updatePhrases(); endPhrase.reset()
             if !preservingTranscript { transcript = "" } // A diagnostic can keep the current batch visible until fresh recognition replaces it, without accumulating older batches.
-            transcriptBatchID = UUID()
+            pendingTranscriptBatchID = UUID()
             lastEvent = ""
             if let start = listeningAccess.start { try await start() }
             else { try await listener.start() }
@@ -2831,7 +2843,14 @@ import SwiftUI
         // A rewritten transcript can have a different token layout from its timing hypothesis.
         // Never attribute its command to an unrelated word in the previous timing batch.
         receiptWordEnds = timings.map(\.word) == PhraseMatcher.words(text) ? timings.map(\.end) : []
-        if saveTranscripts { archive.update(text, model: runningSpeechModel.rawValue, microphone: inputs.selectedName) }
+        let transcriptDate = Date()
+        if let next = pendingTranscriptBatchID, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            transcriptBatchID = next; transcriptStartedAt = transcriptDate; pendingTranscriptBatchID = nil
+        }
+        if saveTranscripts {
+            archive.update(text, model: runningSpeechModel.rawValue, microphone: inputs.selectedName,
+                           at: transcriptDate, contextID: transcriptBatchID, startedAt: transcriptStartedAt)
+        }
         let changed = transcript != text
         if changed {
             transcript = text

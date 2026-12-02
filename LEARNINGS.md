@@ -703,3 +703,14 @@ A negotiated, accepted notification speech-stop is a terminal request to its exa
 ## 2 December 2026 — Retry release transport without weakening published-byte checks
 
 A published package can be intact even when a later download fails with curl HTTP/2 protocol error 92. A subsequent green workflow does not itself prove that transport path was repaired. Keep GitHub downloads on HTTP/1.1 with bounded all-error retries, and retain the existing pinned digest, checksum and byte-equality gates. A tiny loopback server can prove recovery after a truncated response, bounded refusal for persistent truncation and rejection of complete but corrupted bytes without publishing or downloading a real release.
+
+
+## 2 December 2026 — Paged transcript history and explicit origin navigation
+
+Ethan now wants to scroll back through earlier saved transcripts to the beginning. This supersedes the 8 November current-batch-only display restriction; recognizer reset/quiet boundaries remain unchanged. Page the existing archive rather than creating another history store. Share each recognizer context’s UUID/start with the existing writer only when its first words arrive, so an in-flight saved replacement and the live view cannot become duplicate contexts. Preserve the Save transcripts setting and existing archive protocol.
+
+Keep one contiguous native reading window. A truncated live tail cannot retain an earlier context before its missing prefix, because that internal gap would be unreachable by edge paging. Protect visible character positions, not every chunk in their document; a long context must still allow trimming its opposite edge. Preserve selected text and a mapped plain keyboard position, but a plain caret must not retain offscreen pages. A cancelled read may retire only its own task identity.
+
+Native reflow can precede frame notifications. Retain the last real character/screen anchor and guard layout notification re-entry; compare the same character at its attainable scroll position, rather than demanding the same first word after line wrapping or an offset beyond the new bounds. Real offscreen NSTextView/NSScrollView tests cover prepend, selection, keyboard position, near-bottom following, delayed reads, resize, oldest/newest pages and long Unicode contexts. They do not establish installed physical interaction or microphone latency.
+
+The notification panel may outlive the coordinator’s shown pointer during its finite ending display. An explicit Open chat click therefore binds the rendered event to the existing retained Session.thread, independently of reply/send authority. Reuse the verified current Codex owner and exact deep-link opener. Keep display-event identity separate from automatic-arrival navigation, and test that clicking changes neither the typed draft/status nor send count, including after heavy reply state retires.

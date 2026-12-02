@@ -256,6 +256,9 @@ struct NotificationReplyControlEditor: View {
     var onBeginTyping: ((UUID) -> Void)?
     var onTypedTextChanged: ((UUID, String) -> Void)?
     var onSubmitTyped: ((UUID) -> Void)?
+    // Ethan asked to open the chat that sent this notification, including its ending panel.
+    // This reports only the displayed event; the coordinator resolves its original chat. — GPT-6.1 Sol
+    var onOpenChat: ((UUID) -> Void)?
     /// The display Ethan clicked to type on. Focus never moves to another display by itself.
     private(set) var focusDisplay: CGDirectDisplayID?
     private var focusPending = false
@@ -341,6 +344,16 @@ struct NotificationReplyControlEditor: View {
         guard let value = presentation, Self.editing(value), value.canSubmitTypedReply, submitRequested != value.event else { return }
         submitRequested = value.event
         onSubmitTyped?(value.event)
+    }
+    // Bind the rendered event, not whichever notification is current when an old control fires.
+    // Navigation never edits, sends, cancels, dismisses or takes keyboard focus here. — GPT-6.1 Sol
+    func openChatAction(for value: NotificationReplyCoordinator.Presentation) -> (() -> Void)? {
+        guard value.canOpenChat, onOpenChat != nil else { return nil }
+        let event = value.event
+        return { [weak self] in
+            guard let self, let current = self.presentation, current.event == event, current.canOpenChat else { return }
+            self.onOpenChat?(event)
+        }
     }
     /// Ethan clicked into the editor on this display, so focus moves here and nowhere else.
     func claimFocus(_ display: CGDirectDisplayID) {
@@ -432,6 +445,9 @@ struct NotificationReplyControlEditor: View {
             panels.values.forEach { $0.close() }; panels.removeAll(); resetTyping(); return
         }
         let editing = Self.editing(presentation), offersTyping = Self.offersTyping(presentation)
+        let openChat = openChatAction(for: presentation)
+        // Typed replies share their existing action row; other states reserve one compact row. — GPT-6.1 Sol
+        let chatRoom: CGFloat = openChat != nil && !editing ? 30 : 0
         var present: Set<CGDirectDisplayID> = []
         for screen in NSScreen.screens where !isPreview || screen.localizedName == "Built-in Retina Display" {
             guard let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else { continue }
@@ -439,7 +455,7 @@ struct NotificationReplyControlEditor: View {
             let area = screen.visibleFrame, width = min(480, area.width - 32)
             // Typing adds the editor and its buttons below the same reference, so the cap grows a
             // little on a laptop screen instead of squeezing the original notification. — Claude Opus 5.5
-            let cap = editing || offersTyping ? min(256, area.height * 0.35) : min(208, area.height * 0.3), key = WindowDisplay.identifier(screen)
+            let cap = editing || offersTyping ? min(256 + chatRoom, area.height * 0.35) : min(208 + chatRoom, area.height * 0.3), key = WindowDisplay.identifier(screen)
             func textHeight(_ text: String, size: CGFloat, limit: CGFloat, inset: CGFloat = 36) -> CGFloat {
                 let bounds = (text as NSString).boundingRect(with: NSSize(width: width - inset, height: .greatestFiniteMagnitude),
                     options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: NSFont.systemFont(ofSize: size)])
@@ -457,7 +473,7 @@ struct NotificationReplyControlEditor: View {
             if editing { chrome = 140 + detailRoom + errorHeight }
             else {
                 let voice: CGFloat = 112 + (presentation.phase == .composing ? detailRoom : max(0, detailHeight - 18))
-                chrome = voice + (offersTyping ? 34 + errorHeight : 0)
+                chrome = voice + (offersTyping ? 34 + errorHeight : 0) + chatRoom
             }
             let textBudget = max(36, cap - chrome)
             let referenceLimit = min(44, textBudget * 0.45)
@@ -472,7 +488,7 @@ struct NotificationReplyControlEditor: View {
                 typedTextChanged: { [weak self] in self?.typedTextChanged($0) },
                 submitTyped: { [weak self] in self?.submitTyped() },
                 claimFocus: { [weak self] in self?.claimFocus(id) },
-                attachEditor: { [weak self] in self?.attach($0, on: id) })
+                attachEditor: { [weak self] in self?.attach($0, on: id) }, openChat: openChat)
                 .padding(12).frame(width: width, alignment: .topLeading))
             let existing = panels[id]
             let panel = existing ?? Panel(content: view)
@@ -674,6 +690,8 @@ struct NotificationReplyHUDContent: View {
     var submitTyped: (() -> Void)?
     var claimFocus: (() -> Void)?
     var attachEditor: ((NSTextView) -> Void)?
+    var openChat: (() -> Void)?
+    var offersOpenChat: Bool { presentation.canOpenChat && openChat != nil }
     private var editing: Bool { NotificationReplyHUD.editing(presentation) }
     // Ethan was mid-reply and only saw "Reply cancelled". A pending Reply, End reply or Cancel reply
     // now says it's still being confirmed, and an ending says why, from the reason the session
@@ -907,14 +925,20 @@ struct NotificationReplyHUDContent: View {
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("notificationReplyControlHint")
             }
             // Cancel ends the whole reply, like the x. Reply only asks; the app decides if it can send. — Claude Opus 5.5
-            if editing {
+            if editing || offersOpenChat {
                 HStack(spacing: 8) {
+                    if offersOpenChat {
+                        Button("Open chat") { openChat?() }
+                            .accessibilityIdentifier("notificationReplyOpenChat")
+                    }
                     Spacer(minLength: 0)
-                    Button("Cancel") { dismiss?() }.disabled(dismiss == nil)
-                        .accessibilityIdentifier("notificationReplyTypedCancel")
-                    Button("Reply") { submitTyped?() }.buttonStyle(.borderedProminent)
-                        .disabled(!presentation.canSubmitTypedReply)
-                        .accessibilityIdentifier("notificationReplyTypedSubmit")
+                    if editing {
+                        Button("Cancel") { dismiss?() }.disabled(dismiss == nil)
+                            .accessibilityIdentifier("notificationReplyTypedCancel")
+                        Button("Reply") { submitTyped?() }.buttonStyle(.borderedProminent)
+                            .disabled(!presentation.canSubmitTypedReply)
+                            .accessibilityIdentifier("notificationReplyTypedSubmit")
+                    }
                 }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)

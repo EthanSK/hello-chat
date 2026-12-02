@@ -52,6 +52,7 @@ import Foundation
         var canSubmitTypedReply = false
         var typingError: String?
         var canSayReply = true
+        var canOpenChat = false
     }
     /// What the panel may say about the browser video during an accepted reply. Ethan asked for the
     /// video to stay paused while he replies. Only an owner holding Agent Flow Bridge's actual receipt
@@ -98,6 +99,11 @@ import Foundation
     private var shown: UUID?
     // The event whose accepted-reply outcome was presented last. Display gating only. — Claude Opus 5.5
     private var lastOutcome: UUID?
+    // The HUD can retain a finite reference after showPresentation(nil). Keep
+    // only that rendered event identity, separately from send/outcome authority.
+    // Its exact thread already belongs to the existing Session. — GPT-6.1 Sol
+    private var presentedOriginEvent: UUID?
+    private var openingOrigin = false
     private var originTasks: [UUID: Task<Void, Never>] = [:]
     private var originAgain: Set<UUID> = []
     private var deliveryTasks: [UUID: Task<Void, Never>] = [:]
@@ -448,9 +454,26 @@ import Foundation
     func dismiss(event: UUID) {
         guard let session = sessions[event] else { return }
         session.presentationDismissed = true
+        if presentedOriginEvent == event { presentedOriginEvent = nil }
         if shown == event { shown = nil; showPresentation?(nil) }
         // Hiding cannot retract a queue already in flight; the eventual receipt remains authoritative. — GPT-6.1 Sol
         if session.core.interceptsSpeech { cancelSession(session, reason: "user-dismissed") }
+    }
+    // Explicit Open chat only: no draft, reply, cancellation or automatic-send
+    // state changes. Revalidate the exact current Codex owner at the click and
+    // use the existing UUID deep-link route, never a title/foreground fallback.
+    // A retired heavy reply still retains its small Session/thread identity. — GPT-6.1 Sol
+    func openPresentedOrigin(event: UUID) async -> Bool {
+        guard !openingOrigin, !Task.isCancelled, presentedOriginEvent == event,
+              let session = sessions[event], !session.presentationDismissed,
+              currentReadiness() != .desktopUnavailable,
+              let desktop = currentDesktop(), desktopLaunchDate(desktop.executable, desktop.pid) != nil else { return false }
+        openingOrigin = true
+        defer { openingOrigin = false }
+        let opened = await openOrigin(desktop.pid, session.thread)
+        Diagnostics.shared.record("notification.reply.open_chat", info: ["notification_event": event.uuidString,
+            "thread": session.thread.uuidString, "opened": String(opened)])
+        return opened
     }
     func cancelAll(_ reason: String) {
         for session in sessions.values where session.core.interceptsSpeech || session.core.canDispatch || deliveryTasks[session.event] != nil {
@@ -458,6 +481,7 @@ import Foundation
         }
     }
     func shutdown() async {
+        presentedOriginEvent = nil
         cancelAll("app-closing")
         for session in sessions.values {
             if let owner = session.videoOwner {
@@ -682,6 +706,7 @@ import Foundation
         guard (!session.releaseAcknowledged || session.core.canDispatch || outcome), !session.presentationDismissed, active == nil || active == session.event else { return }
         lastOutcome = accepted && [.cancelled, .unavailable, .delivered].contains(session.core.phase) ? session.event : nil
         session.presentedTextRevision = session.core.textRevision; shown = session.event
+        presentedOriginEvent = session.event
         // Releasing shows the exact End-finished body being sent, from the same core state. — Claude Opus 5.5
         let draft = [.composing, .releasing].contains(session.core.phase) ? session.core.draftText : ""
         showPresentation?(.init(event: session.event, phase: session.core.phase, reason: session.core.reason,
@@ -691,7 +716,7 @@ import Foundation
             replyAccepted: accepted, manualFinish: session.core.manualFinish, confirmingFinish: session.core.confirmingFinish, media: session.media,
             canTypeReply: session.core.canBeginTyping && session.origin != nil && session.lease.valid,
             typingReply: session.core.typingReply, canSubmitTypedReply: session.core.canSubmitTypedReply && session.typingError == nil,
-            typingError: session.typingError, canSayReply: session.core.spokenInputAvailable))
+            typingError: session.typingError, canSayReply: session.core.spokenInputAvailable, canOpenChat: true))
     }
     private func startTimer() {
         guard timer == nil else { return }

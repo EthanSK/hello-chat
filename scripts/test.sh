@@ -105,6 +105,14 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/SpeechR
 "$build_dir/SpeechResamplerTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/TranscriptArchive.swift Tests/TranscriptArchiveTests.swift -o "$build_dir/TranscriptArchiveTests"
 "$build_dir/TranscriptArchiveTests"
+
+# Read the one existing transcript archive in pages, then exercise the actual native
+# scroller in an invisible fixture window. Its logs/preferences use a private home. — GPT-6.1 Sol
+swiftc -swift-version 5 -parse-as-library Sources/TranscriptHistory.swift Tests/TranscriptHistoryTests.swift -o "$build_dir/TranscriptHistoryTests"
+"$build_dir/TranscriptHistoryTests"
+swiftc -DDEBUG -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Sources/StandaloneWake.swift Sources/PhraseHighlights.swift Sources/HeardTranscript.swift Sources/TranscriptViewport.swift Sources/TranscriptHistory.swift Sources/TranscriptPane.swift Tests/TranscriptHistoryNativeTests.swift -framework SwiftUI -framework AppKit -framework ApplicationServices -framework CoreAudio -o "$build_dir/TranscriptHistoryNativeTests"
+mkdir -p "$build_dir/TranscriptHistoryFixtureHome.noindex"
+CFFIXED_USER_HOME="$build_dir/TranscriptHistoryFixtureHome.noindex" "$build_dir/TranscriptHistoryNativeTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Tests/StandaloneWakeTests.swift -o "$build_dir/StandaloneWakeTests"
 "$build_dir/StandaloneWakeTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/StartupSpeech.swift Sources/SpokenCommandJournal.swift Sources/SpeakerOutput.swift Sources/NativeOutputRouting.swift Tests/SpeakerOutputTests.swift -o "$build_dir/SpeakerOutputTests"

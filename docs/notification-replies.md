@@ -251,6 +251,8 @@ the delivery status reports whether the original chat received the reply.
 Closing H Chat cancels unsent work and releases the existing
 speaker's hold; it never ends an external Voice call or stops Agent Flow.
 
+The panel’s explicit **Open chat** button reports only the rendered event UUID. The coordinator resolves its existing Session.thread, rechecks the current native Codex process, then uses the same exact-UUID deep link as accepted-reply navigation. The button remains available on the panel’s finite retained result. It does not edit or send a draft, cancel a reply, renew a reply lease, or change automatic post-arrival navigation. A replaced or dismissed event, missing process identity or unavailable desktop refuses navigation; concurrent clicks cannot start competing opens. Native foreground confirmation is separate from selected-pane or live human acceptance.
+
 ## Reuse and verification boundary
 
 The earlier `speak-action-reminder/reply-companion/handsfree_core.py`, `reply_context.py` and
