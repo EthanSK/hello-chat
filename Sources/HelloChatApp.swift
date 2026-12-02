@@ -2492,6 +2492,8 @@ struct MenuView: View {
     @ObservedObject var model: GateModel
     @Environment(\.openWindow) private var openWindow
     var body: some View {
+        // Menu identity uses the same runtime bundle version as Home and Settings. — GPT-6.1 Sol
+        Text("H Chat \(AppVersion.display)")
         Text(model.status)
         Button(model.listeningToggleOn ? "Stop listening" : "Start listening") { model.toggle() }
             .disabled(model.busy && !model.enabled)
@@ -2508,7 +2510,7 @@ struct MenuView: View {
         // The history opens in the default text editor, so H Chat doesn't take focus back.
         Button("Show Command History") { model.openCommandHistory() }
         Button("Settings…") { openWindow(id: "settings"); NSApp.activate(ignoringOtherApps: true) }
-        Button("Quit Hello Chat") { model.quit() }
+        Button("Quit H Chat") { model.quit() }
     }
 }
 
