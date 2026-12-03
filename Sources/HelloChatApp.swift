@@ -638,6 +638,7 @@ struct MainView: View {
     @State private var editingMicrophonePriority = false
     @State private var speechModelDownload: SpeechModel?
     @State private var transcriptShowNewestRequest = 0
+    @State private var homeRenderingVisible = true
     private var preparing: Bool { (model.busy && model.status == "Starting") || model.changingModel }
     var body: some View {
         GeometryReader { viewport in
@@ -650,7 +651,8 @@ struct MainView: View {
                                    controlPhrases: model.controlPhrases, patterns: model.phrasePatterns,
                                    accepted: model.customTranscriptHighlights,
                                    history: model.transcriptHistory, liveDocument: model.transcriptDocument,
-                                   showNewestRequest: transcriptShowNewestRequest)
+                                   showNewestRequest: transcriptShowNewestRequest,
+                                   renderingAllowed: homeRenderingVisible)
                     // One place for command outcomes. The model words each result; this row shows it
                     // as written, with any reason from the command, and links to the history.
                     LastCommandRow(message: model.lastCommandMessage, detail: model.lastCommandDetail,
@@ -735,7 +737,8 @@ struct MainView: View {
                     MicrophoneSettings(inputs: model.inputs, editingDisabled: model.commandEditor != nil) {
                         editingMicrophonePriority = true
                     }
-                    NativeMeter(meter: model.meter, active: model.detectionRunning)
+                    NativeMeter(meter: model.meter, active: model.detectionRunning,
+                                renderingAllowed: homeRenderingVisible).equatable()
                     // The only speech model selector. Its gear opens Settings → Speech Models.
                     SpeechModelPicker(library: model.speechModels, selection: model.speechSelection,
                                       switchWaiting: model.speechModelSwitchWaiting,
@@ -779,6 +782,8 @@ struct MainView: View {
             .font(.system(size: 13 * zoom.scale))
             .controlSize(zoom.scale >= 1.3 ? .large : .regular)
             .coordinateSpace(name: TranscriptPane.coordinateSpace)
+            // Unseen Home windows stop optional display work, not speech recognition. — GPT-6.1 Sol
+            .background(WindowRenderingVisibility(onChange: { homeRenderingVisible = $0 }))
             // Presented from the whole Form, not its row, so live layout changes can't dismiss it. — Claude Opus 5.5
             .sheet(isPresented: $editingMicrophonePriority) { MicrophonePriorityEditor(inputs: model.inputs) }
             // A model that isn't downloaded is fetched only after this explicit confirmation.

@@ -3,30 +3,65 @@
 // 2 December 2026: NativeMeter moved from HelloChatApp.swift. The former
 // ProgressView percentage is replaced by the requested conventional dBFS bar,
 // actual RMS value and brief sample-peak/clip indication. — GPT-6.1 Sol
+// 3 December 2026: NativeMeter observation and its existing readout separated in this
+// file so hidden Home windows can stop observing without changing capture. — GPT-6.1 Sol
 // ================================================================
 import SwiftUI
 import AppKit
 
-struct NativeMeter: View {
+// Home can stop observing the meter while its window is unseen. AudioMeter keeps the
+// latest real reading, so showing Home subscribes again without changing capture. — GPT-6.1 Sol
+struct NativeMeter: View, Equatable {
+    let meter: AudioMeter
+    let active: Bool
+    var renderingAllowed = true
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.meter === rhs.meter && lhs.active == rhs.active && lhs.renderingAllowed == rhs.renderingAllowed
+    }
+    var body: some View {
+        if renderingAllowed {
+            ObservedMicrophoneMeter(meter: meter, active: active)
+        } else {
+            MicrophoneMeterReadout(display: meter.display, active: active, publication: nil, timing: nil)
+        }
+    }
+}
+
+// Extraction of NativeMeter's observation into the visible leaf. Hidden readouts have no
+// ObservableObject subscription or recurring SwiftUI invalidation. — GPT-6.1 Sol
+private struct ObservedMicrophoneMeter: View {
     @ObservedObject var meter: AudioMeter
     let active: Bool
+    var body: some View {
+        MicrophoneMeterReadout(display: meter.display, active: active, publication: meter.publication, timing: meter.timing)
+    }
+}
 
+// Extraction of existing NativeMeter.body/value/spokenValue; layout, dBFS, peak/clip and
+// accessibility wording are unchanged. The only new behavior is that the hidden branch
+// receives a value snapshot rather than subscribing to live meter changes. — GPT-6.1 Sol
+private struct MicrophoneMeterReadout: View {
+    let display: AudioMeter.Display
+    let active: Bool
+    let publication: AudioMeter.Publication?
+    let timing: AudioMeter.Timing?
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack {
                 Text("Microphone level")
                 Spacer()
                 Text(value).monospacedDigit()
-                Text(active && meter.display.clipping ? "Clip" : "")
+                Text(active && display.clipping ? "Clip" : "")
                     .foregroundStyle(.red).frame(width: 26, alignment: .trailing)
             }.font(.caption).foregroundStyle(.secondary)
-            MicrophoneLevelIndicator(level: active ? meter.display.shownDBFS : MicrophoneMeterScale.minimumDBFS,
-                                     active: active && (meter.display.rmsDBFS?.isFinite == true),
-                                     publication: meter.publication, timing: meter.timing)
+            MicrophoneLevelIndicator(level: active ? display.shownDBFS : MicrophoneMeterScale.minimumDBFS,
+                                     active: active && (display.rmsDBFS?.isFinite == true),
+                                     publication: publication, timing: timing)
                 .overlay {
                     // The native capacity bar owns its local fall animation; the
                     // sample peak remains exact. No extra capture/UI publisher. — GPT-6.1 Sol
-                    if active, let peak = meter.display.peakDBFS {
+                    if active, let peak = display.peakDBFS {
                         GeometryReader { geometry in
                             Rectangle().fill(.primary).frame(width: 1.5)
                                 .offset(x: min(geometry.size.width - 1.5,
@@ -49,13 +84,13 @@ struct NativeMeter: View {
 
     private var value: String {
         guard active else { return "Off" }
-        guard let db = meter.display.rmsDBFS else { return "Unavailable" }
+        guard let db = display.rmsDBFS else { return "Unavailable" }
         return db.isFinite ? String(format: "%.0f dBFS", db) : "Silence"
     }
     private var spokenValue: String {
-        guard active, let db = meter.display.rmsDBFS else { return active ? "Unavailable" : "Off" }
+        guard active, let db = display.rmsDBFS else { return active ? "Unavailable" : "Off" }
         let level = db.isFinite ? String(format: "%.0f decibels below full scale", max(0, -db)) : "Silence"
-        return level + (meter.display.clipping ? ", input reached full scale" : "")
+        return level + (display.clipping ? ", input reached full scale" : "")
     }
 }
 
