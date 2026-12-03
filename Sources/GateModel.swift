@@ -31,7 +31,7 @@ import SwiftUI
     private var voiceStatusTask: Task<Void, Never>?
     private let voiceCalls = VoiceCallMonitor()
     private let receipts = SpokenCommandJournal.shared
-    private let repetitions = RepeatedCommands()
+    private let repetitions: RepeatedCommands
     private var repeatAppTargets: [UUID: AppCommandCandidate] = [:]
     private var repetitionDetails: [UUID: (String?, String?)] = [:]
     private final class SpotifySpokenVolume {
@@ -473,7 +473,11 @@ import SwiftUI
         hardware: .init(devices: { [weak self] in self?.inputs.devices ?? [] },
                         systemDefault: { [weak self] in self?.inputs.systemDefault ?? 0 }), storageKeys: .switchInput)
     @Published var switchInputUseCommandMicrophone = UserDefaults.standard.object(forKey: SystemInputSwitch.useCommandMicrophoneKey) as? Bool ?? true {
-        didSet { UserDefaults.standard.set(switchInputUseCommandMicrophone, forKey: SystemInputSwitch.useCommandMicrophoneKey) }
+        didSet {
+            guard switchInputUseCommandMicrophone != oldValue else { return }
+            UserDefaults.standard.set(switchInputUseCommandMicrophone, forKey: SystemInputSwitch.useCommandMicrophoneKey)
+            repetitions.cancelPending(command: PhraseSlot.switchInputPhrase.rawValue)
+        }
     }
     let dock = DockMonitor()
     private let listeningPreferences = ListeningPreferences()
@@ -1245,7 +1249,8 @@ import SwiftUI
          spotifyAuthorization: @escaping @Sendable () throws -> Void = { try SpotifyVolumeControl.authorize(ask: true) },
          spotifyMusicAccess: SpotifyVideoMusicResume.Access? = nil,
          spotifyMusicBridgeValidator: ((VideoMusicBridgeIdentity) -> Bool)? = nil,
-         feedback: FeedbackSounds? = nil) {
+         feedback: FeedbackSounds? = nil, repetitions: RepeatedCommands? = nil) {
+        self.repetitions = repetitions ?? RepeatedCommands()
         self.feedback = feedback ?? FeedbackSounds()
         self.videoBridge = videoBridge ?? VideoBridge()
         self.listeningAccess = listeningAccess
@@ -1473,6 +1478,11 @@ import SwiftUI
             self.restartMicrophone(settle: true)
         }
         inputs.onInventoryChange = { [weak self] in self?.switchInputMicrophones.refresh() }
+        // A settings edit or device replacement cannot redirect an already queued input command.
+        // Cancel only this command; unrelated queued actions keep their order. Found and fixed by GPT-6.1 Sol.
+        switchInputMicrophones.onRouteChange = { [weak self] in
+            self?.repetitions.cancelPending(command: PhraseSlot.switchInputPhrase.rawValue)
+        }
         listener.onConfigurationChange = { [weak self] in self?.restartMicrophone(settle: true) }
         listener.onStall = { [weak self] observed in self?.restartMicrophone(settle: true, stalledAt: observed) }
         dock.onChange = { [weak self] in

@@ -7,6 +7,34 @@ import XCTest
 @testable import HelloChat
 
 @MainActor final class MicrophonePriorityIntegrationTests: XCTestCase {
+    func testChangingInputDestinationCancelsOnlyQueuedInputCommands() async throws {
+        try requireIsolatedHome()
+        let keys = [SystemInputSwitch.useCommandMicrophoneKey, "switchInputDeviceUID", "switchInputDevicePriority"]
+        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { UserDefaults.standard.set(value, forKey: key) } }
+        for change in ["mode", "device", "unchanged"] {
+            for key in keys { UserDefaults.standard.removeObject(forKey: key) }
+            let queue = RepeatedCommands()
+            let model = GateModel(enableSpotifyControl: false, repetitions: queue)
+            var started: [String] = []
+            queue.update(["block", "input", "after"], timings: nil)
+            let blocking = try XCTUnwrap(queue.begin(id: UUID(), range: 0..<1, repeats: false, command: "fixtureBlock") { _ in started.append("block") })
+            _ = queue.begin(id: UUID(), range: 1..<2, repeats: false, command: PhraseSlot.switchInputPhrase.rawValue) { _ in started.append("input") }
+            _ = queue.begin(id: UUID(), range: 2..<3, repeats: false, command: "fixtureAfter") { _ in started.append("after") }
+            XCTAssertEqual(started, ["block"])
+            switch change {
+            case "mode": model.switchInputUseCommandMicrophone = false
+            case "device": model.switchInputMicrophones.selectSingle(uid: "fixture-changed")
+            default: model.switchInputUseCommandMicrophone = true
+            }
+            queue.finish(blocking, .confirmed)
+            XCTAssertEqual(started, change == "unchanged" ? ["block", "input"] : ["block", "after"],
+                "A changed input setting cancels its queued work, preserving unrelated commands; a no-op does not cancel")
+            XCTAssertFalse(model.enabled)
+            await model.notificationReplies.shutdown()
+        }
+    }
+
     func testInputCommandConfigurationPreservesCaptureAndRevision() async throws {
         try requireIsolatedHome()
         let keys = [SystemInputSwitch.useCommandMicrophoneKey, "switchInputDeviceUID", "switchInputDevicePriority"]
