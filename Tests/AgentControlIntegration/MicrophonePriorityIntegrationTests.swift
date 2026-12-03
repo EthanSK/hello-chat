@@ -17,18 +17,23 @@ import XCTest
             let queue = RepeatedCommands()
             let model = GateModel(enableSpotifyControl: false, repetitions: queue)
             var started: [String] = []
-            queue.update(["block", "input", "after"], timings: nil)
-            let blocking = try XCTUnwrap(queue.begin(id: UUID(), range: 0..<1, repeats: false, command: "fixtureBlock") { _ in started.append("block") })
-            _ = queue.begin(id: UUID(), range: 1..<2, repeats: false, command: PhraseSlot.switchInputPhrase.rawValue) { _ in started.append("input") }
-            _ = queue.begin(id: UUID(), range: 2..<3, repeats: false, command: "fixtureAfter") { _ in started.append("after") }
+            var blocking: [UUID] = []
+            // Only explicit repeats hold later commands; single actions deliberately stay independent.
+            // Exercise a real queued input without changing that behavior. Found and fixed by GPT-6.1 Sol.
+            queue.update(["block", "two", "times", "input", "after"], timings: nil)
+            _ = try XCTUnwrap(queue.begin(id: UUID(), range: 0..<1, repeats: true, command: "fixtureBlock") { step in
+                started.append("block"); blocking.append(step)
+            })
+            _ = queue.begin(id: UUID(), range: 3..<4, repeats: false, command: PhraseSlot.switchInputPhrase.rawValue) { _ in started.append("input") }
+            _ = queue.begin(id: UUID(), range: 4..<5, repeats: false, command: "fixtureAfter") { _ in started.append("after") }
             XCTAssertEqual(started, ["block"])
             switch change {
             case "mode": model.switchInputUseCommandMicrophone = false
             case "device": model.switchInputMicrophones.selectSingle(uid: "fixture-changed")
             default: model.switchInputUseCommandMicrophone = true
             }
-            queue.finish(blocking, .confirmed)
-            XCTAssertEqual(started, change == "unchanged" ? ["block", "input"] : ["block", "after"],
+            while !blocking.isEmpty { queue.finish(blocking.removeFirst(), .confirmed) }
+            XCTAssertEqual(started, change == "unchanged" ? ["block", "block", "input", "after"] : ["block", "block", "after"],
                 "A changed input setting cancels its queued work, preserving unrelated commands; a no-op does not cancel")
             XCTAssertFalse(model.enabled)
             await model.notificationReplies.shutdown()
