@@ -43,6 +43,11 @@ struct InputAudioLevel: Equatable, Sendable {
 // One display scale: 0 dBFS is full-scale amplitude, not the previous RMS×8
 // percentage. The brief peak hold affects display only, never recognition. — GPT-6.1 Sol
 enum MicrophoneMeterScale {
+    // The installed unfocused bar spent about89ms collecting a100ms window,
+    // versus about15ms delivering it. Bound this meter-only path to20Hz;
+    // recognition chunks, command timing and peak hold remain independent.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    static let publicationInterval = 0.05
     static let minimumDBFS = -60.0
     static let releaseDBPerSecond = 48.0
     static let peakHoldSeconds = 0.6
@@ -53,8 +58,8 @@ enum MicrophoneMeterScale {
     }
 }
 
-// Accumulate every selected-channel sample between the existing roughly10Hz
-// meter publications, so a short full-scale peak between callbacks is retained. — GPT-6.1 Sol
+// Accumulate every selected-channel sample between bounded meter
+// publications, so a short full-scale peak between callbacks is retained. — GPT-6.1 Sol
 struct InputAudioLevelAccumulator {
     private var energy = 0.0
     private var count = 0

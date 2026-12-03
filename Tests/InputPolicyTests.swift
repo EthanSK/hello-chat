@@ -212,10 +212,10 @@ import Foundation
                 MicrophoneCapture.append(raw, to: &legacyPending, capacity: 4096) { legacyChunks.append($0) }
                 raw.floatChannelData![0][0] = .nan // Neither measurements nor emitted chunks retain borrowed input.
             }
-            precondition(levels.count == 3 && levels[0].capturedAt <= 0.11, "Raw capture publishes at100ms, not256ms")
-            precondition(abs(levels[0].windowStartedAt - 0.01) < 0.000001 && abs(levels[1].windowStartedAt - 0.11) < 0.000001, "Native readings retain their own first callback clocks across windows")
+            precondition(levels.count == 6 && levels[0].capturedAt <= 0.06, "Meter-only capture publishes at50ms without changing the256ms recognition chunk")
+            precondition(abs(levels[0].windowStartedAt - 0.01) < 0.000001 && abs(levels[1].windowStartedAt - 0.06) < 0.000001, "Native readings retain their own first callback clocks across windows")
             precondition(levels[0].peakAmplitude == 1 && levels[0].peakCapturedAt == 0.04, "Between-update peak keeps its actual callback time")
-            let count = rate / 10
+            let count = rate * MicrophoneMeterScale.publicationInterval
             let expectedRMS = sqrt(((count - 1) * 0.125 * 0.125 + 1) / count)
             precondition(abs(levels[0].rmsAmplitude - expectedRMS) < 0.000001, "RMS uses only the measured first-channel samples")
             precondition(levels[1].rmsAmplitude == 0.125 && levels[1].peakAmplitude == 0.125, "The later window resets without importing another channel")

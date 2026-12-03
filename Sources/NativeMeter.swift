@@ -100,7 +100,7 @@ struct MicrophoneLevelIndicator: NSViewRepresentable {
 }
 
 // Ethan's “move a little smoothly” stays local to the native control. NSAnimation
-// runs only during a 100 ms fall; a new peak, reset or hidden update stops it.
+// runs only during one meter interval’s fall; a new peak, reset or hidden update stops it.
 // The first animator-proxy fixture exposed deferred attack even at zero duration,
 // so attacks use the direct value setter and falls have explicit cancellation.
 // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
@@ -138,7 +138,7 @@ final class MicrophoneLevelView: NSLevelIndicator {
         let target: Double
         init(indicator: NSLevelIndicator, target: Double) {
             self.indicator = indicator; from = indicator.doubleValue; self.target = target
-            super.init(duration: 0.1, animationCurve: .linear)
+            super.init(duration: MicrophoneMeterScale.publicationInterval, animationCurve: .linear)
             animationBlockingMode = .nonblocking
             frameRate = 30
         }

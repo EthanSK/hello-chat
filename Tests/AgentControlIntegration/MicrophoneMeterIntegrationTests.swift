@@ -109,6 +109,32 @@ import XCTest
             }
         }
     }
+    func testBoundedNativeMeterCadenceWithAndWithoutTranscript() async throws {
+        var results: [[String: Any]] = []
+        for transcript in [false, true] {
+            for interval in [0.1, MicrophoneMeterScale.publicationInterval] {
+                let meter = AudioMeter(), old = OldMeter()
+                let (owned, view) = window(CostHost(modern: true, transcript: transcript, meter: meter, old: old),
+                    height: transcript ? 340 : 140)
+                await settle(view)
+                let cpuStart = clock(), wallStart = ProcessInfo.processInfo.systemUptime
+                let updates = Int((3 / interval).rounded())
+                for step in 0..<updates {
+                    let amplitude = 0.025 + Double(step % 8) * 0.07
+                    let now = ProcessInfo.processInfo.systemUptime
+                    meter.show(.init(rmsAmplitude: amplitude, peakAmplitude: amplitude * 1.2, capturedAt: now), now: now)
+                    view.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .seconds(interval))
+                }
+                let cpu = Double(clock() - cpuStart) / Double(CLOCKS_PER_SEC)
+                let wall = ProcessInfo.processInfo.systemUptime - wallStart
+                results.append(["interval": interval, "transcriptOpen": transcript, "updates": updates,
+                    "wallSeconds": wall, "processCPUSeconds": cpu, "oneCorePercent": 100 * cpu / wall])
+                XCTAssertFalse(owned.isVisible); owned.close()
+            }
+        }
+        print("METER_CADENCE_COST " + String(decoding: try JSONSerialization.data(withJSONObject: results), as: UTF8.self))
+    }
     func testBoundedTenHertzMeterCostAloneAndWithActualTranscript() async throws {
         var results: [[String: Any]] = []
         for transcript in [false, true] {

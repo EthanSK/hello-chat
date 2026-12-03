@@ -721,3 +721,10 @@ The notification panel may outlive the coordinator’s shown pointer during its 
 Keep the first existing microphone callback clock for each RMS window, its completed reading clock, the MainActor publication clock and the native bar display pass separate. A late retained frame after window reveal cannot by itself prove a renderer stall; retain it in an explicit separate summary. These timings do not establish physical device or screen latency.
 
 Observe AppKit's normal `viewWillDraw` while preserving NSLevelIndicator's native drawing method. Keep fixed scalar summaries on the existing meter and expose them only through the existing diagnostics read; add no capture, publisher, poller, timer or parallel log. Synthetic clock/native tests, exact numerical RMS parity and a full isolated app read-only diagnostics round trip qualify this instrumentation, not real focused/unfocused responsiveness.
+
+
+## 3 December 2026 — Bound the meter window and native fall together
+
+Installed passive measurements separated about89ms accumulating the meter's100ms RMS window from about15ms delivering its reading to the unfocused native bar. Shorten only that meter window to50ms, sharing one interval with its finite native fall; retain immediate attack, peak hold,48dB/second release and the unchanged4096-frame recognition path. Actual16k/48k synthetic callbacks prove the earlier meter update and byte-equivalent speech chunks.
+
+Qualify the GUI cost separately from audio capture: the bounded M1 offscreen native bar/transcript fixture measured about2.84%ofonecore at10Hz and4.43%at20Hz. That is a small measured UI cost, not zero extra CPU or proof of live M4 foreground/background latency. Keep installed measurements and physical-screen limitations explicit.
