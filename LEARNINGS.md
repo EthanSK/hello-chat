@@ -728,3 +728,12 @@ Observe AppKit's normal `viewWillDraw` while preserving NSLevelIndicator's nativ
 Installed passive measurements separated about89ms accumulating the meter's100ms RMS window from about15ms delivering its reading to the unfocused native bar. Shorten only that meter window to50ms, sharing one interval with its finite native fall; retain immediate attack, peak hold,48dB/second release and the unchanged4096-frame recognition path. Actual16k/48k synthetic callbacks prove the earlier meter update and byte-equivalent speech chunks.
 
 Qualify the GUI cost separately from audio capture: the bounded M1 offscreen native bar/transcript fixture measured about2.84%ofonecore at10Hz and4.43%at20Hz. That is a small measured UI cost, not zero extra CPU or proof of live M4 foreground/background latency. Keep installed measurements and physical-screen limitations explicit.
+
+
+## 3 December 2026 — Temporary scrollback and an explicit live reset
+
+Ethan clarified that scrolling back is temporary. Retain active scroll/selection and the existing paged archive, then return to the newest words after ten seconds without reader activity only when new transcription is waiting. No new words means no forced return. Keep one cancellable check, reject retired page/timer callbacks, and trim the returned view to the newest whole-piece tail; recognition and archive retention keep their existing owners.
+
+Home Refresh first resets the transcript view and returns to its actual bottom, then composes the existing guarded Voice-status refresh. A busy Voice action may refuse its status read without disabling this view-only reset. The native reader and meter remain independent of command admission and capture.
+
+The actual native fixture drives the return clock rather than sleeping: 182 reader checks, 922 policy assertions and 70 native checks passed, with 184 isolated app methods and the complete maintained script separately passing. Installed 1.9.51/1201 manual checks observed a natural idle return plus an isolated 2.729-second older-pages→Refresh sequence; the app's reason=refresh event confirmed 37,180→13,180 UTF16 with the native scrollbar at 1. An earlier reduction was correctly attributed to an idle return before the first click; do not infer a button's effect solely from before/after text when another path can reset the view.
