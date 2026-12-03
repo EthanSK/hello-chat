@@ -1270,7 +1270,7 @@ import SwiftUI
             videoMusicGate.invalidate()
             Task { @MainActor in spotifyMusicOwner?.videoMusicProviderChanged() }
         }
-        repetitions.onProgress = { [weak self] progress in
+        self.repetitions.onProgress = { [weak self] progress in
             guard let self else { return }
             if let outcome = progress.outcome, let phase = SpokenCommandJournal.Phase(rawValue: outcome.rawValue) {
                 self.finishCommand(progress.id, phase, detail: self.repetitionDetails[progress.id]?.1, repetition: progress)
