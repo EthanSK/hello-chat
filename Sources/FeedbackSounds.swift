@@ -80,6 +80,7 @@ extension AVAudioPlayer: FeedbackPlayback {}
         case codexWidthHalf = "CodexWidthHalf", codexWide = "CodexWide"
         case switchApp = "SwitchApp", openApp = "OpenApp", zoomIn = "ZoomIn", zoomOut = "ZoomOut", showVoice = "ShowVoice", showTranscription = "ShowTranscription"
         case showChat = "ShowChat"
+        case switchInput = "SwitchInput"
     }
     // Bundled non-slot defaults stay typed. Named custom actions instead own
     // stable recipes in CustomCommandSound.Store; the old CustomScript asset
@@ -282,6 +283,7 @@ extension PhraseSlot {
         case .zoomOutPhrase: return .zoomOut
         case .showVoicePhrase: return .showVoice
         case .showChatPhrase: return .showChat
+        case .switchInputPhrase: return .switchInput
         case .showTranscriptionPhrase: return .showTranscription
         case .codexWidthHalfPhrase: return .codexWidthHalf
         case .codexWidePhrase: return .codexWide

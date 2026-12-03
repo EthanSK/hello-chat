@@ -123,6 +123,8 @@ write("OutputVolume", hits(0.25, (0.0, 0.095), (784, 1174.66), WOOD, 30, 0.1))
 # A low/high/low hollow triplet distinguishes physical output switching from volume and Voice.
 # The default belongs to SpeakerOutput, including every saved destination. — GPT-6.1 Sol
 write("SpeakerOutput", hits(0.43, (0.0, 0.17, 0.32), (110, 1760, 220), BUBBLE, 8, 0.07))
+# Input selection owns a distinct cue; this generator never changes audio routes. — GPT-6.1 Sol
+write("SwitchInput", hits(0.31, (0.0, 0.09, 0.19), (349.23, 698.46, 523.25), WOOD, 23, 0.085))
 
 write("Rewind", hits(0.37, (0.0, 0.085, 0.185), (1397, 932, 740), SQUAREISH, 40, 0.1))
 write("RewindFive", hits(0.39, (0.0, 0.065, 0.23), (880, 698, 523), SQUAREISH, 38, 0.1))

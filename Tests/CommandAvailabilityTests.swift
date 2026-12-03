@@ -4,13 +4,13 @@ import Foundation
 @main enum CommandAvailabilityTests {
     static func main() {
         let commands = HomeCommand.all
-        precondition(commands.count == 28) // Width's shared group and Show chat are new distinct commands.
+        precondition(commands.count == 29) // Switch input is independent of speaker output and Voice mute.
         precondition(Set(commands.map(\.id)).count == commands.count)
         precondition(Set(commands.flatMap(\.slots)) == Set(PhraseSlot.allCases), "Every current phrase slot inherits a command switch")
         // Ethan moved his frequently used audio/app commands first and Dot last.
         // The remaining commands retain their previous relative order.
-        precondition(commands.prefix(2).map(\.id) == ["speakerOutput", PhraseSlot.switchAppPhrase.rawValue])
-        precondition(commands.dropFirst(2).prefix(3).flatMap(\.slots) == [.wakePhrase, .sleepPhrase, .showVoicePhrase])
+        precondition(commands.prefix(3).map(\.id) == ["speakerOutput", PhraseSlot.switchInputPhrase.rawValue, PhraseSlot.switchAppPhrase.rawValue])
+        precondition(commands.dropFirst(3).prefix(3).flatMap(\.slots) == [.wakePhrase, .sleepPhrase, .showVoicePhrase])
         precondition(commands.suffix(2).map(\.id) == [PhraseSlot.callDotPhrase.rawValue, PhraseSlot.hangUpDotPhrase.rawValue])
         precondition(HomeCommand.containing(.openAppPhrase) == HomeCommand.containing(.switchAppPhrase))
         precondition(HomeCommand.containing(.rewindFivePhrase) == HomeCommand.containing(.rewindVideoPhrase))

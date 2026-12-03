@@ -467,6 +467,14 @@ import SwiftUI
     @Published private(set) var computeText = "Local speech · Neural Engine + CPU"
     @Published private(set) var computeDetail = "Checking local model…"
     let inputs = MicrophoneInputs()
+    // Reuse the command microphone's device notifications and the same saved-choice model.
+    // This destination has no second hardware listener and never reconfigures capture. — GPT-6.1 Sol
+    lazy var switchInputMicrophones = MicrophoneInputs(defaults: .standard,
+        hardware: .init(devices: { [weak self] in self?.inputs.devices ?? [] },
+                        systemDefault: { [weak self] in self?.inputs.systemDefault ?? 0 }), storageKeys: .switchInput)
+    @Published var switchInputUseCommandMicrophone = UserDefaults.standard.object(forKey: SystemInputSwitch.useCommandMicrophoneKey) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(switchInputUseCommandMicrophone, forKey: SystemInputSwitch.useCommandMicrophoneKey) }
+    }
     let dock = DockMonitor()
     private let listeningPreferences = ListeningPreferences()
     @Published private(set) var manualListeningEnabled = ListeningPreferences().manualEnabled {
@@ -643,6 +651,10 @@ import SwiftUI
     @Published private(set) var speakerOutputStatus: String?
     private var showVoiceDetector = StandaloneWake()
     private var showTranscriptionDetector = StandaloneWake()
+    private var switchInputDetector = StandaloneWake()
+    @Published var switchInputPhrase = PhraseSlot.switchInputPhrase.savedValue() {
+        didSet { UserDefaults.standard.set(switchInputPhrase, forKey: PhraseSlot.switchInputPhrase.rawValue); updatePhrases() }
+    }
     private var showChatDetector = ShowChatPhrase()
     private var showChatTask: Task<Void, Never>?
     private var showChatTargets: [UUID: ShowChatCommand.Target] = [:]
@@ -684,6 +696,25 @@ import SwiftUI
         finishCommand(receipt, requested ? .submitted : .failedBeforeDispatch,
                       detail: requested ? "Requested H Chat at Live transcription." : "Open H Chat from the menu bar, then try again.")
         if requested, repetitions.isFirst(receipt) { feedback.play(PhraseSlot.showTranscriptionPhrase.cue) }
+    }
+    private func requestInputSwitch(receipt: UUID) {
+        let allowed = { !self.quitting && self.repetitions.shouldRun(receipt)
+            && self.commandAvailability.isEnabled(.switchInputPhrase) && DesktopSessionState.current == .interactive }
+        guard allowed() else { finishCommand(receipt, .superseded); return }
+        let outcome = selectConfiguredInput(valid: allowed)
+        let phase: SpokenCommandJournal.Phase = outcome == .confirmed ? .confirmed
+            : outcome == .unconfirmed ? .unknown : .failedBeforeDispatch
+        finishCommand(receipt, phase, detail: outcome.message)
+        Diagnostics.shared.record("input.command.result", info: ["outcome": String(describing: outcome),
+            "source": switchInputUseCommandMicrophone ? "command_microphone" : "configured"])
+        if outcome == .confirmed, repetitions.isFirst(receipt) { feedback.play(PhraseSlot.switchInputPhrase.cue) }
+    }
+    func selectConfiguredInput(valid: () -> Bool) -> SystemInputSwitch.Outcome {
+        switchInputMicrophones.refresh()
+        let target = switchInputUseCommandMicrophone ? inputs.selected : switchInputMicrophones.selected
+        return SystemInputSwitch().select(target, permitted: {
+            !self.quitting && DesktopSessionState.current == .interactive && valid()
+        })
     }
     private func requestShowChat(_ request: ShowChatPhrase.Request) {
         guard !quitting else { return }
@@ -1016,11 +1047,11 @@ import SwiftUI
     func patterns(for slot: PhraseSlot) -> [PhrasePattern] {
         if slot == .rewindVideoPhrase { return commandAvailability.isEnabled(slot) ? configuredRewindPatterns : [] }
         if slot == .youtubeVolumePhrase { return commandAvailability.isEnabled(slot) ? configuredVideoVolumePatterns : [] }
-        guard [.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase].contains(slot) else { return compiledPatterns[slot] ?? [] }
+        guard [.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .switchInputPhrase].contains(slot) else { return compiledPatterns[slot] ?? [] }
         return (compiledPatterns[slot] ?? []).filter { !customOwnsNewStockPhrase($0, slot: slot) }
     }
     private func customOwnsNewStockPhrase(_ pattern: PhrasePattern, slot: PhraseSlot) -> Bool {
-        [PhraseSlot.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase].contains(slot) && customScriptPhrases?.command(for: pattern.text) != nil
+        [PhraseSlot.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .switchInputPhrase].contains(slot) && customScriptPhrases?.command(for: pattern.text) != nil
     }
     // Formerly rebuildRewindOwnership; both argument families preserve the same saved script owner. — GPT-6.1 Sol
     private func rebuildArgumentOwnership() {
@@ -1125,6 +1156,7 @@ import SwiftUI
         case .showVoicePhrase: return \.showVoicePhrase
         case .showChatPhrase: return \.showChatPhrase
         case .showTranscriptionPhrase: return \.showTranscriptionPhrase
+        case .switchInputPhrase: return \.switchInputPhrase
         case .setSpeedPhrase: return \.setSpeedPhrase
         case .codexWidthHalfPhrase: return \.codexWidthHalfPhrase
         case .codexWidePhrase: return \.codexWidePhrase
@@ -1316,6 +1348,7 @@ import SwiftUI
             self?.historyDetectors.audio(level: level, seconds: seconds, at: audioTime)
             self?.showVoiceDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.showTranscriptionDetector.audio(level: level, seconds: seconds, at: audioTime)
+            self?.switchInputDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.showChatDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.spotifyVolumeDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.speedDetector.audio(level: level, seconds: seconds, at: audioTime)
@@ -1439,6 +1472,7 @@ import SwiftUI
                 "available": String(self.inputs.selected != nil)])
             self.restartMicrophone(settle: true)
         }
+        inputs.onInventoryChange = { [weak self] in self?.switchInputMicrophones.refresh() }
         listener.onConfigurationChange = { [weak self] in self?.restartMicrophone(settle: true) }
         listener.onStall = { [weak self] observed in self?.restartMicrophone(settle: true, stalledAt: observed) }
         dock.onChange = { [weak self] in
@@ -2116,6 +2150,7 @@ import SwiftUI
         nextTrackDetector.reset(); historyDetectors.reset()
         showVoiceDetector.reset()
         showTranscriptionDetector.reset()
+        switchInputDetector.reset()
         showChatDetector.reset()
         spotifyVolumeDetector.reset()
         speedDetector.reset()
@@ -2883,6 +2918,7 @@ import SwiftUI
         historyDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
         showVoiceDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
         showTranscriptionDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
+        switchInputDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
         spotifyVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
         speedDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
         outputVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
@@ -2950,6 +2986,7 @@ import SwiftUI
             historyDetectors.cancelPending(aliases: historyPatterns, endPatterns: endPatterns)
             showVoiceDetector.cancelPending(patterns: patterns(for: .showVoicePhrase), endPatterns: endPatterns)
             showTranscriptionDetector.cancelPending(patterns: patterns(for: .showTranscriptionPhrase), endPatterns: endPatterns)
+            switchInputDetector.cancelPending(patterns: patterns(for: .switchInputPhrase), endPatterns: endPatterns)
             spotifyVolumeDetector.cancelPending(prefixes: patterns(for: .spotifyVolumePhrase), endPatterns: endPatterns)
             speedDetector.cancelPending(prefixes: patterns(for: .setSpeedPhrase), endPatterns: endPatterns)
             outputVolumeDetector.cancelPending(prefixes: patterns(for: .outputVolumePhrase), endPatterns: endPatterns)
@@ -3180,6 +3217,19 @@ import SwiftUI
               }
             }
         }
+        let inputPatterns = patterns(for: .switchInputPhrase)
+        if let first = inputPatterns.first,
+           switchInputDetector.poll(at: Diagnostics.now, phrase: first.text, similar: first.similar,
+                                    rejectNegated: true, patterns: inputPatterns, directOnly: true, collectOccurrences: true,
+                                    onDecision: { decision, _, _ in Diagnostics.shared.record("input.phrase.evaluated", info: ["decision": decision]) }) {
+            standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: inputPatterns)
+            for occurrence in switchInputDetector.occurrences {
+                if let id = reserveSpeech(PhraseSlot.switchInputPhrase.rawValue, range: occurrence.words,
+                    repeatAction: { [weak self] id in self?.requestInputSwitch(receipt: id) }) {
+                    requestInputSwitch(receipt: id)
+                }
+            }
+        }
         // A full prefix + destination is required. Consume matching app prefixes too: the
         // generic "Switch" app prefix must not also open an app named after a speaker.
         let speakerCommands = activeSpeakerCommands
@@ -3208,7 +3258,7 @@ import SwiftUI
             for accepted in zooms { requestZoom(accepted.command, range: accepted.range) }
         }
         let appCommands = appCommandDetector.poll(switchPrefixes: patterns(for: .switchAppPhrase), openPrefixes: patterns(for: .openAppPhrase),
-            reserved: patterns(for: .showVoicePhrase) + patterns(for: .showTranscriptionPhrase) + activeSpeakerCommands.map(\.pattern),
+            reserved: patterns(for: .showVoicePhrase) + patterns(for: .showTranscriptionPhrase) + inputPatterns + activeSpeakerCommands.map(\.pattern),
             reservedSwitchPrefixes: activeSpeakerPrefixes,
             immediateSwitchNames: desktopCommands.commandNames(spellings: appNameSpellings) { [weak self] in
                 guard let self, !self.quitting, self.enabled, !self.notificationReplies.interceptsSpeech else { return }

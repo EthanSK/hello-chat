@@ -7,6 +7,45 @@ import XCTest
 @testable import HelloChat
 
 @MainActor final class MicrophonePriorityIntegrationTests: XCTestCase {
+    func testInputCommandConfigurationPreservesCaptureAndRevision() async throws {
+        try requireIsolatedHome()
+        let keys = [SystemInputSwitch.useCommandMicrophoneKey, "switchInputDeviceUID", "switchInputDevicePriority"]
+        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { UserDefaults.standard.set(value, forKey: key) } }
+        for key in keys { UserDefaults.standard.removeObject(forKey: key) }
+        let model = GateModel(enableSpotifyControl: false)
+        let beforeUID = model.inputs.selectedUID, beforePriority = model.inputs.priority
+        XCTAssertTrue(model.switchInputUseCommandMicrophone)
+        XCTAssertFalse(model.enabled)
+        let control = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
+        func perform(_ operation: String, _ arguments: [String: Any] = [:]) async throws -> HControlOutcome {
+            try await control.handle(HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1,
+                "id": UUID().uuidString, "expiresAt": Date().timeIntervalSince1970 + 20,
+                "operation": operation, "arguments": arguments])))
+        }
+        func snapshot() async throws -> [String: Any] {
+            let result = try await perform("settings.read")
+            return try XCTUnwrap(result.result as? [String: Any])
+        }
+        let original = try await snapshot()
+        let revision = try XCTUnwrap(original["revision"] as? String)
+        model.switchInputMicrophones.addToPriority(.init(id: 9988, uid: "fixture-input", name: "Fixture headset"))
+        model.switchInputMicrophones.setPriorityEnabled(true)
+        do {
+            _ = try await perform("settings.inputMicrophone", ["uid": "", "revision": revision])
+            XCTFail("A changed priority list must reject stale writes")
+        } catch HControlFailure.conflict { }
+        let current = try await snapshot()
+        _ = try await perform("settings.inputMicrophone", ["uid": "", "revision": try XCTUnwrap(current["revision"] as? String)])
+        XCTAssertFalse(model.switchInputUseCommandMicrophone)
+        XCTAssertFalse(model.switchInputMicrophones.priority.enabled)
+        XCTAssertEqual(model.switchInputMicrophones.priority.entries.map(\.uid), ["fixture-input"])
+        XCTAssertEqual(model.inputs.selectedUID, beforeUID)
+        XCTAssertEqual(model.inputs.priority, beforePriority)
+        XCTAssertFalse(model.enabled)
+        await model.notificationReplies.shutdown()
+    }
+
     // A new priority edit invalidates the existing agent revision. An explicit single choice
     // then takes over through the same owner. Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
     func testExplicitSelectionAndPriorityRevision() async throws {

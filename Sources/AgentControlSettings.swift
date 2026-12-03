@@ -22,7 +22,8 @@ extension HAgentControl {
         let bools: [String: ReferenceWritableKeyPath<GateModel, Bool>] = [
             "soundEffects": \.soundEffects, "lowerSpotifyDuringChat": \.lowerSpotifyDuringChat, "saveTranscripts": \.saveTranscripts,
             "automaticListening": \.automaticListening, "similarPhrases": \.similarPhrases, "bringHomeForward": \.bringHomeForward,
-            "showChatPinnedOnly": \.showChatPinnedOnly, "restoreVideoMusicState": \.restoreVideoMusicState
+            "showChatPinnedOnly": \.showChatPinnedOnly, "restoreVideoMusicState": \.restoreVideoMusicState,
+            "switchInputUseCommandMicrophone": \.switchInputUseCommandMicrophone
         ]
         for (name, key) in bools {
             write("settings." + name, ["value": .bool]) { [model] request in
@@ -54,6 +55,15 @@ extension HAgentControl {
             let uid = request.string("uid")
             guard uid.isEmpty || model.inputs.devices.contains(where: { $0.uid == uid }) else { throw HControlFailure.unavailable("Unknown microphone.") }
             model.inputs.selectSingle(uid: uid)
+        }
+        write("settings.inputMicrophone", ["uid": .text]) { [model] request in
+            let uid = request.string("uid")
+            model.switchInputMicrophones.refresh()
+            guard uid.isEmpty || model.switchInputMicrophones.devices.contains(where: { $0.uid == uid }) else {
+                throw HControlFailure.unavailable("Unknown microphone.")
+            }
+            model.switchInputMicrophones.selectSingle(uid: uid)
+            model.switchInputUseCommandMicrophone = false
         }
         write("settings.display", ["id": .text]) { request in
             let id = request.string("id")
@@ -204,6 +214,9 @@ extension HAgentControl {
             "saveTranscripts": model.saveTranscripts, "automaticListening": model.automaticListening, "similarPhrases": model.similarPhrases,
             "bringHomeForward": model.bringHomeForward, "showChatPinnedOnly": model.showChatPinnedOnly,
             "restoreVideoMusicState": model.restoreVideoMusicState,
+            "switchInputUseCommandMicrophone": model.switchInputUseCommandMicrophone,
+            "switchInputMicrophone": model.switchInputMicrophones.selectedUID,
+            "switchInputPriority": model.switchInputMicrophones.priority.saved,
             "commands": Dictionary(uniqueKeysWithValues: HomeCommand.all.map { ($0.id, model.commandAvailability.isEnabled($0)) }),
             "notificationRepliesEnabled": model.notificationReplies.settings.enabled,
             "notificationReplyIdleSeconds": model.notificationReplies.settings.idleSeconds,

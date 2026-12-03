@@ -33,7 +33,7 @@ import XCTest
             XCTAssertEqual(model.meter.publication?.sequence, publication.sequence)
             XCTAssertEqual(model.meter.display, display)
         }
-        XCTAssertEqual(control.operations.count, 97, "Timing extends the existing read, never the command catalogue")
+        XCTAssertEqual(control.operations.count, 100, "Includes the separate input command and its two configuration actions")
         await model.notificationReplies.shutdown()
     }
     private func settle(_ view: NSView) async {

@@ -1225,6 +1225,7 @@ private extension PhraseSlot {
         case .pauseMusicPhrase: return "Presses the Mac’s Play/Pause key. If the current media is already paused, it can resume."
         case .playMusicPhrase: return "Presses the Mac’s Play/Pause key. If the current media is already playing, it can pause."
         case .switchAppPhrase, .openAppPhrase: return "Say a phrase followed by an app name. H Chat opens it or brings it forward."
+        case .switchInputPhrase: return "Switches the Mac microphone to your command microphone, or the microphone or priority order chosen in this command’s settings. Speaker output stays the same."
         case .zoomInPhrase: return "Sends Zoom In to the app you’re using."
         case .zoomOutPhrase: return "Sends Zoom Out to the app you’re using."
         case .showVoicePhrase: return "Opens the current Voice chat in Codex, or your last Voice chat if the call has ended."
@@ -1477,6 +1478,9 @@ struct CommandPhrasesView: View {
                 RepeatCountToggle(command: first.rawValue, example: repeatExample(first))
             }
             if slots.contains(.codexWidthHalfPhrase) { CodexWidthSettingsView(model: model) }
+            if slots.contains(.switchInputPhrase) {
+                InputSwitchSettingsView(model: model, inputs: model.switchInputMicrophones, commandInputs: model.inputs)
+            }
             if slots.contains(.spotifyVolumePhrase) {
                 GroupBox("Spotify volume during Voice") { SpotifyVolumeSettings(model: model).padding(4) }
             }
@@ -2342,10 +2346,38 @@ struct DiagnosticEventHistory: View {
     }
 }
 
+// The input command uses the same microphone picker and priority editor as capture, with a
+// separate saved destination. Opening this editor does not select a system device. — GPT-6.1 Sol
+struct InputSwitchSettingsView: View {
+    @ObservedObject var model: GateModel
+    @ObservedObject var inputs: MicrophoneInputs
+    @ObservedObject var commandInputs: MicrophoneInputs
+    @State private var editingPriority = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Use command microphone", isOn: $model.switchInputUseCommandMicrophone)
+                .accessibilityIdentifier("switchInputUseCommandMicrophone")
+            Text("When on, uses the microphone chosen on Home. Turn off to choose a different microphone or priority order.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if model.switchInputUseCommandMicrophone {
+                Text(commandInputs.selectedName).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("switchInputResolvedCommandMicrophone")
+            } else {
+                MicrophoneSettings(inputs: inputs, title: "Mac input", showsInfo: false) { editingPriority = true }
+                    .accessibilityIdentifier("switchInputMicrophoneSettings")
+            }
+        }
+        .onAppear { inputs.refresh() }
+        .sheet(isPresented: $editingPriority) { MicrophonePriorityEditor(inputs: inputs, title: "Mac input") }
+    }
+}
+
 // The resolved device is shown in the menu itself, so there's no separate “Using” line.
 struct MicrophoneSettings: View {
     @ObservedObject var inputs: MicrophoneInputs
     var editingDisabled = false
+    var title = "Command microphone"
+    var showsInfo = true
     let editPriority: () -> Void
     var body: some View {
         // The title and gear follow the command rows' layout. With priority order on, the single
@@ -2353,8 +2385,10 @@ struct MicrophoneSettings: View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text("Command microphone")
-                    CommandInfoButton(title: "Command microphone", detail: "Choose the microphone H Chat uses to hear phrases. Choose the call microphone in Codex Voice.")
+                    Text(title)
+                    if showsInfo {
+                        CommandInfoButton(title: title, detail: "Choose the microphone H Chat uses to hear phrases. Choose the call microphone in Codex Voice.")
+                    }
                 }
                 if inputs.priority.enabled {
                     Text("Priority order").font(.caption).foregroundStyle(.secondary)
@@ -2374,12 +2408,12 @@ struct MicrophoneSettings: View {
                         Text("Selected microphone isn't connected").tag(inputs.selectedUID)
                     }
                 } label: {
-                    Text("Command microphone")
+                    Text(title)
                 }
                 .labelsHidden()
                 .accessibilityIdentifier("microphonePicker")
             }
-            CommandSettingsButton(title: "Command microphone", open: editPriority)
+            CommandSettingsButton(title: title, open: editPriority)
                 .disabled(editingDisabled)
                 .accessibilityIdentifier("commandMicrophoneSettings")
         }
@@ -2393,6 +2427,7 @@ struct MicrophoneSettings: View {
 // last row shows where priority order goes when nothing listed is connected. — Claude Opus 5.5
 struct MicrophonePriorityEditor: View {
     @ObservedObject var inputs: MicrophoneInputs
+    var title = "Command microphone"
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         let entries = inputs.priority.entries
@@ -2400,7 +2435,7 @@ struct MicrophonePriorityEditor: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Command microphone").font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(title).font(.headline).accessibilityAddTraits(.isHeader)
                     Spacer()
                     Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("microphonePriorityDone")

@@ -105,7 +105,7 @@ struct MicrophonePriority: Equatable {
     @Published var selectedUID: String {
         didSet {
             guard selectedUID != oldValue else { return }
-            defaults.set(selectedUID, forKey: Self.selectedUIDKey)
+            defaults.set(selectedUID, forKey: storageKeys.selected)
             // Priority order owns the route while it's on. This single choice is kept for when it's
             // turned off, so changing it meanwhile doesn't restart listening. — Claude Opus 5.5
             if !priority.enabled { onRouteChange?() }
@@ -115,8 +115,10 @@ struct MicrophonePriority: Equatable {
     // microphone actually changes, so reordering lower rows or a rename keeps audio running. — Claude Opus 5.5
     @Published private(set) var priority: MicrophonePriority
     var onRouteChange: (() -> Void)?
+    var onInventoryChange: (() -> Void)?
     private let defaults: UserDefaults
     private let hardware: Hardware
+    private let storageKeys: StorageKeys
     private var registrations: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     var selected: MicrophoneInput? {
         priority.enabled
@@ -140,11 +142,12 @@ struct MicrophonePriority: Equatable {
     }
     /// Injected preferences and device reads let tests and display-only previews use the real
     /// selection rules without CoreAudio listeners. Loading never writes a migration. — Claude Opus 5.5
-    init(defaults: UserDefaults, hardware: Hardware) {
+    init(defaults: UserDefaults, hardware: Hardware, storageKeys: StorageKeys = .command) {
         self.defaults = defaults
         self.hardware = hardware
-        selectedUID = defaults.string(forKey: Self.selectedUIDKey) ?? ""
-        priority = MicrophonePriority(saved: defaults.object(forKey: MicrophonePriority.defaultsKey))
+        self.storageKeys = storageKeys
+        selectedUID = defaults.string(forKey: storageKeys.selected) ?? ""
+        priority = MicrophonePriority(saved: defaults.object(forKey: storageKeys.priority))
         refresh()
     }
     deinit {
@@ -154,10 +157,12 @@ struct MicrophonePriority: Equatable {
     }
     func refresh() {
         let old = selected
+        let oldDevices = devices, oldDefault = systemDefault
         devices = hardware.devices()
         systemDefault = hardware.systemDefault()
         updatePriority { $0.updateNames(from: devices) }
         if !MicrophoneRoute.sameInput(old, selected) { onRouteChange?() }
+        if oldDevices != devices || oldDefault != systemDefault { onInventoryChange?() }
     }
     /// An explicit single-microphone request takes over from priority order in one route decision.
     /// The saved order remains available. Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
@@ -175,7 +180,7 @@ struct MicrophonePriority: Equatable {
         change(&next)
         guard next != priority else { return }
         priority = next
-        defaults.set(next.saved, forKey: MicrophonePriority.defaultsKey)
+        defaults.set(next.saved, forKey: storageKeys.priority)
         if !MicrophoneRoute.sameInput(old, selected) { onRouteChange?() }
     }
     private func observeHardware() {
@@ -194,6 +199,14 @@ struct MicrophonePriority: Equatable {
         let devices: () -> [MicrophoneInput]
         let systemDefault: () -> AudioDeviceID
         static var coreAudio: Hardware { Hardware(devices: MicrophoneInputs.available, systemDefault: MicrophoneInputs.defaultInputDevice) }
+    }
+    // The same picker and priority editor own both choices. Separate keys keep the Mac-input
+    // command's optional destination from changing H Chat's command microphone. — GPT-6.1 Sol
+    struct StorageKeys {
+        let selected: String
+        let priority: String
+        static let command = Self(selected: MicrophoneInputs.selectedUIDKey, priority: MicrophonePriority.defaultsKey)
+        static let switchInput = Self(selected: "switchInputDeviceUID", priority: "switchInputDevicePriority")
     }
     nonisolated static func available() -> [MicrophoneInput] {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
@@ -270,5 +283,5 @@ struct MicrophonePriority: Equatable {
         }
         return values
     }
-    private static let selectedUIDKey = "inputDeviceUID"
+    nonisolated private static let selectedUIDKey = "inputDeviceUID"
 }

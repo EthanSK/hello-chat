@@ -69,7 +69,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     case pauseVideoPhrase, playVideoPhrase, rewindVideoPhrase, rewindFivePhrase, rewindTenPhrase
     case pauseMusicPhrase, playMusicPhrase, spotifyVolumePhrase, outputVolumePhrase, youtubeVolumePhrase, nextTrackPhrase
     case callDotPhrase, hangUpDotPhrase
-    case switchAppPhrase, openAppPhrase, zoomInPhrase, zoomOutPhrase, showVoicePhrase, backPhrase, forwardPhrase, setSpeedPhrase, showTranscriptionPhrase, codexWidthHalfPhrase, codexWidePhrase, showChatPhrase
+    case switchAppPhrase, openAppPhrase, switchInputPhrase, zoomInPhrase, zoomOutPhrase, showVoicePhrase, backPhrase, forwardPhrase, setSpeedPhrase, showTranscriptionPhrase, codexWidthHalfPhrase, codexWidePhrase, showChatPhrase
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -96,6 +96,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .callDotPhrase: return "Call Dot phrase"
         case .hangUpDotPhrase: return "Hang up Dot phrase"
         case .switchAppPhrase, .openAppPhrase: return "App prefix"
+        case .switchInputPhrase: return "Switch input phrase"
         case .zoomInPhrase: return "Zoom in phrase"
         case .zoomOutPhrase: return "Zoom out phrase"
         case .showVoicePhrase: return "Show Voice phrase"
@@ -147,6 +148,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .hangUpDotPhrase: return "Hang up"
         case .switchAppPhrase: return "Switch app"
         case .openAppPhrase: return "Open app"
+        case .switchInputPhrase: return "Switch input headset"
         case .zoomInPhrase: return "Zoom in"
         case .zoomOutPhrase: return "Zoom out"
         case .showVoicePhrase: return "Show voice"
@@ -173,7 +175,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     // Desktop phrases act on Mac apps and never reach Codex Voice either.
     var controlsDot: Bool { [.callDotPhrase, .hangUpDotPhrase].contains(self) }
     static let dotSlots = allCases.filter(\.controlsDot)
-    var controlsDesktop: Bool { [.switchAppPhrase, .openAppPhrase, .zoomInPhrase, .zoomOutPhrase, .showVoicePhrase, .outputVolumePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase].contains(self) }
+    var controlsDesktop: Bool { [.switchAppPhrase, .openAppPhrase, .switchInputPhrase, .zoomInPhrase, .zoomOutPhrase, .showVoicePhrase, .outputVolumePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase].contains(self) }
     // Ethan's later “Actually, no … above unsilence” replaces Silence-first: the pair
     // follows the microphone rows, preserving every other row's relative order. — GPT-6.1 Sol
     static let voiceSlots = allCases.filter { !$0.controlsVideo && !$0.controlsMusic && !$0.controlsDesktop && !$0.controlsDot }
@@ -186,7 +188,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         + voiceSlots.filter { $0 != .wakePhrase && $0 != .sleepPhrase }
     // Ethan uses Switch audio and Switch app frequently and asked for them nearer the top.
     // This is a stable Home order, not an inferred ranking from short diagnostic logs. — GPT-6.1 Sol
-    static let homeAppSlots: [PhraseSlot] = [.switchAppPhrase, .openAppPhrase]
+    static let homeAppSlots: [PhraseSlot] = [.switchInputPhrase, .switchAppPhrase, .openAppPhrase]
     static let homeDesktopSlots = desktopSlots.filter { $0 != .showVoicePhrase && !homeAppSlots.contains($0) }
     // Refactor of fieldGroups: Ethan’s “one setting” for Switch/Open now applies to
     // every command, retaining all saved slots, dictionaries and sounds. — GPT-6.1 Sol
@@ -269,6 +271,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
             .showVoicePhrase: ["Show voice": ["Show the voice chat", "Show voice chat", "Show Codex Voice",
                                               "Sho voice"]],
             .showTranscriptionPhrase: ["Show live transcription": ["Show the live transcription"]],
+            .switchInputPhrase: ["Switch input headset": ["Switch input to headset", "Switch microphone to headset"]],
         ]
         for (slot, number, numeral) in [(Self.rewindFivePhrase, "five", "5"), (.rewindTenPhrase, "ten", "10")] {
             rows[slot] = [
@@ -322,6 +325,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .callDotPhrase: return .callDot
         case .hangUpDotPhrase: return .hangUpDot
         case .switchAppPhrase, .openAppPhrase: return .app
+        case .switchInputPhrase: return .switchInput
         case .zoomInPhrase: return .zoomIn
         case .zoomOutPhrase: return .zoomOut
         case .showVoicePhrase: return .showVoice
@@ -340,7 +344,7 @@ enum CodexWidthPreset: String, CaseIterable {
 }
 
 enum PhraseAction: String, CaseIterable {
-    case wake, end, muteMicrophone, unmuteMicrophone, silenceSpeakers, unsilenceSpeakers, pauseVideo, playVideo, rewind, rewindFive, rewindTen, mediaPlayPause, spotifyVolume, outputVolume, youtubeVolume, nextTrack, back, forward, callDot, hangUpDot, app, zoomIn, zoomOut, showVoice, setSpeed, showTranscription, codexWidth, showChat
+    case wake, end, muteMicrophone, unmuteMicrophone, silenceSpeakers, unsilenceSpeakers, pauseVideo, playVideo, rewind, rewindFive, rewindTen, mediaPlayPause, spotifyVolume, outputVolume, youtubeVolume, nextTrack, back, forward, callDot, hangUpDot, app, switchInput, zoomIn, zoomOut, showVoice, setSpeed, showTranscription, codexWidth, showChat
     // Former “brackets Codex” scope stays on the microphone/speed rows. Ethan's
     // 28 November exact Voice titles already name call playback/start/end. — GPT-6.1 Sol
     var settingsTitle: String {
@@ -366,6 +370,7 @@ enum PhraseAction: String, CaseIterable {
         case .callDot: return "Call Dot (ChatGPT)"
         case .hangUpDot: return "Hang up Dot (ChatGPT)"
         case .app: return "Switch app"
+        case .switchInput: return "Switch input"
         case .zoomIn: return "Zoom in"
         case .zoomOut: return "Zoom out"
         case .showVoice: return "Show Voice"
@@ -475,7 +480,8 @@ enum PhraseList {
             ("codexWidthWidePhrase20261129", [(.codexWidePhrase, ["Codex width wide"])]),
             // An editable alias of the existing video-volume action; deletion stays effective. — Claude Opus 5.5
             ("videoVolumePhrase20261129", [(.youtubeVolumePhrase, ["Video volume"])]),
-            ("speakerNoShutUpPhrase20261202", [(.unsilencePhrase, ["No shut up"])])
+            ("speakerNoShutUpPhrase20261202", [(.unsilencePhrase, ["No shut up"])]),
+            ("switchInputPhrases20261203", [(.switchInputPhrase, ["Switch input"])])
         ]
         for batch in batches where !defaults.bool(forKey: batch.key) {
             let saved = defaults.object(forKey: defaultsKey)

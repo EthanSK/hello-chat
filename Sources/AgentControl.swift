@@ -201,6 +201,11 @@ import Foundation
             let result = model.desktopCommands.zoom(direction) { sent = true }
             return .init(sent ? .sent : .unavailable, message: result.message)
         }
+        add("input.selectConfigured", "action") { [model] request in
+            try request.checkExpiry()
+            let result = model.selectConfiguredInput(valid: { request.current(at: Date().timeIntervalSince1970) })
+            return .init(result == .confirmed ? .confirmed : (result == .unconfirmed ? .unknown : .unavailable), message: result.message)
+        }
         add("music.toggle", "action") { [model] _ in
             var sent = false
             let result = model.desktopCommands.toggleCurrentMedia { sent = true }
