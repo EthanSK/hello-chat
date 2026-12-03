@@ -10,6 +10,7 @@ import Combine
         let known = accumulator.take(capturedAt: 0.1)
         precondition(abs((known.rmsDBFS ?? 0) - -18.0617997398) < 0.000001)
         precondition(known.peakAmplitude == 0.125)
+        precondition(known.windowStartedAt == 0, "The window retains its first callback, not only its last")
         precondition(accumulator.take(capturedAt: 0.2).rmsAmplitude == 0, "Taking a window resets its energy")
         for sample in [Float(0), 1, 0, -1] { accumulator.add(sample, capturedAt: 1) }
         let fullScalePeak = accumulator.take(capturedAt: 1)
@@ -36,8 +37,10 @@ import Combine
         meter.show(.init(rmsAmplitude: 0.1, peakAmplitude: 1, capturedAt: 11), now: 11)
         precondition(meter.display.clipping)
         let oldPeak = InputAudioLevel(rmsAmplitude: 0.1, peakAmplitude: 1, capturedAt: 11)
-        let coalesced = InputAudioLevel(rmsAmplitude: 0.01, peakAmplitude: 0.02, capturedAt: 11.4).preservingPeak(from: oldPeak)
+        let coalesced = InputAudioLevel(rmsAmplitude: 0.01, peakAmplitude: 0.02, capturedAt: 11.4,
+                                       windowStartedAt: 11.3).preservingPeak(from: oldPeak)
         precondition(coalesced.peakCapturedAt == 11 && coalesced.peakAmplitude == 1)
+        precondition(coalesced.windowStartedAt == 11.3, "An older held peak does not replace the current RMS window clock")
         meter.show(coalesced, now: 11.5)
         precondition(meter.display.clipping)
         meter.show(.init(rmsAmplitude: 0.01, peakAmplitude: 0.02, capturedAt: 11.7), now: 11.7)
@@ -53,7 +56,46 @@ import Combine
         let before = publications
         meter.reset()
         precondition(publications == before, "Unchanged resets do not publish")
+        meter.show(.init(rmsAmplitude: 0.1, peakAmplitude: 0.2, capturedAt: 100), now: 100)
+        let publication = meter.publication
+        let unchangedCount = publications
+        meter.show(.init(rmsAmplitude: 0.1, peakAmplitude: 0.2, capturedAt: 100.1), now: 100.1)
+        precondition(meter.publication?.sequence == publication?.sequence && publications == unchangedCount,
+                     "Passive timing must not create publications for an unchanged level")
+        meter.reset()
+        precondition(meter.publication == nil, "A reset cannot retain a pending draw sample")
+
+        let timing = AudioMeter.Timing()
+        precondition(timing.published(capturedAt: .nan, at: 20) == nil)
+        precondition(timing.published(capturedAt: 21, at: 20) == nil)
+        precondition(timing.published(capturedAt: 20, at: 20.01, windowStartedAt: 20.1) == nil)
+        let first = timing.published(capturedAt: 20, at: 20.01, windowStartedAt: 19.91)!
+        timing.drawn(first, at: 20.03, foreground: false)
+        precondition(timing.captureToPublication.count == 1)
+        precondition(abs(timing.captureToPublication.total - 10) < 0.000001)
+        precondition(abs(timing.background.publicationToDraw.total - 20) < 0.000001)
+        precondition(abs(timing.background.captureToDraw.total - 30) < 0.000001)
+        precondition(abs(timing.sampleWindow.total - 90) < 0.000001)
+        precondition(abs(timing.background.firstCallbackToDraw.total - 120) < 0.000001,
+                     "The diagnostic separates the existing RMS window from UI delivery and paint")
+        timing.drawn(first, at: 20.2, foreground: true)
+        precondition(timing.foreground.captureToDraw.count == 0, "Animation repaints do not invent extra samples")
+        let second = timing.published(capturedAt: 21, at: 21.02)!
+        timing.drawn(second, at: 21.01, foreground: true)
+        precondition(timing.foreground.captureToDraw.count == 0, "A draw cannot predate its publication")
+        timing.drawn(second, at: 21.04, foreground: true)
+        precondition(timing.foreground.captureToDraw.count == 1)
+        precondition(abs(timing.foreground.captureToDraw.total - 40) < 0.000001)
+        timing.drawn(first, at: 22, foreground: false)
+        precondition(timing.background.captureToDraw.count == 1, "An older paint cannot replace a newer measured frame")
+        let retained = timing.published(capturedAt: 22, at: 22.01, windowStartedAt: 21.91)!
+        timing.drawn(retained, at: 23, foreground: false)
+        precondition(timing.lateOrRevealed.count == 1 && timing.background.captureToDraw.count == 1,
+                     "A late or newly revealed frame is reported separately, not credited as a measured renderer stall")
+        precondition((try? JSONSerialization.data(withJSONObject: timing.fields)) != nil)
+        precondition((try? JSONSerialization.data(withJSONObject: AudioMeter.Timing().fields)) != nil,
+                     "Empty summaries remain valid JSON with explicit missing timings")
         withExtendedLifetime(subscription) {}
-        print("Passed actual RMS/dBFS, scale, silence, clipping, capture-clock peak hold, release and publication checks.")
+        print("Passed actual RMS/dBFS, scale, silence, clipping, capture-clock peak hold, release, unchanged publication and passive timing/deduplication checks.")
     }
 }

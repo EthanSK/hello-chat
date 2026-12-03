@@ -213,6 +213,7 @@ import Foundation
                 raw.floatChannelData![0][0] = .nan // Neither measurements nor emitted chunks retain borrowed input.
             }
             precondition(levels.count == 3 && levels[0].capturedAt <= 0.11, "Raw capture publishes at100ms, not256ms")
+            precondition(abs(levels[0].windowStartedAt - 0.01) < 0.000001 && abs(levels[1].windowStartedAt - 0.11) < 0.000001, "Native readings retain their own first callback clocks across windows")
             precondition(levels[0].peakAmplitude == 1 && levels[0].peakCapturedAt == 0.04, "Between-update peak keeps its actual callback time")
             let count = rate / 10
             let expectedRMS = sqrt(((count - 1) * 0.125 * 0.125 + 1) / count)

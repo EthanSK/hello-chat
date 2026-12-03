@@ -7,6 +7,35 @@ import XCTest
 @testable import HelloChat
 
 @MainActor final class MicrophoneMeterIntegrationTests: XCTestCase {
+    func testExistingDiagnosticsReturnsPassiveMeterTimingWithoutPublishing() async throws {
+        guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
+              home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
+              FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
+              FileManager.default.fileExists(atPath: home + "/control-fixture-owner")
+        else { throw XCTSkip("Run the isolated control integration fixture.") }
+        let model = GateModel(enableSpotifyControl: false)
+        let control = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
+        let now = ProcessInfo.processInfo.systemUptime
+        model.meter.show(.init(rmsAmplitude: 0.1, peakAmplitude: 0.2, capturedAt: now - 0.01,
+                               windowStartedAt: now - 0.1), now: now)
+        let publication = try XCTUnwrap(model.meter.publication)
+        model.meter.timing.drawn(publication, at: now + 0.02, foreground: false)
+        let display = model.meter.display
+        let expected = try JSONSerialization.data(withJSONObject: model.meter.timing.fields, options: .sortedKeys)
+        for _ in 0..<2 {
+            let request = try HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
+                "expiresAt": Date().timeIntervalSince1970 + 20, "operation": "diagnostics", "arguments": [:]]))
+            let outcome = try await control.handle(request)
+            XCTAssertEqual(outcome.state, .confirmed)
+            let fields = try XCTUnwrap(outcome.result as? [String: Any])
+            let timing = try XCTUnwrap(fields["microphoneMeterTiming"] as? [String: Any])
+            XCTAssertEqual(try JSONSerialization.data(withJSONObject: timing, options: .sortedKeys), expected)
+            XCTAssertEqual(model.meter.publication?.sequence, publication.sequence)
+            XCTAssertEqual(model.meter.display, display)
+        }
+        XCTAssertEqual(control.operations.count, 97, "Timing extends the existing read, never the command catalogue")
+        await model.notificationReplies.shutdown()
+    }
     private func settle(_ view: NSView) async {
         for _ in 0..<8 { view.layoutSubtreeIfNeeded(); await Task.yield() }
     }

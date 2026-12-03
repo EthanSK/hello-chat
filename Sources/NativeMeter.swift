@@ -21,7 +21,8 @@ struct NativeMeter: View {
                     .foregroundStyle(.red).frame(width: 26, alignment: .trailing)
             }.font(.caption).foregroundStyle(.secondary)
             MicrophoneLevelIndicator(level: active ? meter.display.shownDBFS : MicrophoneMeterScale.minimumDBFS,
-                                     active: active && (meter.display.rmsDBFS?.isFinite == true))
+                                     active: active && (meter.display.rmsDBFS?.isFinite == true),
+                                     publication: meter.publication, timing: meter.timing)
                 .overlay {
                     // The native capacity bar owns its local fall animation; the
                     // sample peak remains exact. No extra capture/UI publisher. — GPT-6.1 Sol
@@ -63,6 +64,8 @@ struct NativeMeter: View {
 struct MicrophoneLevelIndicator: NSViewRepresentable {
     let level: Double
     let active: Bool
+    var publication: AudioMeter.Publication? = nil
+    var timing: AudioMeter.Timing? = nil
     final class Coordinator {
         var target: Double?
         var animationAllowed = false
@@ -84,9 +87,11 @@ struct MicrophoneLevelIndicator: NSViewRepresentable {
         let visible = indicator.window?.occlusionState.contains(.visible) == true
             && !indicator.isHiddenOrHasHiddenAncestor && !indicator.visibleRect.isEmpty
         let animate = active && visible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !visible { indicator.measure(nil, timing: nil) }
         guard context.coordinator.target != level || context.coordinator.animationAllowed != animate else { return }
         let initialized = context.coordinator.target != nil
         context.coordinator.target = level; context.coordinator.animationAllowed = animate
+        indicator.measure(initialized && active && visible ? publication : nil, timing: timing)
         Self.apply(level, to: indicator, animate: initialized && animate)
     }
     @MainActor static func apply(_ value: Double, to indicator: MicrophoneLevelView, animate: Bool) {
@@ -101,6 +106,21 @@ struct MicrophoneLevelIndicator: NSViewRepresentable {
 // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
 final class MicrophoneLevelView: NSLevelIndicator {
     private var fall: Fall?
+    private weak var timing: AudioMeter.Timing?
+    private var pendingDraw: AudioMeter.Publication?
+    func measure(_ sample: AudioMeter.Publication?, timing: AudioMeter.Timing?) {
+        pendingDraw = sample; self.timing = timing
+    }
+    // Observe AppKit’s normal display pass without replacing its layer-backed
+    // drawing path. This is not a physical-screen presentation timestamp. — GPT-6.1 Sol
+    override func viewWillDraw() {
+        super.viewWillDraw()
+        guard let sample = pendingDraw else { return }
+        pendingDraw = nil
+        guard window?.occlusionState.contains(.visible) == true,
+              !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty else { return }
+        timing?.drawn(sample, at: ProcessInfo.processInfo.systemUptime, foreground: NSApp.isActive)
+    }
     func show(_ value: Double, animate: Bool) {
         fall?.stop(); fall = nil
         guard animate, value < doubleValue else { doubleValue = value; return }
@@ -110,7 +130,7 @@ final class MicrophoneLevelView: NSLevelIndicator {
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { fall?.stop(); fall = nil }
+        if window == nil { fall?.stop(); fall = nil; pendingDraw = nil }
     }
     private final class Fall: NSAnimation {
         weak var indicator: NSLevelIndicator?

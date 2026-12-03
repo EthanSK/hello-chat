@@ -6,18 +6,22 @@ struct InputAudioLevel: Equatable, Sendable {
     let rmsAmplitude: Double
     let peakAmplitude: Double
     let capturedAt: Double
+    let windowStartedAt: Double
     let peakCapturedAt: Double
     let isValid: Bool
 
     init(rmsAmplitude: Double, peakAmplitude: Double, capturedAt: Double,
-         peakCapturedAt: Double? = nil, isValid: Bool = true) {
+         peakCapturedAt: Double? = nil, isValid: Bool = true, windowStartedAt: Double? = nil) {
         let peakTime = peakCapturedAt ?? capturedAt
+        let windowStart = windowStartedAt ?? capturedAt
         self.isValid = isValid && rmsAmplitude.isFinite && rmsAmplitude >= 0
             && peakAmplitude.isFinite && peakAmplitude >= 0 && capturedAt.isFinite
             && peakTime.isFinite && peakTime <= capturedAt
+            && windowStart.isFinite && windowStart <= capturedAt
         self.rmsAmplitude = self.isValid ? rmsAmplitude : 0
         self.peakAmplitude = self.isValid ? peakAmplitude : 0
         self.capturedAt = capturedAt.isFinite ? capturedAt : 0
+        self.windowStartedAt = windowStart.isFinite ? windowStart : self.capturedAt
         self.peakCapturedAt = peakTime.isFinite ? peakTime : self.capturedAt
     }
     var rmsDBFS: Double? { isValid ? decibels(rmsAmplitude) : nil }
@@ -31,7 +35,7 @@ struct InputAudioLevel: Equatable, Sendable {
               capturedAt >= previous.peakCapturedAt,
               capturedAt - previous.peakCapturedAt <= MicrophoneMeterScale.peakHoldSeconds else { return self }
         return .init(rmsAmplitude: rmsAmplitude, peakAmplitude: previous.peakAmplitude,
-            capturedAt: capturedAt, peakCapturedAt: previous.peakCapturedAt)
+            capturedAt: capturedAt, peakCapturedAt: previous.peakCapturedAt, windowStartedAt: windowStartedAt)
     }
     private func decibels(_ amplitude: Double) -> Double { amplitude > 0 ? 20 * log10(amplitude) : -.infinity }
 }
@@ -56,8 +60,10 @@ struct InputAudioLevelAccumulator {
     private var count = 0
     private var peak = 0.0
     private var peakAt = 0.0
+    private var windowStart = 0.0
     private var valid = true
     mutating func add(_ sample: Float, capturedAt: Double) {
+        if count == 0 { windowStart = capturedAt }
         count += 1
         guard sample.isFinite else { valid = false; return }
         let amplitude = Double(sample)
@@ -73,6 +79,6 @@ struct InputAudioLevelAccumulator {
         defer { self = .init() }
         return .init(rmsAmplitude: count > 0 ? sqrt(energy / Double(count)) : 0,
             peakAmplitude: peak, capturedAt: capturedAt, peakCapturedAt: count > 0 ? peakAt : capturedAt,
-            isValid: valid)
+            isValid: valid, windowStartedAt: count > 0 ? windowStart : capturedAt)
     }
 }

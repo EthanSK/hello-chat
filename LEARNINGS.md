@@ -714,3 +714,10 @@ Keep one contiguous native reading window. A truncated live tail cannot retain a
 Native reflow can precede frame notifications. Retain the last real character/screen anchor and guard layout notification re-entry; compare the same character at its attainable scroll position, rather than demanding the same first word after line wrapping or an offset beyond the new bounds. Real offscreen NSTextView/NSScrollView tests cover prepend, selection, keyboard position, near-bottom following, delayed reads, resize, oldest/newest pages and long Unicode contexts. They do not establish installed physical interaction or microphone latency.
 
 The notification panel may outlive the coordinator’s shown pointer during its finite ending display. An explicit Open chat click therefore binds the rendered event to the existing retained Session.thread, independently of reply/send authority. Reuse the verified current Codex owner and exact deep-link opener. Keep display-event identity separate from automatic-arrival navigation, and test that clicking changes neither the typed draft/status nor send count, including after heavy reply state retires.
+
+
+## 3 December 2026 — Measure the meter without changing its drawing path
+
+Keep the first existing microphone callback clock for each RMS window, its completed reading clock, the MainActor publication clock and the native bar display pass separate. A late retained frame after window reveal cannot by itself prove a renderer stall; retain it in an explicit separate summary. These timings do not establish physical device or screen latency.
+
+Observe AppKit's normal `viewWillDraw` while preserving NSLevelIndicator's native drawing method. Keep fixed scalar summaries on the existing meter and expose them only through the existing diagnostics read; add no capture, publisher, poller, timer or parallel log. Synthetic clock/native tests, exact numerical RMS parity and a full isolated app read-only diagnostics round trip qualify this instrumentation, not real focused/unfocused responsiveness.

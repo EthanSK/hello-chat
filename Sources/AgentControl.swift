@@ -302,7 +302,8 @@ import Foundation
             return .init(.sent)
         }
         add("diagnostics") { [unowned self] _ in
-            .init(.confirmed, ["recent": Diagnostics.shared.tail(), "resources": self.resources.sample(), "processMB": ResourceUsage.footprintMB(), "neuralMB": ResourceUsage.neuralFootprintMB()])
+            .init(.confirmed, ["recent": Diagnostics.shared.tail(), "resources": self.resources.sample(), "processMB": ResourceUsage.footprintMB(), "neuralMB": ResourceUsage.neuralFootprintMB(),
+                "microphoneMeterTiming": self.model.meter.timing.fields])
         }
         add("window.open", "action", ["window": .oneOf(["main","settings"])]) { [unowned self] request in
             guard let open = self.openWindow else { throw HControlFailure.unavailable("H Chat has no window or menu ready to open another window.") }

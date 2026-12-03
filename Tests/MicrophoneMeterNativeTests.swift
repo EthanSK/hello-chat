@@ -2,6 +2,7 @@
 // opening a window, capturing audio or controlling Voice. — GPT-6.1 Sol
 import AppKit
 import SwiftUI
+import ObjectiveC
 
 @main @MainActor enum MicrophoneMeterNativeTests {
     static func main() {
@@ -9,6 +10,9 @@ import SwiftUI
         let indicator = MicrophoneLevelView(frame: NSRect(x: 0, y: 0, width: 300, height: 12))
         indicator.levelIndicatorStyle = .continuousCapacity
         indicator.minValue = -60; indicator.maxValue = 0
+        precondition(class_getInstanceMethod(MicrophoneLevelView.self, #selector(NSView.draw(_:)))
+                     == class_getInstanceMethod(NSLevelIndicator.self, #selector(NSView.draw(_:))),
+                     "Timing observes the native display pass without replacing AppKit's drawing path")
         MicrophoneLevelIndicator.apply(-12, to: indicator, animate: false)
         precondition(indicator.doubleValue == -12)
         MicrophoneLevelIndicator.apply(-48, to: indicator, animate: true)
@@ -30,7 +34,15 @@ import SwiftUI
         precondition(indicator.doubleValue == -3, "The previous fall cannot overwrite a newer peak")
         MicrophoneLevelIndicator.apply(-60, to: indicator, animate: false)
         precondition(indicator.doubleValue == -60, "Off/reset and hidden updates remain immediate")
+        let timing = AudioMeter.Timing()
+        let now = ProcessInfo.processInfo.systemUptime
+        indicator.measure(timing.published(capturedAt: now - 0.01, at: now), timing: timing)
+        if let bitmap = indicator.bitmapImageRepForCachingDisplay(in: indicator.bounds) {
+            indicator.cacheDisplay(in: indicator.bounds, to: bitmap)
+        } else { preconditionFailure("Actual native meter must provide an offscreen drawing context") }
+        precondition(timing.foreground.captureToDraw.count == 0 && timing.background.captureToDraw.count == 0,
+                     "Offscreen drawing cannot masquerade as a visible latency measurement")
         precondition(NSApp.windows.allSatisfy { !$0.isVisible })
-        print("Actual native meter passed intermediate fall, immediate rise, interrupted fall and reset; no visible window or audio.")
+        print("Actual native meter passed intermediate fall, immediate rise, interrupted fall, reset and hidden timing exclusion; no visible window or audio.")
     }
 }
