@@ -206,6 +206,8 @@ swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources
 
 swiftc -swift-version 5 -parse-as-library Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Tests/ShowTranscriptionPhraseTests.swift -o "$build_dir/ShowTranscriptionPhraseTests"
 "$build_dir/ShowTranscriptionPhraseTests"
+swiftc -swift-version 5 -parse-as-library Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Tests/PoliteCommandOpenerTests.swift -o "$build_dir/PoliteCommandOpenerTests"
+"$build_dir/PoliteCommandOpenerTests"
 # Voice Clarity: shipped EQ, renderer and tap session engine on synthetic audio and injected
 # hardware, then the main-actor owner and Settings lines. No tap, device or prompt. — Claude Opus 5.5
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/SettingsNumberBinding.swift Sources/SpotifyVolumeSession.swift Sources/VoiceClarityEqualizer.swift Sources/VoiceClarityPolicy.swift Sources/VoiceClarityAudio.swift Tests/VoiceClarityTests.swift -o "$build_dir/VoiceClarityTests" -framework CoreAudio -framework AudioToolbox

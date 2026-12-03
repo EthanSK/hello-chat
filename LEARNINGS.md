@@ -1,5 +1,9 @@
 # Hello Chat engineering notes
 
+## 3 December 2026 — Highlighted but ignored: courtesy openers
+
+A live “Would you kindly show voice?” highlighted *show voice* but logged `show_voice.phrase.evaluated rejected_context`, so no receipt, cue or navigation followed; a bare “Show voice” nine seconds later worked. Highlighting colours every matcher span, while the shared direct-command filter only accepts left context made of `DirectCommandSequence.polite` words, and “kindly” was missing. That list now also has “kindly”, “will” and “just”, and app-command prefixes reuse it instead of keeping a separate copy. Subjects, negation, mention and plan words still reject (`Tests/PoliteCommandOpenerTests.swift`). When a highlighted command does nothing, check the `*.phrase.evaluated` decision in `~/Library/Logs/HelloChat/events*.jsonl` before suspecting dispatch.
+
 ## 2 December 2026 — “No shut up” restores Voice playback
 
 The editable “No shut up” alias belongs to Unsilence Voice and uses its existing speaker toggle. The Voice detector's direct-address rule rejects the contained “Shut up” spelling. The announcement listener also checks the preceding word because it can otherwise accept the same shorter phrase as a suffix. Injected text tests exercise both owners without sending a shortcut or stopping real audio.

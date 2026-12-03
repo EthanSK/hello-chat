@@ -64,7 +64,10 @@ struct AppCommandDetector {
     // phrase, discussion) makes it ordinary speech. Bare "open" is stricter still. "Again" is
     // Ethan's retry after a missed command (20 November 2026 archive: "again show app codex");
     // it is accepted before a listed prefix, never before a bare short form such as "Show Codex".
-    private static let prefixLeftWords: Set<String> = ["please", "ok", "okay", "now", "can", "you", "could", "would", "and", "then", "again"]
+    // Same courtesy openers as every other direct command, plus "again". Formerly its own copy,
+    // which missed "kindly"/"will"/"just" after the 3 December 2026 Show Voice incident. Bare
+    // short forms keep their deliberately narrower list below. — Claude Opus 5.5
+    private static let prefixLeftWords: Set<String> = DirectCommandSequence.polite.union(["again"])
     private static let bareLeftWords: Set<String> = ["please", "ok", "okay", "now"]
     private var context: [String] = []
     private var directContext = StandaloneWake()

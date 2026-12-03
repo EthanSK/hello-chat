@@ -5,7 +5,13 @@ import Foundation
 // alone never erase negation, quoted examples or unfinished arguments. Found by
 // GPT-6.1 Sol and Claude Opus 5.5; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
 struct DirectCommandSequence {
-    static let polite: Set<String> = ["please", "can", "could", "would", "you", "okay", "ok", "now", "and", "then"]
+    // Courtesy words allowed before a direct command. "kindly", "will" and "just" were added
+    // after a live "Would you kindly show voice?" was highlighted but rejected as context, so
+    // nothing ran (3 December 2026). Subjects ("I", "it"), negation, mention and plan words
+    // stay outside this list, so "I will show voice later" remains closed. One shared list
+    // serves every direct command and the command-sequence parser. — Claude Opus 5.5
+    static let polite: Set<String> = ["please", "can", "could", "would", "will", "you", "kindly", "just",
+                                      "okay", "ok", "now", "and", "then"]
     static let hesitations: Set<String> = ["um", "uh", "erm", "er"]
     static let referenceWords: Set<String> = ["say", "says", "said", "saying", "mention", "mentions", "mentioned",
         "mentioning", "called", "named", "phrase", "word", "words", "spell", "spelling", "spelled", "detect", "detects",
