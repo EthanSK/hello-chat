@@ -110,7 +110,11 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/Transcr
 # scroller in an invisible fixture window. Its logs/preferences use a private home. — GPT-6.1 Sol
 swiftc -swift-version 5 -parse-as-library Sources/TranscriptHistory.swift Tests/TranscriptHistoryTests.swift -o "$build_dir/TranscriptHistoryTests"
 "$build_dir/TranscriptHistoryTests"
-swiftc -DDEBUG -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Sources/StandaloneWake.swift Sources/PhraseHighlights.swift Sources/HeardTranscript.swift Sources/TranscriptViewport.swift Sources/TranscriptHistory.swift Sources/TranscriptPane.swift Tests/TranscriptHistoryNativeTests.swift -framework SwiftUI -framework AppKit -framework ApplicationServices -framework CoreAudio -o "$build_dir/TranscriptHistoryNativeTests"
+# Scrolling back is temporary: the return rule runs on explicit uptimes, and the native
+# fixture below drives the real pane with a manual clock instead of waiting. — Claude Opus 5.5
+swiftc -swift-version 5 -parse-as-library Sources/TranscriptScrollback.swift Tests/TranscriptScrollbackTests.swift -o "$build_dir/TranscriptScrollbackTests" -framework AppKit
+"$build_dir/TranscriptScrollbackTests"
+swiftc -DDEBUG -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Sources/StandaloneWake.swift Sources/PhraseHighlights.swift Sources/HeardTranscript.swift Sources/TranscriptViewport.swift Sources/TranscriptHistory.swift Sources/TranscriptScrollback.swift Sources/TranscriptPane.swift Tests/TranscriptHistoryNativeTests.swift -framework SwiftUI -framework AppKit -framework ApplicationServices -framework CoreAudio -o "$build_dir/TranscriptHistoryNativeTests"
 mkdir -p "$build_dir/TranscriptHistoryFixtureHome.noindex"
 CFFIXED_USER_HOME="$build_dir/TranscriptHistoryFixtureHome.noindex" "$build_dir/TranscriptHistoryNativeTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Tests/StandaloneWakeTests.swift -o "$build_dir/StandaloneWakeTests"

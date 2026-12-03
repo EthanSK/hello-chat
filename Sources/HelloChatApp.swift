@@ -637,6 +637,7 @@ struct MainView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var editingMicrophonePriority = false
     @State private var speechModelDownload: SpeechModel?
+    @State private var transcriptShowNewestRequest = 0
     private var preparing: Bool { (model.busy && model.status == "Starting") || model.changingModel }
     var body: some View {
         GeometryReader { viewport in
@@ -648,7 +649,8 @@ struct MainView: View {
                                    viewportHeight: viewport.size.height, scale: zoom.scale,
                                    controlPhrases: model.controlPhrases, patterns: model.phrasePatterns,
                                    accepted: model.customTranscriptHighlights,
-                                   history: model.transcriptHistory, liveDocument: model.transcriptDocument)
+                                   history: model.transcriptHistory, liveDocument: model.transcriptDocument,
+                                   showNewestRequest: transcriptShowNewestRequest)
                     // One place for command outcomes. The model words each result; this row shows it
                     // as written, with any reason from the command, and links to the history.
                     LastCommandRow(message: model.lastCommandMessage, detail: model.lastCommandDetail,
@@ -658,11 +660,20 @@ struct MainView: View {
                         Text("Live transcription").accessibilityIdentifier("liveTranscriptionTitle")
                         CommandInfoButton(title: "Live transcription", detail: "Shows what H Chat heard on this Mac. Green marks an exact phrase and orange an alternate spelling. A highlight means the phrase was heard. Last command shows what happened next.")
                         Spacer()
-                        Button { model.refreshVoice() } label: {
+                        // Ethan, 3 December 2026: "the refresh button should reset it and scrol to
+                        // bottom". Refresh first returns the transcript to its newest words, a view
+                        // reset that leaves saved transcripts alone, then rechecks chat status as
+                        // before. It stays enabled while a Voice action is busy so the view reset
+                        // is always available; refreshVoice() already ignores that press. — Claude Opus 5.5
+                        Button {
+                            transcriptShowNewestRequest &+= 1
+                            model.refreshVoice()
+                        } label: {
                             Image(systemName: "arrow.clockwise")
                         }
-                        .buttonStyle(.borderless).help("Refresh chat status")
-                        .disabled(model.busy).accessibilityIdentifier("voiceRefreshButton")
+                        .buttonStyle(.borderless).help("Show newest words and refresh chat status")
+                        .accessibilityLabel("Show newest words and refresh chat status")
+                        .accessibilityIdentifier("voiceRefreshButton")
                     }
                     .textCase(nil)
                 }.id(GateModel.HomeSection.liveTranscription.rawValue)

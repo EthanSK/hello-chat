@@ -123,6 +123,32 @@ import Darwin
         check(liveWindow.pieces.contains(where: { $0.documentID == longLive.id && $0.start == 0 && $0.text.hasPrefix("LONG START") }),
               "Paging a long current context reaches its first character after a preceding live context")
         check(liveWindow.pieces.reduce(0) { $0 + $1.text.utf16.count } < 61_000, "A long unselected context stays inside a small reading window")
+        // Returning from temporary scrollback keeps the newest whole pieces only. — Claude Opus 5.5
+        var paged = TranscriptHistoryWindow(maximumUTF16: 60_000)
+        for _ in 0..<12 {
+            let older = try await reader.page(direction: .older, anchor: paged.pieces.first?.before, maximumUTF16: 700)
+            paged.insert(older, direction: .older)
+            if !older.hasMore { break }
+        }
+        let loadedPieces = paged.pieces
+        check(paged.utf16Count > 4_000, "The fixture loaded several pages before returning to the newest")
+        paged.keepNewest(maximumUTF16: 2_000)
+        check(Array(loadedPieces.suffix(paged.pieces.count)) == paged.pieces, "Keeping the newest drops only older pieces, in order, without changing kept text")
+        check(paged.utf16Count >= 2_000 && paged.utf16Count - paged.pieces[0].text.utf16.count < 2_000,
+              "It keeps the smallest whole-piece tail that still holds the limit")
+        check(paged.hasOlder && !paged.hasNewer, "Dropped older pages stay loadable by scrolling up")
+        var shortWindow = TranscriptHistoryWindow()
+        shortWindow.updateLive(live); shortWindow.updateLive(nextLive)
+        let shortPieces = shortWindow.pieces
+        shortWindow.keepNewest()
+        check(shortWindow.pieces == shortPieces, "A newest view under one page keeps its earlier context")
+        var unicodeWindow = TranscriptHistoryWindow()
+        unicodeWindow.updateLive(longLive)
+        let unicodePieces = unicodeWindow.pieces
+        unicodeWindow.keepNewest(maximumUTF16: 1_000)
+        check(unicodeWindow.pieces == unicodePieces && !unicodeWindow.pieces[0].text.contains("\u{FFFD}"),
+              "The newest piece is never cut, even when it alone exceeds the limit")
+        check(TranscriptHistoryWindow().utf16Count == 0, "An empty window counts no text")
         print("Transcript history: \(checks) checks passed; \(reads) older pages and \(forwardReads) newer pages, no app/audio/input.")
     }
 }

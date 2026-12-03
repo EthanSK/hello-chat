@@ -225,7 +225,7 @@ struct TranscriptHistoryWindow {
         guard !live.text.isEmpty else { return }
         pieces.removeAll { $0.documentID == live.id }
         let text = live.text as NSString, end = text.length
-        var start = max(0, end - 12_000)
+        var start = max(0, end - Self.newestViewUTF16)
         if start < end { start = text.rangeOfComposedCharacterSequence(at: start).location }
         // Keep one contiguous reading window. Retaining an earlier context
         // before a truncated live tail hides the tail's missing prefix behind
@@ -238,6 +238,20 @@ struct TranscriptHistoryWindow {
         if start > 0 { hasOlder = true }
         trim(from: .older, protecting: positions)
     }
+    /// Returning from temporary scrollback (an idle return or Refresh) keeps about one page of
+    /// the newest text and drops the older pages a reader loaded. Only whole older pieces go, and
+    /// only while the rest still holds `limit`, so a short newest context keeps the text before
+    /// it rather than leaving a near-empty view that immediately reads the same page again. The
+    /// newest piece always stays, so no character is ever split. Call this only on a window whose
+    /// tail is the newest text. — Claude Opus 5.5
+    mutating func keepNewest(maximumUTF16 limit: Int = TranscriptHistoryWindow.newestViewUTF16) {
+        var count = utf16Count
+        while pieces.count > 1, count - pieces[0].text.utf16.count >= limit {
+            count -= pieces.removeFirst().text.utf16.count
+            hasOlder = true
+        }
+    }
+    var utf16Count: Int { pieces.reduce(0) { $0 + $1.text.utf16.count } }
     private mutating func trim(from direction: TranscriptHistoryReader.Direction, protecting positions: [TranscriptHistoryPosition]) {
         var count = pieces.reduce(0) { $0 + $1.text.utf16.count }
         // The first position is the actual viewport anchor. Retain nearby text
@@ -255,4 +269,6 @@ struct TranscriptHistoryWindow {
             if direction == .older { hasOlder = true } else { hasNewer = true }
         }
     }
+    /// One reader page: the live tail shown first, and about what a return to the newest words keeps. — Claude Opus 5.5
+    static let newestViewUTF16 = 12_000
 }

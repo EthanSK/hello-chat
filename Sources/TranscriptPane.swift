@@ -15,6 +15,11 @@ struct TranscriptPane: View {
     var accepted: [PhraseHighlights.Accepted] = []
     var history: TranscriptHistoryReader? = nil
     var liveDocument: TranscriptHistoryDocument? = nil
+    /// Home's Refresh increments this to return to the newest words at once. The first value a
+    /// pane sees is only recorded, so opening Home never counts as a Refresh. — Claude Opus 5.5
+    var showNewestRequest = 0
+    /// Uptime and the one idle check behind temporary scrollback; fixtures pass a manual clock. — Claude Opus 5.5
+    var scrollbackScheduler: TranscriptScrollback.Scheduler = .system
     @State private var top: CGFloat?
 
     private var height: CGFloat {
@@ -22,7 +27,8 @@ struct TranscriptPane: View {
     }
     var body: some View {
         NativeTranscript(segments: segments, phrase: phrase, endPhrase: endPhrase, similar: similar,
-                         enabled: enabled, scale: scale, controlPhrases: controlPhrases, patterns: patterns, accepted: accepted, history: history, liveDocument: liveDocument)
+                         enabled: enabled, scale: scale, controlPhrases: controlPhrases, patterns: patterns, accepted: accepted, history: history, liveDocument: liveDocument,
+                         showNewestRequest: showNewestRequest, scrollbackScheduler: scrollbackScheduler)
             .frame(height: height)
             .background {
                 GeometryReader { geometry in
@@ -49,6 +55,8 @@ private struct NativeTranscript: NSViewRepresentable {
     let accepted: [PhraseHighlights.Accepted]
     let history: TranscriptHistoryReader?
     let liveDocument: TranscriptHistoryDocument?
+    let showNewestRequest: Int
+    let scrollbackScheduler: TranscriptScrollback.Scheduler
 
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSScrollView {
@@ -69,12 +77,16 @@ private struct NativeTranscript: NSViewRepresentable {
         scroll.documentView = text
         context.coordinator.scroll = scroll
         context.coordinator.history = history
+        context.coordinator.scrollbackScheduler = scrollbackScheduler
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.scrolled),
                                                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         scroll.contentView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.scrolled),
                                                name: NSView.frameDidChangeNotification, object: scroll.contentView)
+        // A selection or caret change is reading activity too; see TranscriptScrollback. — Claude Opus 5.5
+        NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.selectionChanged),
+                                               name: NSTextView.didChangeSelectionNotification, object: text)
         DispatchQueue.main.async {
             if context.coordinator.history != nil { context.coordinator.historyViewportChanged() }
             else { context.coordinator.apply(context.coordinator.latest, following: true, forceLayout: true) }
@@ -85,10 +97,14 @@ private struct NativeTranscript: NSViewRepresentable {
         let coordinator = context.coordinator
         let configuration = HeardTranscript.HighlightCache.Configuration(phrase: phrase, endPhrase: endPhrase, similar: similar,
                                                                         controlPhrases: controlPhrases, patterns: patterns, accepted: accepted)
+        let showNewest = coordinator.takeShowNewestRequest(showNewestRequest)
         if let history {
             coordinator.history = history
+            coordinator.scrollbackScheduler = scrollbackScheduler
             coordinator.historyRender = { values, cache, config in nativeText(values, cache: cache, configuration: config) }
+            // Apply the latest words first, so Refresh lands on them rather than one update behind. — Claude Opus 5.5
             coordinator.updateHistory(liveDocument, configuration: configuration, scale: scale, enabled: enabled)
+            if showNewest { coordinator.showNewest(.refresh) }
             return
         }
         let appearanceChanged = coordinator.configuration != configuration || coordinator.scale != scale
@@ -96,17 +112,21 @@ private struct NativeTranscript: NSViewRepresentable {
         // Retain the native text, selection and highlight result when every styling
         // input is unchanged. Scroll/resize notifications still own following.
         // Found and fixed by GPT-6.1 Sol, 2 December 2026.
-        guard appearanceChanged || coordinator.latestSegments != segments || coordinator.enabled != enabled else { return }
+        guard showNewest || appearanceChanged || coordinator.latestSegments != segments || coordinator.enabled != enabled else { return }
         coordinator.configuration = configuration; coordinator.scale = scale
         coordinator.enabled = enabled
         coordinator.latestSegments = segments
         coordinator.latest = nativeText(segments, cache: coordinator.cache, configuration: configuration)
-        if segments.isEmpty || coordinator.isAtBottom { coordinator.followsLatest = true }
-        if coordinator.followsLatest { coordinator.apply(coordinator.latest, following: true) }
+        if segments.isEmpty || coordinator.isAtBottom || showNewest { coordinator.followsLatest = true }
+        // Refresh must scroll even when the words are unchanged. — Claude Opus 5.5
+        if coordinator.followsLatest { coordinator.apply(coordinator.latest, following: true, forceLayout: showNewest) }
         else if appearanceChanged { // Restyle the held words without replacing them with pending speech or moving the reader.
             coordinator.apply(nativeText(coordinator.displayedSegments, cache: coordinator.cache, configuration: configuration), following: false)
         }
     }
+    /// SwiftUI removing the pane (Home closed or replaced) retires its page read and idle check
+    /// at once, so neither can act on a view that no longer exists. — Claude Opus 5.5
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) { coordinator.tearDown() }
     private func nativeText(_ segments: [String], cache: HeardTranscript.HighlightCache,
                             configuration: HeardTranscript.HighlightCache.Configuration) -> NSAttributedString {
         let styled = segments.isEmpty ? AttributedString(enabled ? "Nothing heard yet" : "Start listening to see what's heard") : cache.render(segments, configuration: configuration)
@@ -126,6 +146,7 @@ private struct NativeTranscript: NSViewRepresentable {
     }
 
     final class Coordinator: NSObject {
+        enum ShowNewestReason: String { case idle, refresh }
         let cache = HeardTranscript.HighlightCache()
         weak var scroll: NSScrollView?
         var latest = NSAttributedString()
@@ -137,9 +158,20 @@ private struct NativeTranscript: NSViewRepresentable {
         var enabled: Bool?
         var history: TranscriptHistoryReader?
         var historyRender: (([String], HeardTranscript.HighlightCache, HeardTranscript.HighlightCache.Configuration) -> NSAttributedString)?
+        var scrollbackScheduler: TranscriptScrollback.Scheduler = .system
         private var reading = TranscriptHistoryWindow()
+        /// While the reader scrolls back, the view a follower would see now. New words update
+        /// it offscreen, so returning to the newest words needs no read and keeps unsaved
+        /// earlier contexts when Save transcripts is off. Nil while following. — Claude Opus 5.5
+        private var newestWhileReading: TranscriptHistoryWindow?
+        private var scrollback = TranscriptScrollback()
+        private var scrollbackCheckToken: UUID?
+        private var cancelScrollbackCheckWork: (() -> Void)?
         private var currentLive: TranscriptHistoryDocument?
         private var displayedLive: TranscriptHistoryDocument?
+        /// The most recent live context with words. The recognizer briefly clears its text
+        /// between contexts; that empty moment is not the newest view. — Claude Opus 5.5
+        private var latestLive: TranscriptHistoryDocument?
         private var historyStyles: [UUID: HeardTranscript.HighlightCache] = [:]
         private var historyTask: Task<Void, Never>?
         private var historyRequest: UUID?
@@ -147,6 +179,12 @@ private struct NativeTranscript: NSViewRepresentable {
         private var historyInitialized = false
         private var viewportAnchor: ReadingAnchor?
         private var readingViewport = false
+        /// The scroll origin and selection this coordinator last set or saw. A change from these
+        /// outside `applying` is the reader's own scrolling or selecting; an unchanged repeat
+        /// notification, layout or page prepend is not. — Claude Opus 5.5
+        private var settledScrollOrigin: NSPoint?
+        private var settledSelection: [NSRange] = []
+        private var handledShowNewestRequest: Int?
         private struct ReadingAnchor {
             var position: TranscriptHistoryPosition?
             var screenY: CGFloat = 0
@@ -157,7 +195,7 @@ private struct NativeTranscript: NSViewRepresentable {
         private var applying = false
         private var viewportSize = NSSize.zero
         private var documentHeight: CGFloat = 0
-        deinit { historyTask?.cancel(); NotificationCenter.default.removeObserver(self) }
+        deinit { historyTask?.cancel(); cancelScrollbackCheckWork?(); NotificationCenter.default.removeObserver(self) }
 
         var isAtBottom: Bool {
             guard let scroll, let text = scroll.documentView else { return false }
@@ -175,15 +213,25 @@ private struct NativeTranscript: NSViewRepresentable {
             followsLatest = isAtBottom
             if followsLatest { apply(latest, following: true) }
         }
+        @objc func selectionChanged() {
+            guard history != nil, !applying, let text = scroll?.documentView as? NSTextView else { return }
+            let ranges = text.selectedRanges.map(\.rangeValue)
+            guard ranges != settledSelection else { return }
+            settledSelection = ranges
+            recordReaderActivity()
+        }
         // History shares the existing native text view and its matcher caches. New
         // speech stays at the tail; a reader above it retains a document/character
         // anchor rather than a fragile pixel offset after prepends. — GPT-6.1 Sol
+        // That hold is now temporary: new words also update the offscreen newest view and
+        // may return an idle reader to it (TranscriptScrollback). — Claude Opus 5.5
         func updateHistory(_ live: TranscriptHistoryDocument?, configuration next: HeardTranscript.HighlightCache.Configuration,
                            scale nextScale: Double, enabled nextEnabled: Bool) {
             let styleChanged = configuration != next || scale != nextScale || enabled != nextEnabled
             configuration = next; scale = nextScale; enabled = nextEnabled
             let changed = currentLive != live
             currentLive = live
+            if let live { latestLive = live }
             if !historyInitialized {
                 historyInitialized = true
                 if let live { reading.updateLive(live); displayedLive = live }
@@ -197,9 +245,52 @@ private struct NativeTranscript: NSViewRepresentable {
                     pendingLive = false; applyHistory(anchor: anchor, following: true)
                 } else {
                     pendingLive = true; reading.hasNewer = true
-                    if styleChanged { applyHistory(anchor: readingAnchor(), following: false) }
+                    // Only real words count as new transcription; a recognizer clearing its
+                    // text between contexts is not a reason to move the reader. — Claude Opus 5.5
+                    if let live {
+                        var newest = newestWhileReading ?? followingSnapshot()
+                        newest.updateLive(live)
+                        newestWhileReading = newest
+                        scrollback.recordNewWordsWhileReading()
+                        checkScrollbackReturn()
+                    }
+                    if !followsLatest, styleChanged { applyHistory(anchor: readingAnchor(), following: false) }
                 }
             } else if styleChanged { applyHistory(anchor: readingAnchor(), following: followsLatest) }
+        }
+        /// Ethan, 3 December 2026: "the refresh button should reset it and scrol to bottom", and
+        /// an idle reader returns once new words arrive. Both leave temporary scrollback the
+        /// same way: retire any page read and idle check, keep about one page of the newest
+        /// words, drop the older pages and their highlight caches, then follow the bottom again.
+        /// This resets only the view; saved transcript files are never touched. A selection
+        /// that is still inside the newest words stays selected. — Claude Opus 5.5
+        func showNewest(_ reason: ShowNewestReason) {
+            guard historyInitialized, scroll != nil else { return }
+            historyTask?.cancel(); historyTask = nil; historyRequest = nil
+            cancelScrollbackCheck()
+            let anchor = readingAnchor(), heldUTF16 = reading.utf16Count
+            var newest = newestWhileReading ?? followingSnapshot()
+            newest.keepNewest()
+            reading = newest
+            if let latestLive { displayedLive = latestLive }
+            pendingLive = false
+            setFollowsLatest(true)
+            applyHistory(anchor: anchor, following: true)
+            // Refresh can interrupt the first archive read on a pane with no live words yet. — Claude Opus 5.5
+            if reading.pieces.isEmpty, reading.hasOlder { loadHistory(.older) }
+            Diagnostics.shared.record("transcript.history.newest", numbers: ["held_utf16": Double(heldUTF16), "kept_utf16": Double(reading.utf16Count)],
+                                      info: ["reason": reason.rawValue])
+        }
+        /// Records a changed request and reports it; the first value is only recorded. — Claude Opus 5.5
+        func takeShowNewestRequest(_ request: Int) -> Bool {
+            let previous = handledShowNewestRequest
+            handledShowNewestRequest = request
+            return previous.map { $0 != request } ?? false
+        }
+        func tearDown() {
+            NotificationCenter.default.removeObserver(self)
+            historyTask?.cancel(); historyTask = nil; historyRequest = nil
+            cancelScrollbackCheck()
         }
         func historyViewportChanged() {
             guard !applying, !readingViewport, historyInitialized else { return }
@@ -221,8 +312,15 @@ private struct NativeTranscript: NSViewRepresentable {
             }
             readingViewport = true
             defer { readingViewport = false }
+            // A reflow restores the reader's character itself; only a moved origin that this
+            // coordinator didn't set is the reader scrolling. — Claude Opus 5.5
+            let origin = scroll.contentView.bounds.origin
+            if origin != settledScrollOrigin {
+                settledScrollOrigin = origin
+                if !afterReflow { recordReaderActivity() }
+            }
             viewportAnchor = readingAnchor()
-            followsLatest = isAtBottom && !reading.hasNewer
+            setFollowsLatest(isAtBottom && !reading.hasNewer)
             if followsLatest, pendingLive {
                 let anchor = readingAnchor()
                 if let currentLive { reading.updateLive(currentLive, protecting: anchor.protected); displayedLive = currentLive }
@@ -230,6 +328,58 @@ private struct NativeTranscript: NSViewRepresentable {
             }
             if isAtBottom, reading.hasNewer { loadHistory(.newer) }
             else if scroll.contentView.bounds.minY <= 80, reading.hasOlder { loadHistory(.older) }
+        }
+        /// Leaving the bottom starts temporary scrollback with a snapshot of the newest view;
+        /// following again ends it and retires its idle check. — Claude Opus 5.5
+        private func setFollowsLatest(_ following: Bool) {
+            guard following != followsLatest else { return }
+            followsLatest = following
+            if following {
+                newestWhileReading = nil
+                scrollback.resetAfterFollowingResumed()
+                cancelScrollbackCheck()
+            } else {
+                newestWhileReading = followingSnapshot()
+            }
+        }
+        /// The view a follower would see now. A window whose newer edge was trimmed, or that is
+        /// waiting for newer words, can't supply it without a gap, so start from the newest
+        /// live words instead. — Claude Opus 5.5
+        private func followingSnapshot() -> TranscriptHistoryWindow {
+            guard reading.hasNewer else { return reading }
+            var window = TranscriptHistoryWindow(maximumUTF16: reading.maximumUTF16)
+            if let latestLive { window.updateLive(latestLive) }
+            return window
+        }
+        private func recordReaderActivity() { scrollback.recordReaderActivity(at: scrollbackScheduler.now()) }
+        private func checkScrollbackReturn() {
+            guard history != nil, !followsLatest else { cancelScrollbackCheck(); return }
+            switch scrollback.decideReturn(at: scrollbackScheduler.now(), pointerHeld: scrollbackScheduler.pointerHeld()) {
+            case .keepReading: cancelScrollbackCheck()
+            case .returnToNewest: showNewest(.idle)
+            case .checkAgain(let deadline): scheduleScrollbackCheck(at: deadline)
+            }
+        }
+        /// One pending check at most. Reader activity only moves the deadline later, so an
+        /// already scheduled check is never late: it decides again when it fires and re-arms
+        /// for the new deadline if the reader acted meanwhile. Its token makes a cancelled or
+        /// late callback inert, including after a return or teardown. — Claude Opus 5.5
+        private func scheduleScrollbackCheck(at deadline: TimeInterval) {
+            guard scrollbackCheckToken == nil else { return }
+            let token = UUID()
+            scrollbackCheckToken = token
+            let cancel = scrollbackScheduler.schedule(deadline) { [weak self] in
+                guard let self, self.scrollbackCheckToken == token else { return }
+                self.scrollbackCheckToken = nil; self.cancelScrollbackCheckWork = nil
+                self.checkScrollbackReturn()
+            }
+            // Keep the handle only if this check is still the pending one. — Claude Opus 5.5
+            if scrollbackCheckToken == token { cancelScrollbackCheckWork = cancel }
+        }
+        private func cancelScrollbackCheck() {
+            let cancel = cancelScrollbackCheckWork
+            scrollbackCheckToken = nil; cancelScrollbackCheckWork = nil
+            cancel?()
         }
         private func loadHistory(_ direction: TranscriptHistoryReader.Direction) {
             guard historyTask == nil, let history else { return }
@@ -246,7 +396,7 @@ private struct NativeTranscript: NSViewRepresentable {
                     if direction == .newer, !page.hasMore, self.isAtBottom {
                         self.pendingLive = false
                         if let latest = self.currentLive { self.reading.updateLive(latest, protecting: anchor.protected); self.displayedLive = latest }
-                        self.followsLatest = true
+                        self.setFollowsLatest(true)
                     }
                     self.applyHistory(anchor: anchor, following: following || self.followsLatest)
                     Diagnostics.shared.record("transcript.history.page", numbers: ["pieces": Double(page.pieces.count), "unreadable": Double(page.unreadableDocuments)],
@@ -320,6 +470,9 @@ private struct NativeTranscript: NSViewRepresentable {
                 }
             }
             viewportAnchor = readingAnchor()
+            // This layout's own scroll and selection are not reader activity. — Claude Opus 5.5
+            settledScrollOrigin = scroll.contentView.bounds.origin
+            settledSelection = text.selectedRanges.map(\.rangeValue)
         }
         func apply(_ value: NSAttributedString, following: Bool, forceLayout: Bool = false) {
             guard !applying, let scroll, let text = scroll.documentView as? NSTextView,
