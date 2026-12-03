@@ -138,9 +138,9 @@ private final class Probe {
 
         // Existing keys/defaults stay in order; Width and Show chat append their own entries.
         check(PhraseSlot.voiceSlots.count == 7 && PhraseSlot.videoSlots == [.pauseVideoPhrase, .playVideoPhrase, .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase, .youtubeVolumePhrase], "Existing fields are intact")
-        check(PhraseSlot.desktopSlots == [.outputVolumePhrase, .switchAppPhrase, .openAppPhrase, .zoomInPhrase, .zoomOutPhrase, .showVoicePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase], "Desktop fields follow them")
-        check(PhraseSlot.desktopSlots.map(\.rawValue) == ["outputVolumePhrase", "switchAppPhrase", "openAppPhrase", "zoomInPhrase", "zoomOutPhrase", "showVoicePhrase", "backPhrase", "forwardPhrase", "setSpeedPhrase", "showTranscriptionPhrase", "codexWidthHalfPhrase", "codexWidePhrase", "showChatPhrase"], "Canonical preference names")
-        check(PhraseSlot.desktopSlots.map(\.defaultText) == ["Set volume", "Switch app", "Open app", "Zoom in", "Zoom out",
+        check(PhraseSlot.desktopSlots == [.outputVolumePhrase, .switchAppPhrase, .openAppPhrase, .switchInputPhrase, .zoomInPhrase, .zoomOutPhrase, .showVoicePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase], "Desktop fields follow them")
+        check(PhraseSlot.desktopSlots.map(\.rawValue) == ["outputVolumePhrase", "switchAppPhrase", "openAppPhrase", "switchInputPhrase", "zoomInPhrase", "zoomOutPhrase", "showVoicePhrase", "backPhrase", "forwardPhrase", "setSpeedPhrase", "showTranscriptionPhrase", "codexWidthHalfPhrase", "codexWidePhrase", "showChatPhrase"], "Canonical preference names")
+        check(PhraseSlot.desktopSlots.map(\.defaultText) == ["Set volume", "Switch app", "Open app", "Switch input headset", "Zoom in", "Zoom out",
             "Show voice", "Go back", "Go forward", "Set speed", "Show live transcription", "Codex width half", "Codex wide", "Show chat"], "Defaults")
         check(PhraseSlot.switchAppPhrase.example != nil && PhraseSlot.openAppPhrase.example == nil && PhraseSlot.zoomInPhrase.example == nil,
               "The combined app setting carries one example")

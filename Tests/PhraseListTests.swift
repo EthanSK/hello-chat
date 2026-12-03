@@ -94,7 +94,7 @@ import Foundation
         check([PhraseSlot.wakePhrase, .sleepPhrase, .switchAppPhrase, .mutePhrase, .silentPhrase, .silencePhrase, .unsilencePhrase].allSatisfy { afterCustomization[$0] == nil }, "Custom primary phrases don't silently gain the new defaults")
         check(savedDefaults.string(forKey: "wakePhrase") == "Listen Lantern" && savedDefaults.string(forKey: "switchAppPhrase") == "Jump to", "Custom main text is untouched")
         let groups = PhraseSlot.settingsGroups(PhraseSlot.desktopSlots)
-        check(groups == [[.outputVolumePhrase], [.switchAppPhrase, .openAppPhrase], [.zoomInPhrase], [.zoomOutPhrase], [.showVoicePhrase], [.backPhrase], [.forwardPhrase], [.setSpeedPhrase], [.showTranscriptionPhrase], [.codexWidthHalfPhrase, .codexWidePhrase], [.showChatPhrase]], "One app setting includes both legacy fields; Width shares its panel and Show chat has its own")
+        check(groups == [[.outputVolumePhrase], [.switchAppPhrase, .openAppPhrase], [.switchInputPhrase], [.zoomInPhrase], [.zoomOutPhrase], [.showVoicePhrase], [.backPhrase], [.forwardPhrase], [.setSpeedPhrase], [.showTranscriptionPhrase], [.codexWidthHalfPhrase, .codexWidePhrase], [.showChatPhrase]], "App and Width keep their shared panels; Switch input and Show chat have their own")
         let settingsGroups = PhraseSlot.settingsGroups(PhraseSlot.allCases)
         check(Set(settingsGroups.flatMap { $0 }) == Set(PhraseSlot.allCases)
               && settingsGroups.flatMap { $0 }.count == PhraseSlot.allCases.count,
