@@ -65,6 +65,49 @@ import Foundation
             if scenario == "different" { precondition(context.confirmedReuse == nil && !native.connected) }
         }
         print("Native reuse: one button/global start, active-call precedence, exact resulting thread, pre/after-press errors, input change and cancellation preservation passed")
+        // Regression, 3 Dec 2026: the global Start shortcut is posted at the HID tap and
+        // counted as one physical keyDown (proved on the Mac Mini). The handoff baseline
+        // must include exactly that keypress, also when the count arrives late, and must
+        // still differ from the counters when the user really typed or clicked.
+        // Counters are injected; no event is posted anywhere.
+        // Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+        for scenario in ["counted", "late", "typed", "clicked", "never-counted"] {
+            var counters: [UInt32] = [10, 20, 30, 40], active = false, waits = 0
+            var handedBaseline: [UInt32]?
+            let context = VoiceStartContext()
+            let native = NativeVoice(transport: .init(snapshot: { state(active ? .listening : nil) },
+                send: { _, _ in
+                    active = true
+                    switch scenario {
+                    case "counted": counters[0] += 1
+                    case "typed": counters[0] += 2
+                    case "clicked": counters[0] += 1; counters[1] += 1
+                    default: break
+                    }
+                }, activate: { _ in fatalError("No activation") },
+                wait: { _ in
+                    waits += 1
+                    if scenario == "late", waits == 3 { counters[0] += 1 }
+                    try await Task.sleep(for: .milliseconds(1))
+                }, physicalInput: { counters }), confirmationTimeout: 0.6)
+            native.onNewCall = { handedBaseline = $0.dispatchInput }
+            _ = try await native.start(context: context)
+            let expected: [UInt32] = [11, 20, 30, 40]
+            precondition(handedBaseline == expected && context.dispatchInput == expected,
+                         "\(scenario): Model Bar receives the pre-send reading plus exactly one own keyDown")
+            switch scenario {
+            case "counted", "late":
+                precondition(handedBaseline == counters, "\(scenario): own keypress alone leaves Model Bar armed")
+            case "never-counted":
+                precondition(handedBaseline != counters && waits > 0, "Uncounted shortcut keeps the old safe cancellation after a bounded wait")
+            default:
+                precondition(handedBaseline != counters, "\(scenario): genuine user input still cancels Model Bar")
+            }
+            if scenario == "counted" || scenario == "typed" || scenario == "clicked" {
+                precondition(waits == 0, "\(scenario): no settle wait once the counters already moved")
+            }
+        }
+        print("Native global Start: own HID keypress baseline, late count, genuine typing/click cancellation and bounded uncounted wait passed")
         var releaseReusePress: CheckedContinuation<Void, Never>?
         var cancelledReusePresses = 0, cancelledReuseHandoffs = 0
         let cancelledReuseContext = VoiceStartContext()

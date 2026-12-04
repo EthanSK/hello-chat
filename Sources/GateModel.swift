@@ -1381,6 +1381,15 @@ import SwiftUI
             self.repetitions.cancelPending(); self.endPhrase.reset(); self.standaloneWake.reset(); self.resetAudioPhrases()
             self.listener.discardPendingRecognition()
         }
+        notificationReplies.matchesWake = { [weak self] text, wholeUtterance in
+            guard let self, self.enabled, self.detectionRunning, !self.busy, !self.quitting,
+                  self.commandAvailability.isEnabled(.wakePhrase),
+                  !wholeUtterance || self.customScriptPhrases?.command(for: text) == nil else { return false }
+            let words = PhraseMatcher.words(text)
+            return self.patterns(for: .wakePhrase).contains { pattern in
+                pattern.matches(in: words).contains { !wholeUtterance || ($0.start == 0 && $0.end == words.count) }
+            }
+        }
         notificationReplies.finalizeRecognition = { [weak self] time in self?.listener.finalizeReplyRecognition(through: time) }
         notificationReplies.showPresentation = { [weak self] in self?.notificationHUD.show($0) }
         notificationHUD.onDismiss = { [weak self] in self?.notificationReplies.dismiss(event: $0) }
@@ -2715,9 +2724,17 @@ import SwiftUI
                 self.finishPostLaunchIfIdle()
                 return
             }
-            guard self.modelBarLaunch.pending?.input == CodexChatSpeed.physicalInputCounters() else {
+            let currentInput = CodexChatSpeed.physicalInputCounters()
+            guard self.modelBarLaunch.pending?.input == currentInput else {
+                // `changed` names which counters moved (key / mouse kinds only), so a
+                // future cancellation shows whether it was a keypress or a click.
+                // The baseline already includes H Chat's own Start keypress
+                // (NativeVoice.settleOwnShortcutInput), so this is genuine input.
+                let changed = self.modelBarLaunch.pending.flatMap { $0.input }
+                    .map { CodexChatSpeed.changedInputs(from: $0, to: currentInput) } ?? "no_baseline"
                 self.modelBarLaunch.cancel()
-                Diagnostics.shared.record("voice.model_bar.after_launch", info: ["outcome": "physical-input-changed"])
+                Diagnostics.shared.record("voice.model_bar.after_launch", info: ["outcome": "physical-input-changed",
+                    "changed": changed])
                 self.finishPostLaunchIfIdle()
                 return
             }
@@ -3311,7 +3328,8 @@ import SwiftUI
     // This is absent from Release and exposes no IPC or native-input test route. — GPT-6.1 Sol
     func commandFixtureFrame(_ text: String, reset: Bool = false, enabled: Bool = true,
                              timings: [(word: String, start: Double, end: Double)]? = nil, finalized: Bool = false,
-                             capturedAt: Double? = nil, liveDeadline: Double? = nil) -> Bool {
+                             capturedAt: Double? = nil, liveDeadline: Double? = nil,
+                             replyRecognition: NotificationReplyCore.Recognition? = nil) -> Bool {
         guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
               home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
@@ -3324,6 +3342,10 @@ import SwiftUI
         let aligned = commandFixtureTiming.update(text, at: commandFixtureAudioTime, supplied: timings)
         listener.commandFixtureClock(capturedAt: capturedAt, deadline: liveDeadline) {
             listener.onAudioActivity?(0.2, 0.1, aligned.last?.end ?? commandFixtureAudioTime)
+            // Preserve the real callback order while testing the reply-to-wake
+            // handoff; this route exists only in the isolated Debug fixture.
+            // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            if let replyRecognition { listener.onReplyRecognition?(replyRecognition) }
             listener.onText?(text, aligned)
             listener.onFrame?(finalized)
         }

@@ -66,6 +66,118 @@ import SwiftUI
         await library.cancelAll()
         await model.notificationReplies.shutdown()
     }
+    private final class SilentWakeCue: FeedbackPlayback {
+        var currentTime = 0.0
+        var volume: Float = 0
+        var duration = 0.01
+        func play() -> Bool { true }
+        func stop() {}
+    }
+    // The real coordinator must release only a complete standalone wake. The
+    // same microphone frame then reaches ordinary command admission once.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    func testUnacceptedReplyYieldsCompleteWakeWithoutDiscardingItsFrame() async throws {
+        let f = try fixture(), c = f.coordinator, event = UUID()
+        var resets = 0
+        c.resetRecognition = { resets += 1 }
+        c.matchesWake = { text, whole in
+            let words = PhraseMatcher.words(text)
+            return whole ? words == ["hello", "chat"] : words.joined(separator: " ").contains("hello chat")
+        }
+        _ = try await prepare(f, event: event)
+        XCTAssertEqual(resets, 1)
+        _ = try c.audioStarted(event: event, instance: c.instance, uptime: 100, wall: f.clock.wallBase + 100)
+        f.clock.time = 101
+        _ = try c.audioEnded(event: event, instance: c.instance, uptime: 101, wall: f.clock.wallBase + 101, completed: true)
+        f.clock.time = 103
+        let wake = NotificationReplyCore.Recognition(batch: UUID(), text: "Hello chat", words: [
+            .init(text: "hello", start: 102, end: 102.2), .init(text: "chat", start: 102.2, end: 102.5)], stableWords: 0)
+        let configuredMatcher = c.matchesWake
+        c.matchesWake = nil
+        c.recognized(wake)
+        XCTAssertTrue(c.interceptsSpeech, "Old wiring swallowed the exact same wake as reply context")
+        c.matchesWake = configuredMatcher
+        c.recognized(wake)
+        let state = try c.status(event: event, instance: c.instance)
+        XCTAssertEqual(state["phase"] as? String, "cancelled")
+        XCTAssertEqual(state["reason"] as? String, "start-voice-command")
+        XCTAssertFalse(c.interceptsSpeech)
+        XCTAssertEqual(resets, 1, "The new command frame must not be discarded at release")
+        XCTAssertEqual(f.calls.count, 0, "Never send the wake as a notification reply")
+        c.recognized(wake)
+        XCTAssertEqual(resets, 1, "A repeated callback cannot release another frame")
+        await c.shutdown()
+    }
+
+    func testGateModelRoutesReleasedWakeThroughNormalAdmissionOnce() async throws {
+        guard ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"] != nil else {
+            throw XCTSkip("Requires the isolated control fixture profile")
+        }
+        var sends = 0
+        let native = NativeVoice(transport: .init(snapshot: {
+            VoiceSnapshot(pid: 123, inputRunning: false, recorderRunning: false,
+                microphone: .listening, accessibilityAllowed: true)
+        }, send: { _, _ in sends += 1; XCTFail("The existing fixture call must not be restarted") },
+            activate: { _ in XCTFail("No live activation") },
+            requestEnd: { XCTFail("No live End"); throw CancellationError() }, startSession: { .interactive }, physicalInput: { [0] }))
+        let feedback = FeedbackSounds(locate: { URL(fileURLWithPath: "/fixture/" + $0.rawValue) },
+            createPlayer: { _ in SilentWakeCue() }, record: { _, _, _ in })
+        let model = GateModel(enableSpotifyControl: false, voice: native, feedback: feedback)
+        model.openHome = {}; model.bringHomeForward = false
+        XCTAssertTrue(model.commandFixtureFrame("", reset: true))
+        let f = try fixture(coordinator: model.notificationReplies), c = f.coordinator, event = UUID()
+        _ = try await prepare(f, event: event)
+        _ = try c.audioStarted(event: event, instance: c.instance, uptime: 100, wall: f.clock.wallBase + 100)
+        f.clock.time = 101
+        _ = try c.audioEnded(event: event, instance: c.instance, uptime: 101, wall: f.clock.wallBase + 101, completed: true)
+        f.clock.time = 103
+        let recognition = NotificationReplyCore.Recognition(batch: UUID(), text: "Hello chat", words: [
+            .init(text: "hello", start: 102, end: 102.2), .init(text: "chat", start: 102.2, end: 102.5)], stableWords: 0)
+        XCTAssertTrue(model.commandFixtureFrame("Hello chat", capturedAt: Diagnostics.now,
+            liveDeadline: Diagnostics.now + 2, replyRecognition: recognition))
+        XCTAssertFalse(c.interceptsSpeech)
+        for _ in 0..<20 {
+            XCTAssertTrue(model.commandFixtureFrame("Hello chat", capturedAt: Diagnostics.now, liveDeadline: Diagnostics.now + 2))
+            await Task.yield()
+        }
+        for _ in 0..<100 where model.busy { await Task.yield() }
+        XCTAssertEqual(sends, 0)
+        XCTAssertEqual(model.lastEvent, "Heard Hello Chat")
+        XCTAssertTrue(model.lastCommandMessage?.contains("Confirmed") == true)
+        XCTAssertEqual(f.calls.count, 0)
+        await c.shutdown()
+    }
+
+    func testNotificationWakeHandoffKeepsReplyAndEchoGuards() async throws {
+        for scenario in ["partial", "mention", "echo", "composing", "typed", "pre-exit"] {
+            let f = try fixture(), c = f.coordinator, event = UUID()
+            c.matchesWake = { text, whole in
+                let words = PhraseMatcher.words(text)
+                return whole ? words == ["hello", "chat"] : words.joined(separator: " ").contains("hello chat")
+            }
+            _ = try await c.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: scenario == "echo" ? "Say hello chat to continue." : "Fixture notification ready.", manualFinish: true)
+            _ = try c.audioStarted(event: event, instance: c.instance, uptime: 100, wall: f.clock.wallBase + 100)
+            f.clock.time = 101
+            _ = try c.audioEnded(event: event, instance: c.instance, uptime: 101, wall: f.clock.wallBase + 101, completed: true)
+            f.clock.time = 103
+            if scenario == "composing" {
+                c.recognized(.init(batch: UUID(), text: "Reply", words: [.init(text: "reply", start: 102, end: 102.2)], stableWords: 1))
+            }
+            if scenario == "typed" { c.beginTyping(event: event) }
+            let text = scenario == "mention" ? "I said hello chat" : scenario == "partial" ? "Hello" : "Hello chat"
+            let words = PhraseMatcher.words(text).enumerated().map {
+                NotificationReplyCore.Word(text: $0.element, start: (scenario == "pre-exit" ? 99 : 102) + Double($0.offset) * 0.2,
+                    end: (scenario == "pre-exit" ? 99 : 102) + Double($0.offset) * 0.2 + 0.1)
+            }
+            c.recognized(.init(batch: UUID(), text: text, words: words, stableWords: scenario == "partial" ? 1 : words.count))
+            XCTAssertTrue(c.interceptsSpeech, scenario)
+            XCTAssertNotEqual(try c.status(event: event, instance: c.instance)["reason"] as? String, "start-voice-command", scenario)
+            XCTAssertEqual(f.calls.count, 0)
+            await c.shutdown()
+        }
+    }
+
     private final class Clock { var time = 100.0; let wallBase = 1_795_500_000.0 }
     private final class Calls: @unchecked Sendable {
         let lock = NSLock(); private var values: [[String]] = []

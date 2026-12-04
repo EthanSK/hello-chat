@@ -69,6 +69,7 @@ import Foundation
     var currentTypedReadiness: (() -> Readiness)?
     var commandForms: () -> NotificationReplyCore.Commands = { .init() }
     var resetRecognition: (() -> Void)?
+    var matchesWake: ((_ text: String, _ wholeUtterance: Bool) -> Bool)?
     var finalizeRecognition: ((Double) -> Void)?
     // Generalized from acceptedReply: one typed cue per accepted notification control.
     // This does not turn guard/API cancellation reasons into spoken commands. — GPT-6.1 Sol
@@ -436,6 +437,16 @@ import Foundation
         let capture = captureReadiness(session)
         guard capture == .ready else { cancelAll(capture.rawValue); return }
         session.core.observe(recognition, now: now)
+        if session.core.canYieldUnclaimedSpeech(recognition, now: now),
+           matchesWake?(recognition.text, true) == true,
+           matchesWake?(session.spokenText, false) != true {
+            session.core.cancel("start-voice-command")
+            // This exact, still-fresh frame continues through SpeechListener's
+            // normal onText/onFrame callbacks. Do not discard or replay it.
+            // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            publish(session, preservingRecognition: true)
+            return
+        }
         if let requested = session.core.finalizeThrough { finalizeRecognition?(requested) }
         publish(session)
     }
@@ -632,11 +643,12 @@ import Foundation
                            "confirmationSeconds": limits.confirmationSeconds, "endConfirmationSeconds": limits.endConfirmationSeconds,
                            "commandDrainSeconds": limits.commandDrainSeconds, "maxHoldSeconds": limits.maxHoldSeconds]]
     }
-    private func publish(_ session: Session) {
+    private func publish(_ session: Session, preservingRecognition: Bool = false) {
         if session.core.releaseRequested, session.releaseRequestedAt == nil { session.releaseRequestedAt = now }
         for control in NotificationReplyControl.allCases where control != .stop { acknowledge(control, in: session) }
         if session.core.releaseRequested, active == session.event {
-            active = nil; resetRecognition?()
+            active = nil
+            if !preservingRecognition { resetRecognition?() }
         }
         updateVideoOwnership(session)
         let signature = session.core.phase.rawValue + ":" + session.core.reason + ":" + String(session.core.confirmingReply) + ":" + String(session.releaseAcknowledged) + ":" + String(session.relay?.sendClaimed ?? false) + ":" + String(describing: session.media)

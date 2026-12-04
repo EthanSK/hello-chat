@@ -169,6 +169,23 @@ struct NotificationReplyCore {
     }
     var releaseRequested: Bool { [.releasing, .cancelled, .unavailable, .queued, .delivered].contains(phase) }
     var confirmingReply: Bool { phase == .waiting && startCandidate != nil }
+    // A complete, separate wake belongs to H Chat, not to an unaccepted Reply
+    // prompt. Keep actual replies, pending Reply words and pre-exit speech owned.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    func canYieldUnclaimedSpeech(_ value: Recognition, now: Double) -> Bool {
+        guard phase == .waiting, spokenInputAvailable, !typedReply,
+              activation == nil, startCandidate == nil,
+              let ended = opportunityAt, let first = value.words.first,
+              let last = value.words.last, (0...value.words.count).contains(value.stableWords),
+              first.start >= ended, last.end <= now + 0.05 else { return false }
+        let tokens = Self.tokens(value.text).map(\.word)
+        guard tokens == value.words.map(\.text), !commands.matchesReply(tokens) else { return false }
+        return value.words.enumerated().allSatisfy { index, word in
+            word.start.isFinite && word.end.isFinite && word.end >= word.start &&
+                (index == 0 || (word.start >= value.words[index - 1].start &&
+                    word.start - value.words[index - 1].end <= 0.6))
+        }
+    }
     // The panel's pending End/Cancel: a timed finish control heard but not yet natively final.
     // Read-only; only evaluate() accepts or refuses it. — Claude Opus 5.5
     var confirmingFinish: NotificationReplyControl? {

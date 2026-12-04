@@ -50,6 +50,38 @@ enum CodexChatSpeed {
 
     static func physicalInputCounters() -> [UInt32] { NativePicker.inputCounters() }
 
+    // Names for the physicalInputCounters() slots, in the same order as
+    // NativePicker.inputCounters(): keyDown first, then the three mouse-down kinds.
+    static let physicalInputNames = ["key", "left_mouse", "right_mouse", "other_mouse"]
+
+    // BUG FIX (2026-12-03, Ethan: new Voice chats never reached Ultrafast).
+    // The "physical" counters read .hidSystemState, and H Chat's own global Start
+    // shortcut is posted at .cghidEventTap. A Mac Mini probe proved one such
+    // synthetic keyDown raises the hidSystemState keyDown counter by exactly 1,
+    // while postToPid and idle leave it unchanged. Model Bar's after-launch setup
+    // compared against the pre-shortcut reading, so every voice-started call
+    // cancelled itself as "physical-input-changed" before requesting Ultrafast.
+    // This returns the baseline that includes exactly that one own keyDown.
+    // Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+    // Genuine extra key presses or any mouse click still differ from it, so
+    // real user interaction keeps cancelling the setup.
+    static func includingOwnKeyDown(_ counters: [UInt32]) -> [UInt32] {
+        guard let keyDowns = counters.first else { return counters }
+        var adjusted = counters
+        adjusted[0] = keyDowns &+ 1   // UInt32 counters can wrap; never trap.
+        return adjusted
+    }
+
+    // Fixed diagnostic labels for which counters moved, e.g. "key" or
+    // "key,left_mouse". No key codes or content are ever recorded.
+    static func changedInputs(from baseline: [UInt32], to current: [UInt32]) -> String {
+        guard baseline.count == current.count else { return "shape" }
+        let names = zip(baseline, current).enumerated().compactMap { index, pair in
+            pair.0 == pair.1 ? nil : (index < physicalInputNames.count ? physicalInputNames[index] : "input\(index)")
+        }
+        return names.isEmpty ? "none" : names.joined(separator: ",")
+    }
+
     // Shared read-only native sidebar proof for Ethan's Show chat. No menu,
     // shortcut, focus or call action is performed by either reader. — GPT-6.1 Sol
     static func pinnedChatTitles(pid: Int32, launched: Date, input: [UInt32], deadline: TimeInterval,

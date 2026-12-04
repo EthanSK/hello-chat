@@ -355,6 +355,16 @@ import Foundation
                         try await transport.send(VoiceBridge.startCommand, pid)
                     }
                     lastVoicePID = pid
+                    if reuse == nil, let before = opening.dispatchInput {
+                        // The global Start shortcut was posted at the HID event tap, which
+                        // counts as one "physical" keyDown. Move the cancellation baseline
+                        // past that one own keypress before Model Bar is armed, or the
+                        // after-launch Ultrafast setup cancels itself every time.
+                        // The existing-chat button route is an AX press, not a key event,
+                        // so it keeps its pre-dispatch baseline unchanged.
+                        // Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+                        opening.dispatchInput = await settleOwnShortcutInput(before)
+                    }
                     opening.didRequestNewCall(pid: pid)
                     // Selecting the old chat is preparation, not time spent
                     // confirming a call that has not been started yet.
@@ -546,6 +556,39 @@ import Foundation
     private func clearPendingOpening(ownedBy id: UUID? = nil) {
         if let id, pendingOpeningID != id { return }
         pendingUntil = nil; pendingOpeningID = nil
+    }
+
+    // Returns the Model Bar cancellation baseline after H Chat's own global Start
+    // keypress: the pre-send reading plus exactly one keyDown.
+    //
+    // The window server may count the posted event a moment after post() returns,
+    // so wait briefly (at most `ownShortcutSettle`) for any counter to move before
+    // handing off; otherwise an early Model Bar check could still see the old
+    // value. The wait ends as soon as something is counted, normally at once.
+    // Outcomes are logged with fixed labels only:
+    //  - "counted": the counters equal before + one keyDown, the expected case.
+    //  - "extra_input": something beyond our own keypress was counted (the user
+    //    typed or clicked). The adjusted baseline still differs from the current
+    //    counters, so Model Bar correctly cancels for genuine interaction.
+    //  - "not_counted": nothing moved within the settle window. If the event is
+    //    counted later, the baseline already matches it; if it never is, the
+    //    baseline differs and Model Bar cancels, which is the old safe behaviour.
+    // Never throws: the call has already been started, so cancellation here must
+    // not drop the Model Bar handoff for it.
+    // Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+    static let ownShortcutSettle: TimeInterval = 0.25
+    private func settleOwnShortcutInput(_ before: [UInt32]) async -> [UInt32] {
+        let expected = CodexChatSpeed.includingOwnKeyDown(before)
+        let deadline = transport.now() + Self.ownShortcutSettle
+        var current = transport.physicalInput()
+        while current == before, transport.now() < deadline, !Task.isCancelled {
+            try? await transport.wait(0.01)
+            current = transport.physicalInput()
+        }
+        let outcome = current == expected ? "counted" : current == before ? "not_counted" : "extra_input"
+        diagnostics?.record("voice.shortcut.input_baseline", info: ["outcome": outcome,
+            "changed": CodexChatSpeed.changedInputs(from: expected, to: current)])
+        return expected
     }
 
     // Ethan's 2 Nov Refresh button: one fresh read so HelloChat's on/off state

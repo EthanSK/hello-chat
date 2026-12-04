@@ -20,6 +20,34 @@ import Foundation
         return core
     }
     static func main() {
+        // A complete separate wake may leave an unused notification opportunity.
+        // It must never release actual/pending replies or announcement audio.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        var unclaimed = waiting()
+        let wake = recognition("Hello chat", times: [11, 11.2])
+        unclaimed.observe(wake, now: 11.4)
+        check(unclaimed.canYieldUnclaimedSpeech(wake, now: 11.4), "final separate words may be handed back without accepting Reply")
+        check(unclaimed.canYieldUnclaimedSpeech(recognition("Hello chat", times: [11, 11.2], stable: 0), now: 11.4), "streaming words keep ordinary wake admission without an extra finalization gate")
+        check(!unclaimed.canYieldUnclaimedSpeech(recognition("Hello chat", times: [9.9, 10.1]), now: 11), "pre-exit words cannot hand off")
+        check(!unclaimed.canYieldUnclaimedSpeech(recognition("Hello chat", times: [11, 11.2]), now: 10.5), "future word timestamps refuse")
+        check(!unclaimed.canYieldUnclaimedSpeech(recognition("Hello chat", times: [11.3, 11.2]), now: 11.6), "out-of-order spans refuse")
+        check(unclaimed.canYieldUnclaimedSpeech(recognition("Hello chat", times: [11, 11.05]), now: 11.4), "normal overlapping model spans stay eligible")
+        check(!unclaimed.canYieldUnclaimedSpeech(recognition("Hello chat", times: [11, 12]), now: 12.3), "separate speech cannot be joined into a wake")
+        check(!unclaimed.canYieldUnclaimedSpeech(recognition("Reply", times: [11]), now: 11.4), "Reply retains its own ownership even with a conflicting wake")
+        var announcing = NotificationReplyCore(at: 0); announcing.audioStarted(at: 1)
+        check(!announcing.canYieldUnclaimedSpeech(wake, now: 11.4), "playing announcement never yields to ambient speech")
+        unclaimed = waiting()
+        unclaimed.observe(recognition("Reply", times: [11], stable: 0), now: 11.2)
+        check(!unclaimed.canYieldUnclaimedSpeech(wake, now: 11.4), "tentative Reply keeps ownership")
+        unclaimed = waiting()
+        unclaimed.observe(recognition("Reply yes", times: [11, 11.2]), now: 11.4)
+        check(!unclaimed.canYieldUnclaimedSpeech(wake, now: 11.4), "spoken reply content cannot become ambient commands")
+        unclaimed = NotificationReplyCore(at: 0, manualFinish: true)
+        unclaimed.audioEnded(at: 10, completed: true, now: 10)
+        check(unclaimed.beginTyping(now: 11), "typed reply fixture")
+        check(!unclaimed.canYieldUnclaimedSpeech(wake, now: 11.4), "typed reply keeps ownership")
+        unclaimed = waiting(); unclaimed.cancel("fixture")
+        check(!unclaimed.canYieldUnclaimedSpeech(wake, now: 11.4), "terminal records cannot hand off again")
         var core = waiting()
         let batch = UUID()
         core.observe(recognition("Reply yes", times: [11, 11.2], batch: batch), now: 13.4)

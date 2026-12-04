@@ -126,6 +126,31 @@ import Foundation
         check(!(await ModelBarVoiceSpeed.perform(call: invalidated.call, valid: { false }, environment: invalidated.environment)).succeeded && invalidated.requests.isEmpty, "Obsolete occurrence makes no request")
         let changedInput = Fixture()
         check(!(await ModelBarVoiceSpeed.perform(call: changedInput.call, expectedInput: [0, 0, 0, 0], environment: changedInput.environment)).succeeded && changedInput.opens == 0, "Manual input since Start prevents navigation or setup")
+        // Regression, 3 Dec 2026: H Chat's own global Start keypress is counted as
+        // one HID keyDown. With the pre-shortcut reading as baseline the setup
+        // cancelled before any request (the live "physical-input-changed" logs).
+        // With the own-keypress baseline it must reach and verify Ultrafast;
+        // a further real keypress or click must still cancel before navigation.
+        // Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+        let preShortcut: [UInt32] = [1, 2, 3, 4]
+        let ownKeyOnly = Fixture(); ownKeyOnly.input = [2, 2, 3, 4]
+        check(!(await ModelBarVoiceSpeed.perform(call: ownKeyOnly.call, expectedInput: preShortcut, environment: ownKeyOnly.environment)).succeeded
+              && ownKeyOnly.requests.isEmpty, "Old pre-shortcut baseline reproduces the self-cancellation")
+        let ownKey = Fixture(); ownKey.input = [2, 2, 3, 4]
+        let ownKeyResult = await ModelBarVoiceSpeed.perform(call: ownKey.call, modelPolicy: .latestSupportedSol,
+            expectedInput: CodexChatSpeed.includingOwnKeyDown(preShortcut), environment: ownKey.environment)
+        check(ownKeyResult.succeeded && ownKeyResult.speed == .ultrafast
+              && ownKey.requests.contains { $0.phase == .apply && $0.speed == CodexChatSpeed.Speed.ultrafast.relayValue },
+              "Own Start keypress baseline lets the new call request and verify Ultrafast")
+        for (label, after) in [("typed", [UInt32](arrayLiteral: 3, 2, 3, 4)), ("clicked", [UInt32](arrayLiteral: 2, 3, 3, 4))] {
+            let f = Fixture(); f.input = after
+            check(!(await ModelBarVoiceSpeed.perform(call: f.call, expectedInput: CodexChatSpeed.includingOwnKeyDown(preShortcut),
+                environment: f.environment)).succeeded && f.opens == 0 && f.requests.isEmpty,
+                  "Genuine \(label) input after Start still cancels before navigation")
+        }
+        check(CodexChatSpeed.includingOwnKeyDown([UInt32.max, 0, 0, 0]) == [0, 0, 0, 0], "Counter wrap never traps")
+        check(CodexChatSpeed.changedInputs(from: [2, 2, 3, 4], to: [2, 3, 3, 5]) == "left_mouse,other_mouse"
+              && CodexChatSpeed.changedInputs(from: [1], to: [1]) == "none", "Diagnostics name only fixed counter kinds")
         for phase in [ModelBarVoiceSpeed.Phase.inspect, .apply] {
             let f = Fixture(); f.onRequest = { r in if r.phase == phase { f.input[0] += 1 } }
             check(!(await ModelBarVoiceSpeed.perform(call: f.call, environment: f.environment)).succeeded, "Physical input during \(phase) cancels next stage")
