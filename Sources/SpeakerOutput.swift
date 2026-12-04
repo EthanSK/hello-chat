@@ -299,7 +299,7 @@ extension StandaloneWake {
                    patterns: commands.map(\.pattern), directOnly: true, embeddedCommand: true, onDecision: onDecision),
               let index = acceptedPatternIndex, commands.indices.contains(index), let range = acceptedRange
         else { return }
-        dispatch(commands[index].output, range)
+        dispatch(commands[index].output, transcriptRange(range))
     }
 }
 

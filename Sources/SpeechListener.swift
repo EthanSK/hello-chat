@@ -44,10 +44,12 @@ import CoreAudio
 #if DEBUG
     // The existing isolated GateModel callback fixture supplies a real admission
     // clock without opening capture. Release has no test clock or control route. — GPT-6.1 Sol
-    func commandFixtureClock(capturedAt: Double?, deadline: Double?, perform: () -> Void) {
-        let previousCapture = resultCapturedAt, previousDeadline = liveFrameDeadline
-        resultCapturedAt = capturedAt; liveFrameDeadline = deadline
-        defer { resultCapturedAt = previousCapture; liveFrameDeadline = previousDeadline }
+    func commandFixtureClock(capturedAt: Double?, deadline: Double?, inputAudioTime: Double? = nil,
+                             reset: Bool = false, continuablePause: Double? = nil, perform: () -> Void) {
+        let previousCapture = resultCapturedAt, previousDeadline = liveFrameDeadline, previousInputTime = resultInputAudioTime
+        resultCapturedAt = capturedAt; liveFrameDeadline = deadline; resultInputAudioTime = inputAudioTime
+        defer { resultCapturedAt = previousCapture; liveFrameDeadline = previousDeadline; resultInputAudioTime = previousInputTime }
+        if reset { recognitionBoundary(continuablePause: continuablePause) }
         perform()
     }
 #endif
@@ -104,9 +106,14 @@ import CoreAudio
             }
         }
     }
-    private func recognitionBoundary() {
+    // Non-nil only during onSession for the model's own between-words re-prime
+    // (SpeechUpdate.continuablePause). Every other boundary reports nil. — Claude Opus 5.5
+    private(set) var boundaryPause: Double?
+    private func recognitionBoundary(continuablePause: Double? = nil) {
         replyFinalizeTask?.cancel(); replyFinalizeTask = nil; replyFinalizeRequested = nil
         replyFinalizedThrough = -.infinity; replySpeech.boundary()
+        boundaryPause = continuablePause
+        defer { boundaryPause = nil }
         onSession?()
     }
     private struct Frame {
@@ -335,7 +342,9 @@ import CoreAudio
                     self.resultAudioSeconds = frame.audioEnd ?? audioTotal
                     if result.reset {
                         self.diagnostics?.record("speech.context.reset")
-                        self.recognitionBoundary(); timing = SpeechTimingTracker(); customSpeech = TimedCustomSpeech()
+                        // Before this frame's clock: onSession maps the interrupted context's words. — Claude Opus 5.5
+                        self.recognitionBoundary(continuablePause: result.lostAudio ? nil : result.continuablePause)
+                        timing = SpeechTimingTracker(); customSpeech = TimedCustomSpeech()
                     }
                     if result.lostAudio { self.onReplyInterruption?("recognition-audio-gap") }
                     modelAudioTime = result.audioTime

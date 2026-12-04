@@ -84,6 +84,11 @@ actor NeuralSpeech: SpeechBackend {
             let old = recentAudio.removeFirst()
             recentSeconds -= Double(old.frameLength) / old.format.sampleRate
         }
+        // Only these between-words re-primes report their measured quiet, so an unfinished
+        // command can continue across them. A notification, discontinuity or mid-speech
+        // rollover reset still reports none. — Claude Opus 5.5
+        var continuablePause: Double?
+        let quietBeforeOnset = onset.quietSeconds
         let beginsAfterPause = onset.consumed(seconds: duration, quiet: quiet)
         if beginsAfterPause || (completedUtterance && !quiet) {
             // Re-prime at an utterance onset after a long quiet gap. Retain a
@@ -91,9 +96,12 @@ actor NeuralSpeech: SpeechBackend {
             let leadIn = recentAudio
             try await resetForDiscontinuity()
             for buffer in leadIn { try await process(buffer) }
+            if !reset { continuablePause = min(quietBeforeOnset, SpeechOnset.pauseSeconds) }
             reset = true
         } else if rollover.shouldReset {
+            let rolloverQuiet = rollover.quietSeconds
             try await resetForDiscontinuity()
+            if !reset, rolloverQuiet >= SpeechRollover.pauseSeconds { continuablePause = min(rolloverQuiet, SpeechOnset.pauseSeconds) }
             reset = true
             try await process(mono)
         } else {
@@ -124,7 +132,8 @@ actor NeuralSpeech: SpeechBackend {
         return SpeechUpdate(text: changed ? text : nil, audioTime: decodedTime, reset: reset, utteranceEnded: ended,
                             wordTimings: changed ? await currentWordTimings() : nil, inputAudioTime: Double(fedSamples) / 16000,
                             recognitionRevision: UInt64(max(0, (decodedTime * 16000).rounded())),
-                            completedCommandUtterances: ended ? [CustomCommandUtterance(text)] : [])
+                            completedCommandUtterances: ended ? [CustomCommandUtterance(text)] : [],
+                            continuablePause: continuablePause)
     }
     private func currentWordTimings() async -> [(word: String, start: Double, end: Double)] {
         let tokens: [TokenTiming]

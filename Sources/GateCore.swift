@@ -996,7 +996,8 @@ struct PhrasePattern: Equatable {
         return spoken == "unmute" || spoken == "unsilence"
     }
     func matches(in tokens: [String], timings: [(word: String, start: Double, end: Double)]? = nil, forReservation: Bool = false,
-                 commandContinuation: (Range<Int>) -> Bool = { _ in false }, startingAt: Int = 0) -> [(start: Int, end: Int)] {
+                 commandContinuation: (Range<Int>) -> Bool = { _ in false }, startingAt: Int = 0,
+                 pauseJunction: PauseJunction? = nil) -> [(start: Int, end: Int)] {
         if !customArgumentKeys.isEmpty && customArgumentKeys.contains(tokens.joined()) { return [] }
         let blockSplitUn = slot.map { [.muteMicrophone, .silenceSpeakers, .pauseVideo].contains($0.action) } ?? false
         let rewindBoundaries = slot == .rewindVideoPhrase ? DesktopSpeechBoundaries.indices(words: tokens, timings: timings, gap: DesktopSpeechBoundaries.commandGapSeconds) : []
@@ -1004,7 +1005,8 @@ struct PhrasePattern: Equatable {
             RewindDuration.commandWords(tokens, after: prefix, boundaries: rewindBoundaries)
         }
         return PhraseMatcher.matches(in: tokens, phrase: text, similar: similar, ending: ending, timings: timings,
-                                     dictionaries: dictionaries, blockSplitUn: blockSplitUn, startingAt: startingAt).filter { match in
+                                     dictionaries: dictionaries, blockSplitUn: blockSplitUn, startingAt: startingAt,
+                                     pauseJunction: pauseJunction).filter { match in
             let next = tokens[safe: match.end]
             switch slot {
             case .rewindVideoPhrase:
@@ -1130,6 +1132,13 @@ enum RewindDuration {
             length: NSMaxRange(spans[range.upperBound - 1]) - spans[range.lowerBound].location))
         return raw.range(of: "(?<![\\p{L}\\p{N}])[-−+]\\s*(?:[0-9]|one\\b|two\\b|three\\b|four\\b|five\\b|six\\b|seven\\b|eight\\b|nine\\b|ten\\b|twenty\\b|thirty\\b|forty\\b|fifty\\b|sixty\\b|seventy\\b|eighty\\b|ninety\\b)|[0-9]\\s*[.,]\\s*[0-9]", options: [.regularExpression, .caseInsensitive]) != nil
     }
+}
+
+// The first word index after a recognizer pause re-prime, and the quiet that the
+// model measured before it (capped at its own reset threshold). — Claude Opus 5.5
+struct PauseJunction: Equatable {
+    let index: Int
+    let quietSeconds: Double
 }
 
 // Desktop commands can follow earlier speech in one unpunctuated ASR result.
@@ -1332,7 +1341,7 @@ struct PhraseMatcher {
     }
     static func matches(in tokens: [String], phrase: String, similar: Bool, ending: Bool = false,
                         timings: [(word: String, start: Double, end: Double)]? = nil, dictionaries: PhraseDictionaries = .init(),
-                        blockSplitUn: Bool = false, startingAt: Int = 0) -> [(start: Int, end: Int)] {
+                        blockSplitUn: Bool = false, startingAt: Int = 0, pauseJunction: PauseJunction? = nil) -> [(start: Int, end: Int)] {
         let expected = words(phrase)
         guard !expected.isEmpty else { return [] }
         let compact = expected.joined()
@@ -1361,12 +1370,12 @@ struct PhraseMatcher {
                 if firstVariantEnd == nil,
                    equivalentCompact(candidate, expected: expected, compact: compact,
                                      similar: similar, allowEndAddressEdit: ending, dictionaries: dictionaries),
-                   closeInTime(start: start, end: end, tokens: tokens, timings: timings) {
+                   closeInTime(start: start, end: end, tokens: tokens, timings: timings, pauseJunction: pauseJunction) {
                     firstVariantEnd = end
                 }
             }
             if let end = exactEnd ?? firstVariantEnd,
-               closeInTime(start: start, end: end, tokens: tokens, timings: timings) {
+               closeInTime(start: start, end: end, tokens: tokens, timings: timings, pauseJunction: pauseJunction) {
                 result.append((start, end)); start = end; found = true
             }
             // "Good bye Chat" must be one command, not a second nested "bye Chat".
@@ -1377,17 +1386,24 @@ struct PhraseMatcher {
     // Ethan's "hello ... much later ... chat" must not become a command.
     // These are model audio timestamps when exposed, with observed revision
     // times as fallback. StandaloneWake owns the separate post-keyword pause.
+    // `pauseJunction` marks the first word after the recognizer's own between-words
+    // re-prime (StandaloneWake.PauseContinuation). That reset itself needs measured
+    // quiet, so the 1.5 s word gap can't hold at that one index. Only the measured
+    // quiet is excluded from the phrase's existing total duration; word order and the
+    // remaining duration still apply. Nil keeps every other caller unchanged. — Claude Opus 5.5
     static func closeInTime(start: Int, end: Int, tokens: [String],
-                            timings: [(word: String, start: Double, end: Double)]?) -> Bool {
+                            timings: [(word: String, start: Double, end: Double)]?, pauseJunction: PauseJunction? = nil) -> Bool {
         guard let timings else { return true } // Text-only callers have no audio clock.
         guard timings.map(\.word) == tokens, start >= 0, end <= timings.count, start < end else { return false }
         let phrase = timings[start..<end]
         guard phrase.allSatisfy({ $0.start.isFinite && $0.end.isFinite && $0.end >= $0.start }),
-              let first = phrase.first, let last = phrase.last,
-              last.end - first.start <= max(3, Double(end - start) * 1.5) else { return false }
+              let first = phrase.first, let last = phrase.last else { return false }
+        let junction = pauseJunction.flatMap { $0.index > start && $0.index < end ? $0 : nil }
+        let boundaryQuiet = junction.map { min(max(0, timings[$0.index].start - timings[$0.index - 1].end), $0.quietSeconds) } ?? 0
+        guard last.end - first.start - boundaryQuiet <= max(3, Double(end - start) * 1.5) else { return false }
         for index in (start + 1)..<end {
             guard timings[index].start >= timings[index - 1].start,
-                  timings[index].start - timings[index - 1].end <= 1.5 else { return false }
+                  index == junction?.index || timings[index].start - timings[index - 1].end <= 1.5 else { return false }
         }
         return true
     }

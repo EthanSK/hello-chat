@@ -170,6 +170,13 @@ import SwiftUI
     private var speechCallScope = SpeechCallScope()
     private var latestAudioTime: Double = 0
     private var receiptWordEnds: [Double] = []
+    private var receiptWordStarts: [Double] = []
+    // Split commands (StandaloneWake.PauseContinuation): words claimed in this recognition
+    // context, the subset a carried command claimed, and the prefixes waiting for the next
+    // fragment. resetAudioPhrases clears all three. — Claude Opus 5.5
+    private var contextClaims: [StandaloneWake.PauseContinuation.Claim] = []
+    private var continuedClaims: [Range<Int>] = []
+    private var pendingPauseContinuations: (speaker: StandaloneWake.PauseContinuation?, input: StandaloneWake.PauseContinuation?)?
 
     // Use the accepted words' audio time, even when an ASR revision arrives after Voice's handoff.
     // Every speech action supplies its normal replay route here. New actions cannot opt out
@@ -179,6 +186,11 @@ import SwiftUI
                                onReserved: (UUID) -> Void = { _ in },
                                repeatAction: @escaping (UUID) -> Void) -> UUID? {
         guard let range else { return nil }
+        // Any reservation, even one disabled or covered below, keeps its words out of a carried split command.
+        let claimedStart = receiptWordStarts.indices.contains(range.lowerBound) ? receiptWordStarts[range.lowerBound] : nil
+        let claimedEnd = receiptWordEnds.indices.contains(range.upperBound - 1) ? receiptWordEnds[range.upperBound - 1] : nil
+        contextClaims.append(.init(words: range, audio: claimedStart.flatMap { start in claimedEnd.flatMap { end in
+            start.isFinite && end.isFinite && start <= end ? start..<max(end, start.nextUp) : nil } }))
         let command = repetitionKey(action)
         guard !commandAvailability.disabledIDs.contains(command) else { return nil }
         // Showing what was heard is independent of dispatch: failed or already-covered
@@ -1406,11 +1418,14 @@ import SwiftUI
             Diagnostics.shared.failure("voice.shortcuts.failed", error)
         }
         listener.onSession = { [weak self] in
+            // Read before the reset below; nil unless this is the model's pause re-prime. — Claude Opus 5.5
+            let continuing = self?.capturePauseContinuations()
             // Admit the new archive/display identity with its first actual words,
             // rather than relabelling the previous batch's held text. — GPT-6.1 Sol
             self?.pendingTranscriptBatchID = UUID()
             self?.customTranscriptHighlights.removeAll()
             self?.archive.boundary(); self?.endPhrase.resetContext(); self?.standaloneWake.resetContext(); self?.resetAudioPhrases(); self?.detectionRunning = true
+            self?.pendingPauseContinuations = continuing
             // A context reset is not the end of the opening. Keep both the M5's
             // startup capture and the independent command detector resets.
             self?.startupSpeech?.boundary()
@@ -2220,9 +2235,25 @@ import SwiftUI
 
     private func customScriptAdmissible(_ utterance: CustomCommandUtterance,
                                         command: CustomScriptPhrases.Command) -> Bool {
+        // A built-in carried across the pause owns its words, as it would in one context. — Claude Opus 5.5
         enabled && detectionRunning && !quitting && !checkingSpeech
             && !notificationReplies.interceptsSpeech && !reservesCustomPhrase(utterance.text)
+            && !continuedClaims.contains(where: { $0.overlaps(utterance.wordRange) })
             && customScriptPhrases?.command(for: utterance.text) == command
+    }
+    // Speaker and named-input commands only: their full phrases are exact, configured and
+    // multiword. Wake, End, Voice audio, fixed, value, app, show-chat and custom commands
+    // keep their existing context reset. — Claude Opus 5.5
+    private func capturePauseContinuations() -> (speaker: StandaloneWake.PauseContinuation?, input: StandaloneWake.PauseContinuation?)? {
+        guard let pause = listener.boundaryPause, enabled, detectionRunning, !quitting,
+              !notificationReplies.interceptsSpeech, !showChatDetector.protectsCommands else { return nil }
+        func capture(_ detector: StandaloneWake, _ commands: [(pattern: PhrasePattern, output: String)]) -> StandaloneWake.PauseContinuation? {
+            StandaloneWake.PauseContinuation(interrupting: detector, commands: commands.map(\.pattern), claimed: contextClaims,
+                pause: pause, capturedAt: listener.resultCapturedAt, inputAudioTime: listener.resultInputAudioTime)
+        }
+        let speaker = capture(speakerOutputDetector, activeSpeakerCommands)
+        let input = capture(switchInputNamedDetector, activeSwitchInputCommands)
+        return speaker == nil && input == nil ? nil : (speaker, input)
     }
     private func runCustomScript(for utterance: CustomCommandUtterance) {
         guard let command = customScriptPhrases?.command(for: utterance.text),
@@ -2286,6 +2317,7 @@ import SwiftUI
     }
 
     private func resetAudioPhrases() {
+        pendingPauseContinuations = nil; contextClaims.removeAll(); continuedClaims.removeAll()
         repetitions.boundary()
         spotifyVolumeRequests.removeAll()
         speedRequests.values.forEach { $0.valid = false }; speedRequests.removeAll()
@@ -3062,10 +3094,14 @@ import SwiftUI
         }
     }
     private func heard(_ text: String, timings: [(word: String, start: Double, end: Double)]) {
+        // Only the next recognized fragment may complete a carried prefix. — Claude Opus 5.5
+        let continuing = pendingPauseContinuations; pendingPauseContinuations = nil
         guard enabled else { return }
         // A rewritten transcript can have a different token layout from its timing hypothesis.
         // Never attribute its command to an unrelated word in the previous timing batch.
-        receiptWordEnds = timings.map(\.word) == PhraseMatcher.words(text) ? timings.map(\.end) : []
+        let alignedReceipt = timings.map(\.word) == PhraseMatcher.words(text)
+        receiptWordEnds = alignedReceipt ? timings.map(\.end) : []
+        receiptWordStarts = alignedReceipt ? timings.map(\.start) : []
         let transcriptDate = Date()
         if let next = pendingTranscriptBatchID, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             transcriptBatchID = next; transcriptStartedAt = transcriptDate; pendingTranscriptBatchID = nil
@@ -3093,6 +3129,17 @@ import SwiftUI
             patterns: (configuredPatterns[.showChatPhrase] ?? []).filter { !customOwnsNewStockPhrase($0, slot: .showChatPhrase) }, timings: timings)
         let ambientText = showChatDetector.protectsCommands ? "" : text
         let ambientTimings = showChatDetector.protectsCommands ? [] : timings
+        if let continuing, !showChatDetector.protectsCommands {
+            // This frame's own clock places the carried words before the fragment's first word.
+            let capturedAt = listener.resultCapturedAt, inputAudioTime = listener.resultInputAudioTime
+            let speaker = continuing.speaker?.resumed(capturedAt: capturedAt, inputAudioTime: inputAudioTime)
+            let input = continuing.input?.resumed(capturedAt: capturedAt, inputAudioTime: inputAudioTime)
+            speakerOutputDetector.continueAfterPause(speaker)
+            switchInputNamedDetector.continueAfterPause(input)
+            // Counts and timing only, never words.
+            Diagnostics.shared.record("phrase.continuation.carried", numbers: ["speaker_words": Double(speaker?.timings.count ?? 0),
+                "input_words": Double(input?.timings.count ?? 0), "pause_ms": (speaker ?? input).map { $0.pause * 1000 } ?? 0])
+        }
         // Use the same phrase and mention rules while Agent Flow records. Its
         // microphone ownership must not pause H Chat's existing recognizer.
         standaloneWake.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
@@ -3416,6 +3463,7 @@ import SwiftUI
             onDecision: { decision, _, _ in Diagnostics.shared.record("input.named.evaluated", info: ["decision": decision]) }
         ) { namedInput = ($0, $1) }
         if let namedInput {
+            if switchInputNamedDetector.acceptedAcrossPause { continuedClaims.append(namedInput.range) }
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: namedInputs.map(\.pattern))
             appCommandDetector.consume(overlapping: namedInput.range, switchPrefixes: patterns(for: .switchAppPhrase), openPrefixes: patterns(for: .openAppPhrase))
             if let id = reserveSpeech(PhraseSlot.switchInputPhrase.rawValue, target: namedInput.microphone, range: namedInput.range,
@@ -3448,13 +3496,17 @@ import SwiftUI
         // A full prefix + destination is required. Consume matching app prefixes too: the
         // generic "Switch" app prefix must not also open an app named after a speaker.
         let speakerCommands = activeSpeakerCommands
+        var speakerRange: Range<Int>?
         speakerOutputDetector.dispatchSpeaker(at: Diagnostics.now, commands: speakerCommands,
             onDecision: { decision, _, _ in Diagnostics.shared.record("speaker.phrase.evaluated", info: ["decision": decision]) }
         ) { output, range in
+            speakerRange = range
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: speakerCommands.map(\.pattern))
             appCommandDetector.consume(overlapping: range, switchPrefixes: patterns(for: .switchAppPhrase), openPrefixes: patterns(for: .openAppPhrase))
             requestSpeakerOutput(output, range: range)
         }
+        // Read after dispatch returns: the detector is mutating inside its own callback.
+        if let speakerRange, speakerOutputDetector.acceptedAcrossPause { continuedClaims.append(speakerRange) }
         let zooms = zoomPhraseDetectors.poll(at: Diagnostics.now, aliases: zoomPatterns, directOnly: true,
             onDecision: { command, decision in
                 Diagnostics.shared.record("desktop.zoom.evaluated", info: ["command": command.rawValue, "decision": decision])
@@ -3567,24 +3619,37 @@ import SwiftUI
 #if DEBUG
     private var commandFixtureTiming = SpeechTimingTracker()
     private var commandFixtureAudioTime = 0.0
-    // Feed the real listener callbacks only in an owned, isolated app-test profile.
-    // This is absent from Release and exposes no IPC or native-input test route. — GPT-6.1 Sol
-    func commandFixtureFrame(_ text: String, reset: Bool = false, enabled: Bool = true,
-                             timings: [(word: String, start: Double, end: Double)]? = nil, finalized: Bool = false,
-                             capturedAt: Double? = nil, liveDeadline: Double? = nil,
-                             replyRecognition: NotificationReplyCore.Recognition? = nil,
-                             completedCustom: [CustomCommandUtterance] = []) -> Bool {
+    private var hasCommandFixtureHome: Bool {
         guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
               home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
               FileManager.default.fileExists(atPath: home + "/control-fixture-owner") else { return false }
+        return true
+    }
+    // Exercise the actual listener boundary with the interrupted frame's clock, without
+    // recognition or device I/O. The same private-profile guard protects both fixtures. — GPT-6.1 Sol
+    func commandFixtureBoundary(pause: Double?, capturedAt: Double?, inputAudioTime: Double?) -> Bool {
+        guard hasCommandFixtureHome else { return false }
+        listener.commandFixtureClock(capturedAt: capturedAt, deadline: nil, inputAudioTime: inputAudioTime,
+                                     reset: true, continuablePause: pause) { }
+        commandFixtureTiming = SpeechTimingTracker(); commandFixtureAudioTime = 0
+        return true
+    }
+    // Feed the real listener callbacks only in an owned, isolated app-test profile.
+    // This is absent from Release and exposes no IPC or native-input test route. — GPT-6.1 Sol
+    func commandFixtureFrame(_ text: String, reset: Bool = false, enabled: Bool = true,
+                             timings: [(word: String, start: Double, end: Double)]? = nil, finalized: Bool = false,
+                             capturedAt: Double? = nil, inputAudioTime: Double? = nil, liveDeadline: Double? = nil,
+                             replyRecognition: NotificationReplyCore.Recognition? = nil,
+                             completedCustom: [CustomCommandUtterance] = []) -> Bool {
+        guard hasCommandFixtureHome else { return false }
         self.enabled = enabled
         if reset { updatePhrases(); listener.onSession?(); commandFixtureTiming = SpeechTimingTracker(); commandFixtureAudioTime = 0 }
         commandFixtureAudioTime += 0.1
         // Real onText always receives SpeechTimingTracker's aligned words, even
         // when the backend has no native spans. Empty timings are not that route.
         let aligned = commandFixtureTiming.update(text, at: commandFixtureAudioTime, supplied: timings)
-        listener.commandFixtureClock(capturedAt: capturedAt, deadline: liveDeadline) {
+        listener.commandFixtureClock(capturedAt: capturedAt, deadline: liveDeadline, inputAudioTime: inputAudioTime) {
             listener.onAudioActivity?(0.2, 0.1, aligned.last?.end ?? commandFixtureAudioTime)
             // Preserve the real callback order while testing the reply-to-wake
             // handoff; this route exists only in the isolated Debug fixture.

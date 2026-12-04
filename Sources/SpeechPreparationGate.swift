@@ -19,9 +19,11 @@ actor SpeechPreparationGate {
 }
 
 struct SpeechRollover {
+    static let pauseSeconds = 0.8
     private var seconds = 0.0
-    private var quietSeconds = 0.0
-    var shouldReset: Bool { seconds >= 120 || (seconds >= 45 && quietSeconds >= 0.8) }
+    // Read-only for the between-words boundary report (NeuralSpeech.consume). — Claude Opus 5.5
+    private(set) var quietSeconds = 0.0
+    var shouldReset: Bool { seconds >= 120 || (seconds >= 45 && quietSeconds >= Self.pauseSeconds) }
     mutating func consumed(seconds duration: Double, quiet: Bool) {
         seconds += duration
         quietSeconds = quiet ? quietSeconds + duration : 0
@@ -30,7 +32,7 @@ struct SpeechRollover {
 
 struct SpeechOnset {
     static let pauseSeconds = 2.0
-    private var quietSeconds = 0.0
+    private(set) var quietSeconds = 0.0
     var reachedPause: Bool { quietSeconds >= Self.pauseSeconds }
     mutating func consumed(seconds: Double, quiet: Bool) -> Bool {
         let beginsAfterPause = !quiet && reachedPause

@@ -79,6 +79,10 @@ struct SpeechUpdate {
     var recognitionRevision: UInt64? = nil
     var lostAudio = false // A recovery reset after dropped input is different from a normal context rollover. — GPT-6.1 Sol
     var completedCommandUtterances: [CustomCommandUtterance] = []
+    // Set only when `reset` is the model's own between-words re-prime: the measured quiet
+    // before it, capped at SpeechOnset.pauseSeconds. An unfinished command may continue
+    // across only this boundary; every other reset leaves it nil. — Claude Opus 5.5
+    var continuablePause: Double? = nil
 }
 
 protocol SpeechBackend: Actor {
