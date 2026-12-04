@@ -67,8 +67,8 @@ import XCTest
         ]
         for phrases in phraseGroups {
             let command = CustomScriptPhrases.Command(name: phrases[0], phrases: phrases, executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
-            try model.saveCustomCommand(command, at: nil, replacing: model.customCommands)
-            XCTAssertEqual(model.customCommands.last, command)
+            try model.saveCustomCommand(command, at: nil, replacing: XCTUnwrap(model.customCommands))
+            XCTAssertEqual(model.customCommands?.last, command)
             for phrase in phrases {
                 XCTAssertFalse(model.reservesCustomPhrase(phrase))
                 XCTAssertEqual(try CustomScriptPhrases.load().command(for: phrase), command)
