@@ -1871,7 +1871,7 @@ import SwiftUI
             // A Start Voice Phrase heard instead of Reply is a quiet No reply, never a warning.
             // Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
             (P(event: UUID(), phase: .cancelled, reason: "start-voice-command", spokenText: reference),
-             "No reply", "Start Voice Phrase heard instead. Nothing sent."),
+             "No reply", "No reply was started. Nothing sent."),
             (P(event: UUID(), phase: .unavailable, reason: "voiceActive", spokenText: reference), "Reply unavailable", "Available after Codex Voice ends."),
             (P(event: UUID(), phase: .cancelled, reason: "voiceActive", spokenText: reference, replyAccepted: true),
              "Reply interrupted", "Codex Voice took priority. Nothing sent."),
