@@ -189,7 +189,11 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     // Ethan uses Switch audio and Switch app frequently and asked for them nearer the top.
     // This is a stable Home order, not an inferred ranking from short diagnostic logs. — GPT-6.1 Sol
     static let homeAppSlots: [PhraseSlot] = [.switchInputPhrase, .switchAppPhrase, .openAppPhrase]
-    static let homeDesktopSlots = desktopSlots.filter { $0 != .showVoicePhrase && !homeAppSlots.contains($0) }
+    // Ethan requested personal window scripts, not built-in commands. Keep stored keys
+    // readable, but remove their Home rows and automatic command ownership.
+    // Found by Ethan. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    var isRetiredWindowPreset: Bool { self == .codexWidthHalfPhrase || self == .codexWidePhrase }
+    static let homeDesktopSlots = desktopSlots.filter { $0 != .showVoicePhrase && !homeAppSlots.contains($0) && !$0.isRetiredWindowPreset }
     // Refactor of fieldGroups: Ethan’s “one setting” for Switch/Open now applies to
     // every command, retaining all saved slots, dictionaries and sounds. — GPT-6.1 Sol
     static func settingsGroups(_ slots: [PhraseSlot]) -> [[PhraseSlot]] {
@@ -422,7 +426,7 @@ struct CommandAvailability: Equatable {
         else { defaults.set(disabledIDs.sorted(), forKey: Self.preferenceKey) }
     }
     func isEnabled(_ command: HomeCommand) -> Bool { !disabledIDs.contains(command.id) }
-    func isEnabled(_ slot: PhraseSlot) -> Bool { HomeCommand.containing(slot).map(isEnabled) ?? true }
+    func isEnabled(_ slot: PhraseSlot) -> Bool { !slot.isRetiredWindowPreset && (HomeCommand.containing(slot).map(isEnabled) ?? true) }
     mutating func setEnabled(_ value: Bool, for command: HomeCommand) {
         if value { disabledIDs.remove(command.id) } else { disabledIDs.insert(command.id) }
     }
@@ -476,8 +480,6 @@ enum PhraseList {
             ("speakerShushPhrase20261127", [(.silentPhrase, ["Shush"])]),
             ("speakerUnshushPhrase20261128", [(.unsilencePhrase, ["Unshush"])]),
             ("voiceLegacyNames20261128", [(.silentPhrase, ["Silent Chat"]), (.unsilencePhrase, ["Unsilence Chat"])]),
-            // Ethan also says “Codex width wide”; keep the same preset/cue and editable row store. — GPT-6.1 Sol
-            ("codexWidthWidePhrase20261129", [(.codexWidePhrase, ["Codex width wide"])]),
             // An editable alias of the existing video-volume action; deletion stays effective. — Claude Opus 5.5
             ("videoVolumePhrase20261129", [(.youtubeVolumePhrase, ["Video volume"])]),
             ("speakerNoShutUpPhrase20261202", [(.unsilencePhrase, ["No shut up"])]),

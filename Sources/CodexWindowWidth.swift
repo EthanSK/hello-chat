@@ -1,12 +1,28 @@
-// H Chat's spoken Codex width presets resize one verified Codex window on its saved display.
+// Personal window scripts resize one verified Codex window through --codex-window-size.
 // Geometry and the one-shot native writes are injectable, so tests never resize the live call.
-// Half is 50%; Wide uses the user's captured window-to-display ratio. — GPT-6.1 Sol
+// The script owns its fraction and display; old saved width data remains readable. — GPT-6.1 Sol
 import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
 
 struct CodexWindowWidth {
+    enum Dimension: String { case width, height }
+
+    // Personal Custom Commands invoke this explicit utility; no spoken defaults are added.
+    // The fraction is of the display's usable area, never native full-screen mode. — GPT-6.1 Sol
+    struct Command {
+        let dimension: Dimension
+        let fraction: Double
+        let display: String
+        init?(arguments: [String]) {
+            guard (2...3).contains(arguments.count), let dimension = Dimension(rawValue: arguments[0]),
+                  let fraction = Double(arguments[1]), fraction.isFinite, fraction > 0, fraction <= 1,
+                  arguments.count == 2 || UUID(uuidString: arguments[2]) != nil else { return nil }
+            self.dimension = dimension; self.fraction = fraction
+            display = arguments.count == 3 ? arguments[2].uppercased() : ""
+        }
+    }
     struct Target: Equatable {
         let pid: pid_t
         let window: CGWindowID
@@ -51,15 +67,21 @@ struct CodexWindowWidth {
     }
     let environment: Environment
 
-    // Keep the right edge on the display's usable edge. This is a horizontal preset,
-    // not a general layout: retain vertical geometry where it fits, otherwise fit the target. — GPT-6.1 Sol
-    static func frame(fraction: Double, target: Target) -> CGRect? {
+    // Width uses the usable right edge and keeps vertical geometry where it fits.
+    // Height keeps horizontal geometry and fits vertically; neither enters full screen. — GPT-6.1 Sol
+    static func frame(fraction: Double, target: Target, dimension: Dimension = .width) -> CGRect? {
         guard fraction.isFinite, fraction > 0, fraction <= 1,
               [target.usable.minX, target.usable.minY, target.usable.width, target.usable.height,
                target.frame.minX, target.frame.minY, target.frame.width, target.frame.height].allSatisfy(\.isFinite),
               target.usable.width.isFinite, target.usable.height.isFinite,
               target.usable.width > 0, target.usable.height > 0,
               target.frame.width > 0, target.frame.height > 0 else { return nil }
+        if dimension == .height {
+            let height = (target.usable.height * fraction).rounded()
+            guard height >= 1, target.frame.width <= target.usable.width else { return nil }
+            let top = min(max(target.frame.minY, target.usable.minY), target.usable.maxY - height)
+            return CGRect(x: target.frame.minX, y: top, width: target.frame.width, height: height)
+        }
         let width = (target.usable.width * fraction).rounded()
         guard width >= 1 else { return nil }
         let height = min(target.frame.height, target.usable.height)
@@ -69,17 +91,18 @@ struct CodexWindowWidth {
 
     // Revalidate the same native window and physical-input generation before each write.
     // Once a write is uncertain, stop; never retry against a replacement or another window. — GPT-6.1 Sol
-    func perform(fraction: Double) -> Outcome {
+    func perform(fraction: Double, dimension: Dimension = .width) -> Outcome {
         let e = environment
-        guard e.permitted(), let before = e.read(), let requested = Self.frame(fraction: fraction, target: before) else { return .unavailable }
+        guard e.permitted(), let before = e.read(), let requested = Self.frame(fraction: fraction, target: before, dimension: dimension) else { return .unavailable }
         if Self.close(before.frame, requested) {
             return before.paintedFrame.map({ Self.close($0, before.frame) }) ?? true ? .unchanged : .unconfirmed
         }
         guard e.permitted(), e.read() == before else { return .unavailable }
         // Native sizing can cap a growing window at the current screen edge. Move
-        // its left edge to the final anchor first, while the old smaller size fits.
+        // it to the final anchor first, while the old smaller size fits.
         // Shrinking retains the existing size-then-position order. — GPT-6.1 Sol
-        let positionFirst = requested.width > before.frame.width && !Self.close(before.frame.origin, requested.origin)
+        let grows = requested.width > before.frame.width || requested.height > before.frame.height
+        let positionFirst = grows && !Self.close(before.frame.origin, requested.origin)
         if positionFirst {
             guard e.permitted() else { return .unavailable }
             guard e.position(requested.origin) else { return .unconfirmed }

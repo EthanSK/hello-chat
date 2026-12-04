@@ -12,6 +12,23 @@ import Darwin
     static func main() {
         let arguments = Array(CommandLine.arguments.dropFirst())
         if arguments == ["--agent-control-v1"] { exit(HControlMailbox.command()) }
+        if arguments.first == "--codex-window-size" {
+            guard let command = CodexWindowWidth.Command(arguments: Array(arguments.dropFirst())) else {
+                print("invalid-window-size"); exit(2)
+            }
+            // Run only the existing guarded native window controller. This utility does not
+            // start another listener, show H Chat, change a call or play a cue. — GPT-6.1 Sol
+            let screens = MainActor.assumeIsolated { CodexWindowWidth.screens() }
+            guard let native = CodexWindowWidth.Native(display: command.display, screens: screens) else {
+                print("window-unavailable"); exit(1)
+            }
+            let outcome = CodexWindowWidth(environment: native.environment).perform(fraction: command.fraction, dimension: command.dimension)
+            Diagnostics.shared.record("custom.window_size", numbers: ["fraction": command.fraction],
+                info: ["dimension": command.dimension.rawValue, "result": outcome.rawValue])
+            Diagnostics.shared.flush()
+            print(outcome.rawValue)
+            exit(outcome == .confirmed || outcome == .unchanged ? 0 : 1)
+        }
         if arguments == ["--preview-notification-replies"] || Bundle.main.object(forInfoDictionaryKey: "HChatNotificationReplyPreview") as? Bool == true {
             MainActor.assumeIsolated { NotificationReplyPreview.run() }; return
         }
@@ -1477,7 +1494,6 @@ struct CommandPhrasesView: View {
             if let first = slots.first {
                 RepeatCountToggle(command: first.rawValue, example: repeatExample(first))
             }
-            if slots.contains(.codexWidthHalfPhrase) { CodexWidthSettingsView(model: model) }
             if slots.contains(.switchInputPhrase) {
                 InputSwitchSettingsView(model: model, inputs: model.switchInputMicrophones, commandInputs: model.inputs)
             }
@@ -1578,41 +1594,6 @@ struct CommandPhrasesView: View {
         switch field {
         case .main(let slot): model.commitPhraseRow(slot, id: nil)
         case .row(let id): if let slot = model.phraseSlot(containing: id) { model.commitPhraseRow(slot, id: id) }
-        }
-    }
-}
-
-// The existing per-command editor owns these two presets. Capture reads the current window;
-// changing settings never applies a resize. — GPT-6.1 Sol
-private struct CodexWidthSettingsView: View {
-    @ObservedObject var model: GateModel
-    @State private var screens = NSScreen.screens
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Picker("Display", selection: $model.codexWidthSettings.display) {
-                Text("Codex window’s display").tag("")
-                ForEach(screens, id: \.self) { screen in
-                    Text(screen.localizedName).tag(WindowDisplay.identifier(screen))
-                }
-                if !model.codexWidthSettings.display.isEmpty,
-                   !screens.contains(where: { WindowDisplay.identifier($0) == model.codexWidthSettings.display }) {
-                    Text("Saved display (disconnected)").tag(model.codexWidthSettings.display)
-                }
-            }.accessibilityIdentifier("codexWidthDisplay")
-            Text("Half: 50%")
-            HStack {
-                if let fraction = model.codexWidthSettings.fraction(for: .wide) {
-                    Text("Wide: " + (fraction * 100).formatted(.number.precision(.fractionLength(1))) + "%")
-                } else { Text("Wide: not set") }
-                Spacer()
-                Button("Use current Codex width") { model.captureCodexWide() }
-                    .accessibilityIdentifier("captureCodexWide")
-            }
-            Text("Both sizes align to the display’s right edge. Height and vertical position stay the same when they fit.")
-                .font(.caption).foregroundStyle(.secondary)
-            if let status = model.codexWidthCaptureStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
-        }.onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
-            screens = NSScreen.screens
         }
     }
 }

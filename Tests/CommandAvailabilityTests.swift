@@ -4,9 +4,11 @@ import Foundation
 @main enum CommandAvailabilityTests {
     static func main() {
         let commands = HomeCommand.all
-        precondition(commands.count == 29) // Switch input is independent of speaker output and Voice mute.
+        precondition(commands.count == 28) // Personal window scripts have no built-in Home row.
         precondition(Set(commands.map(\.id)).count == commands.count)
-        precondition(Set(commands.flatMap(\.slots)) == Set(PhraseSlot.allCases), "Every current phrase slot inherits a command switch")
+        precondition(Set(commands.flatMap(\.slots)) == Set(PhraseSlot.allCases.filter { !$0.isRetiredWindowPreset }), "Every active phrase slot inherits a command switch")
+        precondition(HomeCommand.containing(.codexWidthHalfPhrase) == nil && HomeCommand.containing(.codexWidePhrase) == nil)
+        precondition(!CommandAvailability().isEnabled(.codexWidthHalfPhrase) && !CommandAvailability().isEnabled(.codexWidePhrase))
         // Ethan moved his frequently used audio/app commands first and Dot last.
         // The remaining commands retain their previous relative order.
         precondition(commands.prefix(3).map(\.id) == ["speakerOutput", PhraseSlot.switchInputPhrase.rawValue, PhraseSlot.switchAppPhrase.rawValue])

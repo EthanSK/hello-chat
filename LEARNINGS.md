@@ -759,3 +759,8 @@ Native AXRaise of the exact existing H Chat window can show it without changing 
 ### 3 December 2026 — Mac input command configuration
 
 The spoken Switch input command selects the native default-input property. Its destination follows the existing Command microphone by default; an optional separate choice and priority list reuse MicrophoneInputs, its UI and its existing device notifications. Do not hardcode personal hardware or change the command-capture choice when editing this destination. Explicit disconnected devices refuse; priority entries use the existing first-connected/system-default fallback. Native write success requires the same device UID plus readback, and an already-selected input is a no-op. Keep call-specific microphone overrides separate from the Mac default.
+
+## 4 December 2026 — Personal window commands
+
+- Ethan explicitly wanted the Codex width presets as personal Custom Commands. A request to configure his own spoken script must not become a new built-in Home command for everyone. The 29 November request already said custom commands; the later built-in implementation lost that scope.
+- Preserve existing native window ownership, physical-input and final-frame checks when exposing them to a personal script. Width and height are independent: full height fills the usable screen outside the menu bar and Dock, while tall uses three quarters. Retired built-in phrases must no longer reserve the same custom phrases.

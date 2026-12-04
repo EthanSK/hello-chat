@@ -245,13 +245,13 @@ import CoreGraphics
 
         let configuration = PhraseConfiguration(rows: Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.map { ($0, [$0.defaultText]) }))
         check(configuration.issues.isEmpty, "New shipped defaults have no phrase-owner conflict")
-        let home = HomeCommand.containing(.codexWidthHalfPhrase)
-        check(home?.slots == [.codexWidthHalfPhrase, .codexWidePhrase] && home?.title == "Codex width", "One discoverable editor includes both independent presets")
+        check(HomeCommand.containing(.codexWidthHalfPhrase) == nil && HomeCommand.containing(.codexWidePhrase) == nil,
+              "Personal width commands do not ship as a built-in Home row")
         PhraseList.seedDefaults(in: defaults)
         let extra = PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))
-        check(extra[.codexWidePhrase]?.contains("Codex width wide") == true, "The naturally requested Wide wording ships as an editable default")
+        check(extra[.codexWidePhrase] == nil, "Fresh users receive no personal Wide alias")
         let patterns = Dictionary(uniqueKeysWithValues: CodexWidthPreset.allCases.map { preset in
-            (preset, (configuration.phrases(for: preset.slot) + (extra[preset.slot] ?? [])).map { PhrasePattern(slot: preset.slot, text: $0, similar: false, dictionaries: .init()) })
+            (preset, (configuration.phrases(for: preset.slot) + (preset == .wide ? ["Codex width wide"] : [])).map { PhrasePattern(slot: preset.slot, text: $0, similar: false, dictionaries: .init()) })
         })
         func detected(_ text: String) -> [CodexWidthPreset] {
             var detector = CommandPhraseDetectors<CodexWidthPreset>()
@@ -283,6 +283,29 @@ import CoreGraphics
         check(owned.perform(fraction: 0.5) == .confirmed && sizes == 1 && positions == 1, "The first real effect owns bounded completion past capture expiry")
         permission.invalidate()
         check(owned.perform(fraction: 0.5) == .unavailable && sizes == 1 && positions == 1, "Cancellation still prevents every later write")
+        let tall = CodexWindowWidth.frame(fraction: 0.75, target: before, dimension: .height)!
+        check(tall.height == (before.usable.height * 0.75).rounded() && tall.minX == before.frame.minX && tall.width == before.frame.width,
+              "Tall uses three quarters of usable height and preserves horizontal geometry")
+        let full = CodexWindowWidth.frame(fraction: 1, target: before, dimension: .height)!
+        check(full.minY == before.usable.minY && full.height == before.usable.height && full.width == before.frame.width,
+              "Full height excludes menu bar and Dock without changing width")
+        current = before; sizes = 0; positions = 0
+        let heightController = CodexWindowWidth(environment: .init(read: { current }, resize: { size in
+            sizes += 1; current = target(frame: CGRect(origin: current.frame.origin, size: size)); return true
+        }, position: { point in
+            positions += 1; current = target(frame: CGRect(origin: point, size: current.frame.size)); return true
+        }))
+        check(heightController.perform(fraction: 1, dimension: .height) == .confirmed && current.frame == full,
+              "Full height completes through the same guarded native write sequence")
+        check(sizes == 1 && positions == 1, "Height uses one size and one position write")
+        check(heightController.perform(fraction: 1, dimension: .height) == .unchanged && sizes == 1 && positions == 1,
+              "Repeated full height does not write again")
+        check(CodexWindowWidth.Command(arguments: ["height", "0.75"])?.dimension == .height,
+              "Personal script arguments accept a valid height fraction")
+        for invalid in [["height"], ["height", "0"], ["height", "1.1"], ["height", "nan"], ["height", "inf"],
+                        ["depth", "0.5"], ["width", "0.5", "not-a-display"], ["width", "0.5", "", "extra"]] {
+            check(CodexWindowWidth.Command(arguments: invalid) == nil, "Invalid utility arguments do not reach native writes")
+        }
         // Native AX acknowledged the left move before the visible window completed it. A
         // resize at the intermediate x=1508 was capped to1932,55 short of1987. Model both
         // measured frame channels, not an arbitrary sleep or extra size write. — GPT-6.1 Sol
