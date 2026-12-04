@@ -23,6 +23,13 @@ swiftc -swift-version 5 -parse-as-library Sources/NotificationReplyOrigin.swift 
 "$build_dir/NotificationReplyRelayArrivalTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/TranscriptArchive.swift Sources/AgentControlMailbox.swift Sources/AgentControlArchive.swift Tests/AgentControlTests.swift -o "$build_dir/AgentControlTests"
 "$build_dir/AgentControlTests"
+# The MCP server over a fake transport, a temporary mailbox and its own stdio loop, all in a
+# private fixture home; it never reaches the installed app. — Claude Opus 5.5
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/AgentControlMailbox.swift Sources/AgentControlMCP.swift Tests/AgentControlMCPTests.swift -o "$build_dir/AgentControlMCPTests"
+mcp_home=$(mktemp -d "${build_dir:A}/mcp-fixture-home.XXXXXX")
+mcp_home=${mcp_home:A}
+CFFIXED_USER_HOME="$mcp_home" "$build_dir/AgentControlMCPTests" "$mcp_home" "$PWD/Resources/AgentGuide.md" "$PWD/AGENTS.md"
+rm -rf -- "$mcp_home"
 swiftc -swift-version 5 -parse-as-library Sources/CommandRepetition.swift Tests/CommandRepetitionTests.swift -o "$build_dir/CommandRepetitionTests"
 "$build_dir/CommandRepetitionTests"
 swiftc -swift-version 5 -parse-as-library Sources/SavedWindowFrame.swift Tests/SavedWindowFrameTests.swift -o "$build_dir/SavedWindowFrameTests" -framework AppKit
@@ -96,6 +103,8 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/InputAu
 "$build_dir/InputPolicyTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/InputAudioLevel.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Sources/MicrophoneInputs.swift Sources/SystemInputSwitch.swift Sources/MicrophoneCapture.swift Sources/DockMonitor.swift Sources/ResourceUsage.swift Tests/InputSwitchTests.swift -o "$build_dir/InputSwitchTests" -framework AppKit -framework ApplicationServices -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework IOKit
 "$build_dir/InputSwitchTests"
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/InputAudioLevel.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Sources/MicrophoneInputs.swift Sources/SystemInputSwitch.swift Sources/MicrophoneCapture.swift Sources/DockMonitor.swift Sources/ResourceUsage.swift Tests/NamedMicrophoneFallbackTests.swift -o "$build_dir/NamedMicrophoneFallbackTests" -framework AppKit -framework ApplicationServices -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework IOKit
+"$build_dir/NamedMicrophoneFallbackTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/InputAudioLevel.swift Sources/SpeechContinuity.swift Tests/SpeechContinuityTests.swift -o "$build_dir/SpeechContinuityTests"
 "$build_dir/SpeechContinuityTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/InputAudioLevel.swift Sources/SpeechContinuity.swift Tests/SpeechCommandAdmissionTests.swift -o "$build_dir/SpeechCommandAdmissionTests"
@@ -169,6 +178,8 @@ swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources
 "$build_dir/FeedbackSoundTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/PhraseHighlights.swift Tests/PhraseHighlightTests.swift -o "$build_dir/PhraseHighlightTests"
 "$build_dir/PhraseHighlightTests"
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/StartupSpeech.swift Sources/SpokenCommandJournal.swift Sources/SpeakerOutput.swift Sources/NativeOutputRouting.swift Sources/PhraseHighlights.swift Tests/PluralPhraseTests.swift -o "$build_dir/PluralPhraseTests"
+"$build_dir/PluralPhraseTests"
 
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Tests/AppPathsTests.swift -o "$build_dir/AppPathsTests"
 "$build_dir/AppPathsTests"

@@ -442,6 +442,70 @@ struct CommandAvailability: Equatable {
     }
 }
 
+// Ethan, 4 December 2026: “anything should allow the plural … check box on by default … in the
+// settings of each phrase”. Plurals are on for every command except Start and End Voice Phrase.
+// Only the off choices are stored, like CommandAvailability, so missing and future commands
+// get plurals without rewriting phrases, spellings or other settings. — Claude Opus 5.5
+struct CommandPlurals: Equatable {
+    static let preferenceKey = "singularOnlyCommands"
+    private(set) var disabledIDs: Set<String>
+    init(disabledIDs: Set<String> = []) { self.disabledIDs = disabledIDs }
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        .init(disabledIDs: Set(defaults.stringArray(forKey: preferenceKey) ?? []))
+    }
+    func save(to defaults: UserDefaults = .standard) {
+        if disabledIDs.isEmpty { defaults.removeObject(forKey: Self.preferenceKey) }
+        else { defaults.set(disabledIDs.sorted(), forKey: Self.preferenceKey) }
+    }
+    // Wake and End never take generated forms, so plurals add no new start or end trigger.
+    static func applies(to command: HomeCommand) -> Bool {
+        !command.slots.contains { $0.action == .wake || $0.action == .end }
+    }
+    static var eligible: [HomeCommand] { HomeCommand.all.filter(applies) }
+    func isEnabled(_ command: HomeCommand) -> Bool { Self.applies(to: command) && !disabledIDs.contains(command.id) }
+    func isEnabled(_ slot: PhraseSlot) -> Bool { !slot.isRetiredWindowPreset && (HomeCommand.containing(slot).map(isEnabled) ?? false) }
+    mutating func setEnabled(_ value: Bool, for command: HomeCommand) {
+        guard Self.applies(to: command) else { return }
+        if value { disabledIDs.remove(command.id) } else { disabledIDs.insert(command.id) }
+    }
+}
+
+// The one plural rule, shared by phrase rows, their spellings, Switch audio prefixes and Switch
+// input names' prefixes. When a phrase of two or more words ends in a listed countable command
+// noun, its plural adds a regular “s” to that last word: “Switch output” → “Switch outputs”.
+// No other English form is generated. A singular determiner keeps its noun singular (“Pause this
+// video”), and a one-word phrase is never inflected, so ordinary words don't become commands.
+// Speaker, microphone and app names are user-owned destinations and stay exactly as saved.
+// — Claude Opus 5.5
+enum PluralForms {
+    static let nouns: Set<String> = ["app", "application", "device", "headphone", "input", "mic", "microphone", "output",
+                                     "song", "speaker", "tab", "track", "transcription", "vid", "video", "window"]
+    private static let singularDeterminers: Set<String> = ["a", "an", "another", "each", "every", "one", "that", "this"]
+    static func plural(of text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = PhraseMatcher.words(trimmed)
+        guard words.count >= 2, let last = words.last, nouns.contains(last),
+              !singularDeterminers.contains(words[words.count - 2]),
+              let end = trimmed.unicodeScalars.lastIndex(where: { CharacterSet.alphanumerics.contains($0) }) else { return nil }
+        let ending = trimmed.unicodeScalars[end]
+        let suffix = CharacterSet.uppercaseLetters.contains(ending) && ending.properties.changesWhenLowercased ? "S" : "s"
+        let split = trimmed.unicodeScalars.index(after: end)
+        let plural = String(trimmed.unicodeScalars[..<split]) + suffix + String(trimmed.unicodeScalars[split...])
+        return plural.count <= 120 ? plural : nil
+    }
+    // Custom-script phrases are exact and user-owned. A generated form that appears inside one,
+    // word for word, is withheld so a built-in plural never starts reserving that phrase.
+    static func appears(_ text: String, inAny phrases: [String]) -> Bool {
+        let words = PhraseMatcher.words(text)
+        guard !words.isEmpty else { return false }
+        return phrases.contains { phrase in
+            let literal = PhraseMatcher.words(phrase)
+            return literal.count >= words.count
+                && (0...(literal.count - words.count)).contains { literal[$0..<($0 + words.count)].elementsEqual(words) }
+        }
+    }
+}
+
 // One editor lease across Home and Settings; the edited row stays put until its sheet closes. — GPT-6.1 Sol
 struct CommandEditorRequest: Identifiable, Equatable {
     enum Origin: Equatable { case home, settings }
@@ -747,7 +811,11 @@ struct PhraseDictionaries: Equatable {
         normalized = spellings.mapValues { Set($0.map { PhraseMatcher.words($0).joined() }) }
         spans = normalized.mapValues { $0.map(\.count).max() ?? 0 }
     }
-    init(savedByTrigger saved: [String: [String]], active configuration: PhraseConfiguration? = nil) {
+    // `plurals` adds PluralForms to commands whose Plurals choice is on. `literalPhrases` are
+    // custom-script phrases: a generated plural never claims words inside one, so an existing
+    // script keeps its exact phrase. Without `plurals` this is the previous derivation. — Claude Opus 5.5
+    init(savedByTrigger saved: [String: [String]], active configuration: PhraseConfiguration? = nil,
+         plurals: CommandPlurals? = nil, literalPhrases: [String] = []) {
         var owners: [String: PhraseAction] = [:]
         if let configuration {
             for slot in PhraseSlot.allCases {
@@ -778,7 +846,46 @@ struct PhraseDictionaries: Equatable {
             // and withhold the conflicting alternative until that exact trigger is removed.
             forms[destination] = respectingExactClaims(entries, for: slot)
         }
+        if let configuration, let plurals {
+            Self.addPlurals(to: &forms, configuration: configuration, plurals: plurals, literalPhrases: literalPhrases,
+                            current: { slot, phrase in respectingExactClaims(slot.stockSpellings(for: phrase), for: slot) })
+        }
         self.init(forms)
+    }
+    // Plurals are derived like built-in spellings: never saved, recomputed from the current
+    // phrases and effective spellings, so a deleted spelling's plural goes with it and an
+    // explicit spelling list is never rewritten. A plural is withheld when any phrase or
+    // spelling already has those exact words, when two actions would generate it, or when a
+    // custom-script phrase contains it. — Claude Opus 5.5
+    private static func addPlurals(to forms: inout [String: [String]], configuration: PhraseConfiguration, plurals: CommandPlurals,
+                                   literalPhrases: [String], current: (PhraseSlot, String) -> [String]) {
+        var claims: [String: Set<PhraseAction>] = [:]
+        var bases: [(slot: PhraseSlot, destination: String, forms: [String])] = []
+        for slot in PhraseSlot.allCases where !slot.isRetiredWindowPreset {
+            for phrase in configuration.phrases(for: slot) {
+                let destination = slot.isDefault(phrase) ? PhraseList.key(phrase) : slot.spellingKey(for: phrase)
+                let effective = forms[destination] ?? current(slot, phrase)
+                for text in [phrase] + effective { claims[PhraseList.key(text), default: []].insert(slot.action) }
+                if plurals.isEnabled(slot) { bases.append((slot, destination, [phrase] + effective)) }
+            }
+        }
+        var generated: [String: Set<PhraseAction>] = [:]
+        var candidates: [(slot: PhraseSlot, destination: String, existing: [String], added: [String])] = []
+        for base in bases {
+            var seen = Set(base.forms.map(PhraseList.key)), added: [String] = []
+            for plural in base.forms.compactMap(PluralForms.plural(of:)) {
+                let key = PhraseList.key(plural)
+                // Words some phrase or spelling already has stay with their current owner.
+                guard seen.insert(key).inserted, claims[key] == nil, !PluralForms.appears(plural, inAny: literalPhrases) else { continue }
+                generated[key, default: []].insert(base.slot.action)
+                added.append(plural)
+            }
+            if !added.isEmpty { candidates.append((base.slot, base.destination, Array(base.forms.dropFirst()), added)) }
+        }
+        for candidate in candidates {
+            let accepted = candidate.added.filter { generated[PhraseList.key($0)] == [candidate.slot.action] }
+            if !accepted.isEmpty { forms[candidate.destination] = candidate.existing + accepted }
+        }
     }
     subscript(_ key: String) -> [String]? { spellings[key] }
     func contains(_ candidate: String, for key: String) -> Bool { normalized[key]?.contains(candidate) == true }

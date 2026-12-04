@@ -806,3 +806,13 @@ A completed custom command previously suppressed a later quiet-final command in 
 ## Bambu Studio spoken-name resolution (4 December 2026)
 
 A direct Show/Open request must resolve an exact installed name or app spelling. Bambu Studio can be transcribed as Bamboo Studio; its bundle identity is com.bambulab.bambu-studio. Add portable names through the existing append-only AppNameSpellings upgrade, retaining explicit empty/deleted overrides and alias conflicts. The detector/resolver fixture reproduces the old refusal and covers both names, Show/Open/Switch forms and mention/negation guards without native app actions. Managed Mini:17 focused,340 desktop and190 spelling checks passed. Real native activation remains a separate acceptance check.
+
+
+### 2026-12-04 — Named input fallbacks, plural forms and agent startup
+
+- Keep per-name microphone fallbacks in the existing device phrase pairing, with exact UIDs and the shared MicrophonePriority editing rules. A USB dongle and a Bluetooth headset with the same marketing name remain separate devices. Editing never changes the live route. — Claude Opus 5.5
+- Generated plurals are derived spellings, not another saved phrase store. Respect explicit spellings/deletions, global alternate-spelling choice, other command owners and exact custom-script phrases. Their editor caption must use those same conflicts. — Claude Opus 5.5; caption reconciliation GPT-6.1 Sol
+- An MCP client closing stdin must not erase the response to already-submitted work. The initial two-second EOF grace ended before the existing mailbox's accepted-receipt boundary; an actual stdio/private-mailbox fixture reproduced a completed handler with no client receipt. Drain admitted bounded requests through their existing boundary, without a new grace timer or retry. Found and fixed by GPT-6.1 Sol.
+- Bundle agent guidance from its canonical resource and the public project AGENTS.md from its own source. Include the full public AGENTS text in startup/discovery and expose it separately; never read private global instructions for an MCP client. Startup text is offered to the client, which decides what reaches its model. — GPT-6.1 Sol
+
+- The named-microphone validator must preserve both word-prefix conflicts between names and compact-prefix conflicts between expanded commands. A sorted active-prefix chain replaces both quadratic scans without changing their destination ownership rule; retain the original all-pairs implementation only as an offline parity oracle. The supported 2,000-name case exposed the cost on a worker, rather than attributing ordinary runtime CPU to it. Found and fixed by GPT-6.1 Sol.

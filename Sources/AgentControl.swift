@@ -201,10 +201,19 @@ import Foundation
             let result = model.desktopCommands.zoom(direction) { sent = true }
             return .init(sent ? .sent : .unavailable, message: result.message)
         }
-        add("input.selectConfigured", "action") { [model] request in
+        // Optional `microphone` is a named entry's ID from settings.read, the same exact-UID
+        // target as “Switch input to <name>”: its chosen microphone, then its own ordered
+        // fallbacks. Without it, the phrase-alone destination. — Claude Opus 5.5
+        operations["input.selectConfigured"] = Operation(kind: "action", fields: [:], optionalFields: ["microphone": .uuid]) { [model] request in
+            let named = request.arguments["microphone"] == nil ? nil : request.string("microphone").lowercased()
+            let entry = named.flatMap { id in model.switchInputNamedMicrophones.microphones.first { $0.id.uuidString.lowercased() == id } }
+            if named != nil, entry?.isComplete != true {
+                throw HControlFailure.unavailable("Unknown named microphone, or no microphone is chosen for it. Read settings.read.")
+            }
             try request.checkExpiry()
-            let result = model.selectConfiguredInput(valid: { request.current(at: Date().timeIntervalSince1970) })
-            return .init(result == .confirmed ? .confirmed : (result == .unconfirmed ? .unknown : .unavailable), message: result.message)
+            let result = model.selectConfiguredInput(microphone: entry?.id.uuidString, valid: { request.current(at: Date().timeIntervalSince1970) })
+            let message = result == .unavailable ? (entry.map(GateModel.namedUnavailableMessage) ?? result.message) : result.message
+            return .init(result == .confirmed ? .confirmed : (result == .unconfirmed ? .unknown : .unavailable), message: message)
         }
         add("music.toggle", "action") { [model] _ in
             var sent = false
@@ -370,9 +379,22 @@ import Foundation
 }
 
 enum HControlField {
-    case text, uuid, bool, integer(ClosedRange<Int>), number(ClosedRange<Double>), oneOf([String]), speakerSettings
+    case text, uuid, bool, integer(ClosedRange<Int>), number(ClosedRange<Double>), oneOf([String]), speakerSettings, namedMicrophones
+    // Bounds for one complete Switch input microphone list from an agent. — Claude Opus 5.5
+    static let namedMicrophoneLimit = 50, namedMicrophoneNames = 40, nameLength = 120
     var schema: [String: Any] {
         switch self {
+        case .namedMicrophones:
+            let entry: [String: Any] = ["type": "object", "additionalProperties": false, "required": ["names"], "properties": [
+                "id": ["type": "string", "format": "uuid", "description": "Keep an existing entry's ID from settings.read; omit for a new entry."],
+                "names": ["type": "array", "minItems": 1, "maxItems": Self.namedMicrophoneNames,
+                          "items": ["type": "string", "maxLength": Self.nameLength]] as [String: Any],
+                "uid": ["type": "string", "maxLength": 1024,
+                        "description": "A microphone UID from devices, \"\" for the command microphone, or omit for not chosen yet."],
+                "fallbacks": ["type": "array", "maxItems": SwitchInputMicrophone.fallbackLimit, "uniqueItems": true,
+                              "items": ["type": "string", "minLength": 1, "maxLength": 1024],
+                              "description": "Ordered microphone UIDs from devices, tried only when uid's microphone isn't connected. Omit to keep this entry's saved fallbacks; [] clears them."] as [String: Any]] as [String: Any]]
+            return ["type": "array", "maxItems": Self.namedMicrophoneLimit, "items": entry]
         case .text: return ["type":"string", "maxLength": 32768]
         case .uuid: return ["type":"string", "format":"uuid"]
         case .bool: return ["type":"boolean"]
@@ -399,6 +421,21 @@ enum HControlField {
             guard let object = value as? [String: Any], Set(object.keys).isSubset(of: ["prefixes","destinations","prefixSpellings"]),
                   let rows = object["destinations"] as? [[String: Any]], rows.allSatisfy({ Set($0.keys) == ["id","names","output"] }) else { return false }
             return true
+        case .namedMicrophones:
+            guard let rows = value as? [[String: Any]], rows.count <= Self.namedMicrophoneLimit else { return false }
+            var ids = Set<UUID>()
+            return rows.allSatisfy { row in
+                guard Set(row.keys).isSubset(of: ["id", "names", "uid", "fallbacks"]),
+                      let names = row["names"] as? [String], (1...Self.namedMicrophoneNames).contains(names.count),
+                      names.allSatisfy({ $0.count <= Self.nameLength }) else { return false }
+                if let uid = row["uid"] { guard let text = uid as? String, text.count <= 1024 else { return false } }
+                if let raw = row["fallbacks"] {
+                    guard let uids = raw as? [String], uids.count <= SwitchInputMicrophone.fallbackLimit, Set(uids).count == uids.count,
+                          uids.allSatisfy({ !$0.isEmpty && $0.count <= 1024 }) else { return false }
+                }
+                if let raw = row["id"] { guard let id = (raw as? String).flatMap(UUID.init(uuidString:)), ids.insert(id).inserted else { return false } }
+                return true
+            }
         }
     }
     static func numberValue(_ value: Any) -> Double? {

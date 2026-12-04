@@ -22,8 +22,11 @@ struct CommandSettingsHost: ViewModifier {
                 if request.command == .speakerOutput {
                     SpeakerOutputEditor(initial: model.speakerOutputSettings,
                         otherPatterns: model.speakerOutputConflictingPhrases,
+                        literalPhrases: (model.customCommands ?? []).flatMap(\.phrases),
                         initialEnabled: model.commandAvailability.isEnabled(.speakerOutput),
                         saveEnabled: { model.setCommandEnabled($0, command: .speakerOutput) },
+                        initialPlurals: model.commandPlurals.isEnabled(.speakerOutput),
+                        savePlurals: { model.setCommandPlurals($0, command: .speakerOutput) },
                         preview: model.previewSound, save: model.saveSpeakerOutputSettings)
                 } else {
                     CommandPhrasesView(model: model, slots: request.command.slots)
@@ -48,6 +51,38 @@ struct CommandEnabledToggle: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+}
+
+// Ethan's default-on plural choice (4 December 2026), beside Repeat count, with its explanation
+// directly below. `example` is a plural recognition actually uses, or nil. — Claude Opus 5.5
+struct CommandPluralsToggle: View {
+    let command: HomeCommand
+    @Binding var isOn: Bool
+    let example: String?
+    var hasAlternateSpellings = true
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Plurals", isOn: $isOn)
+                .toggleStyle(.checkbox)
+                .help("When a phrase ends in a word such as output, input, speaker, mic, app, video or track, also hear it with an “s”. Speaker, microphone and app names stay exactly as saved.")
+                .accessibilityIdentifier(command.id + "Plurals")
+            Text(caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(command.id + "PluralsExplanation")
+        }
+    }
+    private var caption: String {
+        guard isOn else { return "Adds no extra plurals. Saved phrases and spellings stay available." }
+        guard hasAlternateSpellings else { return "Turn on Recognize alternate spellings in Settings to use added plurals." }
+        if let example { return "Also hears “\(example)”." }
+        return "Applies when a phrase ends in a word such as output, app or video."
+    }
+    // The first saved phrase whose plural this command's own recognizer accepts. — Claude Opus 5.5
+    static func example(phrases: [String], recognizes: (String, String) -> Bool) -> String? {
+        for phrase in phrases {
+            if let plural = PluralForms.plural(of: phrase), recognizes(phrase, plural) { return plural }
+        }
+        return nil
     }
 }
 

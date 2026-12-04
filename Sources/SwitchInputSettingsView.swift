@@ -11,6 +11,7 @@ struct SwitchInputSettingsView: View {
     @ObservedObject var inputs: MicrophoneInputs
     @ObservedObject var commandInputs: MicrophoneInputs
     @State private var editingPriority = false
+    @State private var editingFallbacks: FallbackSheet?
     @FocusState private var focusedName: NameField?
     @State private var addedName: NameField?
 
@@ -19,6 +20,7 @@ struct SwitchInputSettingsView: View {
         let microphone: UUID
         let index: Int
     }
+    struct FallbackSheet: Identifiable { let id: UUID }
 
     private var microphones: [SwitchInputMicrophone] { model.switchInputNamedMicrophones.microphones }
     private var prefix: String {
@@ -39,6 +41,9 @@ struct SwitchInputSettingsView: View {
             if let field { focusedName = field; addedName = nil }
         }
         .sheet(isPresented: $editingPriority) { MicrophonePriorityEditor(inputs: inputs, title: "Mac input") }
+        .sheet(item: $editingFallbacks) { sheet in
+            SwitchInputFallbackEditor(model: model, inputs: inputs, commandInputs: commandInputs, id: sheet.id, prefix: prefix)
+        }
     }
 
     // MARK: Named microphones
@@ -88,6 +93,7 @@ struct SwitchInputSettingsView: View {
                     }
                 }
                 .accessibilityIdentifier("switchInputMicrophoneDevice")
+                fallbacks(entry)
                 Text("Names").font(.caption).foregroundStyle(.secondary)
                 ForEach(Array(entry.names.indices), id: \.self) { index in
                     HStack {
@@ -114,6 +120,23 @@ struct SwitchInputSettingsView: View {
             .padding(4)
         } label: {
             Text(entry.title.isEmpty ? "New microphone" : entry.title)
+        }
+    }
+
+    // Ethan, 4 December 2026: each pairing has its own ordered fallback devices. The button
+    // and its explanation sit together under the microphone they back up. — Claude Opus 5.5
+    private func fallbacks(_ entry: SwitchInputMicrophone) -> some View {
+        let names = entry.fallbacks.map { fallback in
+            inputs.devices.first { $0.uid == fallback.uid }?.name ?? (fallback.name.isEmpty ? "Saved microphone" : fallback.name)
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            Button(names.isEmpty ? "Add fallbacks…" : "Edit fallbacks…") { editingFallbacks = FallbackSheet(id: entry.id) }
+                .disabled(entry.uid == nil)
+                .accessibilityIdentifier("switchInputMicrophoneFallbacks")
+            Text(names.isEmpty ? "If it isn’t connected, this name doesn’t switch."
+                 : "If it isn’t connected: " + names.joined(separator: ", then ") + ". If none is, it doesn’t switch.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("switchInputMicrophoneFallbackSummary")
         }
     }
 
@@ -154,8 +177,8 @@ struct SwitchInputSettingsView: View {
                 set: { uid in
                     let name = uid.flatMap { uid in inputs.devices.first { $0.uid == uid }?.name }
                     update(id) { entry in
-                        entry.uid = uid
-                        if let name { entry.deviceName = name } else if uid?.isEmpty != false { entry.deviceName = "" }
+                        // Choosing a listed fallback moves it out of the fallbacks. — Claude Opus 5.5
+                        entry.choose(uid: uid, deviceName: name ?? (uid?.isEmpty != false ? "" : entry.deviceName))
                     }
                 })
     }
@@ -183,6 +206,71 @@ struct SwitchInputSettingsView: View {
     private func removeMicrophone(_ id: UUID) {
         focusedName = nil
         model.switchInputNamedMicrophones.microphones.removeAll { $0.id == id }
+    }
+}
+
+// One pairing's ordered fallbacks, in the Command microphone's shared priority rows. Edits save
+// at once through GateModel like the rest of the gear; Done only closes and nothing is selected.
+// The last row states the refusal: with nothing listed connected, the name doesn't switch.
+// — Claude Opus 5.5
+struct SwitchInputFallbackEditor: View {
+    @ObservedObject var model: GateModel
+    @ObservedObject var inputs: MicrophoneInputs
+    @ObservedObject var commandInputs: MicrophoneInputs
+    let id: UUID
+    let prefix: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let entry = model.switchInputNamedMicrophones.microphones.first { $0.id == id }
+        let fallbacks = entry?.fallbacks ?? []
+        let addable = inputs.devices.filter { device in device.uid != entry?.uid && !fallbacks.contains { $0.uid == device.uid } }
+        let resolved = entry?.resolve(commandMicrophone: commandInputs.selected, devices: inputs.devices)
+        let title = entry?.title.isEmpty == false ? entry?.title ?? "" : "This name"
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Fallbacks for \(title)").font(.headline).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("switchInputFallbackDone")
+                }
+                Text("When \(chosenName(entry)) isn’t connected, “\(prefix) \(title)” uses the first connected microphone below. Adding one here doesn’t switch to it.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if resolved?.fallback == false {
+                    Text("Connected now, so “\(prefix) \(title)” uses \(chosenName(entry)) rather than a fallback.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("switchInputFallbackChosenActive")
+                }
+            }
+            .padding([.horizontal, .top], 20).padding(.bottom, 4)
+            MicrophonePriorityList(entries: fallbacks, devices: inputs.devices, addable: addable,
+                                   activeUID: resolved?.fallback == true ? resolved?.input.uid : nil,
+                                   emptyText: "Add microphones in the order H Chat should try them.",
+                                   identifier: "switchInputFallback",
+                                   move: { uid, offset in edit { $0.move(uid: uid, by: offset) } },
+                                   remove: { uid in edit { $0.remove(uid: uid) } },
+                                   add: { input in edit { $0.add(input) } }) {
+                Text("If none is connected, \(title) doesn’t switch.")
+                    .foregroundStyle(.secondary).lineLimit(2)
+                    .padding(.leading, 30) // Lines up with the numbered names above.
+                    .accessibilityIdentifier("switchInputFallbackNone")
+            }
+        }
+        .frame(minWidth: 440, idealWidth: 520, maxWidth: 640, minHeight: 300, idealHeight: 420, maxHeight: 640)
+        .onAppear { inputs.refresh() }
+    }
+    private func chosenName(_ entry: SwitchInputMicrophone?) -> String {
+        guard let uid = entry?.uid else { return "its microphone" }
+        if uid == SwitchInputMicrophone.commandMicrophone { return "the command microphone" }
+        return inputs.devices.first { $0.uid == uid }?.name ?? (entry?.deviceName.isEmpty == false ? entry?.deviceName ?? "" : "its microphone")
+    }
+    private func edit(_ change: (inout MicrophonePriority) -> Void) {
+        guard let index = model.switchInputNamedMicrophones.microphones.firstIndex(where: { $0.id == id }) else { return }
+        var entry = model.switchInputNamedMicrophones.microphones[index]
+        entry.editFallbacks(change)
+        guard entry != model.switchInputNamedMicrophones.microphones[index] else { return }
+        model.switchInputNamedMicrophones.microphones[index] = entry
     }
 }
 

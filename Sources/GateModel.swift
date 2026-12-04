@@ -662,6 +662,16 @@ import SwiftUI
         updatePhrases(cancelPendingApps: command.slots.contains(.switchAppPhrase))
         Diagnostics.shared.record("command.availability", info: ["command": command.id, "enabled": String(value)])
     }
+    // Each command's default-on Plurals choice (Ethan, 4 December 2026). The derived spellings
+    // are rebuilt through the same path as a phrase edit; nothing else is saved. — Claude Opus 5.5
+    @Published private(set) var commandPlurals = CommandPlurals.load()
+    func setCommandPlurals(_ value: Bool, command: HomeCommand) {
+        guard CommandPlurals.applies(to: command), commandPlurals.isEnabled(command) != value else { return }
+        commandPlurals.setEnabled(value, for: command)
+        commandPlurals.save()
+        updatePhrases(cancelPendingApps: command.slots.contains(.switchAppPhrase))
+        Diagnostics.shared.record("command.plurals", info: ["command": command.id, "enabled": String(value)])
+    }
     @Published var setSpeedPhrase = PhraseSlot.setSpeedPhrase.savedValue() {
         didSet { UserDefaults.standard.set(setSpeedPhrase, forKey: "setSpeedPhrase"); updatePhrases() }
     }
@@ -692,10 +702,17 @@ import SwiftUI
     private var switchInputNamedDetector = StandaloneWake(speakerRoute: true)
     private var configuredSwitchInputCommands: [(pattern: PhrasePattern, output: String)] = []
     private var activeSwitchInputCommands: [(pattern: PhrasePattern, output: String)] = []
+    private var switchInputPrefixes: [PhrasePattern] {
+        (configuredPatterns[.switchInputPhrase] ?? []).filter { !customOwnsNewStockPhrase($0, slot: .switchInputPhrase) }
+    }
+    // The editor's red ambiguity message for a proposed list, for Agent Control writes. — Claude Opus 5.5
+    func switchInputNamedIssue(for named: SwitchInputNamedMicrophones) -> String? {
+        named.issue(prefixes: switchInputPrefixes)
+    }
     // Compiled when settings change, not on the audio-frame path, as Switch audio is.
     // Disabled commands keep reserving their words. — Claude Opus 5.5
     private func rebuildSwitchInputCommands() {
-        let prefixes = (configuredPatterns[.switchInputPhrase] ?? []).filter { !customOwnsNewStockPhrase($0, slot: .switchInputPhrase) }
+        let prefixes = switchInputPrefixes
         let issue = switchInputNamedMicrophones.issue(prefixes: prefixes)
         if switchInputNamedIssue != issue { switchInputNamedIssue = issue }
         configuredSwitchInputCommands = switchInputNamedMicrophones.commands(prefixes: prefixes)
@@ -757,31 +774,42 @@ import SwiftUI
         let detail: String
         switch outcome {
         case .confirmed: detail = selection.target.map { "Mac microphone set to \($0.name)" } ?? outcome.message
-        case .unavailable: detail = entry.map { "\($0.title) isn’t connected" } ?? outcome.message
+        case .unavailable: detail = entry.map(Self.namedUnavailableMessage) ?? outcome.message
         default: detail = outcome.message
         }
         finishCommand(receipt, phase, detail: detail)
+        // Whether a pairing's fallback was used, never which device. — Claude Opus 5.5
         Diagnostics.shared.record("input.command.result", info: ["outcome": String(describing: outcome),
-            "source": microphone != nil ? "named" : switchInputUseCommandMicrophone ? "command_microphone" : "configured"])
+            "source": microphone != nil ? "named" : switchInputUseCommandMicrophone ? "command_microphone" : "configured",
+            "fallback": String(selection.fallback)])
         if outcome == .confirmed, repetitions.isFirst(receipt) { feedback.play(PhraseSlot.switchInputPhrase.cue) }
     }
     func selectConfiguredInput(microphone: String? = nil, valid: () -> Bool) -> SystemInputSwitch.Outcome {
         selectInput(microphone: microphone, valid: valid).outcome
     }
-    private func selectInput(microphone: String?, valid: () -> Bool) -> (outcome: SystemInputSwitch.Outcome, target: MicrophoneInput?) {
+    // Shared by spoken and Agent Control refusals. — Claude Opus 5.5
+    static func namedUnavailableMessage(_ entry: SwitchInputMicrophone) -> String {
+        entry.fallbacks.isEmpty ? "\(entry.title) isn’t connected" : "No microphone for \(entry.title) is connected"
+    }
+    private func selectInput(microphone: String?, valid: () -> Bool) -> (outcome: SystemInputSwitch.Outcome, target: MicrophoneInput?, fallback: Bool) {
         switchInputMicrophones.refresh()
         let target: MicrophoneInput?
+        var fallback = false
         if let microphone {
-            // Exact UID or nothing: a missing named device is reported, never replaced.
-            target = switchInputNamedMicrophones.target(for: microphone, commandMicrophone: inputs.selected,
-                                                        devices: switchInputMicrophones.devices)
+            // Exact UIDs or nothing: the chosen microphone, then that pairing's own fallbacks in
+            // order. With none connected it is reported, never replaced by a guess. One decision
+            // per request; the guarded write below still refuses a device that just left.
+            let resolved = switchInputNamedMicrophones.resolution(for: microphone, commandMicrophone: inputs.selected,
+                                                                  devices: switchInputMicrophones.devices)
+            target = resolved?.input
+            fallback = resolved?.fallback ?? false
         } else {
             target = switchInputUseCommandMicrophone ? inputs.selected : switchInputMicrophones.selected
         }
         let outcome = SystemInputSwitch().select(target, permitted: {
             !self.quitting && DesktopSessionState.current == .interactive && valid()
         })
-        return (outcome, target)
+        return (outcome, target, fallback)
     }
     private func requestShowChat(_ request: ShowChatPhrase.Request) {
         guard !quitting else { return }
@@ -969,7 +997,8 @@ import SwiftUI
         if let upgraded = speakerOutputSettings.promotingAudioDefault(in: .standard, avoiding: otherPatterns) {
             speakerOutputSettings = upgraded
         }
-        let effective = similarPhrases ? speakerOutputSettings.omittingConflictingBuiltIns(avoiding: otherPatterns) : speakerOutputSettings
+        let effective = similarPhrases ? speakerOutputSettings.omittingConflictingBuiltIns(avoiding: otherPatterns,
+            plurals: commandPlurals.isEnabled(.speakerOutput), literalPhrases: customLiteralPhrases) : speakerOutputSettings
         let conflict = effective.conflictingPhrase(with: otherPatterns, alternateSpellings: similarPhrases)
         let enabledConflict = commandAvailability.isEnabled(.speakerOutput) ? conflict : nil
         if speakerOutputConflict != enabledConflict { speakerOutputConflict = enabledConflict }
@@ -2118,9 +2147,14 @@ import SwiftUI
             customScriptPhrases = nil
             customScriptStatus = "Couldn't load custom commands. " + error.localizedDescription
         }
+        // Generated plurals yield to script phrases, so a changed script list rebuilds them
+        // through the same phrase update. The first launch builds them once in init. — Claude Opus 5.5
+        if let derived = pluralLiteralPhrases, derived != customLiteralPhrases { updatePhrases(); return }
         rebuildArgumentOwnership()
         updateRecognitionWordHints()
     }
+    private var customLiteralPhrases: [String] { (customScriptPhrases?.entries ?? []).flatMap(\.phrases) }
+    private var pluralLiteralPhrases: [String]?
 
     func openCustomScriptPhrases() {
         do {
@@ -2279,7 +2313,13 @@ import SwiftUI
     private func updatePhrases(cancelPendingApps: Bool = true) {
         cancelShowChat()
         rebuildPhraseConfiguration()
-        matchingDictionaries = PhraseDictionaries(savedByTrigger: phraseDictionaries, active: phraseConfiguration)
+        let literals = customLiteralPhrases
+        pluralLiteralPhrases = literals
+        // Generated plurals also stay clear of every saved Switch audio phrase, so a plural can
+        // never put an existing speaker command into conflict. — Claude Opus 5.5
+        let speakerPhrases = speakerOutputSettings.commands(alternateSpellings: true).map(\.pattern.text)
+        matchingDictionaries = PhraseDictionaries(savedByTrigger: phraseDictionaries, active: phraseConfiguration,
+                                                  plurals: commandPlurals, literalPhrases: literals + speakerPhrases)
         // Disabled commands keep ownership of their saved phrases; only the derived recognition/highlight patterns disappear. — GPT-6.1 Sol
         configuredPatterns = Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.filter { !$0.isRetiredWindowPreset }.map { slot in
             (slot, phraseConfiguration.phrases(for: slot).map {

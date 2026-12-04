@@ -1099,7 +1099,15 @@ import SwiftUI
           }
         }
         for (name, other) in control.operations where name != "notificationReply.prepare" {
-            XCTAssertTrue(other.optionalFields.isEmpty, "Existing strict schema changed: \(name)")
+            if name == "input.selectConfigured" {
+                // Named microphone selection deliberately adds one optional UUID; retain the
+                // strict check for every other field and operation. — GPT-6.1 Sol
+                XCTAssertEqual(other.optionalFields.keys.sorted(), ["microphone"])
+                XCTAssertEqual(other.optionalFields["microphone"]?.schema["format"] as? String, "uuid")
+                XCTAssertTrue(other.fields.isEmpty)
+            } else {
+                XCTAssertTrue(other.optionalFields.isEmpty, "Existing strict schema changed: \(name)")
+            }
         }
         await f.coordinator.shutdown()
     }

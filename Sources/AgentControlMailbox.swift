@@ -57,13 +57,22 @@ struct HControlOutcome {
     init(_ state: State, _ result: Any = NSNull(), message: String? = nil, afterReceipt: (@MainActor () -> Void)? = nil) {
         self.state = state; self.result = result; self.message = message; self.afterReceipt = afterReceipt
     }
+    static let receiptLimit = 512 * 1024
     func receipt(for id: UUID) throws -> Data {
         var object: [String: Any] = ["version": 1, "id": id.uuidString.lowercased(), "state": state.rawValue, "result": result]
         if let message { object["message"] = message }
         let bytes = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
-        guard bytes.count <= 512 * 1024 else { throw HControlFailure.unavailable("The result exceeds the control response limit.") }
+        guard bytes.count <= Self.receiptLimit else { throw HControlFailure.unavailable("The result exceeds the control response limit.") }
         return bytes
     }
+}
+
+// What the mailbox holds for one request ID, without acting on it. — Claude Opus 5.5
+enum HControlLookup: Equatable {
+    case final(Data)            // H Chat's stored receipt for exactly that request
+    case claimed                // H Chat claimed it; no final receipt yet
+    case waiting(expired: Bool) // delivered but not claimed; an expired one will never run
+    case missing                // never sent here, or removed after about five minutes
 }
 
 final class HControlMailbox {
@@ -179,6 +188,27 @@ final class HControlMailbox {
             Thread.sleep(forTimeInterval: 0.08)
         } while ProcessInfo.processInfo.systemUptime < deadline
         throw HControlFailure.unknown("No completion receipt arrived. Reuse this exact request to check for its receipt.")
+    }
+
+    // Read-only receipt lookup by request ID, for a client that lost or is still waiting for a
+    // response (the MCP server's hchat_result). It never writes, links or claims a file, so it
+    // cannot deliver, repeat or replay a request. A reply counts only when its prefix matches
+    // the stored request's canonical bytes. — Claude Opus 5.5
+    static func lookup(_ id: UUID, directory: URL = directory, now: Double = Date().timeIntervalSince1970) -> HControlLookup {
+        let base = directory.appendingPathComponent(id.uuidString.lowercased())
+        func read(_ suffix: String, limit: Int) -> Data? {
+            let url = base.appendingPathExtension(suffix)
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize, size <= limit else { return nil }
+            return try? Data(contentsOf: url)
+        }
+        guard let stored = read("request", limit: HControlRequest.limit + 37), stored.count > 37,
+              let request = try? HControlRequest(stored.dropFirst(37)), request.id == id else { return .missing }
+        if let reply = read("reply", limit: HControlOutcome.receiptLimit + 65), reply.starts(with: request.receiptPrefix) {
+            return .final(Data(reply.dropFirst(request.receiptPrefix.count)))
+        }
+        if read("claim", limit: HControlRequest.limit + 37) != nil { return .claimed }
+        return .waiting(expired: !request.current(at: now))
     }
 
     static func command() -> Int32 {

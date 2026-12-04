@@ -90,6 +90,30 @@ extension HAgentControl {
         write("settings.repeat", ["command": .oneOf(repeats), "enabled": .bool]) { request in
             if let enabled = request.arguments["enabled"] as? Bool { CommandRepetition.setEnabled(enabled, command: request.string("command")) }
         }
+        // The same default-on Plurals choice as each command's gear. Start and End Voice Phrase
+        // never take plurals, so they are not offered. — Claude Opus 5.5
+        write("settings.commandPlurals", ["command": .oneOf(CommandPlurals.eligible.map(\.id)), "enabled": .bool]) { [model] request in
+            guard let command = CommandPlurals.eligible.first(where: { $0.id == request.string("command") }),
+                  let enabled = request.arguments["enabled"] as? Bool else { throw HControlFailure.invalid("Choose a command and whether plurals are on.") }
+            model.setCommandPlurals(enabled, command: command)
+        }
+        // A complete Switch input device phrase pairing list: each entry's spoken names, one
+        // chosen microphone and its ordered fallbacks. The owner, validation and save are the
+        // gear's own; nothing is selected. Rules: SwitchInputNamedMicrophones.agentEdit.
+        // — Claude Opus 5.5
+        write("settings.namedMicrophones", ["microphones": .namedMicrophones]) { [model] request in
+            guard let rows = request.arguments["microphones"] as? [[String: Any]] else { throw HControlFailure.invalid("Supply the microphones list.") }
+            model.switchInputMicrophones.refresh()
+            let proposed: SwitchInputNamedMicrophones
+            switch SwitchInputNamedMicrophones.agentEdit(rows: rows, saved: model.switchInputNamedMicrophones,
+                                                         devices: model.switchInputMicrophones.devices) {
+            case .success(let edited): proposed = edited
+            case .failure(.invalid(let message)): throw HControlFailure.invalid(message)
+            case .failure(.unavailable(let message)): throw HControlFailure.unavailable(message)
+            }
+            if let issue = model.switchInputNamedIssue(for: proposed) { throw HControlFailure.conflict(issue) }
+            if proposed != model.switchInputNamedMicrophones { model.switchInputNamedMicrophones = proposed }
+        }
         let cues = FeedbackSounds.Cue.allCases.map(\.rawValue)
         write("settings.sound", ["control": .oneOf(cues + ["speakerOutput"]), "choice": .oneOf(cues + ["default","off"])]) { request in
             UserDefaults.standard.set(request.string("choice"), forKey: FeedbackSounds.preferenceKey(request.string("control")))
@@ -217,14 +241,19 @@ extension HAgentControl {
             "switchInputUseCommandMicrophone": model.switchInputUseCommandMicrophone,
             "switchInputMicrophone": model.switchInputMicrophones.selectedUID,
             "switchInputPriority": model.switchInputMicrophones.priority.saved,
-            // Read-only: names, chosen UID ("" = command microphone; absent = not chosen yet)
-            // and last known device name. — Claude Opus 5.5
+            // Entry ID (for settings.namedMicrophones and input.selectConfigured), names, chosen
+            // UID ("" = command microphone; absent = not chosen yet), last known device name and
+            // ordered fallbacks with their last known names. — Claude Opus 5.5
             "switchInputNamedMicrophones": model.switchInputNamedMicrophones.microphones.map { entry -> [String: Any] in
-                var item: [String: Any] = ["names": entry.spokenNames, "deviceName": entry.deviceName]
+                var item: [String: Any] = ["id": entry.id.uuidString.lowercased(), "names": entry.spokenNames, "deviceName": entry.deviceName,
+                                           "complete": entry.isComplete,
+                                           "fallbacks": entry.fallbacks.map { ["uid": $0.uid, "name": $0.name] }]
                 if let uid = entry.uid { item["uid"] = uid }
                 return item
             },
+            "switchInputNamedIssue": model.switchInputNamedIssue as Any? ?? NSNull(),
             "commands": Dictionary(uniqueKeysWithValues: HomeCommand.all.map { ($0.id, model.commandAvailability.isEnabled($0)) }),
+            "plurals": Dictionary(uniqueKeysWithValues: CommandPlurals.eligible.map { ($0.id, model.commandPlurals.isEnabled($0)) }),
             "notificationRepliesEnabled": model.notificationReplies.settings.enabled,
             "notificationReplyIdleSeconds": model.notificationReplies.settings.idleSeconds,
             "notificationReplySeconds": model.notificationReplies.settings.replySeconds,

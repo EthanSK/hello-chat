@@ -44,7 +44,11 @@ struct SpeakerOutputSettings: Codable, Equatable {
     }
 
     // A shipped spelling must never switch off previously valid commands.
-    func omittingConflictingBuiltIns(avoiding otherPatterns: [PhrasePattern]) -> Self {
+    // `plurals` (Switch audio's default-on Plurals choice) also adds each prefix's and
+    // spelling's PluralForms, such as “Switch outputs”, under the same rule: one at a time,
+    // kept only when it adds no ambiguity or conflict. The result is a derived copy; saved
+    // prefixes and explicit spelling lists are never rewritten. — Claude Opus 5.5
+    func omittingConflictingBuiltIns(avoiding otherPatterns: [PhrasePattern], plurals: Bool = false, literalPhrases: [String] = []) -> Self {
         var conflicts = SpeakerPhraseConflicts(otherPatterns)
         var settings = self
         let stockPrefixes = Self.lines(prefixes).filter { prefixSpellings?[PhraseList.key($0)] == nil }
@@ -55,6 +59,19 @@ struct SpeakerOutputSettings: Codable, Equatable {
             let key = PhraseList.key(prefix)
             for spelling in Self.builtInSpellings(for: prefix) {
                 settings.prefixSpellings?[key, default: []].append(spelling)
+                if settings.issue != nil || settings.conflictingPhrase(using: &conflicts, alternateSpellings: true) != nil {
+                    settings.prefixSpellings?[key]?.removeLast()
+                }
+            }
+        }
+        guard plurals else { return settings }
+        var known = Set(settings.prefixForms(alternateSpellings: true).map { PhraseList.key($0.text) })
+        for prefix in Self.lines(prefixes) {
+            let key = PhraseList.key(prefix)
+            let listed = settings.prefixSpellings?[key] ?? []
+            for plural in ([prefix] + listed).compactMap(PluralForms.plural(of:))
+            where known.insert(PhraseList.key(plural)).inserted && !PluralForms.appears(plural, inAny: literalPhrases) {
+                settings.prefixSpellings?[key, default: []].append(plural)
                 if settings.issue != nil || settings.conflictingPhrase(using: &conflicts, alternateSpellings: true) != nil {
                     settings.prefixSpellings?[key]?.removeLast()
                 }

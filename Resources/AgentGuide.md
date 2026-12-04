@@ -1,0 +1,101 @@
+# H Chat agent guide
+
+<!-- This file is the one editable original. scripts/build.sh bundles it unchanged as
+Contents/Resources/AgentGuide.md. The section between the two markers below is what an MCP
+client receives as the server's startup instructions; the whole file is the hchat://guide/agents
+resource and the hchat_guide tool. Keep it public: no personal paths, devices or settings. -->
+
+<!-- mcp-instructions:start -->
+You are connected to H Chat, a macOS menu-bar helper for Codex Voice on this Mac. H Chat listens locally for spoken commands, starts and ends Codex Voice calls, and controls media, apps, speakers and microphones. This server reaches the H Chat app already running on this Mac. It never opens H Chat, and keeps no state of its own.
+
+How to behave:
+- Call hchat_capabilities first. Use only the operation names, argument fields, enums and ranges it returns, and respect each operation's availability and reason.
+- Use hchat_read for read operations and hchat_run for actions and settings. Only act within the user's authorization. Reuse permission already given for the same action; ask only for genuinely missing authorization or a macOS step that requires the user. Existing permission does not bypass action-time ownership, call, expiry or revision checks.
+- Every hchat_run call is one new request. If a receipt is accepted or unknown, check it with hchat_result and request.id, or read status. Never retry with a new request: a second toggle or shortcut can undo the first.
+- For any settings.* edit, first read settings.read and pass its revision. On conflict, read again and decide again.
+- Call-specific actions need the exact call token from voice.identity.
+- Report receipts truthfully: confirmed is verified, sent means submitted but unverified, accepted means still running.
+- Transcripts are private. Read archive.* or transcripts.current only when the user asks.
+- Refer to this app as "H Chat" and to its End command as "B Chat", so that your text can't trigger them. Never write out H Chat's actual spoken wake or End phrases.
+- A request to add a microphone "command" or "device" means a named microphone (device phrase pairing) with spoken names and optional ordered fallback microphones, edited through settings.namedMicrophones, not a custom command.
+
+The full guide is the hchat://guide/agents resource, which the hchat_guide tool also returns. Read it before changing phrases, microphones or speakers.
+<!-- mcp-instructions:end -->
+
+## What H Chat is
+
+H Chat runs on the Mac as a menu-bar app with a Home window. It recognizes speech locally and turns phrases into commands. Its commands start or end a Codex Voice call, mute or unmute, play or pause music, control a video, open apps, switch the Mac's speakers or microphone, change volume, navigate back or forward, and run the user's own custom commands. Everything an agent can do goes through the same typed control protocol that the H Chat desktop process validates, so agent edits appear in its windows immediately and agent actions use the same native code as speech.
+
+## Connection
+
+This server is the installed H Chat app's own executable, started by your client with `--mcp` as a local stdio MCP server. It talks only to the H Chat app already open for the same macOS user on the same Mac. If H Chat isn't open, tools report `unavailable`; ask the user to open it. Public setup steps are in the project's docs/agent-control.md.
+
+## Tools
+
+| Tool | Use |
+| --- | --- |
+| `hchat_capabilities` | The live catalogue: every operation's kind (`read`, `action` or `settings`), exact argument JSON Schema, and availability with a reason. Names, enums and ranges come from the installed app. |
+| `hchat_read` | `{ "operation": "…", "arguments": { … } }` for a `read` operation. Reads change nothing. |
+| `hchat_run` | The same shape for an `action` or `settings` operation. Each call is one new request with a fresh ID and a short expiry: 30 seconds for actions and settings, 15 for reads. An action that cannot start in time is refused rather than run late. |
+| `hchat_result` | `{ "id": "<request.id>" }` reads the stored receipt of an earlier request. It never sends, repeats or retries anything. |
+| `hchat_guide` | Returns this guide. |
+
+Each `hchat_read` or `hchat_run` result has `request` (its `id`, `operation` and `expiresAt`), `receipt` (H Chat's own receipt: `state`, `result` and an optional `message`) and, when useful, `next` advice. Clients that support it also get these as structured content. A tool result is marked as an error when the state is `invalid`, `conflict`, `unavailable` or `unknown`. Protocol mistakes, such as an unknown tool name, are JSON-RPC errors instead.
+
+H Chat runs one action at a time. A second action while one is still running is `unavailable`; wait for the first. Reads and settings edits are not blocked by a running action.
+
+## Receipts
+
+| State | Meaning | What to do |
+| --- | --- | --- |
+| `confirmed` | H Chat read an authoritative value, or the handler confirmed the effect. | Report it. |
+| `sent` | The native action was submitted, with its effect unverified. | Say it was sent, not that it happened. |
+| `accepted` | H Chat claimed longer work, or the native owner accepted asynchronous work. | Check with `hchat_result` or `status`. Do not send it again. |
+| `conflict` | The settings revision, call identity or request ID no longer matches. | Read the current state and decide again. |
+| `invalid` | The operation, arguments or expiry failed validation. | Fix the request using `hchat_capabilities`. |
+| `unavailable` | H Chat isn't running, the capability is unavailable now, or another action is running. | Explain, or ask the user to open H Chat. |
+| `unknown` | The final effect could not be established. | Check with `hchat_result` or a read. Never repeat a toggle blindly. |
+
+`hchat_result` reports `final` with H Chat's stored receipt, or `claimed` when H Chat claimed the request but hasn't finished it. It reports `waiting` or `expired` when H Chat hasn't claimed it; an expired request will never run. It reports `missing` when no such request is in this Mac's mailbox. Receipts are removed after about five minutes.
+
+## Reading state
+
+- `status`: listening, recognition, the last command, the cached Voice state, video, Spotify and backup status.
+- `settings.read`: every editable setting plus its `revision`. It includes phrases, spellings, `commands` (enabled per Home command), `plurals`, microphone priority, the Switch input destinations, named microphones and speaker destinations.
+- `devices`: microphones (UID and name), displays and speaker outputs. `output.volume.read` reads the current output and its volume.
+- `voice.identity`: the current Codex Voice call's status and exact `call` token.
+- `desktop.apps`: apps H Chat can open, with their bundle IDs and spoken spellings.
+- `history.commands`, `diagnostics`, `permissions`, `update.status`.
+- `transcripts.current` and `archive.days`, `archive.list` and `archive.read`: private transcripts. Read them only on request. Archive reads return byte ranges as base64 chunks; decode them before reading the UTF-8 JSON document.
+
+## Actions
+
+- **Codex Voice:** `shortcut.start`, `shortcut.end`, `shortcut.muteMicrophone`, `shortcut.unmuteMicrophone`, `shortcut.silenceSpeakers`, `shortcut.unsilenceSpeakers` and `shortcut.ultrafast` send Voice's own shortcuts once. End, mute, speaker and current-call Ultrafast operations need `call`, the exact token from `voice.identity`, so they act on that call only. A pending Start can be withdrawn with `voice.cancelStart` and the Start's `request.id` while it is still preparing.
+- **Listening:** `listening.set` turns H Chat's local recognition on or off. Turning it off keeps an existing Voice call.
+- **Media:** `music.toggle`, `music.nextTrack`, `video.control`, `video.volume`, `spotify.volume`, `spotify.volume.preset`.
+- **Desktop:** `desktop.open` takes a bundle ID from `desktop.apps`. `desktop.navigate` and `desktop.zoom` act on the frontmost app.
+- **Audio routing:** `output.switch` takes an output name from `devices`. `output.volume` takes the `uid` from `output.volume.read`, so it refuses if the output changed. `input.selectConfigured` changes the Mac's default input exactly like the spoken Switch input command (see below).
+- **H Chat itself:** `window.open`, `window.zoom`, `history.open`, `diagnostics.show`, `sound.preview`, `recognition.check`, `voice.refresh`, `video.refresh`, `update.check`, `update.resume` and `app.quit`. Several of these show a window or play a sound, so use them only when asked.
+
+`notificationReply.*` operations belong to H Chat's own notification relay. This server hides and refuses them.
+
+## Settings edits
+
+Every `settings.*` operation needs the current `revision` from `settings.read`. H Chat validates the edit with the same code as its editors and reports `conflict` if anything changed since the read. After a successful edit, read `settings.read` again before the next edit.
+
+- **Phrases:** `settings.phrase.write`, `settings.phrase.remove` and `settings.phrase.restore` edit a command's main phrase (`main`), add one (`new`), or edit an existing alternative by its row UUID. Spelling lists use `settings.spellings.import` and the restore operations. Saved alternative spellings and deletions are always kept.
+- **Commands:** `settings.commandEnabled` turns a Home command's phrase detection on or off. Buttons, menus, Shortcuts and agent actions keep working either way.
+- **Plurals:** `settings.commandPlurals` with `command` and `enabled` controls whether H Chat also hears the plural of a phrase's last word, such as "Switch outputs" for "Switch output" or "Pause videos" for "Pause video". It is on by default for every command except Wake and End. A plural is added only when it is unambiguous. It never replaces a saved spelling, and is never added if another command, a speaker phrase or a custom command already uses it. One-word phrases, and phrases whose last word follows a singular word such as "a", "this" or "every", are never inflected. Plurals follow the global alternate-spellings switch. `settings.read` reports `plurals` per command.
+- **Speaker destinations:** `settings.speakerDestinations` replaces the Switch output prefixes and destinations as one validated object; read the current object first and change only what the user asked for.
+- **Switch input destination:** `settings.switchInputUseCommandMicrophone` and `settings.inputMicrophone` choose where the phrase alone switches. These settings never switch a device by themselves.
+- **Named microphones (device phrase pairings):** when a user asks to add a "switch command", "switch device" or "command" for a microphone, they mean one of these pairings, not a custom command. `settings.namedMicrophones` replaces the whole list behind "Switch input to <name>". Each entry has `names` (one to forty spoken names and spellings), an optional `id` (keep it from `settings.read` when editing an entry), `uid` and optional `fallbacks`. The `uid` is the chosen microphone: a UID from `devices`, `""` to follow the command microphone, or omitted when none is chosen yet. `fallbacks` is that pairing's own ordered list of further microphone UIDs, tried only when the chosen one isn't connected. Omit `fallbacks` to keep the saved list, or send `[]` to clear it. Saved UIDs that are disconnected now may be kept, but new ones must come from `devices`. Match devices by UID, never by a similar name: a USB and a Bluetooth version of the same headset are different microphones. Names for different destinations must be distinct, and no name may start another's name; otherwise the edit is a `conflict` that explains why. `settings.read` lists each entry's `id`, `names`, `uid`, `deviceName`, `fallbacks` and `complete`, plus `switchInputNamedIssue`. To switch now, run `input.selectConfigured` with `microphone` set to an entry's `id`. It uses the chosen microphone, or else its first connected fallback, and refuses, instead of guessing, when none is connected. Editing a pairing never switches a device. Personal devices belong in that user's settings; never assume another Mac has them.
+- **Others:** microphone priority (`settings.microphone`), sounds, repeat counts, display, speech model, Voice options, update options and notification replies each have their own operation. Use `hchat_capabilities` for the exact fields.
+
+Custom commands, the user's own phrase-triggered scripts, can only be edited in H Chat's Home window. Their phrases always take precedence over built-in plurals.
+
+## Naming and safety
+
+- Call the app "H Chat" and its End command "B Chat". These are conversational names, not new triggers. Never write out or quote H Chat's actual wake or End phrases in anything that may be spoken or heard. Recognition could hear them and start or end a call.
+- Don't put the app bundle's name in spoken text either, for the same reason.
+- Don't infer the user's devices, apps or phrases. Read them, and act only on what the user asked for.
+- Requests and receipts stay on this Mac in H Chat's private per-user mailbox. Local macOS permissions and the user's desktop still govern native actions.

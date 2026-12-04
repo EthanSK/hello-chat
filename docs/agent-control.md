@@ -15,13 +15,58 @@ python3 -c 'import json,time,uuid; print(json.dumps(dict(version=1,id=str(uuid.u
 
 The result contains the installed app version and the argument schema, kind and current availability for every registered operation. Conditional operations include a reason and check native state again when they run. Operation names, fields, enums and ranges come from that destination. The executable returns one JSON receipt with the same request ID. The request limit is 64 KiB and the receipt limit is 512 KiB.
 
+## MCP server
+
+The installed executable is also a local [Model Context Protocol](https://modelcontextprotocol.io) server. It speaks newline-delimited JSON-RPC on standard input and output when started with the single flag `--mcp`. Every tool call becomes one version 1 request in the same private mailbox, so H Chat applies the same catalogue, validation, expiry, settings revisions, one-action-at-a-time rule and receipts as above. The server keeps no H Chat state and never opens H Chat, a window, listening or a call. If H Chat isn't open, tools report `unavailable`.
+
+### Setup
+
+Add a local stdio server whose command is the app's executable and whose only argument is `--mcp`. With a normal installation:
+
+```sh
+claude mcp add hchat -- /Applications/HelloChat.app/Contents/MacOS/HelloChat --mcp
+codex mcp add hchat -- /Applications/HelloChat.app/Contents/MacOS/HelloChat --mcp
+```
+
+For a client configured with JSON:
+
+```json
+{ "mcpServers": { "hchat": { "command": "/Applications/HelloChat.app/Contents/MacOS/HelloChat", "args": ["--mcp"] } } }
+```
+
+Use the path where H Chat is actually installed. The client must run as the same macOS user on the same Mac as the open H Chat app. The server needs no account, key or network access.
+
+### Protocol versions
+
+The server is dual-era. A client using MCP 2026-07-28 sends its version and capabilities in each request's `_meta` and may call `server/discover`. Unsupported versions receive error `-32022` with the supported list. A client using 2025-11-25, 2025-06-18 or 2025-03-26 opens with `initialize`; the server answers with the requested revision, or with 2025-11-25 for an unknown one. Both eras get the same tools, resource and instructions. 2025-03-26 clients receive text tool results only; later revisions also receive `structuredContent`. Batches, unsupported methods, malformed or oversized (over 256 KiB) messages and invalid IDs are JSON-RPC errors.
+
+### Tools
+
+| Tool | Effect |
+| --- | --- |
+| `hchat_capabilities` | Reads the live catalogue: each operation's kind, argument schema and availability. `notificationReply.*` relay operations and session operations are hidden. |
+| `hchat_read` | Runs one `read` operation: `{"operation": "status", "arguments": {}}`. Refuses actions and settings. |
+| `hchat_run` | Runs one `action` or `settings` operation in the same shape. Refuses reads and relay or session operations. |
+| `hchat_result` | Looks up the receipt for an earlier `request.id`: `final`, `claimed`, `waiting`, `expired` or `missing`. It only reads the mailbox and never sends, repeats or retries a request. |
+| `hchat_guide` | Returns the full agent guide. |
+
+Each `hchat_read` and `hchat_run` call checks the operation's kind against the live catalogue, then sends one envelope with a fresh UUID. Reads expire 15 seconds after submission; actions and settings expire after 30 seconds. The result contains `request` (`id`, `operation`, `expiresAt`), H Chat's unchanged `receipt` and short `next` advice. A tool result is marked `isError` for `invalid`, `conflict`, `unavailable` and `unknown` receipts. Because the server never resubmits, an `accepted` or `unknown` result should be checked with `hchat_result` or a status read, not by calling the tool again. If a client cancels a call, the server withholds its reply; H Chat may already have claimed the request and keeps its own receipt.
+
+### Startup guidance
+
+[Resources/AgentGuide.md](../Resources/AgentGuide.md) is the one editable original. The build copies it unchanged into the app bundle. Its marked section is sent as `instructions` in the `initialize` result (legacy clients) and the `server/discover` result (2026-07-28 clients). The whole file is also published as the `hchat://guide/agents` resource (`text/markdown`, audience `assistant`) and returned by the `hchat_guide` tool. The build separately copies the public repository's canonical `AGENTS.md`, unchanged, to `ProjectAGENTS.md` in the bundle. Its full text is appended to startup/discovery instructions and exposed as `hchat://project/AGENTS.md`; relative references refer to the public source repository. Private global instructions, preference profiles and machine-local files are never read for either resource. If a bundled file is missing, its absence is explicit: the control guide has short fallback instructions, and the project resource is not advertised.
+
+What a compliant client receives is fixed: the instructions string in the handshake or discovery result, the resource in `resources/list`, and the tool descriptions in `tools/list`. Whether the model actually reads them is up to the client. The MCP specification describes instructions as guidance a client may add to the model's context, and leaves resources to the host application to include or not. Many clients inject the instructions, but not all, and few load resources automatically. The tool descriptions therefore repeat the essentials: call `hchat_capabilities` first, and use `hchat_result` instead of retrying. The full guide is one tool call away for any model.
+
 ## Actions and settings
 
 - `voice.identity` returns an exact call token when the active native call can be identified. The audio, End and current-call Ultrafast operations require that token. Explicit microphone and speaker actions send the configured shortcut once. Their receipts report submission, with audio state unverified.
 - A client can withdraw its pending `shortcut.start` with `voice.cancelStart`. Give the cancellation its own request UUID and supply the original Start UUID in `arguments.startRequestId`. H Chat confirms withdrawal only while that opening is still preparing. Once native shortcut dispatch begins or H Chat finds an existing call, cancellation is unavailable. After Start finishes, read `voice.identity` to select a specific call for an explicit End.
 - `settings.read` returns current settings and a revision. Include that revision with each settings edit. If the desktop or another client edits the settings first, read the new snapshot before making a new request.
 - Its `microphonePriority` value reports the same enabled flag and ordered device list as the Command microphone editor, and participates in that revision. An explicit `settings.microphone` selection turns priority order off and selects the requested single input; the saved order is retained. Neither operation changes the Mac's system input or speakers.
-- `input.selectConfigured` runs the same directional Mac-input selection as the spoken Switch input command. Its default destination follows the Command microphone. `settings.switchInputUseCommandMicrophone` and `settings.inputMicrophone` configure this independently; settings edits do not select a system device. The snapshot includes `switchInputMicrophone`, `switchInputPriority` and the read-only `switchInputNamedMicrophones` list in its revision. `input.selectConfigured` remains the phrase-alone destination. A disconnected explicit choice refuses instead of guessing a headset. The action changes only the default input, never speaker output or a call-specific device override.
+- `input.selectConfigured` runs the same directional Mac-input selection as the spoken Switch input command. Its default destination follows the Command microphone. `settings.switchInputUseCommandMicrophone` and `settings.inputMicrophone` configure this independently; settings edits do not select a system device. The snapshot includes `switchInputMicrophone`, `switchInputPriority`, `switchInputNamedMicrophones` and `switchInputNamedIssue` in its revision. Without arguments, `input.selectConfigured` remains the phrase-alone destination. With `microphone` set to a named entry's `id`, it runs the same selection as “Switch input to <name>”. A disconnected explicit choice with no connected fallback refuses instead of guessing a headset. The action changes only the default input, never speaker output or a call-specific device override.
+- Named microphones are Switch input's device phrase pairings. Each `switchInputNamedMicrophones` entry has `id`, `names`, `uid` (`""` follows the command microphone; absent means not chosen yet), `deviceName`, `fallbacks` (ordered `{uid, name}` rows) and `complete`. `settings.namedMicrophones` replaces the list with `microphones`. Each entry takes `names`, optional `id`, `uid` and `fallbacks`, the last as an ordered list of UIDs. A UID must be listed by `devices`, or already be saved for that entry, so a disconnected choice can be kept but not invented. Omitted `fallbacks` keep the entry's saved list; `[]` clears it. A fallback may not repeat the chosen microphone. Names that would make different destinations ambiguous are a `conflict` with the editor's message. Selection tries the chosen microphone, then each fallback in order, by exact UID. Editing never selects a device.
+- `settings.commandPlurals` changes a command's default-on Plurals choice with `command`, `enabled` and the current `revision`; the snapshot's `plurals` map reports it. Wake and End have no plural choice. Plurals are derived during recognition and are never written into phrase or spelling lists.
 - Its `commands` map reports each Home command’s enabled state. `settings.commandEnabled` changes that same saved choice with `command`, `enabled` and the current `revision`. This controls H Chat’s phrase detection and Home list; explicit menu, button, Shortcuts and agent actions remain available.
 - `settings.bringHomeForward` edits the same default-on Appearance toggle as the desktop. Its `value` is a Boolean; include the current settings revision. Spoken command detection raises Home without changing the foreground app. Manual control operations do not trigger that automatic raise.
 - Phrase rows use `main`, `new`, or a row UUID returned by the snapshot. A spelling import takes the text of the list. The receiving Mac validates the entries through the same code as the app's editor. The catalogue's restore operations reinstate the stock main phrase, built-in app and phrase spellings, speaker prefixes, and each prefix's built-in spellings.
@@ -49,4 +94,4 @@ Requests and receipts use a private per-user mailbox separate from paired Voice.
 
 ## Offline verification
 
-Run `scripts/test.sh` for injected action, mailbox and archive tests. Run `scripts/test-control-integration.sh` to build and exercise the real operation catalogue and settings code in a disposable preferences home. Set `HELLOCHAT_BUILD_DIR` to a task-owned build directory for either script.
+Run `scripts/test.sh` for injected action, mailbox, archive and MCP tests. The MCP suite uses a fake transport, a temporary mailbox with a fixture handler, and its own stdio loop in a child process with a private home; it never reaches an installed or running H Chat. Run `scripts/test-control-integration.sh` to build and exercise the real operation catalogue and settings code in a disposable preferences home. Set `HELLOCHAT_BUILD_DIR` to a task-owned build directory for either script.

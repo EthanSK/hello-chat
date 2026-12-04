@@ -12,6 +12,9 @@ import Darwin
     static func main() {
         let arguments = Array(CommandLine.arguments.dropFirst())
         if arguments == ["--agent-control-v1"] { exit(HControlMailbox.command()) }
+        // A stdio MCP server over the same mailbox. Like the CLI above, it never starts H Chat,
+        // listening, a window or a call; it only reaches an already running desktop. — Claude Opus 5.5
+        if arguments == ["--mcp"] { exit(HChatMCP.command()) }
         if arguments.first == "--codex-window-size" {
             guard let command = CodexWindowWidth.Command(arguments: Array(arguments.dropFirst())) else {
                 print("invalid-window-size"); exit(2)
@@ -992,14 +995,19 @@ struct SpeakerOutputEditor: View {
     // Saved with the speakers by Done, like the sound; Cancel leaves the stored choice alone.
     @State private var repeatDraft: Bool
     @State private var enabledDraft: Bool
+    // Plurals is saved by Done too, like Repeat count. — Claude Opus 5.5
+    @State private var pluralsDraft: Bool
     private let initial: SpeakerOutputSettings
     private let initialRepeat: Bool
     private let initialSound: String
+    private let initialPlurals: Bool
     let saveEnabled: (Bool) -> Void
+    let savePlurals: (Bool) -> Void
     @State private var spellingPrefix: String?
     @AppStorage("similarPhrases") private var alternateSpellings = true
     @AppStorage(FeedbackSounds.preferenceKey("speakerOutput")) private var savedSound = "default"
     let otherPatterns: [PhrasePattern]
+    let literalPhrases: [String]
     let save: (SpeakerOutputSettings) -> Bool
     let preview: ((FeedbackSounds.Cue) -> Void)?
     // Validation expands every phrase, spelling and name, so it runs once per draft change rather
@@ -1007,27 +1015,42 @@ struct SpeakerOutputEditor: View {
     private struct Validation {
         let problem: String?
         let spellings: [String: [String]]
+        let pluralExample: String?
     }
     @State private var validation: Validation
     private var problem: String? { validation.problem }
     @State private var loadingDevices = true
     @State private var hasReconnectHelper = true // Former hasOutputHelper; connected routing is now bundled.
-    init(initial: SpeakerOutputSettings, otherPatterns: [PhrasePattern], initialEnabled: Bool = true,
-         saveEnabled: @escaping (Bool) -> Void = { _ in },
+    init(initial: SpeakerOutputSettings, otherPatterns: [PhrasePattern], literalPhrases: [String] = [], initialEnabled: Bool = true,
+         saveEnabled: @escaping (Bool) -> Void = { _ in }, initialPlurals: Bool = true, savePlurals: @escaping (Bool) -> Void = { _ in },
          preview: ((FeedbackSounds.Cue) -> Void)? = nil, save: @escaping (SpeakerOutputSettings) -> Bool) {
-        _draft = State(initialValue: initial); self.otherPatterns = otherPatterns; self.preview = preview; self.save = save
-        self.initial = initial; self.saveEnabled = saveEnabled
+        _draft = State(initialValue: initial); self.otherPatterns = otherPatterns; self.literalPhrases = literalPhrases; self.preview = preview; self.save = save
+        self.initial = initial; self.saveEnabled = saveEnabled; self.savePlurals = savePlurals
         initialRepeat = CommandRepetition.enabled(RepeatCountToggle.speakerOutput)
         initialSound = UserDefaults.standard.string(forKey: FeedbackSounds.preferenceKey("speakerOutput")) ?? "default"
+        self.initialPlurals = initialPlurals
         _enabledDraft = State(initialValue: initialEnabled)
-        _validation = State(initialValue: Self.validate(initial, avoiding: otherPatterns))
+        _validation = State(initialValue: Self.validate(initial, avoiding: otherPatterns, literalPhrases: literalPhrases))
         _repeatDraft = State(initialValue: initialRepeat)
+        _pluralsDraft = State(initialValue: initialPlurals)
     }
-    private static func validate(_ settings: SpeakerOutputSettings, avoiding otherPatterns: [PhrasePattern]) -> Validation {
+    private static func validate(_ settings: SpeakerOutputSettings, avoiding otherPatterns: [PhrasePattern], literalPhrases: [String]) -> Validation {
         // The same steps as GateModel.saveSpeakerOutputSettings, so Done is never on for a draft it rejects.
-        let effective = settings.cleaned().omittingConflictingBuiltIns(avoiding: otherPatterns)
+        let cleaned = settings.cleaned()
+        let effective = cleaned.omittingConflictingBuiltIns(avoiding: otherPatterns)
         let issue = effective.issue ?? effective.conflictingPhrase(with: otherPatterns).map { "Another command already uses “\($0)”." }
-        return Validation(problem: issue, spellings: effective.prefixSpellings ?? [:])
+        // Plurals never change validity; they are only kept when unambiguous. The caption names
+        // one that recognition would actually use. — Claude Opus 5.5
+        var example: String?
+        if issue == nil {
+            func forms(_ settings: SpeakerOutputSettings) -> Set<String> {
+                Set((SpeakerOutputSettings.lines(settings.prefixes) + (settings.prefixSpellings ?? [:]).values.flatMap { $0 }).map(PhraseList.key))
+            }
+            let added = forms(cleaned.omittingConflictingBuiltIns(avoiding: otherPatterns, plurals: true, literalPhrases: literalPhrases)).subtracting(forms(effective))
+            let spoken = SpeakerOutputSettings.lines(cleaned.prefixes).flatMap { [$0] + (effective.prefixSpellings?[PhraseList.key($0)] ?? []) }
+            example = CommandPluralsToggle.example(phrases: spoken) { _, candidate in added.contains(PhraseList.key(candidate)) }
+        }
+        return Validation(problem: issue, spellings: effective.prefixSpellings ?? [:], pluralExample: example)
     }
     // A speaker still being added isn't a conflict. Show the next step in grey and keep red for real problems.
     private var incomplete: Bool {
@@ -1037,7 +1060,7 @@ struct SpeakerOutputEditor: View {
     }
     // Turning off an invalid saved command must not require repairing its phrases first. — GPT-6.1 Sol
     private var onlyDisabling: Bool {
-        !enabledDraft && draft == initial && repeatDraft == initialRepeat && soundDraft == initialSound
+        !enabledDraft && draft == initial && repeatDraft == initialRepeat && soundDraft == initialSound && pluralsDraft == initialPlurals
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1054,6 +1077,8 @@ struct SpeakerOutputEditor: View {
                     .foregroundStyle(.secondary)
                 CommandEnabledToggle(command: .speakerOutput, isOn: $enabledDraft)
                 RepeatCountToggle(command: RepeatCountToggle.speakerOutput, example: "Switch audio to Kitchen", draft: $repeatDraft)
+                CommandPluralsToggle(command: .speakerOutput, isOn: $pluralsDraft,
+                                     example: alternateSpellings ? validation.pluralExample : nil, hasAlternateSpellings: alternateSpellings)
                 if !alternateSpellings { AlternateSpellingsOffNote() }
                 if !loadingDevices && devices.isEmpty {
                     Label("Couldn't list audio outputs. Check macOS Sound settings, then reopen this gear.", systemImage: "exclamationmark.triangle")
@@ -1134,7 +1159,7 @@ struct SpeakerOutputEditor: View {
         .frame(minWidth: 520, idealWidth: 600, minHeight: 440, idealHeight: 580)
         .onAppear { soundDraft = savedSound }
         .onChange(of: draft) { _, settings in
-            validation = Self.validate(settings, avoiding: otherPatterns)
+            validation = Self.validate(settings, avoiding: otherPatterns, literalPhrases: literalPhrases)
             saveError = nil
         }
         .task {
@@ -1157,7 +1182,7 @@ struct SpeakerOutputEditor: View {
                         var spellings = proposed.prefixSpellings ?? [:]
                         spellings[key] = entries
                         proposed.prefixSpellings = spellings
-                        return Self.validate(proposed, avoiding: otherPatterns).problem
+                        return Self.validate(proposed, avoiding: otherPatterns, literalPhrases: literalPhrases).problem
                     })
             }
         }
@@ -1169,6 +1194,7 @@ struct SpeakerOutputEditor: View {
             if repeatDraft != CommandRepetition.enabled(RepeatCountToggle.speakerOutput) {
                 CommandRepetition.setEnabled(repeatDraft, command: RepeatCountToggle.speakerOutput)
             }
+            if pluralsDraft != initialPlurals { savePlurals(pluralsDraft) }
             saveEnabled(enabledDraft)
             dismiss()
         } else {
@@ -1506,6 +1532,11 @@ struct CommandPhrasesView: View {
             if let first = slots.first {
                 RepeatCountToggle(command: first.rawValue, example: repeatExample(first))
             }
+            if let first = slots.first, let command = HomeCommand.containing(first), CommandPlurals.applies(to: command) {
+                CommandPluralsToggle(command: command, isOn: Binding(
+                    get: { model.commandPlurals.isEnabled(command) },
+                    set: { model.setCommandPlurals($0, command: command) }), example: pluralExample(command), hasAlternateSpellings: model.similarPhrases)
+            }
             if slots.contains(.spotifyVolumePhrase) {
                 GroupBox("Spotify volume during Voice") { SpotifyVolumeSettings(model: model).padding(4) }
             }
@@ -1590,6 +1621,23 @@ struct CommandPhrasesView: View {
                                    saved: model.phraseDictionaries[slot.spellingKey(for: current)],
                                    similar: model.similarPhrases, dictionaries: model.matchingDictionaries)
             .equatable()
+    }
+    // A plural the current recognizer accepts only because Plurals is on: not a saved row or
+    // listed spelling, and checked with the same pattern detection and highlighting use.
+    // — Claude Opus 5.5
+    private func pluralExample(_ command: HomeCommand) -> String? {
+        guard model.similarPhrases else { return nil }
+        for slot in command.slots where !slot.isRetiredWindowPreset {
+            for phrase in model.phraseConfiguration.phrases(for: slot) {
+                let listed = Set(([phrase] + (model.phraseDictionaries[slot.spellingKey(for: phrase)] ?? slot.stockSpellings(for: phrase)))
+                    .map(PhraseList.key))
+                let pattern = PhrasePattern(slot: slot, text: phrase, similar: true, dictionaries: model.matchingDictionaries)
+                if let example = CommandPluralsToggle.example(phrases: [phrase], recognizes: { _, plural in
+                    !listed.contains(PhraseList.key(plural)) && pattern.kind(for: plural) != nil
+                }) { return example }
+            }
+        }
+        return nil
     }
     // The tooltip's example uses the current main phrase; Switch app needs an app name after it.
     private func repeatExample(_ slot: PhraseSlot) -> String {
@@ -2418,59 +2466,15 @@ struct MicrophonePriorityEditor: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding([.horizontal, .top], 20).padding(.bottom, 4)
-            Form {
-                Section {
-                    if entries.isEmpty {
-                        Text("Add microphones in the order H Chat should try them.").foregroundStyle(.secondary)
-                    }
-                    ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                        priorityRow(entry, index: index, count: entries.count)
-                    }
-                    systemDefaultRow
-                }
-                if !unlisted.isEmpty {
-                    Section {
-                        ForEach(Array(unlisted.enumerated()), id: \.element.id) { index, input in
-                            addRow(input, index: index)
-                        }
-                    }
-                }
+            // The shared rows; Switch input pairings' fallback lists use the same view. — Claude Opus 5.5
+            MicrophonePriorityList(entries: entries, devices: inputs.devices, addable: unlisted, activeUID: inputs.activePriorityUID,
+                                   emptyText: "Add microphones in the order H Chat should try them.",
+                                   move: { inputs.movePriority(uid: $0, by: $1) }, remove: { inputs.removeFromPriority(uid: $0) },
+                                   add: { inputs.addToPriority($0) }) {
+                systemDefaultRow
             }
-            .formStyle(.grouped)
         }
         .frame(minWidth: 440, idealWidth: 520, maxWidth: 640, minHeight: 300, idealHeight: 420, maxHeight: 640)
-    }
-    private func priorityRow(_ entry: MicrophonePriority.Entry, index: Int, count: Int) -> some View {
-        let connected = inputs.devices.first { $0.uid == entry.uid }
-        let name = connected?.name ?? (entry.name.isEmpty ? entry.uid : entry.name)
-        return HStack(spacing: 8) {
-            Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
-                .frame(width: 22, alignment: .leading)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name).foregroundStyle(connected == nil ? .secondary : .primary).lineLimit(1)
-                if connected == nil {
-                    Text("Not connected").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Spacer()
-            if inputs.activePriorityUID == entry.uid { activeLabel }
-            HStack(spacing: 4) {
-                Button { inputs.movePriority(uid: entry.uid, by: -1) } label: { Image(systemName: "chevron.up") }
-                    .disabled(index == 0)
-                    .help("Move up").accessibilityLabel("Move \(name) up")
-                    .accessibilityIdentifier("microphonePriorityMoveUp\(index + 1)")
-                Button { inputs.movePriority(uid: entry.uid, by: 1) } label: { Image(systemName: "chevron.down") }
-                    .disabled(index == count - 1)
-                    .help("Move down").accessibilityLabel("Move \(name) down")
-                    .accessibilityIdentifier("microphonePriorityMoveDown\(index + 1)")
-                Button { inputs.removeFromPriority(uid: entry.uid) } label: { Image(systemName: "minus.circle") }
-                    .help("Remove").accessibilityLabel("Remove \(name)")
-                    .accessibilityIdentifier("microphonePriorityRemove\(index + 1)")
-            }
-            .buttonStyle(.borderless).controlSize(.small)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("microphonePriorityRow\(index + 1)")
     }
     private var systemDefaultRow: some View {
         let systemName = inputs.devices.first { $0.id == inputs.systemDefault }?.name
@@ -2478,29 +2482,11 @@ struct MicrophonePriorityEditor: View {
             Text(systemName.map { "System default (\($0))" } ?? "System default")
                 .foregroundStyle(.secondary).lineLimit(1)
             Spacer()
-            if inputs.routeRule == .priorityFallback && inputs.selected != nil { activeLabel }
+            if inputs.routeRule == .priorityFallback && inputs.selected != nil { MicrophonePriorityActiveLabel() }
         }
         .padding(.leading, 30) // Lines up with the numbered names above.
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("microphonePrioritySystemDefault")
-    }
-    private func addRow(_ input: MicrophoneInput, index: Int) -> some View {
-        Button { inputs.addToPriority(input) } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "plus.circle").frame(width: 22, alignment: .leading)
-                Text(input.name).lineLimit(1)
-                Spacer()
-                Text("Add").foregroundStyle(.secondary)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Add \(input.name)")
-        .accessibilityIdentifier("microphonePriorityAdd\(index + 1)")
-    }
-    private var activeLabel: some View {
-        Label("Active", systemImage: "checkmark.circle.fill")
-            .font(.caption).foregroundStyle(.secondary).labelStyle(.titleAndIcon)
     }
 }
 

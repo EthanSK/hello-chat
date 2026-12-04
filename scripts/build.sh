@@ -76,6 +76,10 @@ fi
 install -m 644 "$build_dir/checkouts/FluidAudio/LICENSE" "$app/Contents/Resources/FluidAudio-LICENSE.txt"
 cp Resources/THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/"
 install -m 644 Resources/VoiceStartup.md "$app/Contents/Resources/VoiceStartup.md"
+# The MCP server's startup instructions and full agent guide: one editable original, bundled unchanged.
+install -m 644 Resources/AgentGuide.md "$app/Contents/Resources/AgentGuide.md"
+# Public project maintenance instructions have their own canonical original; no host/global instructions.
+install -m 644 AGENTS.md "$app/Contents/Resources/ProjectAGENTS.md"
 python3 scripts/prepare-command-help.py
 install -m 644 Resources/CommandRepetitionHelp.json "$app/Contents/Resources/CommandRepetitionHelp.json"
 rm -f "$app/Contents/Resources/Voice.html"

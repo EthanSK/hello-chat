@@ -54,23 +54,78 @@ struct SystemInputSwitch {
 struct SwitchInputMicrophone: Codable, Identifiable, Equatable {
     // An empty UID follows H Chat's command microphone; nil means not chosen yet. — Claude Opus 5.5
     static let commandMicrophone = ""
+    // Ethan, 4 December 2026: each device phrase pairing gets “a configurable ordered list of
+    // fallback devices”. The chosen microphone stays `uid`, so saved pairings, their IDs and
+    // older builds read exactly as before. `fallbacks` are further exact microphones tried in
+    // order only when the chosen one isn't connected. They use the Command microphone's
+    // MicrophonePriority rows and editing rules, not a second priority system. Nothing falls
+    // back to the system default or a similarly named device. — Claude Opus 5.5
+    static let fallbackLimit = 10
     var id: UUID
     var names: [String]
     var uid: String?
     // Last known device name, so a disconnected choice is still recognisable. — Claude Opus 5.5
     var deviceName: String
+    private(set) var fallbacks: [MicrophonePriority.Entry]
 
-    init(id: UUID = UUID(), names: [String] = [""], uid: String? = nil, deviceName: String = "") {
+    init(id: UUID = UUID(), names: [String] = [""], uid: String? = nil, deviceName: String = "",
+         fallbacks: [MicrophonePriority.Entry] = []) {
         self.id = id; self.names = names; self.uid = uid; self.deviceName = deviceName
+        self.fallbacks = Self.cleanFallbacks(fallbacks, chosen: uid)
     }
-    // A later build's missing field must not erase the whole saved list. — Claude Opus 5.5
+    private enum CodingKeys: String, CodingKey { case id, names, uid, deviceName, fallbacks }
+    private struct StoredFallback: Codable { let uid: String; let name: String? }
+    // A later build's missing field must not erase the whole saved list. A pairing saved before
+    // fallbacks existed has none; an unreadable fallback list is dropped, not the pairing.
+    // — Claude Opus 5.5
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         names = try values.decodeIfPresent([String].self, forKey: .names) ?? []
         uid = try values.decodeIfPresent(String.self, forKey: .uid)
         deviceName = try values.decodeIfPresent(String.self, forKey: .deviceName) ?? ""
+        let stored = (try? values.decodeIfPresent([StoredFallback].self, forKey: .fallbacks)) ?? nil
+        fallbacks = Self.cleanFallbacks((stored ?? []).map { .init(uid: $0.uid, name: $0.name ?? "") }, chosen: uid)
     }
+    // The legacy fields keep their names and meaning; `fallbacks` is written only when present.
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(names, forKey: .names)
+        try values.encodeIfPresent(uid, forKey: .uid)
+        try values.encode(deviceName, forKey: .deviceName)
+        if !fallbacks.isEmpty {
+            try values.encode(fallbacks.map { StoredFallback(uid: $0.uid, name: $0.name) }, forKey: .fallbacks)
+        }
+    }
+    /// Edits the fallbacks through the Command microphone's MicrophonePriority rules (add,
+    /// move, remove, rename). The chosen microphone and repeats are never listed. — Claude Opus 5.5
+    mutating func editFallbacks(_ change: (inout MicrophonePriority) -> Void) {
+        var list = MicrophonePriority(enabled: true, entries: fallbacks)
+        change(&list)
+        fallbacks = Self.cleanFallbacks(list.entries, chosen: uid)
+    }
+    /// Choosing a microphone that was a fallback removes it from the fallbacks.
+    mutating func choose(uid: String?, deviceName: String) {
+        self.uid = uid; self.deviceName = deviceName
+        fallbacks = Self.cleanFallbacks(fallbacks, chosen: uid)
+    }
+    private static func cleanFallbacks(_ entries: [MicrophonePriority.Entry], chosen: String?) -> [MicrophonePriority.Entry] {
+        Array(MicrophonePriority(entries: entries).entries.filter { $0.uid != chosen }.prefix(fallbackLimit))
+    }
+    /// The chosen microphone if it's connected, otherwise the first connected fallback; nil when
+    /// none is, so the selector refuses. The command microphone counts only while it's connected.
+    /// — Claude Opus 5.5
+    func resolve(commandMicrophone: MicrophoneInput?, devices: [MicrophoneInput]) -> (input: MicrophoneInput, fallback: Bool)? {
+        guard isComplete, let uid else { return nil }
+        let chosen = uid == Self.commandMicrophone
+            ? commandMicrophone.flatMap { command in devices.first { MicrophoneRoute.sameInput($0, command) } }
+            : devices.first { $0.uid == uid }
+        if let chosen { return (chosen, false) }
+        return MicrophoneRoute.firstConnected(fallbacks, devices: devices).map { ($0, true) }
+    }
+    /// What this pairing selects, in order. Two pairings with the same order are one destination.
+    var destination: [String] { (uid.map { [$0] } ?? []) + fallbacks.map(\.uid) }
     // Blank rows stay visible while editing but never match. — Claude Opus 5.5
     var spokenNames: [String] {
         names.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !PhraseMatcher.words($0).isEmpty }
@@ -120,34 +175,49 @@ struct SwitchInputNamedMicrophones: Codable, Equatable {
     }
 
     // A name that starts another microphone's name could fire before its last word arrives.
-    // Identical or nested names for the same destination are harmless. — Claude Opus 5.5
+    // Identical or nested names for the same destination are harmless. A destination is the
+    // chosen microphone plus its ordered fallbacks. — Claude Opus 5.5
     func issue(prefixes: [PhrasePattern]) -> String? { issue(forms: Self.prefixForms(prefixes)) }
     private func issue(forms: [String]) -> String? {
         var names: [(words: [String], uid: String)] = []
         for entry in complete {
-            guard let uid = entry.uid else { continue }
+            let uid = entry.destination.joined(separator: "\n")
             for name in entry.spokenNames {
                 let words = PhraseMatcher.words(name)
-                if names.contains(where: { $0.uid != uid && (words.starts(with: $0.words) || $0.words.starts(with: words)) }) {
-                    return Self.distinctNamesMessage
-                }
                 names.append((words, uid))
             }
         }
-        // Different prefix/name combinations can also produce the same complete command.
+        // A trailing space preserves the original word-prefix rule (Mic vs Mic desk),
+        // without making Mic a prefix of Microphone. Normalized words contain no spaces.
+        if Self.hasConflictingPrefixes(names.map { ($0.words.joined(separator: " ") + " ", $0.uid) }) {
+            return Self.distinctNamesMessage
+        }
+        // Different prefix/name combinations can also produce the same compact command.
         var phrases: [(key: String, uid: String)] = []
         for prefix in forms {
             for connector in Self.connectors {
                 for name in names {
                     let key = PhraseList.key("\(prefix)\(connector) " + name.words.joined(separator: " "))
-                    if phrases.contains(where: { $0.uid != name.uid && (key.hasPrefix($0.key) || $0.key.hasPrefix(key)) }) {
-                        return Self.distinctNamesMessage
-                    }
                     phrases.append((key, name.uid))
                 }
             }
         }
-        return nil
+        return Self.hasConflictingPrefixes(phrases) ? Self.distinctNamesMessage : nil
+    }
+
+    // The old all-pairs name/command scans stalled the MainActor at the supported agent limit.
+    // Sort once so every longer key follows its prefixes; retain only the active prefix chain.
+    // A valid chain has one destination, so its last owner suffices. Each key is pushed/popped
+    // once, after O(n log n) sorting. Same conflict rules, no timer, capture or mutable index.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    private static func hasConflictingPrefixes(_ values: [(key: String, uid: String)]) -> Bool {
+        var prefixes: [(key: String, uid: String)] = []
+        for value in values.sorted(by: { $0.key < $1.key }) {
+            while let previous = prefixes.last, !value.key.hasPrefix(previous.key) { prefixes.removeLast() }
+            if let previous = prefixes.last, previous.uid != value.uid { return true }
+            prefixes.append(value)
+        }
+        return false
     }
 
     // The output is the entry's private ID. Neither UIDs nor names reach diagnostics. — Claude Opus 5.5
@@ -170,15 +240,56 @@ struct SwitchInputNamedMicrophones: Codable, Equatable {
         return result
     }
 
+    // One complete replacement list from Agent Control (settings.namedMicrophones), validated
+    // against the devices connected now. A UID must be connected, "" for the command microphone
+    // (chosen only), or already saved for that pairing, so a disconnected choice can be kept but
+    // never invented. Omitted `fallbacks` keep the pairing's saved order. Names and ambiguity
+    // are checked by the caller with the same rule as the editor. — Claude Opus 5.5
+    enum AgentEditError: Error, Equatable { case invalid(String), unavailable(String) }
+    static func agentEdit(rows: [[String: Any]], saved: Self, devices: [MicrophoneInput]) -> Result<Self, AgentEditError> {
+        var entries: [SwitchInputMicrophone] = []
+        for row in rows {
+            let id = (row["id"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
+            let names = (row["names"] as? [String] ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !PhraseMatcher.words($0).isEmpty }
+            guard !names.isEmpty else { return .failure(.invalid("Each microphone needs at least one name with letters or numbers.")) }
+            let previous = saved.microphones.first { $0.id == id }
+            let uid = row["uid"] as? String
+            var deviceName = ""
+            if let uid, !uid.isEmpty {
+                if let device = devices.first(where: { $0.uid == uid }) { deviceName = device.name }
+                else if previous?.uid == uid { deviceName = previous?.deviceName ?? "" }
+                else if let kept = previous?.fallbacks.first(where: { $0.uid == uid }) { deviceName = kept.name }
+                else { return .failure(.unavailable("Unknown microphone. Read devices for current microphone UIDs.")) }
+            }
+            var fallbacks = previous?.fallbacks ?? []
+            if let requested = row["fallbacks"] as? [String] {
+                if let uid, requested.contains(uid) { return .failure(.invalid("A fallback repeats the chosen microphone.")) }
+                fallbacks = []
+                for fallback in requested {
+                    if let device = devices.first(where: { $0.uid == fallback }) { fallbacks.append(.init(uid: device.uid, name: device.name)) }
+                    else if let kept = previous?.fallbacks.first(where: { $0.uid == fallback }) { fallbacks.append(kept) }
+                    else if previous?.uid == fallback, let previous { fallbacks.append(.init(uid: fallback, name: previous.deviceName)) }
+                    else { return .failure(.unavailable("Unknown fallback microphone. Read devices for current microphone UIDs.")) }
+                }
+            }
+            entries.append(SwitchInputMicrophone(id: id, names: names, uid: uid, deviceName: deviceName, fallbacks: fallbacks))
+        }
+        return .success(Self(microphones: entries))
+    }
+
     func entry(for output: String) -> SwitchInputMicrophone? {
         microphones.first { $0.id.uuidString == output && $0.isComplete }
     }
 
-    // An exact UID only. A disconnected or removed choice returns nil, which the selector
-    // reports as unavailable instead of falling back to another microphone. — Claude Opus 5.5
+    // Exact UIDs only: the chosen microphone, then that pairing's own fallbacks in order. With
+    // none connected, or a removed pairing, this returns nil and the selector reports it
+    // unavailable instead of guessing another microphone. — Claude Opus 5.5
     func target(for output: String, commandMicrophone: MicrophoneInput?, devices: [MicrophoneInput]) -> MicrophoneInput? {
-        guard let entry = entry(for: output), let uid = entry.uid else { return nil }
-        return uid == SwitchInputMicrophone.commandMicrophone ? commandMicrophone : devices.first { $0.uid == uid }
+        resolution(for: output, commandMicrophone: commandMicrophone, devices: devices)?.input
+    }
+    func resolution(for output: String, commandMicrophone: MicrophoneInput?, devices: [MicrophoneInput]) -> (input: MicrophoneInput, fallback: Bool)? {
+        entry(for: output)?.resolve(commandMicrophone: commandMicrophone, devices: devices)
     }
 
     // With named microphones, “Switch input” is also the opening of “Switch input to Headset”.

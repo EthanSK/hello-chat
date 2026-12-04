@@ -33,7 +33,8 @@ import XCTest
             XCTAssertEqual(model.meter.publication?.sequence, publication.sequence)
             XCTAssertEqual(model.meter.display, display)
         }
-        XCTAssertEqual(control.operations.count, 100, "Includes the separate input command and its two configuration actions")
+        // + settings.commandPlurals and settings.namedMicrophones (plurals and agent control, 4 December 2026). — Claude Opus 5.5
+        XCTAssertEqual(control.operations.count, 102, "Includes the separate input command, its configuration actions, plurals and named microphones")
         await model.notificationReplies.shutdown()
     }
     private func settle(_ view: NSView) async {
