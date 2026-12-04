@@ -219,6 +219,7 @@
         <summary>Speech During Voice Startup</summary>
         <div class="more-body">
           <p>H Chat keeps the opening words it hears while a new Voice call connects in a private local file. App startup installs its own Codex skill to read that file once. It preserves user-edited or conflicting skills.</p>
+          <p>After input during new Voice startup, automatic model and speed setup can recover once input has been quiet for one second and Codex is still frontmost. Recovery keeps an already-selected Fast or Ultrafast speed; Standard is treated as the new-chat default. This does not change explicit Set speed commands or prove the first response used the selected speed.</p>
           <p>The new local Voice coordinator needs a work turn to read the file. Installing the skill does not make the conversational model wait for it before replying. H Chat does not paste into the composer or switch chats. <a href="https://github.com/EthanSK/hello-chat#in-the-app">Read the capture and recovery details</a>.</p>
         </div>
       </details>
