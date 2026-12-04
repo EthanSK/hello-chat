@@ -415,6 +415,13 @@ struct AppNameSpellings: Equatable, Sendable {
             "com.pioneerdj.rekordboxdj": ["Record boxes"],
             "com.ableton.live": ["Ableton", "Ableton Live", "Abelton"],
         ]),
+        // Ethan's 4 December “Show Bamboo Studio” was heard but ignored: bare Show
+        // correctly requires an exact name or saved alias. Keep that protection and
+        // supply the verified app spelling instead of enabling fuzzy bare requests.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        ("appNameSpellingDefaults20261204", [
+            "com.bambulab.bambu-studio": ["Bambu Studio", "Bamboo Studio"],
+        ]),
     ]
     var overrides: [String: [String]] = [:]
 
