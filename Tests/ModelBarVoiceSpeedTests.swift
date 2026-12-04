@@ -238,6 +238,79 @@ import Foundation
         check(launch.take(.init(status: .inactive), at: now) == nil && launch.pending == nil && launch.readiness == .callEnded,
               "A proven End while the title is pending retires the request without a later expiry or relay")
         check(launch.take(next, at: now.addingTimeInterval(2)) == nil, "A call after the proven End cannot revive the old request")
+        // Regression, 4 Dec 2026 (18:11 call on build 1211): Codex took 15.6 s to
+        // open the call and one real left click in that wait cancelled the setup,
+        // so the call never got Ultrafast. A click now settles (input quiet for
+        // 1 s with Codex still in front) and continues; a click into another app,
+        // input that never stops, or a retired launch still cancels.
+        // Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+        @MainActor final class SettleClock {
+            var now = Date(timeIntervalSince1970: 1_800_000_000)
+            var input: [UInt32] = [2, 3, 3, 4]       // one click already counted
+            var frontmost: Int32? = 4242
+            var clicksUntil: Date?                   // keep clicking until this time
+            var sleeps = 0
+            var environment: ModelBarStartupInputSettle.Environment {
+                var e = ModelBarStartupInputSettle.Environment()
+                e.input = { self.input }
+                e.frontmostPID = { self.frontmost }
+                e.now = { self.now }
+                e.sleep = { seconds in
+                    self.sleeps += 1
+                    self.now = self.now.addingTimeInterval(seconds)
+                    if let until = self.clicksUntil, self.now < until { self.input[1] &+= 1 }
+                    return true
+                }
+                return e
+            }
+        }
+        let quiet = SettleClock()
+        let settled = await ModelBarStartupInputSettle.wait(codexPID: 4242, deadline: quiet.now.addingTimeInterval(20),
+            still: { true }, environment: quiet.environment)
+        check(settled == .settled([2, 3, 3, 4]) && quiet.sleeps == 4, "One click then 1 s of quiet with Codex in front settles to the clicked baseline")
+        let burst = SettleClock(); burst.clicksUntil = burst.now.addingTimeInterval(2)
+        let burstOutcome = await ModelBarStartupInputSettle.wait(codexPID: 4242, deadline: burst.now.addingTimeInterval(20),
+            still: { true }, environment: burst.environment)
+        if case .settled(let reading) = burstOutcome {
+            check(reading == burst.input && burst.now.timeIntervalSince1970 >= 1_800_000_002.75, "Each new click restarts the quiet second")
+        } else { check(false, "A short click burst still settles") }
+        let elsewhere = SettleClock(); elsewhere.frontmost = 99
+        check(await ModelBarStartupInputSettle.wait(codexPID: 4242, deadline: elsewhere.now.addingTimeInterval(20),
+            still: { true }, environment: elsewhere.environment) == .codexNotFrontmost,
+              "A click that moved Ethan to another app still cancels: no focus stealing")
+        let busy = SettleClock(); busy.clicksUntil = busy.now.addingTimeInterval(60)
+        check(await ModelBarStartupInputSettle.wait(codexPID: 4242, deadline: busy.now.addingTimeInterval(5),
+            still: { true }, environment: busy.environment) == .expired, "Input that never stops cancels at the original deadline")
+        let late = SettleClock()
+        check(await ModelBarStartupInputSettle.wait(codexPID: 4242, deadline: late.now.addingTimeInterval(0.5),
+            still: { true }, environment: late.environment) == .expired, "Quiet reached after the deadline cannot extend the launch window")
+        let retired = SettleClock()
+        check(await ModelBarStartupInputSettle.wait(codexPID: 4242, deadline: retired.now.addingTimeInterval(20),
+            still: { retired.sleeps < 2 }, environment: retired.environment) == .abandoned, "A retired launch stops waiting")
+        var rebased = ModelBarVoiceLaunch()
+        rebased.arm(sent: now, pid: good.call.pid, input: [1, 2, 3, 4])
+        _ = rebased.take(state, at: now, composerReady: false)
+        rebased.rebaseline([1, 3, 3, 4])
+        check(rebased.pending?.input == [1, 3, 3, 4] && rebased.pending?.call == good.call && rebased.readiness == .titlePending,
+              "Rebaseline replaces only the input baseline and keeps the bound call")
+        // After a settled click the setup proceeds on the new baseline and still
+        // requests and verifies Ultrafast on a Standard chat.
+        let afterClick = Fixture(); afterClick.input = [2, 3, 3, 4]
+        let afterClickResult = await ModelBarVoiceSpeed.perform(call: afterClick.call, modelPolicy: .latestSupportedSol,
+            expectedInput: [2, 3, 3, 4], keepManualSpeed: true, environment: afterClick.environment)
+        check(afterClickResult.succeeded && afterClickResult.speed == .ultrafast && afterClick.mutations == 1,
+              "Settled click on a Standard chat still reaches verified Ultrafast")
+        // A speed picked during the click is kept, with no apply at all.
+        for picked in [CodexSpeed.fast, .ultrafast] {
+            let manual = Fixture(); manual.selected = picked
+            let kept = await ModelBarVoiceSpeed.perform(call: manual.call, modelPolicy: .latestSupportedSol,
+                keepManualSpeed: true, environment: manual.environment)
+            check(kept.status == "manualSpeedKept" && kept.speed == picked && manual.mutations == 0
+                  && manual.requests.map(\.phase) == [.inspect], "A \(picked) speed chosen during the click is kept untouched")
+        }
+        let unflagged = Fixture(); unflagged.selected = .fast
+        check((await ModelBarVoiceSpeed.perform(call: unflagged.call, modelPolicy: .latestSupportedSol,
+            environment: unflagged.environment)).speed == .ultrafast, "Without a settled click the startup behaviour is unchanged")
         print("Passed \(checks) exact-call Model Bar handoff checks")
     }
 }

@@ -372,14 +372,14 @@ struct StandaloneWake {
                     trailing.removeFirst(used)
                 }
                 if !isDirectCommand(start: match.start, end: match.end, allowEmbedded: embeddedCommand,
-                                    allowLeadingHesitation: bareNavigation) || !trailing.allSatisfy({ $0 == "please" || $0 == "now" }) {
+                                    allowLeadingHesitation: pattern?.hasLeadingHesitationSupport == true) || !trailing.allSatisfy({ $0 == "please" || $0 == "now" }) {
                     consumed = index + 1
                     rememberConsumed(audioRanges[index])
                     continue
                 }
             }
             if directOnly && !isDirectCommand(start: match.start, end: match.end, allowEmbedded: embeddedCommand,
-                                              allowLeadingHesitation: bareNavigation) {
+                                              allowLeadingHesitation: pattern?.hasLeadingHesitationSupport == true) {
                 rejection = "rejected_context"
                 consumed = index + 1
                 rememberConsumed(audioRanges[index])
@@ -391,7 +391,13 @@ struct StandaloneWake {
                 waitingForPause = true
                 break
             }
-            if isMention(start: match.start, end: match.end, rejectNegated: rejectNegated, directOnly: directOnly) || weakSplit {
+            // The actual 4 December call ended when “Sent by ChatGPT” matched the
+            // stock End homophone. Its preceding verb already proves attribution,
+            // even in the partial text before “GPT” arrives; no extra delay is needed.
+            // Keep standalone End spellings and other commands unchanged.
+            // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            let attributionEnd = ending && isAttributionEnd(start: match.start)
+            if attributionEnd || isMention(start: match.start, end: match.end, rejectNegated: rejectNegated, directOnly: directOnly) || weakSplit {
                 rejection = "rejected_mention"
                 consumed = index + 1
                 rememberConsumed(audioRanges[index])
@@ -496,6 +502,16 @@ struct StandaloneWake {
         let finish = boundaries.first(where: { $0 >= end }) ?? context.count
         return directOnly ? (max(beginning, commandSequence.before(start)), min(finish, commandSequence.after(end) ?? context.count)) : (beginning, finish)
     }
+    private func isAttributionEnd(start: Int) -> Bool {
+        guard context.indices.contains(start), ["by", "buy", "bye", "byte"].contains(context[start]) else { return false }
+        // Use written context, not an acoustic gap: a gap inside “sent … by” does
+        // not turn a label into a command addressed to Voice. — GPT-6.1 Sol
+        let sentence = sentenceStarts.last(where: { $0 <= start }) ?? 0
+        guard start > sentence else { return false }
+        return ["sent", "send", "written", "created", "generated", "powered", "made",
+                "provided", "received", "produced", "signed"].contains(context[start - 1])
+    }
+
     private func isMention(start: Int, end: Int, rejectNegated: Bool, directOnly: Bool) -> Bool {
         if DesktopSpeechBoundaries.introducesQuotation(words: context, before: start, sentences: sentenceStarts) { return true }
         // A local duration boundary cannot erase a written negation before this
@@ -552,7 +568,8 @@ struct StandaloneWake {
         // The incident's “um Forward” is still a direct navigation request. Use the
         // written prefix after any validated earlier command, so a timed/audio gap
         // cannot erase “I said” or “don't” or let a custom phrase poison the next request.
-        // This is navigation-only; wake, End, music and value commands keep their rules. — GPT-6.1 Sol
+        // Complete playback/view/navigation controls share this check; wake, End, speaker
+        // silence and value prefixes keep their existing policy. — GPT-6.1 Sol
         if allowLeadingHesitation {
             let prefix = context[max(sentenceStarts.last(where: { $0 <= start }) ?? 0, commandSequence.before(start))..<start]
             let hesitations = DirectCommandSequence.hesitations

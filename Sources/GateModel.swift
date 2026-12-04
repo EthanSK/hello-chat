@@ -883,6 +883,10 @@ import SwiftUI
     private var modelBarLaunchTask: Task<Void, Never>?
     private var modelBarLaunchExpiry: Task<Void, Never>?
     private var modelBarReadinessChanged = false
+    // True once this launch's startup step continued after a settled click
+    // (ModelBarStartupInputSettle). It makes the speed step keep a speed Ethan
+    // picked during that click. Reset on every new H Chat launch.
+    private var modelBarInputSettled = false
     private var voiceChatCreation = VoiceChatCreationTracker()
     private var voiceChatCreationInput: [UInt32]?
     private var reusedStartup: (id: UUID, thread: UUID, pid: Int32, sent: Date, input: [UInt32]?)?
@@ -1532,6 +1536,7 @@ import SwiftUI
                     self.voiceChatCreationInput = context.dispatchInput
                 }
                 self.modelBarLaunch.cancel()
+                self.modelBarInputSettled = false
                 // Model setup is independent of the optional Ultrafast preference. Keep
                 // the dispatch input baseline so a later manual choice wins. — GPT-6.1 Sol
                 if let input = context.dispatchInput {
@@ -2773,18 +2778,40 @@ import SwiftUI
                 return
             }
             let currentInput = CodexChatSpeed.physicalInputCounters()
-            guard self.modelBarLaunch.pending?.input == currentInput else {
+            if let started = self.modelBarLaunch.pending, started.input != currentInput {
                 // `changed` names which counters moved (key / mouse kinds only), so a
                 // future cancellation shows whether it was a keypress or a click.
                 // The baseline already includes H Chat's own Start keypress
                 // (NativeVoice.settleOwnShortcutInput), so this is genuine input.
-                let changed = self.modelBarLaunch.pending.flatMap { $0.input }
-                    .map { CodexChatSpeed.changedInputs(from: $0, to: currentInput) } ?? "no_baseline"
-                self.modelBarLaunch.cancel()
-                Diagnostics.shared.record("voice.model_bar.after_launch", info: ["outcome": "physical-input-changed",
-                    "changed": changed])
-                self.finishPostLaunchIfIdle()
-                return
+                let changed = started.input.map { CodexChatSpeed.changedInputs(from: $0, to: currentInput) } ?? "no_baseline"
+                // BUG FIX (4 Dec 2026): a click during a slow Codex start used to
+                // cancel here at once (18:11 call: Codex took 15.6 s to open,
+                // one left click, no Ultrafast). Now wait for input to go quiet and
+                // continue only if Codex is still in front; otherwise cancel as
+                // before. See ModelBarStartupInputSettle. — Claude Opus 5.5
+                let settle = await ModelBarStartupInputSettle.wait(codexPID: started.pid,
+                    deadline: started.sent.addingTimeInterval(30), still: { [weak self] in
+                        guard let self else { return false }
+                        return self.postLaunchID == launchID && !self.quitting && !Task.isCancelled
+                            && self.modelBarLaunch.pending != nil
+                    })
+                guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
+                guard case .settled(let quietInput) = settle, self.modelBarLaunch.pending != nil else {
+                    self.modelBarLaunch.cancel()
+                    Diagnostics.shared.record("voice.model_bar.after_launch", info: ["outcome": "physical-input-changed",
+                        "changed": changed, "settle": settle.label])
+                    self.finishPostLaunchIfIdle()
+                    return
+                }
+                // The settled reading is the new "no further input" baseline for
+                // navigation and for every Model Bar phase below.
+                self.modelBarLaunch.rebaseline(quietInput)
+                self.modelBarInputSettled = true
+                Diagnostics.shared.record("voice.model_bar.input_settled", info: ["changed": changed])
+                // The settle wait can take seconds; never act on the call state
+                // read before it.
+                state = await Task.detached { VoicePeerControl.localStatus() }.value
+                guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
             }
             // Show the genuinely identified new chat before requiring its rendered
             // title/composer. The previous gate could wait on an unopened chat.
@@ -2819,7 +2846,7 @@ import SwiftUI
             let automaticUltrafast = UserDefaults.standard.object(forKey: CodexVoiceSpeed.preferenceKey) as? Bool ?? true
             let result = await ModelBarVoiceSpeed.perform(call: call, speed: automaticUltrafast ? .ultrafast : nil,
                 modelPolicy: .latestSupportedSol, expiresAt: opening.sent.addingTimeInterval(30),
-                expectedInput: opening.input,
+                expectedInput: opening.input, keepManualSpeed: self.modelBarInputSettled,
                 valid: { [weak self] in self?.postLaunchID == launchID && self?.quitting == false })
             guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
             self.lastEvent = result.message

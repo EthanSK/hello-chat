@@ -170,6 +170,8 @@ By default, the listening toggle controls listening without requiring power or a
 
 Wake and end phrases keep working while Agent Flow is recording, using the same phrase-matching rules as normal listening.
 
+During new Voice startup, automatic model/speed setup can recover from input after one second without further input, provided Codex is still frontmost. A non-Standard speed already selected is kept. Standard during this startup recovery is treated as the new-chat default; explicit Set speed commands retain their existing behavior.
+
 If Core ML fails during recognition or a model reload, Hello Chat tries up to three local restarts without ending Codex Voice. After repeated failures it stops reloading until a power/display change, system wake or manual restart gives it another chance. Automatic listening still waits two minutes after docking. A Core ML operation already in progress must return before its model can be safely replaced.
 
 The menu bar has **Start listening** / **Stop listening** and the same Voice controls. **Settings…** (⌘,) has:

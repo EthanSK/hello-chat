@@ -810,6 +810,17 @@ struct PhrasePattern: Equatable {
             || (slot?.action == .unsilenceSpeakers && PhraseList.key(text) == "unshush")
     }
     var isBareNavigation: Bool { slot == .backPhrase || slot == .forwardPhrase }
+    // A leading hesitation is still a direct fixed request: the 4 December archived
+    // “Uh, play music” matched but was rejected before dispatch. Reuse navigation's
+    // protected-prefix check for these complete controls; wake, End, speaker silence,
+    // value prefixes and custom scripts retain their existing policy.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    var hasLeadingHesitationSupport: Bool {
+        guard let slot else { return false }
+        return [PhraseSlot.backPhrase, .forwardPhrase, .playMusicPhrase, .pauseMusicPhrase,
+                .playVideoPhrase, .pauseVideoPhrase, .nextTrackPhrase,
+                .showVoicePhrase, .showTranscriptionPhrase, .zoomInPhrase, .zoomOutPhrase].contains(slot)
+    }
     var isRewindCommand: Bool { slot?.isRewind == true }
     var isWidthPreset: Bool { slot == .codexWidthHalfPhrase || slot == .codexWidePhrase }
     // A prefix awaiting an app/title/value is not a completed command boundary.

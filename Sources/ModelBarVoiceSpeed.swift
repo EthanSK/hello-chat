@@ -70,7 +70,8 @@ enum ModelBarVoiceSpeed {
     // Explicit Set speed preserves the model; new-call setup opts into latest Sol. — GPT-6.1 Sol
     @MainActor static func perform(call: VoicePeerCall, speed: CodexChatSpeed.Speed? = .ultrafast,
                                    modelPolicy: ModelPolicy = .preserve, expiresAt: Date? = nil,
-                                   expectedInput: [UInt32]? = nil, valid: @escaping () -> Bool = { true },
+                                   expectedInput: [UInt32]? = nil, keepManualSpeed: Bool = false,
+                                   valid: @escaping () -> Bool = { true },
                                    environment: Environment? = nil) async -> CodexChatSpeed.Result {
         let e = environment ?? Environment()
         let input = expectedInput ?? e.input()
@@ -129,6 +130,17 @@ enum ModelBarVoiceSpeed {
               let resolvedModel = before.resolvedModel, !resolvedModel.isEmpty,
               modelPolicy != .preserve || resolvedModel == originalModel,
               let originalSpeed = before.observedSpeed else { return failed() }
+        // keepManualSpeed is set only when the startup setup continued after
+        // Ethan clicked during a slow Voice start (ModelBarStartupInputSettle).
+        // A brand-new Voice chat opens on Standard, so any other speed here means
+        // someone already picked one during that click: leave the chat untouched
+        // (no model or speed apply) instead of overwriting their choice.
+        // Choosing Standard by hand is indistinguishable from the default and is
+        // the one case this cannot protect. Added by Claude Opus 5.5. — Claude Opus 5.5
+        if keepManualSpeed, originalSpeed != .standard {
+            Diagnostics.shared.record("voice.model_bar.manual_speed_kept", info: ["speed": originalSpeed.relayValue])
+            return .init(status: "manualSpeedKept", thread: call.thread, speed: originalSpeed, model: originalModel)
+        }
         let targetSpeed = speed ?? originalSpeed
         var applied = before
         if originalModel != resolvedModel || originalSpeed != targetSpeed {
@@ -210,6 +222,14 @@ struct ModelBarVoiceLaunch {
     private var navigationClaim: VoicePeerCall?
     mutating func arm(sent: Date, pid: Int32, input: [UInt32]? = nil) { pending = (sent, pid, nil, input); navigationClaim = nil; readiness = .armed }
     mutating func cancel() { pending = nil; navigationClaim = nil; readiness = .notArmed }
+    // After a startup click has settled (ModelBarStartupInputSettle), the settled
+    // counter reading becomes the new "no further input" baseline. Everything else
+    // (sent time, pid, bound call, navigation claim, readiness) is kept as is.
+    mutating func rebaseline(_ input: [UInt32]) {
+        guard var pending else { return }
+        pending.input = input
+        self.pending = pending
+    }
     // Identity comes before Show Voice; a title is only required for the later
     // native composer read. Never wait for a title before showing the new chat.
     // Each bound call gets one navigation admission, without replay on uncertainty. — GPT-6.1 Sol
@@ -244,5 +264,73 @@ struct ModelBarVoiceLaunch {
         self.pending = nil
         readiness = .ready
         return call
+    }
+}
+
+// BUG FIX (4 Dec 2026, Ethan: "it didn't set ultra-fast just now"). On build 1211
+// the 18:11 voice-started call logged `voice.shortcut.input_baseline counted`
+// (H Chat's own Start keypress was correctly absorbed), but Codex then took
+// 15.6 s to open the call, and a real left click during that wait made the
+// post-launch step cancel as `physical-input-changed changed left_mouse`. Any
+// click before the speed step permanently cancelled it, so a slow Codex start
+// plus one ordinary click lost Ultrafast for the whole call.
+//
+// Instead of cancelling on the first click, wait until input has been still for
+// `quietSeconds`, then continue only if Codex is still the frontmost app. The
+// speed step's chat navigation activates Codex, so requiring Codex to already be
+// in front means a click that moved Ethan to another app still cancels (no focus
+// stealing). The caller also passes keepManualSpeed so a speed Ethan picked
+// during the click is kept. The launch's original 30 s deadline is never
+// extended; input that keeps arriving until then still cancels.
+// Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+enum ModelBarStartupInputSettle {
+    enum Outcome: Equatable {
+        case settled([UInt32])   // input went quiet and Codex is in front: new baseline
+        case codexNotFrontmost   // quiet, but Ethan is in another app: do not steal focus
+        case expired             // input never went quiet before the launch deadline
+        case abandoned           // the launch was cancelled, replaced or H Chat is quitting
+
+        // Fixed diagnostic label for the `settle` field of after_launch logs.
+        var label: String {
+            switch self {
+            case .settled: return "settled"
+            case .codexNotFrontmost: return "codex-not-frontmost"
+            case .expired: return "expired"
+            case .abandoned: return "abandoned"
+            }
+        }
+    }
+    // Injected so tests run without a real clock, mouse or frontmost app.
+    struct Environment {
+        var input: () -> [UInt32] = CodexChatSpeed.physicalInputCounters
+        var frontmostPID: () -> Int32? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+        var now: () -> Date = Date.init
+        // Returns false when the sleep was cancelled (task cancelled).
+        var sleep: (TimeInterval) async -> Bool = { seconds in
+            (try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))) != nil
+        }
+    }
+    // One second covers a click or a short double-click burst, but is short
+    // enough that a 15 s Codex start still leaves time inside the 30 s window.
+    static let quietSeconds: TimeInterval = 1.0
+    static let pollSeconds: TimeInterval = 0.25
+
+    // `still` re-checks the caller's launch ownership after every suspension.
+    @MainActor static func wait(codexPID: Int32, deadline: Date, still: () -> Bool,
+                                environment e: Environment = Environment()) async -> Outcome {
+        var last = e.input()
+        var quietSince = e.now()
+        while e.now().timeIntervalSince(quietSince) < quietSeconds {
+            guard still() else { return .abandoned }
+            guard e.now() < deadline else { return .expired }
+            guard await e.sleep(pollSeconds), still() else { return .abandoned }
+            let reading = e.input()
+            // Any new key or click restarts the quiet period.
+            if reading != last { last = reading; quietSince = e.now() }
+        }
+        guard still() else { return .abandoned }
+        guard e.now() < deadline else { return .expired }
+        guard e.frontmostPID() == codexPID else { return .codexNotFrontmost }
+        return .settled(last)
     }
 }

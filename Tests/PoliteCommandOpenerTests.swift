@@ -46,6 +46,21 @@ import Foundation
                      "show voice phrase works"] {
             check(!accepts(.showVoicePhrase, text), "Mention, negation, subject or plan stays closed: " + text)
         }
+        // The actual 4 December source utterance was “Uh, play music”; its rejection
+        // happened before the sender. Exercise the shared related controls and their
+        // protected context without a media key, window operation or Voice action.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        for slot in [PhraseSlot.playMusicPhrase, .pauseMusicPhrase, .playVideoPhrase, .pauseVideoPhrase,
+                     .nextTrackPhrase, .showVoicePhrase, .showTranscriptionPhrase, .zoomInPhrase, .zoomOutPhrase] {
+            let phrase = slot.defaultText
+            for opener in ["Uh, ", "Um ", "Erm, please "] {
+                check(accepts(slot, opener + phrase), "A direct hesitation reaches the fixed command: " + opener + phrase)
+            }
+            for prefix in ["I said uh ", "Don't uh ", "The phrase um ", "Can you say uh ", "I will um "] {
+                check(!accepts(slot, prefix + phrase), "A hesitation cannot erase a protected lead: " + prefix + phrase)
+            }
+            check(!accepts(slot, "Uh " + phrase + " tomorrow"), "A planned command remains closed")
+        }
         print("PoliteCommandOpenerTests: \(checks) checks passed")
     }
 }

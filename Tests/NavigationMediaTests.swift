@@ -291,8 +291,10 @@ import Foundation
         var otherCommand = StandaloneWake()
         otherCommand.audio(level: 0.2, seconds: 0.1); otherCommand.update("um Next track", at: 1)
         let nextPattern = PhrasePattern(slot: .nextTrackPhrase, text: "Next track", similar: true, dictionaries: .init())
-        check(!otherCommand.poll(at: 1, phrase: nextPattern.text, similar: true, rejectNegated: true,
-              patterns: [nextPattern], directOnly: true), "The hesitation change is limited to history navigation")
+        // The 4 December music report intentionally extends the same protected opener
+        // to complete playback controls; no native event is posted here. — GPT-6.1 Sol
+        check(otherCommand.poll(at: 1, phrase: nextPattern.text, similar: true, rejectNegated: true,
+              patterns: [nextPattern], directOnly: true), "A direct hesitation reaches Next track too")
         var speaker = SpeakerOutputSettings(); speaker.destinations = [.init(names: "Kitchen", output: "Fixture")]
         check(speaker.conflictingPhrase(with: navPatterns) == nil, "Back cannot disable existing Switch back speaker routes")
         for prefix in ["Go back", "Please go back", "Go forward"] {
