@@ -212,7 +212,7 @@ identity and phase/reason/releaseRequested fields. Status never returns captured
 H Chat's current SpeechListener supplies both commands and reply text. Existing model and input
 choices are unchanged. Disabled listening is unavailable, not silently enabled. Codex Voice and
 Agent Flow recording have separate policies. Active or unknown Codex Voice cancels only the notification reply. Agent Flow recording may continue while H Chat uses its existing selected listener for Reply; notification speech remains suppressed by the speaker’s existing guard. Ordinary H Chat commands remain available outside the bounded reply attempt. During an admitted finite attempt, its speech is consumed before ambient
-command matching, so a dictated reply cannot launch apps, switch audio or start/end a call.
+command matching, so a dictated reply cannot launch apps, switch audio or start/end a call. A complete configured wake can yield an unused waiting opportunity, preserving the same fresh recognition frame for normal command admission. At a no-command expiry, only a fresh unclaimed configured wake prefix may retain its context. Neither path extends the reply window, replays stored speech or releases an accepted or typed reply.
 
 Reply starts composition; End reply sends and Cancel reply discards. Pauses never submit.
 Negotiated manual composition stays until End/Cancel while its owner lease remains valid.
