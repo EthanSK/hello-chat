@@ -60,11 +60,19 @@ import XCTest
         try Data("[]".utf8).write(to: file)
         let model = GateModel(enableSpotifyControl: false)
         model.loadCustomScriptPhrases()
-        for phrase in ["Codex width half", "Codex width wide", "Codex height full", "Codex height tall"] {
-            let command = CustomScriptPhrases.Command(name: phrase, phrases: [phrase], executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+        let phraseGroups = [
+            ["Codex width off", "Codex width half", "Codex with off", "Codex with half"],
+            ["Codex width wide", "Codex wide", "Codex with wide"],
+            ["Codex height full"], ["Codex height tall"]
+        ]
+        for phrases in phraseGroups {
+            let command = CustomScriptPhrases.Command(name: phrases[0], phrases: phrases, executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
             try model.saveCustomCommand(command, at: nil, replacing: model.customCommands)
             XCTAssertEqual(model.customCommands.last, command)
-            XCTAssertFalse(model.reservesCustomPhrase(phrase))
+            for phrase in phrases {
+                XCTAssertFalse(model.reservesCustomPhrase(phrase))
+                XCTAssertEqual(try CustomScriptPhrases.load().command(for: phrase), command)
+            }
         }
         XCTAssertEqual(try CustomScriptPhrases.load().entries, model.customCommands)
         await model.notificationReplies.shutdown()
