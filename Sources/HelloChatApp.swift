@@ -773,6 +773,12 @@ struct MainView: View {
                 }
                 Section("Commands") {
                     // Rows take value snapshots, so live transcript updates don't rebuild every command row.
+                    // Same order as HomeCommand.all, which owns the decision: Voice first (Start
+                    // Voice Phrase at the top), video, music, then the Mac group from Switch audio. — Claude Opus 5.5
+                    PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.homeVoiceSlots).equatable()
+                    VideoControls(model: model, bridge: model.videoBridge, configuration: model.phraseConfiguration,
+                                  rewindSeconds: model.rewindVideoSeconds).equatable()
+                    PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.musicSlots).equatable()
                     if model.isCommandListed(.speakerOutput, on: .home) {
                         SpeakerOutputCommandRow(model: model, origin: .home)
                     }
@@ -782,10 +788,6 @@ struct MainView: View {
                             .foregroundStyle(.red).accessibilityIdentifier("speakerOutputConflict")
                     }
                     PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.homeAppSlots).equatable()
-                    PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.homeVoiceSlots).equatable()
-                    VideoControls(model: model, bridge: model.videoBridge, configuration: model.phraseConfiguration,
-                                  rewindSeconds: model.rewindVideoSeconds).equatable()
-                    PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.musicSlots).equatable()
                     PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.homeDesktopSlots).equatable()
                     if model.transcriptionPhraseConflict {
                         Text("A custom command already uses a Show live transcription phrase. Change that phrase in its gear to use both commands.")
@@ -1242,7 +1244,7 @@ private extension PhraseSlot {
         case .pauseMusicPhrase: return "Presses the Mac’s Play/Pause key. If the current media is already paused, it can resume."
         case .playMusicPhrase: return "Presses the Mac’s Play/Pause key. If the current media is already playing, it can pause."
         case .switchAppPhrase, .openAppPhrase: return "Say a phrase followed by an app name. H Chat opens it or brings it forward."
-        case .switchInputPhrase: return "Switches the Mac microphone to your command microphone, or the microphone or priority order chosen in this command’s settings. Speaker output stays the same."
+        case .switchInputPhrase: return "Switches the Mac microphone. Say a phrase followed by the name of a microphone you’ve added in this command’s settings. On its own, the phrase uses your command microphone or the choice in those settings. Speaker output stays the same."
         case .zoomInPhrase: return "Sends Zoom In to the app you’re using."
         case .zoomOutPhrase: return "Sends Zoom Out to the app you’re using."
         case .showVoicePhrase: return "Opens the current Voice chat in Codex, or your last Voice chat if the call has ended."
@@ -1358,16 +1360,20 @@ struct PhraseFields: View, Equatable {
     let origin: CommandEditorRequest.Origin
     let visibleGroups: [HomeCommand]
     let editor: CommandEditorRequest?
+    // Switch input's caption also names its microphones, as Switch audio's names its speakers. — Claude Opus 5.5
+    let inputMicrophones: String?
     init(model: GateModel, configuration: PhraseConfiguration, slots: [PhraseSlot] = PhraseSlot.voiceSlots,
          rewindSeconds: Int = 10, origin: CommandEditorRequest.Origin = .home) {
         self.model = model; self.configuration = configuration; self.slots = slots; self.rewindSeconds = rewindSeconds
         self.origin = origin; self.editor = model.commandEditor
         self.visibleGroups = PhraseSlot.settingsGroups(slots).compactMap { $0.first.flatMap(HomeCommand.containing) }
             .filter { model.isCommandListed($0, on: origin) }
+        self.inputMicrophones = slots.contains(.switchInputPhrase) ? SwitchInputCaption.microphones(model.switchInputNamedMicrophones) : nil
     }
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.configuration == rhs.configuration && lhs.slots == rhs.slots && lhs.rewindSeconds == rhs.rewindSeconds
             && lhs.origin == rhs.origin && lhs.visibleGroups == rhs.visibleGroups && lhs.editor == rhs.editor
+            && lhs.inputMicrophones == rhs.inputMicrophones
     }
     // Ethan's variable-seconds request; wording drafted by Claude Opus 5.5.
     // Keep every configured caption phrase, including legacy fixed timings. — GPT-6.1 Sol
@@ -1392,6 +1398,12 @@ struct PhraseFields: View, Equatable {
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier(command.id + "Phrases")
+                        if let inputMicrophones, group.contains(.switchInputPhrase) {
+                            Text(inputMicrophones)
+                                .font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("switchInputMicrophones")
+                        }
                     }
                     Spacer(minLength: 12)
                     CommandSettingsButton(title: slot.settingsTitle) { model.openCommandSettings(command, from: origin) }
@@ -1494,9 +1506,6 @@ struct CommandPhrasesView: View {
             if let first = slots.first {
                 RepeatCountToggle(command: first.rawValue, example: repeatExample(first))
             }
-            if slots.contains(.switchInputPhrase) {
-                InputSwitchSettingsView(model: model, inputs: model.switchInputMicrophones, commandInputs: model.inputs)
-            }
             if slots.contains(.spotifyVolumePhrase) {
                 GroupBox("Spotify volume during Voice") { SpotifyVolumeSettings(model: model).padding(4) }
             }
@@ -1523,6 +1532,12 @@ struct CommandPhrasesView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         ForEach(listedSlots) { phraseRows(for: $0) }
+                        // Below the phrases they complete, inside the scrolling list, so a long
+                        // microphone list never pushes the phrases off the sheet. — Claude Opus 5.5
+                        if slots.contains(.switchInputPhrase) {
+                            Divider()
+                            SwitchInputSettingsView(model: model, inputs: model.switchInputMicrophones, commandInputs: model.inputs)
+                        }
                         if !explicitRewinds.isEmpty {
                             let count = explicitRewinds.reduce(0) { $0 + model.phraseConfiguration.phrases(for: $1).count }
                             DisclosureGroup("Fixed timings (\(count))", isExpanded: $showingExplicitRewinds) {
@@ -2324,32 +2339,6 @@ struct DiagnosticEventHistory: View {
                 }.textSelection(.enabled)
             }
         }.accessibilityIdentifier("diagnosticEvents")
-    }
-}
-
-// The input command uses the same microphone picker and priority editor as capture, with a
-// separate saved destination. Opening this editor does not select a system device. — GPT-6.1 Sol
-struct InputSwitchSettingsView: View {
-    @ObservedObject var model: GateModel
-    @ObservedObject var inputs: MicrophoneInputs
-    @ObservedObject var commandInputs: MicrophoneInputs
-    @State private var editingPriority = false
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle("Use command microphone", isOn: $model.switchInputUseCommandMicrophone)
-                .accessibilityIdentifier("switchInputUseCommandMicrophone")
-            Text("When on, uses the microphone chosen on Home. Turn off to choose a different microphone or priority order.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if model.switchInputUseCommandMicrophone {
-                Text(commandInputs.selectedName).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("switchInputResolvedCommandMicrophone")
-            } else {
-                MicrophoneSettings(inputs: inputs, title: "Mac input", showsInfo: false) { editingPriority = true }
-                    .accessibilityIdentifier("switchInputMicrophoneSettings")
-            }
-        }
-        .onAppear { inputs.refresh() }
-        .sheet(isPresented: $editingPriority) { MicrophonePriorityEditor(inputs: inputs, title: "Mac input") }
     }
 }
 

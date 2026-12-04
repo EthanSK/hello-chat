@@ -99,6 +99,43 @@ import Foundation
         while !pendingSteps.isEmpty { let step = pendingSteps.removeFirst(); ordered.finish(step.0, .confirmed) }
         precondition(orderedCalls == ["rewind", "rewind", "rewind", "pause", "pause"], "Every requested repetition runs in spoken order")
 
+        do {
+        let scripts = RepeatedCommands(); var scriptSteps: [UUID] = []; var scriptOrder: [String] = []
+        scripts.update(["first"], timings: nil)
+        scripts.begin(id: UUID(), range: 0..<1, repeats: false, serialGroup: "custom") {
+            scriptSteps.append($0); scriptOrder.append("first")
+        }
+        scripts.update(["second"], timings: nil)
+        let queued = scripts.begin(id: UUID(), range: 0..<1, repeats: false, serialGroup: "custom") {
+            scriptSteps.append($0); scriptOrder.append("second")
+        }
+        precondition(queued == nil && scriptOrder == ["first"], "A distinct script waits on the existing owner")
+        scripts.update(["navigation"], timings: nil)
+        scripts.begin(id: UUID(), range: 0..<1, repeats: false) { step in
+            scriptOrder.append("navigation"); scripts.finish(step, .submitted)
+        }
+        precondition(scriptOrder == ["first", "navigation"], "Unrelated single commands keep running")
+        scripts.finish(scriptSteps[0], .submitted)
+        precondition(scriptOrder == ["first", "navigation", "second"])
+        scripts.finish(scriptSteps[0], .submitted)
+        precondition(scriptSteps.count == 2, "Repeated teardown cannot replay the queued script")
+        scripts.finish(scriptSteps[1], .submitted)
+
+        let staleScripts = RepeatedCommands(); var now = 1.0; var heldScript: UUID?
+        var physicalScripts = 0; var rejectedScripts = 0
+        staleScripts.clock = { now }
+        staleScripts.update(["first"], timings: nil)
+        staleScripts.begin(id: UUID(), range: 0..<1, repeats: false, serialGroup: "custom", firstDispatchBefore: 2) { heldScript = $0 }
+        staleScripts.didDispatch(heldScript!)
+        staleScripts.update(["second"], timings: nil)
+        staleScripts.begin(id: UUID(), range: 0..<1, repeats: false, serialGroup: "custom", firstDispatchBefore: 2) { step in
+            if staleScripts.shouldRun(step) { physicalScripts += 1; staleScripts.finish(step, .submitted) }
+            else { rejectedScripts += 1; staleScripts.finish(step, .failedBeforeDispatch) }
+        }
+        now = 3; staleScripts.finish(heldScript!, .submitted)
+        precondition(physicalScripts == 0 && rejectedScripts == 1, "Queueing never extends the capture deadline")
+
+        }
         let independent = RepeatedCommands(); var independentCalls: [UUID] = []
         independent.update(["speaker"], timings: nil)
         independent.begin(id: UUID(), range: 0..<1, repeats: true) { independentCalls.append($0) }

@@ -148,7 +148,9 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .hangUpDotPhrase: return "Hang up"
         case .switchAppPhrase: return "Switch app"
         case .openAppPhrase: return "Open app"
-        case .switchInputPhrase: return "Switch input headset"
+        // Ethan's 4 December named microphones: the stock phrase is the prefix, and names
+        // live in SwitchInputNamedMicrophones. — Claude Opus 5.5
+        case .switchInputPhrase: return "Switch input"
         case .zoomInPhrase: return "Zoom in"
         case .zoomOutPhrase: return "Zoom out"
         case .showVoicePhrase: return "Show voice"
@@ -186,8 +188,8 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     // display groups only; matching order, saved slots and sound identities stay put. — GPT-6.1 Sol
     static let homeVoiceSlots: [PhraseSlot] = [.wakePhrase, .sleepPhrase, .showVoicePhrase]
         + voiceSlots.filter { $0 != .wakePhrase && $0 != .sleepPhrase }
-    // Ethan uses Switch audio and Switch app frequently and asked for them nearer the top.
-    // This is a stable Home order, not an inferred ranking from short diagnostic logs. — GPT-6.1 Sol
+    // The Mac group's own order: Switch input, then Switch/Open app. Home lists it after
+    // Voice, video and music, directly below Switch audio (see HomeCommand.all). — Claude Opus 5.5
     static let homeAppSlots: [PhraseSlot] = [.switchInputPhrase, .switchAppPhrase, .openAppPhrase]
     // Ethan requested personal window scripts, not built-in commands. Keep stored keys
     // readable, but remove their Home rows and automatic command ownership.
@@ -275,7 +277,10 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
             .showVoicePhrase: ["Show voice": ["Show the voice chat", "Show voice chat", "Show Codex Voice",
                                               "Sho voice"]],
             .showTranscriptionPhrase: ["Show live transcription": ["Show the live transcription"]],
-            .switchInputPhrase: ["Switch input headset": ["Switch input to headset", "Switch microphone to headset"]],
+            // The prefix's spellings also extend every named-microphone phrase. The retired
+            // stock text keeps its forms for anyone who re-adds it as a row. — Claude Opus 5.5
+            .switchInputPhrase: ["Switch input": ["Switch the input", "Switch microphone", "Switch the microphone", "Switch mic", "Change input", "Change the input"],
+                                 "Switch input headset": ["Switch input to headset", "Switch microphone to headset"]],
         ]
         for (slot, number, numeral) in [(Self.rewindFivePhrase, "five", "5"), (.rewindTenPhrase, "ten", "10")] {
             rows[slot] = [
@@ -399,12 +404,17 @@ struct HomeCommand: Identifiable, Equatable {
         slots.flatMap { configuration.rows[$0] ?? [] }.filter { !PhraseMatcher.words($0).isEmpty }
     }
     static let speakerOutput = HomeCommand(id: "speakerOutput", slots: [])
-    static let all: [HomeCommand] = [speakerOutput] + PhraseSlot.settingsGroups(
-        PhraseSlot.homeAppSlots + PhraseSlot.homeVoiceSlots + PhraseSlot.videoSlots + PhraseSlot.musicSlots + PhraseSlot.homeDesktopSlots
-    ).compactMap { slots in slots.first.map { HomeCommand(id: $0.rawValue, slots: slots) } }
-        + PhraseSlot.settingsGroups(PhraseSlot.dotSlots).compactMap { slots in
-            slots.first.map { HomeCommand(id: $0.rawValue, slots: slots) }
-        }
+    // Ethan, 4 December 2026: “the start voice phrase should always be at the top … Put the
+    // input, audio, and app things further down.” This replaces his 1 December audio/app-first
+    // order. Voice (Start Voice Phrase first), video and music keep their order. The Mac group
+    // follows, in its previous relative order (Switch audio, Switch input, Switch app), then
+    // the other Mac commands. Dot stays last. MainView's Commands section follows this list.
+    // — Claude Opus 5.5
+    private static func groups(_ slots: [PhraseSlot]) -> [HomeCommand] {
+        PhraseSlot.settingsGroups(slots).compactMap { slots in slots.first.map { HomeCommand(id: $0.rawValue, slots: slots) } }
+    }
+    static let all: [HomeCommand] = groups(PhraseSlot.homeVoiceSlots + PhraseSlot.videoSlots + PhraseSlot.musicSlots)
+        + [speakerOutput] + groups(PhraseSlot.homeAppSlots + PhraseSlot.homeDesktopSlots) + groups(PhraseSlot.dotSlots)
     static func containing(_ slot: PhraseSlot) -> HomeCommand? { all.first { $0.slots.contains(slot) } }
     static func forAction(_ action: String) -> HomeCommand? {
         if action == speakerOutput.id { return speakerOutput }

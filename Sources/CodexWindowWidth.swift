@@ -93,11 +93,19 @@ struct CodexWindowWidth {
     // Once a write is uncertain, stop; never retry against a replacement or another window. — GPT-6.1 Sol
     func perform(fraction: Double, dimension: Dimension = .width) -> Outcome {
         let e = environment
-        guard e.permitted(), let before = e.read(), let requested = Self.frame(fraction: fraction, target: before, dimension: dimension) else { return .unavailable }
+        // Ethan's 4 December Tall refusal logged no stage, so its guard couldn't be named.
+        // Report which early check refused, with Native's reason (such as physical-input) when
+        // known. Logging only; the same checks still refuse. Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+        guard e.permitted() else { e.report("ineligible-before-read", nil); return .unavailable }
+        guard let before = e.read() else { e.report("read-unavailable", nil); return .unavailable }
+        guard let requested = Self.frame(fraction: fraction, target: before, dimension: dimension) else {
+            e.report("frame-unavailable", before); return .unavailable
+        }
         if Self.close(before.frame, requested) {
             return before.paintedFrame.map({ Self.close($0, before.frame) }) ?? true ? .unchanged : .unconfirmed
         }
-        guard e.permitted(), e.read() == before else { return .unavailable }
+        guard e.permitted() else { e.report("ineligible-before-write", nil); return .unavailable }
+        guard e.read() == before else { e.report("changed-before-write", nil); return .unavailable }
         // Native sizing can cap a growing window at the current screen edge. Move
         // it to the final anchor first, while the old smaller size fits.
         // Shrinking retains the existing size-then-position order. — GPT-6.1 Sol

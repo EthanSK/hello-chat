@@ -9,10 +9,14 @@ import Foundation
         precondition(Set(commands.flatMap(\.slots)) == Set(PhraseSlot.allCases.filter { !$0.isRetiredWindowPreset }), "Every active phrase slot inherits a command switch")
         precondition(HomeCommand.containing(.codexWidthHalfPhrase) == nil && HomeCommand.containing(.codexWidePhrase) == nil)
         precondition(!CommandAvailability().isEnabled(.codexWidthHalfPhrase) && !CommandAvailability().isEnabled(.codexWidePhrase))
-        // Ethan moved his frequently used audio/app commands first and Dot last.
-        // The remaining commands retain their previous relative order.
-        precondition(commands.prefix(3).map(\.id) == ["speakerOutput", PhraseSlot.switchInputPhrase.rawValue, PhraseSlot.switchAppPhrase.rawValue])
-        precondition(commands.dropFirst(3).prefix(3).flatMap(\.slots) == [.wakePhrase, .sleepPhrase, .showVoicePhrase])
+        // Ethan, 4 December: Start Voice Phrase always first; input, audio and app lower down.
+        // The Mac group keeps its relative order and follows Voice, video and music. — Claude Opus 5.5
+        precondition(commands.prefix(3).flatMap(\.slots) == [.wakePhrase, .sleepPhrase, .showVoicePhrase])
+        let ids = commands.map(\.id), audio = ids.firstIndex(of: "speakerOutput")!
+        precondition(Array(ids[audio..<(audio + 3)]) == ["speakerOutput", PhraseSlot.switchInputPhrase.rawValue, PhraseSlot.switchAppPhrase.rawValue])
+        // Show Voice belongs to the Voice group while also controlling the desktop;
+        // controlsDesktop is not a Home section classifier. — GPT-6.1 Sol
+        precondition(commands[..<audio].flatMap(\.slots) == PhraseSlot.homeVoiceSlots + PhraseSlot.videoSlots + PhraseSlot.musicSlots)
         precondition(commands.suffix(2).map(\.id) == [PhraseSlot.callDotPhrase.rawValue, PhraseSlot.hangUpDotPhrase.rawValue])
         precondition(HomeCommand.containing(.openAppPhrase) == HomeCommand.containing(.switchAppPhrase))
         precondition(HomeCommand.containing(.rewindFivePhrase) == HomeCommand.containing(.rewindVideoPhrase))

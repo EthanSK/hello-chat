@@ -15,6 +15,7 @@ import SwiftUI
     @Published private var customScriptPhrases: CustomScriptPhrases?
     var customCommands: [CustomScriptPhrases.Command]? { customScriptPhrases?.entries }
     private var customScript: Process?
+    private var customCommandNames: [UUID: String] = [:]
     @Published private(set) var detail = "Start listening for Hello Chat."
     @Published var soundEffects = UserDefaults.standard.object(forKey: "soundEffects") as? Bool ?? true {
         didSet { UserDefaults.standard.set(soundEffects, forKey: "soundEffects"); updateVoiceCallMonitoring() }
@@ -113,6 +114,7 @@ import SwiftUI
     private func commandTitle(_ action: String) -> String {
         if let slot = PhraseSlot(rawValue: action) { return slot.settingsTitle }
         if let audio = VoiceAudioAction(rawValue: action), let slot = audio.slots.first { return slot.settingsTitle }
+        if action == "customScript" { return "Custom command" }
         return action == "speakerOutput" ? HomeCommand.speakerOutput.title : "Switch app"
     }
 
@@ -126,6 +128,7 @@ import SwiftUI
             ?? receipts.finish(id, phase)
         guard let entry else { return }
         let title = commandTitle(entry.action)
+        let displayTitle = customCommandNames[entry.id] ?? title
         let result: String
         switch phase {
         case .confirmed: result = "Confirmed"
@@ -135,14 +138,18 @@ import SwiftUI
         default: result = "Result unconfirmed"
         }
         let count = repetition.map { $0.requested > 1 ? " \($0.completed) of \($0.requested)" : "" } ?? ""
-        let summary = repetition == nil ? (message ?? "\(title) · \(result)") : "\(title) · \(result)\(count)"
+        // Keep built-in repeat totals visible; only custom scripts own the new Finished label.
+        // Found and fixed by GPT-6.1 Sol during the affected read. — GPT-6.1 Sol
+        let summary = repetition == nil || entry.action == "customScript"
+            ? (message ?? "\(displayTitle) · \(result)") : "\(title) · \(result)\(count)"
         if entry.id == latestCommandID {
             lastCommandMessage = summary
             lastCommandDetail = detail
         }
         // Only command names, receipt state and stock results belong in the retained log.
         Diagnostics.shared.record("command.history", numbers: ["spoken_at": entry.at],
-                                  info: ["receipt": entry.id.uuidString, "command": title, "result": result, "summary": summary])
+                                  info: ["receipt": entry.id.uuidString, "command": title, "result": result, "summary": entry.action == "customScript" ? "Custom command · \(result)" : summary])
+        if entry.action == "customScript" { customCommandNames[entry.id] = nil }
     }
 
     func openCommandHistory() {
@@ -168,7 +175,7 @@ import SwiftUI
     // Every speech action supplies its normal replay route here. New actions cannot opt out
     // accidentally: the callback is required, while the user's per-command toggle defaults on. — GPT-6.1 Sol
     func reserveSpeech(_ action: String, target: String = "", range: Range<Int>?, discard: Bool = false,
-                               finalizedArgument: Bool = false,
+                               finalizedArgument: Bool = false, revealHome: Bool = true, serialGroup: String? = nil, repeatCounts: Bool? = nil,
                                onReserved: (UUID) -> Void = { _ in },
                                repeatAction: @escaping (UUID) -> Void) -> UUID? {
         guard let range else { return nil }
@@ -176,7 +183,7 @@ import SwiftUI
         guard !commandAvailability.disabledIDs.contains(command) else { return nil }
         // Showing what was heard is independent of dispatch: failed or already-covered
         // commands still need visible feedback. Repeated runs reuse their receipt. — GPT-6.1 Sol
-        showHomeForDetectedPhrase()
+        if revealHome { showHomeForDetectedPhrase() }
         let now = Date().timeIntervalSince1970
         let index = range.upperBound - 1
         let inputTime = listener.resultInputAudioTime ?? latestAudioTime
@@ -210,13 +217,13 @@ import SwiftUI
                 onReserved(id)
                 latestCommandID = id
                 let title = commandTitle(action)
-                let summary = title + " · Heard"
+                let summary = (customCommandNames[id] ?? title) + " · Heard"
                 lastCommandMessage = summary
                 lastCommandDetail = nil
                 Diagnostics.shared.record("command.history", numbers: ["spoken_at": spokenAt],
-                                          info: ["receipt": id.uuidString, "command": title, "result": "Heard", "summary": summary])
+                                          info: ["receipt": id.uuidString, "command": title, "result": "Heard", "summary": action == "customScript" ? "Custom command · Heard" : summary])
                 var reserving = true
-                let step = repetitions.begin(id: id, range: range, repeats: CommandRepetition.enabled(command), requiresTimes: PhraseSlot(rawValue: action)?.isRewind == true || [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue].contains(action), valueArgument: [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue, PhraseSlot.setSpeedPhrase.rawValue].contains(action), discard: discard, command: command, firstDispatchBefore: dispatchBefore) { [weak self] step in
+                let step = repetitions.begin(id: id, range: range, repeats: repeatCounts ?? CommandRepetition.enabled(command), requiresTimes: PhraseSlot(rawValue: action)?.isRewind == true || [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue].contains(action), valueArgument: [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue, PhraseSlot.setSpeedPhrase.rawValue].contains(action), discard: discard, command: command, serialGroup: serialGroup, firstDispatchBefore: dispatchBefore) { [weak self] step in
                     if reserving { return } // The unqueued first action stays immediate; queued first actions use this callback later.
                     Task { @MainActor [weak self] in
                         guard let self else { return }
@@ -670,6 +677,30 @@ import SwiftUI
     @Published var switchInputPhrase = PhraseSlot.switchInputPhrase.savedValue() {
         didSet { UserDefaults.standard.set(switchInputPhrase, forKey: PhraseSlot.switchInputPhrase.rawValue); updatePhrases() }
     }
+    // Named Switch input microphones (Ethan, 4 December 2026). Edits save at once, like phrase
+    // rows, and cancel queued input repeats. Editing never selects a device.
+    // Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+    @Published var switchInputNamedMicrophones = SwitchInputNamedMicrophones.load() {
+        didSet {
+            guard switchInputNamedMicrophones != oldValue else { return }
+            switchInputNamedMicrophones.save()
+            repetitions.cancelPending(command: PhraseSlot.switchInputPhrase.rawValue)
+            updatePhrases()
+        }
+    }
+    @Published private(set) var switchInputNamedIssue: String?
+    private var switchInputNamedDetector = StandaloneWake(speakerRoute: true)
+    private var configuredSwitchInputCommands: [(pattern: PhrasePattern, output: String)] = []
+    private var activeSwitchInputCommands: [(pattern: PhrasePattern, output: String)] = []
+    // Compiled when settings change, not on the audio-frame path, as Switch audio is.
+    // Disabled commands keep reserving their words. — Claude Opus 5.5
+    private func rebuildSwitchInputCommands() {
+        let prefixes = (configuredPatterns[.switchInputPhrase] ?? []).filter { !customOwnsNewStockPhrase($0, slot: .switchInputPhrase) }
+        let issue = switchInputNamedMicrophones.issue(prefixes: prefixes)
+        if switchInputNamedIssue != issue { switchInputNamedIssue = issue }
+        configuredSwitchInputCommands = switchInputNamedMicrophones.commands(prefixes: prefixes)
+        activeSwitchInputCommands = commandAvailability.isEnabled(.switchInputPhrase) ? configuredSwitchInputCommands : []
+    }
     private var showChatDetector = ShowChatPhrase()
     private var showChatTask: Task<Void, Never>?
     private var showChatTargets: [UUID: ShowChatCommand.Target] = [:]
@@ -712,24 +743,45 @@ import SwiftUI
                       detail: requested ? "Requested H Chat at Live transcription." : "Open H Chat from the menu bar, then try again.")
         if requested, repetitions.isFirst(receipt) { feedback.play(PhraseSlot.showTranscriptionPhrase.cue) }
     }
-    private func requestInputSwitch(receipt: UUID) {
+    // A named request carries its entry's private ID. The bare phrase keeps the 3 December
+    // destination. Both use the same guarded selector and readback. — Claude Opus 5.5
+    private func requestInputSwitch(microphone: String? = nil, receipt: UUID) {
         let allowed = { !self.quitting && self.repetitions.shouldRun(receipt)
             && self.commandAvailability.isEnabled(.switchInputPhrase) && DesktopSessionState.current == .interactive }
         guard allowed() else { finishCommand(receipt, .superseded); return }
-        let outcome = selectConfiguredInput(valid: allowed)
+        let selection = selectInput(microphone: microphone, valid: allowed)
+        let outcome = selection.outcome
         let phase: SpokenCommandJournal.Phase = outcome == .confirmed ? .confirmed
             : outcome == .unconfirmed ? .unknown : .failedBeforeDispatch
-        finishCommand(receipt, phase, detail: outcome.message)
+        let entry = microphone.flatMap { switchInputNamedMicrophones.entry(for: $0) }
+        let detail: String
+        switch outcome {
+        case .confirmed: detail = selection.target.map { "Mac microphone set to \($0.name)" } ?? outcome.message
+        case .unavailable: detail = entry.map { "\($0.title) isn’t connected" } ?? outcome.message
+        default: detail = outcome.message
+        }
+        finishCommand(receipt, phase, detail: detail)
         Diagnostics.shared.record("input.command.result", info: ["outcome": String(describing: outcome),
-            "source": switchInputUseCommandMicrophone ? "command_microphone" : "configured"])
+            "source": microphone != nil ? "named" : switchInputUseCommandMicrophone ? "command_microphone" : "configured"])
         if outcome == .confirmed, repetitions.isFirst(receipt) { feedback.play(PhraseSlot.switchInputPhrase.cue) }
     }
-    func selectConfiguredInput(valid: () -> Bool) -> SystemInputSwitch.Outcome {
+    func selectConfiguredInput(microphone: String? = nil, valid: () -> Bool) -> SystemInputSwitch.Outcome {
+        selectInput(microphone: microphone, valid: valid).outcome
+    }
+    private func selectInput(microphone: String?, valid: () -> Bool) -> (outcome: SystemInputSwitch.Outcome, target: MicrophoneInput?) {
         switchInputMicrophones.refresh()
-        let target = switchInputUseCommandMicrophone ? inputs.selected : switchInputMicrophones.selected
-        return SystemInputSwitch().select(target, permitted: {
+        let target: MicrophoneInput?
+        if let microphone {
+            // Exact UID or nothing: a missing named device is reported, never replaced.
+            target = switchInputNamedMicrophones.target(for: microphone, commandMicrophone: inputs.selected,
+                                                        devices: switchInputMicrophones.devices)
+        } else {
+            target = switchInputUseCommandMicrophone ? inputs.selected : switchInputMicrophones.selected
+        }
+        let outcome = SystemInputSwitch().select(target, permitted: {
             !self.quitting && DesktopSessionState.current == .interactive && valid()
         })
+        return (outcome, target)
     }
     private func requestShowChat(_ request: ShowChatPhrase.Request) {
         guard !quitting else { return }
@@ -1070,7 +1122,9 @@ import SwiftUI
     var transcriptionPhraseConflict: Bool {
         (configuredPatterns[.showTranscriptionPhrase] ?? []).contains { customOwnsNewStockPhrase($0, slot: .showTranscriptionPhrase) }
     }
-    var phrasePatterns: [PhrasePattern] { PhraseSlot.allCases.flatMap { patterns(for: $0) } + activeSpeakerCommands.map(\.pattern) }
+    var phrasePatterns: [PhrasePattern] {
+        PhraseSlot.allCases.flatMap { patterns(for: $0) } + activeSwitchInputCommands.map(\.pattern) + activeSpeakerCommands.map(\.pattern)
+    }
     // Every phrase for an audio action, with the section that owns it, so the cue follows the match.
     private func patterns(for action: VoiceAudioAction) -> [(slot: PhraseSlot, pattern: PhrasePattern)] {
         action.slots.flatMap { slot in patterns(for: slot).map { (slot, $0) } }
@@ -1268,12 +1322,15 @@ import SwiftUI
         self.repetitions.onProgress = { [weak self] progress in
             guard let self else { return }
             if let outcome = progress.outcome, let phase = SpokenCommandJournal.Phase(rawValue: outcome.rawValue) {
-                self.finishCommand(progress.id, phase, detail: self.repetitionDetails[progress.id]?.1, repetition: progress)
+                self.finishCommand(progress.id, phase, message: self.repetitionDetails[progress.id]?.0, detail: self.repetitionDetails[progress.id]?.1, repetition: progress)
                 self.showChatTargets[progress.id] = nil
             } else {
                 _ = self.receipts.progress(progress.id, requested: progress.requested, completed: progress.completed, phase: .attempted)
             }
         }
+        // Before the phrase batches, so a fresh install can't look like a 3 December upgrade.
+        // Settings only; the live input route is never read or changed. — Claude Opus 5.5
+        SwitchInputNamedMicrophones.upgradeStockHeadsetPhrase(in: .standard)
         PhraseList.seedDefaults(in: .standard) { [speakerOutputSettings] pattern in
             speakerOutputSettings.conflictingPhrase(with: [pattern]) != nil
         }
@@ -1282,6 +1339,8 @@ import SwiftUI
         unsilencePhrase = PhraseSlot.unsilencePhrase.savedValue()
         backPhrase = PhraseSlot.backPhrase.savedValue()
         forwardPhrase = PhraseSlot.forwardPhrase.savedValue()
+        switchInputPhrase = PhraseSlot.switchInputPhrase.savedValue()
+        switchInputNamedMicrophones = SwitchInputNamedMicrophones.load()
         phraseDictionaries = UserDefaults.standard.dictionary(forKey: "phraseDictionaries") as? [String: [String]] ?? [:]
         phraseAliases = PhraseList.decode(UserDefaults.standard.object(forKey: PhraseList.defaultsKey)).mapValues { $0.map { PhraseRow($0) } }
         Diagnostics.shared.record("app.started", info: ["build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"])
@@ -1348,6 +1407,7 @@ import SwiftUI
             self?.showVoiceDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.showTranscriptionDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.switchInputDetector.audio(level: level, seconds: seconds, at: audioTime)
+            self?.switchInputNamedDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.showChatDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.spotifyVolumeDetector.audio(level: level, seconds: seconds, at: audioTime)
             self?.speedDetector.audio(level: level, seconds: seconds, at: audioTime)
@@ -2120,22 +2180,40 @@ import SwiftUI
             }
         }
             || speakers.contains { !$0.pattern.matches(in: words).isEmpty }
+            || (slot != .switchInputPhrase && (includeDisabledSpeakers ? configuredSwitchInputCommands : activeSwitchInputCommands)
+                .contains { !$0.pattern.matches(in: words).isEmpty })
     }
 
+    private func customScriptAdmissible(_ utterance: CustomCommandUtterance,
+                                        command: CustomScriptPhrases.Command) -> Bool {
+        enabled && detectionRunning && !quitting && !checkingSpeech
+            && !notificationReplies.interceptsSpeech && !reservesCustomPhrase(utterance.text)
+            && customScriptPhrases?.command(for: utterance.text) == command
+    }
     private func runCustomScript(for utterance: CustomCommandUtterance) {
-        guard let command = customScriptPhrases?.command(for: utterance.text) else { return }
-        let reserved = reservesCustomPhrase(utterance.text)
-        guard enabled, detectionRunning, !quitting, !checkingSpeech, !runningCustomScript,
-              !notificationReplies.interceptsSpeech, !reserved else {
-            Diagnostics.shared.record("custom_script.blocked", info: [
-                "running": String(runningCustomScript), "recognition": String(enabled && detectionRunning),
-                "reserved": String(reserved), "notification": String(notificationReplies.interceptsSpeech)
-            ])
+        guard let command = customScriptPhrases?.command(for: utterance.text),
+              customScriptAdmissible(utterance, command: command),
+              let target = try? command.soundIdentity.key() else { return }
+        highlightCustomCommand(utterance)
+        // Ethan's rapid Full→Tall request must not disappear behind the first script. Use
+        // the existing receipt/scheduler, with one custom-process group and action-time
+        // configuration/freshness checks. The complete saved phrase remains literal; no
+        // script arguments or repeat counts are inferred from its words.
+        // Found and fixed by GPT-6.1 Sol; detector repair by Claude Opus 5.5. — GPT-6.1 Sol
+        let step = reserveSpeech("customScript", target: target, range: utterance.wordRange,
+            finalizedArgument: true, revealHome: false, serialGroup: "customScripts", repeatCounts: false,
+            onReserved: { [weak self] id in self?.customCommandNames[id] = command.name },
+            repeatAction: { [weak self] step in self?.executeCustomScript(command, utterance: utterance, receipt: step) })
+        if let step { executeCustomScript(command, utterance: utterance, receipt: step) }
+    }
+    private func executeCustomScript(_ command: CustomScriptPhrases.Command,
+                                     utterance: CustomCommandUtterance, receipt: UUID) {
+        guard customScriptAdmissible(utterance, command: command),
+              repetitions.shouldRun(receipt), !runningCustomScript else {
+            finishCommand(receipt, .failedBeforeDispatch)
             return
         }
-        if let mark = PhraseHighlights.Accepted(phrase: utterance.text, range: utterance.wordRange, in: transcript) {
-            customTranscriptHighlights.append(mark)
-        }
+        let root = repetitions.root(for: receipt) ?? receipt
         do {
             customScript = try command.launch { [weak self] status in
                 Task { @MainActor [weak self] in
@@ -2143,16 +2221,33 @@ import SwiftUI
                     self.customScript = nil
                     self.runningCustomScript = false
                     self.lastEvent = status == 0 ? "Finished: \(command.name)" : "\(command.name) exited with status \(status)."
-                    Diagnostics.shared.record("custom_script.finished", numbers: ["status": Double(status)])
+                    Diagnostics.shared.record("custom_script.finished", numbers: ["status": Double(status)],
+                                              info: ["receipt": root.uuidString])
+                    // Exit zero confirms the script finished, not its external effect. A
+                    // nonzero exit after launch cannot authorize a blind fallback replay.
+                    self.finishCommand(receipt, status == 0 ? .submitted : .unknown,
+                        message: "\(command.name) · " + (status == 0 ? "Finished" : "Failed"),
+                        detail: status == 0 ? nil : "Its script exited with status \(status).")
                 }
             }
+            repetitions.didDispatch(receipt)
             runningCustomScript = true
             lastEvent = "Running: \(command.name)"
+            if latestCommandID == root {
+                lastCommandMessage = "\(command.name) · Running"
+                lastCommandDetail = nil
+            }
             feedback.play(custom: command.soundIdentity, valid: { [weak self] in self?.quitting == false })
-            Diagnostics.shared.record("custom_script.started")
+            Diagnostics.shared.record("custom_script.started", info: ["receipt": root.uuidString])
         } catch {
             lastEvent = "Couldn't run \(command.name). Check its script and working folder in Custom Commands."
+            finishCommand(receipt, .failedBeforeDispatch, detail: "Check its script and working folder in Custom Commands.")
             Diagnostics.shared.failure("custom_script.launch_failed", error)
+        }
+    }
+    private func highlightCustomCommand(_ utterance: CustomCommandUtterance) {
+        if let mark = PhraseHighlights.Accepted(phrase: utterance.text, range: utterance.wordRange, in: transcript) {
+            customTranscriptHighlights.append(mark)
         }
     }
 
@@ -2171,6 +2266,7 @@ import SwiftUI
         showVoiceDetector.reset()
         showTranscriptionDetector.reset()
         switchInputDetector.reset()
+        switchInputNamedDetector.reset()
         showChatDetector.reset()
         spotifyVolumeDetector.reset()
         speedDetector.reset()
@@ -2193,8 +2289,10 @@ import SwiftUI
         compiledPatterns = configuredPatterns.filter { commandAvailability.isEnabled($0.key) }
         rebuildArgumentOwnership()
         rebuildSpeakerCommands()
+        rebuildSwitchInputCommands()
         if cancelPendingApps { cancelAppCommands() }
         listener.contextualPhrases = PhraseSlot.allCases.flatMap { patterns(for: $0).map(\.text) } + activeSpeakerCommands.map { $0.pattern.text }
+            + activeSwitchInputCommands.map { $0.pattern.text }
             + [NotificationReplyCore.Commands.replyPhrase, NotificationReplyCore.Commands.endReplyPhrase, NotificationReplyCore.Commands.cancelReplyPhrase, NotificationReplyCore.Commands.stopSpeakingPhrase]
         updateRecognitionWordHints()
         endPhrase.reset()
@@ -2968,6 +3066,7 @@ import SwiftUI
         showVoiceDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
         showTranscriptionDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
         switchInputDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
+        switchInputNamedDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings)
         spotifyVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
         speedDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
         outputVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence)
@@ -3035,6 +3134,7 @@ import SwiftUI
             showVoiceDetector.cancelPending(patterns: patterns(for: .showVoicePhrase), endPatterns: endPatterns)
             showTranscriptionDetector.cancelPending(patterns: patterns(for: .showTranscriptionPhrase), endPatterns: endPatterns)
             switchInputDetector.cancelPending(patterns: patterns(for: .switchInputPhrase), endPatterns: endPatterns)
+            switchInputNamedDetector.cancelPending(patterns: activeSwitchInputCommands.map(\.pattern), endPatterns: endPatterns)
             spotifyVolumeDetector.cancelPending(prefixes: patterns(for: .spotifyVolumePhrase), endPatterns: endPatterns)
             speedDetector.cancelPending(prefixes: patterns(for: .setSpeedPhrase), endPatterns: endPatterns)
             outputVolumeDetector.cancelPending(prefixes: patterns(for: .outputVolumePhrase), endPatterns: endPatterns)
@@ -3267,13 +3367,39 @@ import SwiftUI
             }
         }
         let inputPatterns = patterns(for: .switchInputPhrase)
-        if let first = inputPatterns.first,
+        // A complete prefix + name is a directional choice, matched like Switch audio; the
+        // last one heard wins. The request runs after the detector call returns, because
+        // changing the Mac input can reset detectors. — Claude Opus 5.5
+        let namedInputs = activeSwitchInputCommands
+        var namedInput: (microphone: String, range: Range<Int>)?
+        switchInputNamedDetector.dispatchSpeaker(at: Diagnostics.now, commands: namedInputs,
+            onDecision: { decision, _, _ in Diagnostics.shared.record("input.named.evaluated", info: ["decision": decision]) }
+        ) { namedInput = ($0, $1) }
+        if let namedInput {
+            standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: namedInputs.map(\.pattern))
+            appCommandDetector.consume(overlapping: namedInput.range, switchPrefixes: patterns(for: .switchAppPhrase), openPrefixes: patterns(for: .openAppPhrase))
+            if let id = reserveSpeech(PhraseSlot.switchInputPhrase.rawValue, target: namedInput.microphone, range: namedInput.range,
+                repeatAction: { [weak self] id in self?.requestInputSwitch(microphone: namedInput.microphone, receipt: id) }) {
+                requestInputSwitch(microphone: namedInput.microphone, receipt: id)
+            }
+        }
+        // With names configured, the bare phrase is also their opening words. It waits for the
+        // recognizer's existing utterance end, as bare Unmute does, so “Switch input to Headset”
+        // doesn't switch twice. The bare prefix always uses that existing boundary, including an unconfigured or conflicting name list; otherwise a partial unknown name could switch the default microphone. No timer is added. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        let waitsForName = true
+        if let first = inputPatterns.first, !waitsForName || utteranceEnded,
            switchInputDetector.poll(at: Diagnostics.now, phrase: first.text, similar: first.similar,
                                     rejectNegated: true, patterns: inputPatterns, directOnly: true, collectOccurrences: true,
                                     onDecision: { decision, _, _ in Diagnostics.shared.record("input.phrase.evaluated", info: ["decision": decision]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: inputPatterns)
+            let spoken: ([String], [Int]) = waitsForName ? StandaloneWake.tokenize(transcript) : ([], [])
             for occurrence in switchInputDetector.occurrences {
-                if let id = reserveSpeech(PhraseSlot.switchInputPhrase.rawValue, range: occurrence.words,
+                if waitsForName, !SwitchInputNamedMicrophones.acceptsBarePhrase(words: spoken.0, sentenceStarts: spoken.1,
+                                                                                occurrence: occurrence.words, named: namedInputs.map(\.pattern)) {
+                    Diagnostics.shared.record("input.phrase.evaluated", info: ["decision": "rejected_named_continuation"])
+                    continue
+                }
+                if let id = reserveSpeech(PhraseSlot.switchInputPhrase.rawValue, range: occurrence.words, finalizedArgument: waitsForName,
                     repeatAction: { [weak self] id in self?.requestInputSwitch(receipt: id) }) {
                     requestInputSwitch(receipt: id)
                 }
@@ -3300,7 +3426,8 @@ import SwiftUI
             for accepted in zooms { requestZoom(accepted.command, range: accepted.range) }
         }
         let appCommands = appCommandDetector.poll(switchPrefixes: patterns(for: .switchAppPhrase), openPrefixes: patterns(for: .openAppPhrase),
-            reserved: patterns(for: .showVoicePhrase) + patterns(for: .showTranscriptionPhrase) + inputPatterns + activeSpeakerCommands.map(\.pattern),
+            reserved: patterns(for: .showVoicePhrase) + patterns(for: .showTranscriptionPhrase) + inputPatterns
+                + activeSwitchInputCommands.map(\.pattern) + activeSpeakerCommands.map(\.pattern),
             reservedSwitchPrefixes: activeSpeakerPrefixes,
             immediateSwitchNames: desktopCommands.commandNames(spellings: appNameSpellings) { [weak self] in
                 guard let self, !self.quitting, self.enabled, !self.notificationReplies.interceptsSpeech else { return }
@@ -3405,7 +3532,8 @@ import SwiftUI
     func commandFixtureFrame(_ text: String, reset: Bool = false, enabled: Bool = true,
                              timings: [(word: String, start: Double, end: Double)]? = nil, finalized: Bool = false,
                              capturedAt: Double? = nil, liveDeadline: Double? = nil,
-                             replyRecognition: NotificationReplyCore.Recognition? = nil) -> Bool {
+                             replyRecognition: NotificationReplyCore.Recognition? = nil,
+                             completedCustom: [CustomCommandUtterance] = []) -> Bool {
         guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
               home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
@@ -3425,6 +3553,7 @@ import SwiftUI
             listener.onText?(text, aligned)
             if finalized, runningSpeechModel != .appleLocal { listener.onUtteranceEnd?() }
             listener.onFrame?(finalized)
+            for utterance in completedCustom { listener.onCompletedCommandUtterance?(utterance) }
         }
         return true
     }

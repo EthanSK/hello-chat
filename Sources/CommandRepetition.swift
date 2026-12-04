@@ -102,6 +102,7 @@ enum CommandRepetition {
     private final class Record {
         let id: UUID
         let command: String?
+        let serialGroup: String?
         var words: [String]
         var range: Range<Int>
         var audio: Range<Double>?
@@ -121,9 +122,9 @@ enum CommandRepetition {
         var acceptsRevisions = true
         var valueChanged = false
         var dispatchPermission: SpokenDispatchPermission!
-        init(id: UUID, command: String?, words: [String], range: Range<Int>, audio: Range<Double>?, repeats: Bool,
+        init(id: UUID, command: String?, serialGroup: String?, words: [String], range: Range<Int>, audio: Range<Double>?, repeats: Bool,
              requiresTimes: Bool, valueArgument: Bool, requested: Int, run: @escaping (UUID) -> Void) {
-            self.id = id; self.command = command; self.words = words; self.range = range; self.audio = audio
+            self.id = id; self.command = command; self.serialGroup = serialGroup; self.words = words; self.range = range; self.audio = audio
             self.repeats = repeats; self.requiresTimes = requiresTimes; self.requested = requested; self.run = run
             self.valueArgument = valueArgument
         }
@@ -228,7 +229,7 @@ enum CommandRepetition {
 
     @discardableResult func begin(id: UUID, range: Range<Int>, repeats: Bool, requiresTimes: Bool = false,
                                  valueArgument: Bool = false,
-                                 discard: Bool = false, command: String? = nil, firstDispatchBefore: Double? = nil, run: @escaping (UUID) -> Void) -> UUID? {
+                                 discard: Bool = false, command: String? = nil, serialGroup: String? = nil, firstDispatchBefore: Double? = nil, run: @escaping (UUID) -> Void) -> UUID? {
         guard !records.contains(where: { $0.id == id }), range.lowerBound >= 0,
               range.upperBound <= words.count, !range.isEmpty else { return nil }
         // Keep all requested actions in spoken order; a later request cannot silently turn
@@ -243,7 +244,7 @@ enum CommandRepetition {
         if let timings, timings[range.lowerBound].start < timings[range.upperBound - 1].end {
             audio = timings[range.lowerBound].start..<timings[range.upperBound - 1].end
         } else { audio = nil }
-        let record = Record(id: id, command: command, words: Array(words[range]), range: range, audio: audio,
+        let record = Record(id: id, command: command, serialGroup: serialGroup, words: Array(words[range]), range: range, audio: audio,
                             repeats: repeats, requiresTimes: requiresTimes, valueArgument: valueArgument, requested: requested, run: run)
         record.dispatchPermission = .init(expires: firstDispatchBefore, clock: clock)
         record.acceptsRevisions = !contextFinal
@@ -348,7 +349,15 @@ enum CommandRepetition {
         // to its existing executor (e.g. latest-wins speaker queue), rather than freezing all
         // unrelated controls. Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
         guard let index = records.firstIndex(where: { $0 === record }),
-              !records[..<index].contains(where: { !$0.stopped && $0.requested > 1 && ($0.executing || $0.completed < $0.requested) }) else { return }
+              !records[..<index].contains(where: {
+                  // Custom scripts share one process owner. Keep successive scripts in spoken
+                  // order while ordinary one-shot controls remain independent. No timer or new
+                  // queue is added; the original capture deadline still gates each first run.
+                  // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+                  (!$0.stopped && $0.requested > 1 && ($0.executing || $0.completed < $0.requested)) ||
+                  (record.serialGroup != nil && $0.serialGroup == record.serialGroup &&
+                    ($0.executing || (!$0.stopped && $0.completed < $0.requested)))
+              }) else { return }
         guard record.completed < record.requested else {
             publish(record, record.confirmed ? .confirmed : .submitted); return
         }

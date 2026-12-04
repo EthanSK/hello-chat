@@ -217,6 +217,13 @@ extension HAgentControl {
             "switchInputUseCommandMicrophone": model.switchInputUseCommandMicrophone,
             "switchInputMicrophone": model.switchInputMicrophones.selectedUID,
             "switchInputPriority": model.switchInputMicrophones.priority.saved,
+            // Read-only: names, chosen UID ("" = command microphone; absent = not chosen yet)
+            // and last known device name. — Claude Opus 5.5
+            "switchInputNamedMicrophones": model.switchInputNamedMicrophones.microphones.map { entry -> [String: Any] in
+                var item: [String: Any] = ["names": entry.spokenNames, "deviceName": entry.deviceName]
+                if let uid = entry.uid { item["uid"] = uid }
+                return item
+            },
             "commands": Dictionary(uniqueKeysWithValues: HomeCommand.all.map { ($0.id, model.commandAvailability.isEnabled($0)) }),
             "notificationRepliesEnabled": model.notificationReplies.settings.enabled,
             "notificationReplyIdleSeconds": model.notificationReplies.settings.idleSeconds,

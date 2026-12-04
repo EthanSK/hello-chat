@@ -49,7 +49,7 @@ import Foundation
         let voice = PhraseSlot.settingsGroups(PhraseSlot.voiceSlots).compactMap { $0.first?.action }
         check(voice == [.wake, .end, .muteMicrophone, .unmuteMicrophone, .silenceSpeakers, .unsilenceSpeakers], "The pair is adjacent; other rows retain relative order")
         let home = HomeCommand.all.compactMap { $0.slots.first?.action }
-        check(HomeCommand.all.dropFirst(3).prefix(3).flatMap(\.slots) == [.wakePhrase, .sleepPhrase, .showVoicePhrase], "Start, End and Show Voice follow the audio, input and app rows")
+        check(HomeCommand.all.prefix(3).flatMap(\.slots) == [.wakePhrase, .sleepPhrase, .showVoicePhrase], "Start Voice Phrase is first, then End and Show Voice")
         check(Array(home.suffix(2)) == [.callDot, .hangUpDot], "Dot's commands appear lower on Home")
         let homeSlots = HomeCommand.all.flatMap(\.slots)
         let activeSlots = PhraseSlot.allCases.filter { !$0.isRetiredWindowPreset }

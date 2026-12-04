@@ -53,16 +53,22 @@ import CoreAudio
         destination.setPriorityEnabled(false)
         check(destination.selected == builtIn && command.selectedUID == headset.uid, "Turning priority off restores only the destination's own single choice")
 
+        // GateModel runs the named-microphone upgrade before the phrase batches. — Claude Opus 5.5
+        check(!SwitchInputNamedMicrophones.upgradeStockHeadsetPhrase(in: defaults), "A fresh install has no old command to upgrade")
         PhraseList.seedDefaults(in: defaults)
+        check(SwitchInputNamedMicrophones.load(from: defaults).microphones.isEmpty, "A fresh install has no preconfigured microphone")
+        check(PhraseSlot.switchInputPhrase.savedValue(in: defaults) == "Switch input", "The stock phrase is the prefix alone")
         let aliases = PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))
+        check(aliases[.switchInputPhrase] == nil, "The 3 December batch doesn't duplicate the new stock phrase")
         let configuration = PhraseConfiguration(rows: Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.map {
             ($0, [$0.savedValue(in: defaults)] + (aliases[$0] ?? []))
         }))
+        let dictionaries = PhraseDictionaries(savedByTrigger: [:], active: configuration)
         let patterns = PhraseSlot.allCases.flatMap { slot in configuration.phrases(for: slot).map {
-            PhrasePattern(slot: slot, text: $0, similar: true, dictionaries: .init())
+            PhrasePattern(slot: slot, text: $0, similar: true, dictionaries: dictionaries)
         } }
         let input = configuration.phrases(for: .switchInputPhrase).map {
-            PhrasePattern(slot: .switchInputPhrase, text: $0, similar: true, dictionaries: .init())
+            PhrasePattern(slot: .switchInputPhrase, text: $0, similar: true, dictionaries: dictionaries)
         }
         func accepts(_ text: String) -> Bool {
             var detector = StandaloneWake()
@@ -71,12 +77,151 @@ import CoreAudio
             return detector.poll(at: 1, phrase: input[0].text, similar: true, rejectNegated: true,
                 patterns: input, directOnly: true, collectOccurrences: true)
         }
-        for text in ["Switch input headset", "Switch input", "Switch input to headset", "Would you kindly switch input headset", "Go back, switch input headset, go forward"] {
+        // With no named microphones the bare phrase stays immediate, including the old wording.
+        for text in ["Switch input", "Switch the input", "Switch microphone", "Would you kindly switch input",
+                     "Go back, switch input, go forward", "Switch input headset"] {
             check(accepts(text), "Direct input command or mixed sequence accepted: " + text)
         }
-        for text in ["Don't switch input headset", "I said switch input headset", "The phrase switch input headset", "Switch audio headset"] {
+        for text in ["Don't switch input", "I said switch input", "The phrase switch input", "Switch audio headset"] {
             check(!accepts(text), "Negation, mention and output command remain separate: " + text)
         }
+
+        // Named microphones: one spoken list per exact device. — Claude Opus 5.5
+        let headsetEntry = SwitchInputMicrophone(names: ["Headset", "Headphones"], uid: headset.uid, deviceName: headset.name)
+        let laptopEntry = SwitchInputMicrophone(names: ["MacBook Pro", "Laptop"], uid: builtIn.uid, deviceName: builtIn.name)
+        let deskEntry = SwitchInputMicrophone(names: ["Desk"], uid: SwitchInputMicrophone.commandMicrophone)
+        let draft = SwitchInputMicrophone(names: ["Scarlett", ""])
+        let named = SwitchInputNamedMicrophones(microphones: [headsetEntry, laptopEntry, deskEntry, draft])
+        check(SwitchInputNamedMicrophones.prefixForms(input).contains("Switch microphone"), "Alternate prefix spellings extend named commands")
+        check(SwitchInputNamedMicrophones.prefixForms(input.map { PhrasePattern(slot: .switchInputPhrase, text: $0.text, similar: false, dictionaries: dictionaries) }) == ["Switch input"],
+              "Alternate spellings off leaves the typed prefixes")
+        check(named.issue(prefixes: input) == nil, "Distinct names have no issue")
+        check(named.hasIncomplete && named.complete.count == 3 && draft.spokenNames == ["Scarlett"], "A draft is kept but excluded")
+        let commands = named.commands(prefixes: input)
+        check(!commands.isEmpty && !commands.contains { PhraseList.key($0.pattern.text).hasSuffix("scarlett") },
+              "A name without a microphone never matches")
+        check(commands.allSatisfy { !$0.pattern.similar }, "Complete named phrases are exact")
+        func dispatched(_ text: String) -> String? {
+            var detector = StandaloneWake(speakerRoute: true)
+            detector.audio(level: 0.2, seconds: 0.1, at: 0)
+            detector.update(text, at: 1)
+            // Same call as StandaloneWake.dispatchSpeaker, which lives outside this test's sources.
+            guard let first = commands.first,
+                  detector.poll(at: 1, phrase: first.pattern.text, similar: false, rejectNegated: true,
+                                patterns: commands.map(\.pattern), directOnly: true, embeddedCommand: true),
+                  let index = detector.acceptedPatternIndex, commands.indices.contains(index) else { return nil }
+            return commands[index].output
+        }
+        let headsetID = headsetEntry.id.uuidString, laptopID = laptopEntry.id.uuidString
+        check(dispatched("Switch input to headset") == headsetID, "Prefix, connector and name select the entry")
+        check(dispatched("Switch input headphones") == headsetID, "Every name of one microphone selects it")
+        check(dispatched("Switch microphone to the MacBook Pro") == laptopID, "Prefix spelling, connector and multiword name")
+        check(dispatched("Switch input to headset. Switch input to laptop") == laptopID, "The last request wins")
+        check(dispatched("Switch input to desk") == deskEntry.id.uuidString, "A name can follow the command microphone")
+        check(dispatched("Switch input to Scarlett") == nil, "An unconfigured name doesn't switch")
+        for text in ["Don't switch input to headset", "I said switch input to headset", "Switch audio to headset"] {
+            check(dispatched(text) == nil, "Negation, mention and other commands stay separate: " + text)
+        }
+
+        // Resolution is by exact UID, without a fallback device.
+        check(named.target(for: headsetID, commandMicrophone: builtIn, devices: devices) == headset, "Exact UID")
+        check(named.target(for: deskEntry.id.uuidString, commandMicrophone: builtIn, devices: devices) == builtIn,
+              "The command-microphone entry follows Home's choice")
+        check(named.target(for: headsetID, commandMicrophone: builtIn, devices: [builtIn]) == nil, "A disconnected choice isn't replaced")
+        check(named.target(for: draft.id.uuidString, commandMicrophone: builtIn, devices: devices) == nil, "A draft never resolves")
+        check(named.target(for: UUID().uuidString, commandMicrophone: builtIn, devices: devices) == nil, "A removed entry never resolves")
+        let writesBefore = writes
+        check(selector.select(named.target(for: headsetID, commandMicrophone: builtIn, devices: [builtIn]), permitted: { true }) == .unavailable
+              && writes == writesBefore, "A disconnected named microphone is reported, never written")
+
+        // Names that could fire before their last word are refused for different devices only.
+        var clash = named
+        clash.microphones.append(SwitchInputMicrophone(names: ["Headset two"], uid: builtIn.uid))
+        check(clash.issue(prefixes: input) == SwitchInputNamedMicrophones.distinctNamesMessage && clash.commands(prefixes: input).isEmpty,
+              "Nested names for different microphones disable only the named commands")
+        var sameDevice = named
+        sameDevice.microphones.append(SwitchInputMicrophone(names: ["Headset mic"], uid: headset.uid))
+        check(sameDevice.issue(prefixes: input) == nil, "Nested names for one microphone are harmless")
+
+        // A bare phrase is accepted at utterance end only when it ends its sentence and no later named request supersedes it.
+        func bare(_ text: String) -> [Bool] {
+            let (words, starts) = StandaloneWake.tokenize(text)
+            return input[0].matches(in: words).sorted { $0.start < $1.start }.map {
+                SwitchInputNamedMicrophones.acceptsBarePhrase(words: words, sentenceStarts: starts, occurrence: $0.start..<$0.end,
+                                                              named: commands.map(\.pattern))
+            }
+        }
+        check(bare("Switch input") == [true] && bare("Switch input please") == [true], "Bare phrase alone")
+        check(bare("Switch input to headset") == [false], "A named request isn't also a bare one")
+        check(bare("Switch input to Studio") == [false], "An unknown name never falls back")
+        check(bare("Switch input. Okay") == [true], "A later sentence doesn't hold the bare phrase")
+        check(bare("Switch input. Headset.") == [false], "A split named request still wins")
+        check(bare("Switch input to headset. Switch input") == [false, true], "A later bare request after a named one counts")
+
+        // Saved form: round trip and forward-compatible decoding.
+        named.save(to: defaults)
+        check(SwitchInputNamedMicrophones.load(from: defaults) == named, "Named microphones persist through restart")
+        let partial = try! JSONDecoder().decode(SwitchInputNamedMicrophones.self, from: Data(#"{"microphones":[{"names":["Headset"]}]}"#.utf8))
+        check(partial.microphones.count == 1 && partial.microphones[0].uid == nil && !partial.microphones[0].isComplete,
+              "Missing fields load as an incomplete draft")
+        defaults.removeObject(forKey: SwitchInputNamedMicrophones.defaultsKey)
+
+        upgradeChecks(check)
         print("InputSwitchTests: \(checks) checks passed")
+    }
+
+    // The 3 December stock phrase becomes the new prefix plus an unchosen Headset entry. Settings only. — Claude Opus 5.5
+    @MainActor static func upgradeChecks(_ check: (Bool, String) -> Void) {
+        func fresh() -> (UserDefaults, String) {
+            let suite = "HelloChat.InputSwitchUpgrade." + UUID().uuidString
+            return (UserDefaults(suiteName: suite)!, suite)
+        }
+        let slot = PhraseSlot.switchInputPhrase
+        let retiredKey = slot.rawValue + ":switchinputheadset"
+
+        // Upgraded from the 3 December build: implicit stock primary, batch alias and saved spellings.
+        let (implicit, implicitSuite) = fresh()
+        defer { implicit.removePersistentDomain(forName: implicitSuite) }
+        implicit.set(true, forKey: "switchInputPhrases20261203")
+        implicit.set([slot.rawValue: ["Switch input", "Mic to desk"], "futureSlot": ["Kept"]], forKey: PhraseList.defaultsKey)
+        implicit.set([slot.rawValue: ["Switch input to headset"], slot.rawValue + ":switchinput": ["Switch the input"],
+                      "wakePhrase": ["Hey Chad"]], forKey: "phraseDictionaries")
+        implicit.set(false, forKey: SystemInputSwitch.useCommandMicrophoneKey)
+        implicit.set("saved-input", forKey: "switchInputDeviceUID")
+        check(SwitchInputNamedMicrophones.upgradeStockHeadsetPhrase(in: implicit), "The stock 3 December command upgrades")
+        PhraseList.seedDefaults(in: implicit)
+        check(implicit.string(forKey: slot.rawValue) == nil && slot.savedValue(in: implicit) == "Switch input", "Primary becomes the prefix")
+        let aliases = implicit.dictionary(forKey: PhraseList.defaultsKey) as? [String: [String]]
+        check(aliases?[slot.rawValue] == ["Mic to desk"] && aliases?["futureSlot"] == ["Kept"], "Only the duplicate stock row goes")
+        let spellings = implicit.dictionary(forKey: "phraseDictionaries") as? [String: [String]]
+        check(spellings?[slot.rawValue] == ["Switch the input"], "The prefix keeps its saved spellings")
+        check(spellings?[retiredKey] == ["Switch input to headset"], "The old phrase's spellings stay saved under its own text")
+        check(spellings?["wakePhrase"] == ["Hey Chad"], "Other dictionaries are untouched")
+        let upgraded = SwitchInputNamedMicrophones.load(from: implicit)
+        check(upgraded.microphones.map(\.spokenNames) == [["Headset"]] && upgraded.microphones[0].uid == nil,
+              "Headset is listed with no microphone chosen")
+        check(implicit.object(forKey: SystemInputSwitch.useCommandMicrophoneKey) as? Bool == false
+              && implicit.string(forKey: "switchInputDeviceUID") == "saved-input", "The phrase-alone destination is unchanged")
+        check(!SwitchInputNamedMicrophones.upgradeStockHeadsetPhrase(in: implicit)
+              && SwitchInputNamedMicrophones.load(from: implicit) == upgraded, "The upgrade runs once")
+
+        // An explicitly saved stock primary from an earlier build.
+        let (explicit, explicitSuite) = fresh()
+        defer { explicit.removePersistentDomain(forName: explicitSuite) }
+        explicit.set("Switch input headset", forKey: slot.rawValue)
+        SwitchInputNamedMicrophones(microphones: [.init(names: ["headset"], uid: "keep")]).save(to: explicit)
+        check(SwitchInputNamedMicrophones.upgradeStockHeadsetPhrase(in: explicit), "A saved stock primary upgrades")
+        check(slot.savedValue(in: explicit) == "Switch input", "Saved stock primary becomes the prefix")
+        let existing = SwitchInputNamedMicrophones.load(from: explicit)
+        check(existing.microphones.count == 1 && existing.microphones[0].uid == "keep", "An existing Headset entry isn't duplicated or changed")
+
+        // A custom primary is the user's choice.
+        let (custom, customSuite) = fresh()
+        defer { custom.removePersistentDomain(forName: customSuite) }
+        custom.set(true, forKey: "switchInputPhrases20261203")
+        custom.set("Mic to headset", forKey: slot.rawValue)
+        check(!SwitchInputNamedMicrophones.upgradeStockHeadsetPhrase(in: custom), "A custom primary is left alone")
+        check(custom.string(forKey: slot.rawValue) == "Mic to headset" && SwitchInputNamedMicrophones.load(from: custom).microphones.isEmpty,
+              "No phrase or entry changes for a custom primary")
     }
 }

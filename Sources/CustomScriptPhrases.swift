@@ -343,6 +343,11 @@ struct TimedCustomSpeech {
     private var hasTimings = false
     private var usedFallback = false
     private var emittedMatch = false
+    // Words of this recognition context already covered by an emitted command, plus the
+    // latest aligned timings, so a quiet final's later command can be named and checked
+    // against the same audio identity as timed groups. — Claude Opus 5.5
+    private var emittedWords = 0
+    private var alignedTimings: [(word: String, start: Double, end: Double)] = []
 
     // Nemotron's token clock can identify a pause when room noise prevents the
     // microphone from going quiet. Keep the same standalone pause and require real spans. — GPT-6.2 Sol
@@ -354,9 +359,11 @@ struct TimedCustomSpeech {
         guard let timings, timings.map(\.word) == words,
               DesktopSpeechBoundaries.hasAudioSpans(timings, in: range) else {
             pending.removeAll()
+            alignedTimings = []
             return
         }
         hasTimings = true
+        alignedTimings = timings
         if let attempt = repeats(text) {
             // Reserve the full acoustic span, even though only the last alias is highlighted.
             pending = [Segment(utterance: attempt, start: timings[0].start, end: timings.map(\.end).max()!)]
@@ -398,18 +405,27 @@ struct TimedCustomSpeech {
         // The recognizer's quiet final can contain one exact command even when the
         // token clock split its words. Never re-run a previously emitted
         // matching group from the same recognition context.
-        if !emittedMatch, let exact = quietFinals.first(where: { matches($0.text) }) {
+        // Ethan's 4 December “Codex height full codex height tall” context: Full ran, but
+        // Tall never started. Any emitted command used to disable this fallback for the
+        // rest of the context, and a fallback disabled every later command in it. Only words
+        // after an emitted command are eligible now, and the same audio identity as timed
+        // groups refuses replays. Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+        let unheard = quietFinals.compactMap { unemitted($0) }
+        if let exact = unheard.first(where: { matches($0.utterance.text) }) {
             var context = StandaloneWake()
-            context.update(exact.text, at: 0)
-            let wordCount = PhraseMatcher.words(exact.text).count
+            context.update(exact.utterance.text, at: 0)
+            let wordCount = PhraseMatcher.words(exact.utterance.text).count
             if !context.sentenceStarts.contains(where: { $0 > 0 && $0 < wordCount }) {
-                usedFallback = true
-                return [exact]
+                return emitFallback(exact.utterance, covering: exact.utterance.wordRange, finalWords: exact.finalWords)
             }
         }
-        if !emittedMatch, let repeated = quietFinals.compactMap({ repeats($0.text) }).first {
-            usedFallback = true
-            return [repeated]
+        for final in unheard {
+            guard let repeated = repeats(final.utterance.text) else { continue }
+            let offset = final.utterance.wordRange.lowerBound
+            let attempt = offset == 0 ? repeated : CustomCommandUtterance(repeated.text,
+                wordRange: (repeated.wordRange.lowerBound + offset)..<(repeated.wordRange.upperBound + offset))
+            // Reserve the whole repeated run, as the timed path does.
+            return emitFallback(attempt, covering: final.utterance.wordRange, finalWords: final.finalWords)
         }
         if !hasTimings {
             usedFallback = !quietFinals.isEmpty
@@ -422,9 +438,38 @@ struct TimedCustomSpeech {
             if let utterance = first.utterance, matches(utterance.text),
                finals.accept(start: first.start, end: first.end) {
                 emittedMatch = true
+                emittedWords = max(emittedWords, utterance.wordRange.upperBound)
                 outputs.append(utterance)
             }
         }
         return outputs
+    }
+
+    // A quiet final's words not yet covered by an emitted command. Before any command it is
+    // the whole final, as before. Afterwards it is only the words after that command, and
+    // only for a whole-context final, which is what Nemotron reports. — Claude Opus 5.5
+    private func unemitted(_ final: CustomCommandUtterance) -> (utterance: CustomCommandUtterance, finalWords: [String])? {
+        let words = PhraseMatcher.words(final.text)
+        guard emittedMatch else { return (final, words) }
+        guard final.wordRange.lowerBound == 0, emittedWords > 0, emittedWords < words.count else { return nil }
+        return (CustomCommandUtterance(words[emittedWords...].joined(separator: " "), wordRange: emittedWords..<words.count), words)
+    }
+
+    // Record a fallback's audio span with the same identity rule as timed groups, so neither
+    // path can replay it while later groups in this context still run. Without aligned spans
+    // for the same words, keep the previous rule: one fallback ends this context's custom
+    // commands. — Claude Opus 5.5
+    private mutating func emitFallback(_ utterance: CustomCommandUtterance, covering span: Range<Int>,
+                                       finalWords: [String]) -> [CustomCommandUtterance] {
+        guard alignedTimings.map(\.word) == finalWords, span.lowerBound >= 0, span.upperBound <= alignedTimings.count,
+              DesktopSpeechBoundaries.hasAudioSpans(alignedTimings, in: span) else {
+            usedFallback = true
+            return [utterance]
+        }
+        let spans = alignedTimings[span]
+        guard finals.accept(start: spans.first!.start, end: spans.map(\.end).max()!) else { return [] }
+        emittedMatch = true
+        emittedWords = max(emittedWords, span.upperBound)
+        return [utterance]
     }
 }

@@ -129,6 +129,38 @@ import Foundation
         let other = CustomScriptPhrases.Command(name: "Different", phrases: ["Blue lamp"], executable: "/usr/bin/true", arguments: nil, workingDirectory: nil)
         let multi = try CustomScriptPhrases(entries: config.entries + [other])
         precondition(multi.repeatedAttempt(in: "Finger pot blue lamp") == nil)
+        // Ethan's 4 December “Codex height full codex height tall”: the first command ran and the
+        // second, later in the same recognition context, never did. — Claude Opus 5.5
+        let multiMatches: (String) -> Bool = { multi.command(for: $0) != nil }
+        let opening = [("finger", 0.1, 0.4), ("bot", 0.4, 0.7)]
+        var sameContext = TimedCustomSpeech()
+        sameContext.update("Finger bot", timings: opening, matches: multiMatches)
+        precondition(sameContext.completed(through: 2.8, quietFinals: [], matches: multiMatches) == [.init("finger bot")])
+        // A compressed token clock keeps the second command inside the first one's group.
+        let joined = opening + [("blue", 1.0, 1.2), ("lamp", 1.2, 1.5)]
+        sameContext.update("Finger bot blue lamp", timings: joined, matches: multiMatches)
+        precondition(sameContext.completed(through: 3.0, quietFinals: [], matches: multiMatches).isEmpty)
+        let joinedFinal = CustomCommandUtterance("Finger bot blue lamp")
+        precondition(sameContext.completed(through: 3.6, quietFinals: [joinedFinal], matches: multiMatches) == [.init("blue lamp", wordRange: 2..<4)],
+                     "The quiet final runs only the words after the command that already ran")
+        precondition(sameContext.completed(through: 4.0, quietFinals: [joinedFinal], matches: multiMatches).isEmpty, "Neither command runs twice")
+        var afterFallback = TimedCustomSpeech()
+        afterFallback.update("Finger bot", timings: opening, matches: multiMatches)
+        precondition(afterFallback.completed(through: 1.5, quietFinals: [.init("Finger bot")], matches: multiMatches) == [.init("Finger bot")])
+        let later = opening + [("blue", 3.0, 3.2), ("lamp", 3.2, 3.5)]
+        afterFallback.update("Finger bot blue lamp", timings: later, matches: multiMatches)
+        precondition(afterFallback.completed(through: 5.6, quietFinals: [], matches: multiMatches) == [.init("blue lamp", wordRange: 2..<4)],
+                     "A quiet-final command no longer silences the next one")
+        precondition(afterFallback.completed(through: 6.0, quietFinals: [.init("Finger bot blue lamp")], matches: multiMatches).isEmpty)
+        for extra in ["Finger bot I said blue lamp", "Finger bot don't blue lamp"] {
+            var mention = TimedCustomSpeech()
+            let words = PhraseMatcher.words(extra)
+            let spans = words.enumerated().map { index, word in (word, 0.1 + Double(index) * 0.3, 0.35 + Double(index) * 0.3) }
+            mention.update("Finger bot", timings: Array(spans.prefix(2)), matches: multiMatches)
+            precondition(mention.completed(through: 3, quietFinals: [], matches: multiMatches).count == 1)
+            mention.update(extra, timings: spans, matches: multiMatches)
+            precondition(mention.completed(through: 4, quietFinals: [.init(extra)], matches: multiMatches).isEmpty, "Only an exact later command runs: " + extra)
+        }
         var repeatFinal = TimedCustomSpeech()
         let spans = [("finger", 0.1, 0.4), ("but", 0.4, 0.8), ("finger", 1.0, 1.3), ("bought", 1.3, 1.7)]
         repeatFinal.update(merged, timings: spans, matches: matches, repeats: repeats)
