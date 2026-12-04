@@ -805,6 +805,36 @@ import SwiftUI
     private var outputVolumeDetector = OutputCommandVolumePhrase()
     private var speedDetector = ChatSpeedPhrase()
     private var youtubeVolumeDetector = VolumeCommandPhrase()
+    // Near-miss feedback only (VolumeCommandGrammar.unclaimedAmount): Home and command history
+    // say “Not run” for a finalized volume amount whose configured prefix wasn't heard. There is
+    // no receipt, cue, repeat reservation or volume action, and the retained log keeps fixed
+    // labels and a word count, never the heard words. Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+    private var reportedVolumeNearMiss: (context: UUID, words: [String])?
+    private func reportUnclaimedVolumeAmount() {
+        guard !quitting else { return }
+        let slots = [PhraseSlot.outputVolumePhrase, .spotifyVolumePhrase, .youtubeVolumePhrase].filter { commandAvailability.isEnabled($0) }
+        let mains = slots.compactMap { phraseConfiguration.phrases(for: $0).first }
+        // A main phrase's final word is the keyword (“volume”); never a grammar word.
+        let keywords = Set(mains.compactMap { PhraseMatcher.words($0).last })
+            .subtracting(["to", "too", "two", "the", "by", "up", "down", "plus", "minus", "percent"])
+        guard !keywords.isEmpty else { return }
+        let text = transcript, words = PhraseMatcher.words(text)
+        guard words.contains(where: keywords.contains) else { return }
+        let claimed = spotifyVolumeDetector.completeArgumentRanges(in: text, timings: nil, prefixes: patterns(for: .spotifyVolumePhrase))
+            + outputVolumeDetector.completeArgumentRanges(in: text, timings: nil, prefixes: patterns(for: .outputVolumePhrase))
+            + youtubeVolumeDetector.completeArgumentRanges(in: text, timings: nil, prefixes: patterns(for: .youtubeVolumePhrase))
+        guard let miss = VolumeCommandGrammar.unclaimedAmount(text, words, keywords: keywords, claimed: claimed) else { return }
+        // One note per occurrence in this recognition context; a new context reports again.
+        let heard = Array(words.prefix(miss.upperBound))
+        guard reportedVolumeNearMiss.map({ $0.context == transcriptBatchID && $0.words == heard }) != true else { return }
+        reportedVolumeNearMiss = (transcriptBatchID, heard)
+        let summary = "Volume · Not run"
+        lastCommandMessage = summary
+        lastCommandDetail = "Heard a volume amount without “\(mains.first ?? PhraseSlot.outputVolumePhrase.defaultText)”. That change wasn’t run."
+        Diagnostics.shared.record("volume.phrase.near_miss", numbers: ["left_words": Double(miss.lowerBound)],
+                                  info: ["decision": "prefix_not_heard"])
+        Diagnostics.shared.record("command.history", info: ["command": "Volume", "result": "Not run", "summary": summary])
+    }
     private var dotPhraseDetectors = CommandPhraseDetectors<DotCallCommand.Action>()
     private var dotTasks: [UUID: Task<DotCallCommand.Result, Never>] = [:]
     private var dotTail: Task<DotCallCommand.Result, Never>?
@@ -1381,13 +1411,20 @@ import SwiftUI
             self.repetitions.cancelPending(); self.endPhrase.reset(); self.standaloneWake.reset(); self.resetAudioPhrases()
             self.listener.discardPendingRecognition()
         }
-        notificationReplies.matchesWake = { [weak self] text, wholeUtterance in
+        notificationReplies.matchesWake = { [weak self] text, match in
             guard let self, self.enabled, self.detectionRunning, !self.busy, !self.quitting,
                   self.commandAvailability.isEnabled(.wakePhrase),
-                  !wholeUtterance || self.customScriptPhrases?.command(for: text) == nil else { return false }
+                  match == .contains || self.customScriptPhrases?.command(for: text) == nil else { return false }
             let words = PhraseMatcher.words(text)
+            guard !words.isEmpty else { return false }
             return self.patterns(for: .wakePhrase).contains { pattern in
-                pattern.matches(in: words).contains { !wholeUtterance || ($0.start == 0 && $0.end == words.count) }
+                if match == .prefix {
+                    return PhraseMatcher.knownSpellings(for: pattern.text, similar: pattern.similar,
+                        ending: pattern.ending, dictionaries: pattern.dictionaries).contains {
+                        PhraseMatcher.words($0).starts(with: words)
+                    }
+                }
+                return pattern.matches(in: words).contains { match == .contains || ($0.start == 0 && $0.end == words.count) }
             }
         }
         notificationReplies.finalizeRecognition = { [weak self] time in self?.listener.finalizeReplyRecognition(through: time) }
@@ -3165,6 +3202,7 @@ import SwiftUI
                 }
             }
         }
+        if finalValueFrame { reportUnclaimedVolumeAmount() }
         if let first = showPatterns.first,
            showVoiceDetector.poll(at: Diagnostics.now, phrase: first.text, similar: first.similar,
                                   rejectNegated: true, patterns: showPatterns, directOnly: true, collectOccurrences: true,
@@ -3347,6 +3385,7 @@ import SwiftUI
             // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
             if let replyRecognition { listener.onReplyRecognition?(replyRecognition) }
             listener.onText?(text, aligned)
+            if finalized, runningSpeechModel != .appleLocal { listener.onUtteranceEnd?() }
             listener.onFrame?(finalized)
         }
         return true

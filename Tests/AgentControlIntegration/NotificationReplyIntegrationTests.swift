@@ -80,9 +80,10 @@ import SwiftUI
         let f = try fixture(), c = f.coordinator, event = UUID()
         var resets = 0
         c.resetRecognition = { resets += 1 }
-        c.matchesWake = { text, whole in
+        c.matchesWake = { text, mode in
             let words = PhraseMatcher.words(text)
-            return whole ? words == ["hello", "chat"] : words.joined(separator: " ").contains("hello chat")
+            if mode == .prefix { return !words.isEmpty && ["hello", "chat"].starts(with: words) }
+            return mode == .whole ? words == ["hello", "chat"] : words.joined(separator: " ").contains("hello chat")
         }
         _ = try await prepare(f, event: event)
         XCTAssertEqual(resets, 1)
@@ -107,6 +108,55 @@ import SwiftUI
         c.recognized(wake)
         XCTAssertEqual(resets, 1, "A repeated callback cannot release another frame")
         await c.shutdown()
+    }
+
+    // The timer must not discard fresh wake-prefix words at an unused Reply expiry.
+    // No timeout is extended; later words still need ordinary command admission.
+    // Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
+    func testReplyExpiryPreservesOnlyUnclaimedWakePrefix() async throws {
+        for scenario in ["wake", "unrelated", "reply", "echo", "pre-exit"] {
+            let f = try fixture(), c = f.coordinator, event = UUID()
+            var resets = 0
+            c.resetRecognition = { resets += 1 }
+            c.matchesWake = { text, mode in
+                let words = PhraseMatcher.words(text)
+                if mode == .prefix { return !words.isEmpty && ["hello", "chat"].starts(with: words) }
+                return mode == .whole ? words == ["hello", "chat"] : words.joined(separator: " ").contains("hello chat")
+            }
+            _ = try await c.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: scenario == "echo" ? "Say hello chat to continue." : "Fixture notification ready.", manualFinish: true)
+            _ = try c.audioStarted(event: event, instance: c.instance, uptime: 100, wall: f.clock.wallBase + 100)
+            f.clock.time = 101
+            _ = try c.audioEnded(event: event, instance: c.instance, uptime: 101, wall: f.clock.wallBase + 101, completed: true)
+            let text = scenario == "reply" ? "Reply" : scenario == "unrelated" ? "Weather" : "Hello"
+            f.clock.time = 107
+            c.recognized(.init(batch: UUID(), text: text, words: [.init(text: text.lowercased(),
+                start: scenario == "pre-exit" ? 100 : 105.9, end: 106)], stableWords: 0))
+            c.processed(through: 107)
+            f.clock.time = 108.6
+            c.checkBounds()
+            XCTAssertEqual(try c.status(event: event, instance: c.instance)["reason"] as? String,
+                scenario == "reply" ? "reply-command-unconfirmed" : "no-command", scenario)
+            XCTAssertEqual(resets, scenario == "wake" ? 1 : 2, scenario)
+            XCTAssertFalse(c.interceptsSpeech)
+            XCTAssertEqual(f.calls.count, 0)
+            await c.shutdown()
+        }
+    }
+
+    func testUnclaimedVolumeReportsNoActionThroughActualFrame() async throws {
+        guard ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"] != nil else {
+            throw XCTSkip("Requires the isolated control fixture profile")
+        }
+        let model = GateModel(enableSpotifyControl: false)
+        model.openHome = {}; model.bringHomeForward = false
+        XCTAssertTrue(model.commandFixtureFrame("", reset: true))
+        XCTAssertTrue(model.commandFixtureFrame("So yeah, I got volume plus fifteen", finalized: true,
+            capturedAt: Diagnostics.now, liveDeadline: Diagnostics.now + 2))
+        XCTAssertEqual(model.lastCommandMessage, "Volume · Not run")
+        XCTAssertTrue(model.lastCommandDetail?.contains("That change wasn’t run.") == true)
+        XCTAssertEqual(model.lastEvent, "", "No command receipt or action was manufactured")
+        await model.notificationReplies.shutdown()
     }
 
     func testGateModelRoutesReleasedWakeThroughNormalAdmissionOnce() async throws {
@@ -151,9 +201,10 @@ import SwiftUI
     func testNotificationWakeHandoffKeepsReplyAndEchoGuards() async throws {
         for scenario in ["partial", "mention", "echo", "composing", "typed", "pre-exit"] {
             let f = try fixture(), c = f.coordinator, event = UUID()
-            c.matchesWake = { text, whole in
+            c.matchesWake = { text, mode in
                 let words = PhraseMatcher.words(text)
-                return whole ? words == ["hello", "chat"] : words.joined(separator: " ").contains("hello chat")
+                if mode == .prefix { return !words.isEmpty && ["hello", "chat"].starts(with: words) }
+                return mode == .whole ? words == ["hello", "chat"] : words.joined(separator: " ").contains("hello chat")
             }
             _ = try await c.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
                 spokenText: scenario == "echo" ? "Say hello chat to continue." : "Fixture notification ready.", manualFinish: true)
@@ -1817,6 +1868,10 @@ import SwiftUI
             (P(event: UUID(), phase: .cancelled, reason: "reply-command-unconfirmed", spokenText: reference),
              "Reply not started", "Reply wasn't confirmed. Nothing sent."),
             (P(event: UUID(), phase: .cancelled, reason: "no-command", spokenText: reference), "No reply", "Nothing sent."),
+            // A Start Voice Phrase heard instead of Reply is a quiet No reply, never a warning.
+            // Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+            (P(event: UUID(), phase: .cancelled, reason: "start-voice-command", spokenText: reference),
+             "No reply", "Start Voice Phrase heard instead. Nothing sent."),
             (P(event: UUID(), phase: .unavailable, reason: "voiceActive", spokenText: reference), "Reply unavailable", "Available after Codex Voice ends."),
             (P(event: UUID(), phase: .cancelled, reason: "voiceActive", spokenText: reference, replyAccepted: true),
              "Reply interrupted", "Codex Voice took priority. Nothing sent."),
@@ -1847,6 +1902,10 @@ import SwiftUI
         }
         XCTAssertEqual(NotificationReplyHUDContent.statusTitle(.cancelled, reason: "recognition-audio-gap"), "Reply interrupted",
             "Last command never calls an unrequested ending Reply cancelled")
+        XCTAssertEqual(NotificationReplyHUDContent.statusTitle(.cancelled, reason: "start-voice-command"), "No reply",
+            "Last command and history don't call the wake hand-off an interruption")
+        XCTAssertFalse(NotificationReplyHUDContent.warns(P(event: UUID(), phase: .cancelled, reason: "start-voice-command", spokenText: reference)),
+            "The wake hand-off keeps the quiet No reply styling")
         XCTAssertEqual(NotificationReplyHUDContent.statusTitle(.releasing, reason: "end-reply"), "Sending reply…")
         XCTAssertEqual(NotificationReplyCoordinator.Readiness.codexUnavailable.message, "Couldn't verify Codex.")
         let pending = P(event: UUID(), phase: .composing, reason: "", spokenText: reference, replyText: "yes", replyAccepted: true, confirmingFinish: .end)

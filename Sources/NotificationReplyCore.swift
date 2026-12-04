@@ -186,6 +186,14 @@ struct NotificationReplyCore {
                     word.start - value.words[index - 1].end <= 0.6))
         }
     }
+    // At an unused Reply timeout the newest words may be only the start of a
+    // wake. The coordinator may preserve that existing recognition context;
+    // this grants no command, extra time, or protection to an accepted reply.
+    // Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
+    func unclaimedRecognition(now: Double) -> Recognition? {
+        guard let value = batches.last, canYieldUnclaimedSpeech(value, now: now) else { return nil }
+        return value
+    }
     // The panel's pending End/Cancel: a timed finish control heard but not yet natively final.
     // Read-only; only evaluate() accepts or refuses it. — Claude Opus 5.5
     var confirmingFinish: NotificationReplyControl? {

@@ -69,7 +69,8 @@ import Foundation
     var currentTypedReadiness: (() -> Readiness)?
     var commandForms: () -> NotificationReplyCore.Commands = { .init() }
     var resetRecognition: (() -> Void)?
-    var matchesWake: ((_ text: String, _ wholeUtterance: Bool) -> Bool)?
+    enum WakeMatch { case contains, whole, prefix }
+    var matchesWake: ((_ text: String, _ match: WakeMatch) -> Bool)?
     var finalizeRecognition: ((Double) -> Void)?
     // Generalized from acceptedReply: one typed cue per accepted notification control.
     // This does not turn guard/API cancellation reasons into spoken commands. — GPT-6.1 Sol
@@ -438,8 +439,8 @@ import Foundation
         guard capture == .ready else { cancelAll(capture.rawValue); return }
         session.core.observe(recognition, now: now)
         if session.core.canYieldUnclaimedSpeech(recognition, now: now),
-           matchesWake?(recognition.text, true) == true,
-           matchesWake?(session.spokenText, false) != true {
+           matchesWake?(recognition.text, .whole) == true,
+           matchesWake?(session.spokenText, .contains) != true {
             session.core.cancel("start-voice-command")
             // This exact, still-fresh frame continues through SpeechListener's
             // normal onText/onFrame callbacks. Do not discard or replay it.
@@ -739,7 +740,14 @@ import Foundation
         for session in sessions.values {
             let capture = captureReadiness(session)
             if session.core.interceptsSpeech, capture != .ready { cancelSession(session, reason: capture.rawValue) }
-            session.core.tick(now: now); publish(session)
+            // Reuse the current recognizer context if an unclaimed wake crosses
+            // only the normal Reply timeout. All other endings still discard it.
+            // Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
+            let preserveWake = session.core.unclaimedRecognition(now: now).map {
+                matchesWake?($0.text, .prefix) == true && matchesWake?(session.spokenText, .contains) != true
+            } ?? false
+            session.core.tick(now: now)
+            publish(session, preservingRecognition: preserveWake && session.core.phase == .cancelled && session.core.reason == "no-command")
             if let relay = session.relay, wallClock() >= relay.expires, !awaitingRelayArrival(session) {
                 if session.core.canDispatch || session.core.phase == .queued {
                     if relay.sendClaimed { session.core.relayDeliveryExpired(); publish(session) }

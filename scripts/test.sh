@@ -56,6 +56,8 @@ swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources
 "$build_dir/SystemOutputVolumeDrainTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VolumeCommandGrammar.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Tests/VolumeCommandTests.swift -o "$build_dir/VolumeCommandTests"
 "$build_dir/VolumeCommandTests"
+swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VolumeCommandGrammar.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Tests/VolumeNearMissTests.swift -o "$build_dir/VolumeNearMissTests"
+"$build_dir/VolumeNearMissTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/SpotifyVolumeSession.swift Sources/VoiceStatusRefresh.swift Tests/VoiceStatusRefreshTests.swift -o "$build_dir/VoiceStatusRefreshTests"
 "$build_dir/VoiceStatusRefreshTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Sources/SpotifyVolumeSession.swift Sources/VoiceCallMonitor.swift Sources/VoiceObserverRegistration.swift Tests/VoiceTimelineTests.swift -o "$build_dir/VoiceTimelineTests" -framework AppKit -framework ApplicationServices -framework CoreAudio -lsqlite3

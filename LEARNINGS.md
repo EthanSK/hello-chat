@@ -772,3 +772,9 @@ The spoken Switch input command selects the native default-input property. Its d
 
 - Ethan explicitly wanted the Codex width presets as personal Custom Commands. A request to configure his own spoken script must not become a new built-in Home command for everyone. The 29 November request already said custom commands; the later built-in implementation lost that scope.
 - Preserve existing native window ownership, physical-input and final-frame checks when exposing them to a personal script. Width and height are independent: full height fills the usable screen outside the menu bar and Dock, while tall uses three quarters. Retired built-in phrases must no longer reserve the same custom phrases.
+
+
+## 4 December 2026 — Reply expiry and missing volume words
+
+- Preserve only fresh unclaimed configured wake-prefix recognition at the unused Reply timeout. The timer still expires normally; the unchanged command detector decides any later completed wake. Actual/pending/typed Reply, pre-announcement words, echo and every other cancellation retain their reset. Opus identified the timeout edge and the misleading warning on an intentional wake handoff; the latter now shares the quiet No reply outcome.
+- The actual missed volume recognition was “I got volume plus fifteen”, with the configured Set prefix absent. Do not silently add that past-tense wording as execution authority or replay the old relative change. A finalized unclaimed volume amount can show Not run and a fixed-label diagnostic without a command receipt or cue. This improves feedback only; it is not proof that recognition of the natural command was repaired.

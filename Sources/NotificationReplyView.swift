@@ -719,7 +719,9 @@ struct NotificationReplyHUDContent: View {
             if reason == NotificationReplyOrigin.Failure.duplicateDispatch.rawValue { return "Reply already reserved" }
             if reason == "user-stop-speaking" { return "Stop requested" }
             if reason == "reply-command-unconfirmed" { return "Reply not started" }
-            if ["no-command", "no-reply-content"].contains(reason) { return "No reply" }
+            // A Start Voice Phrase heard instead of Reply is Ethan's choice, not an interruption.
+            // Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+            if ["no-command", "no-reply-content", "start-voice-command"].contains(reason) { return "No reply" }
             if ["cancel-reply", "user-dismissed"].contains(reason) { return "Reply cancelled" }
             // Anything else stopped it without Ethan asking: interrupted once a reply had started,
             // unavailable before. Unknown keeps the old phase split without saying cancelled.
@@ -738,7 +740,7 @@ struct NotificationReplyHUDContent: View {
     static func warns(_ value: NotificationReplyCoordinator.Presentation) -> Bool {
         guard [.cancelled, .unavailable].contains(value.phase) else { return false }
         if value.deliveryCommitted { return true }
-        return !["user-stop-speaking", "no-command", "no-reply-content", "cancel-reply", "user-dismissed"].contains(value.reason)
+        return !["user-stop-speaking", "no-command", "no-reply-content", "start-voice-command", "cancel-reply", "user-dismissed"].contains(value.reason)
     }
     var detail: String {
         switch presentation.phase {
@@ -821,6 +823,7 @@ struct NotificationReplyHUDContent: View {
         case "cancel-command-unconfirmed": return "Cancel reply wasn't confirmed."
         case "end-command-unconfirmed": return "End reply wasn't confirmed."
         case "no-reply-content": return "Your reply was empty."
+        case "start-voice-command": return "No reply was started."
         case "idle-safety-limit": return "Stopped after a long pause."
         case "reply-limit", "session-limit": return "Your reply reached its time limit."
         case "owner-lost": return "The reply connection expired."

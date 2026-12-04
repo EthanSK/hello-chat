@@ -67,4 +67,26 @@ enum VolumeCommandGrammar {
         }
         return (number.value, end)
     }
+
+    // Ethan, 4 December 2026: “why didn't it log an action if it heard the command? That's a bug.”
+    // H Chat had actually heard “So yeah, I got volume plus fifteen”: a complete amount after the
+    // configured prefix's keyword, but no configured prefix, so nothing was admitted or shown.
+    // This only finds that near miss for feedback. It never runs a command, never guesses the
+    // missing word and leaves every configured prefix and its context rules as the sole authority.
+    // The amount must end the finalized words (an optional “N times” and please/now may follow),
+    // and the keyword must not follow a determiner such as “the volume”, which is description.
+    // Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+    private static let describedVolume: Set<String> = ["the", "a", "an", "my", "your", "this", "that", "these",
+        "those", "his", "her", "its", "our", "their", "what", "which", "whose", "of", "no", "any"]
+    static func unclaimedAmount(_ text: String, _ words: [String], keywords: Set<String>,
+                                claimed: [Range<Int>]) -> Range<Int>? {
+        guard let index = words.indices.last(where: { keywords.contains(words[$0]) }),
+              !claimed.contains(where: { $0.contains(index) }),
+              index == 0 || !describedVolume.contains(words[index - 1]),
+              let parsed = parse(text, words, index + 1), parsed.end > index + 1 else { return nil }
+        var end = parsed.end
+        if case .value(_, let used) = CommandRepetition.count(in: words, after: end), words[end + used - 1] == "times" { end += used }
+        while end < words.count, words[end] == "please" || words[end] == "now" { end += 1 }
+        return end == words.count ? index..<end : nil
+    }
 }
