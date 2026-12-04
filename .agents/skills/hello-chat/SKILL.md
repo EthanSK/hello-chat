@@ -34,6 +34,8 @@ Read [LEARNINGS.md](../../../LEARNINGS.md) before fragile changes. Inspect the a
 
 ## Home and settings design
 
+- User-requested — 2026-12-04: in device-switching discussions, Ethan may interchange “command”, “switch command”, “switch device” and “add a command”: “it means add a device phrase pairing or whatever the app prefers to it as”. Use the app’s own name for that pairing; do not turn a requested device pairing into a custom script. Ethan wants each pairing to support spoken names/spellings and a configurable ordered list of fallback devices. Keep individual device identity and transport exact when USB and Bluetooth have similar names, and keep personal destinations in that user’s settings rather than shipping them as defaults.
+
 - User-requested — 2026-12-02: put each explanation immediately below the control it describes, rather than floating below multiple controls. Keep the control and its explanation grouped together, including in shared Settings and command editors.
 
 - Ethan wants “a settings cog icon button where you can configure each one” and an info icon beside each Home title. Keep one Home entry per distinct command. Combine interchangeable app prefixes and the single configurable rewind action. Keep directional commands distinct. Use Codex Voice in brackets for microphone/speed controls and make Mac output selection distinguishable; the exact Start/End Voice Phrase and Silence/Unsilence Voice titles below supersede the older bracketed names for those four rows.
