@@ -52,8 +52,9 @@ import Foundation
         check(HomeCommand.all.dropFirst(3).prefix(3).flatMap(\.slots) == [.wakePhrase, .sleepPhrase, .showVoicePhrase], "Start, End and Show Voice follow the audio, input and app rows")
         check(Array(home.suffix(2)) == [.callDot, .hangUpDot], "Dot's commands appear lower on Home")
         let homeSlots = HomeCommand.all.flatMap(\.slots)
-        check(homeSlots.count == PhraseSlot.allCases.count && Set(homeSlots) == Set(PhraseSlot.allCases),
-              "Display ordering neither duplicates nor drops a saved command slot")
+        let activeSlots = PhraseSlot.allCases.filter { !$0.isRetiredWindowPreset }
+        check(homeSlots.count == activeSlots.count && Set(homeSlots) == Set(activeSlots),
+              "Display ordering keeps every active command and excludes retired personal presets")
         check(PhraseSlot.wakePhrase.label == "Start Voice Phrase" && PhraseSlot.sleepPhrase.label == "End Voice Phrase", "Only field names change")
         check(PhraseAction.silenceSpeakers.settingsTitle == "Silence Voice" && PhraseAction.unsilenceSpeakers.settingsTitle == "Unsilence Voice", "Shared titles use the exact requested words")
         check(PhraseAction.wake.settingsTitle == "Start Voice Phrase" && PhraseAction.end.settingsTitle == "End Voice Phrase", "Wake/end command titles also use the exact requested words")
