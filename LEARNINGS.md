@@ -1,5 +1,9 @@
 # Hello Chat engineering notes
 
+## 4 December 2026 — Unknown Voice evidence cancelled an ordinary notification Reply
+
+The app's shared spoken/typed notification readiness required a positively inactive native Voice reading. The actual incident reached composing, captured a draft, then cancelled with `voiceUnknown` when End reply was requested. Notification Reply uses the exact originating chat independently of native Voice controls, so unknown evidence alone no longer blocks it. A detected active call or pending H Chat Voice start still blocks; observer state stays unknown, and the listener, desktop, current Codex process, origin and delivery guards remain unchanged. `testAppUnknownVoiceDoesNotDiscardAnOrdinaryReply` exercises the actual app policy through the real coordinator, preserves the draft through inactive/unknown transitions, and rejects detected active/pending-start cases without delivery. The 90 affected app integration checks passed; this is inert proof, not natural spoken or delivered-answer acceptance.
+
 ## 4 December 2026 — An unused Reply prompt swallowed a new Voice wake
 
 The notification coordinator intercepted all ordinary commands while waiting for Reply. A standalone wake was archived during that window but never reached the wake detector; normal timeout then discarded its frame. Only a complete, whole-utterance configured wake after the announcement can now release an unaccepted opportunity, retaining that same still-fresh frame for the existing listener callbacks. Partial or accepted Reply, typed drafts, pre-exit audio, mentions and a wake contained in the announcement retain ownership. Do not replay the text or broaden all ambient commands through reply capture. The later new-call dispatch and slow native confirmation are separate evidence; neither proves old-chat reuse.

@@ -84,8 +84,18 @@ import SwiftUI
     }
     private let notificationHUD = NotificationReplyHUD()
 
-    // Shared desktop/Voice gates for both inputs. Only an already-admitted typed
-    // reply can continue without the microphone's capture/finalization state.
+    // A notification Reply does not need a positive inactive-Voice reading. Unknown
+    // native controls are not a call conflict and must not discard its draft.
+    // Starting or positively active Voice still takes priority; this policy does
+    // not change the observer's unknown state into an inactive state.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    static func notificationReplyVoiceReadiness(presence: VoiceCallPresence,
+                                               startPending: Bool) -> NotificationReplyCoordinator.Readiness {
+        startPending || presence == .active ? .voiceActive : .ready
+    }
+
+    // Shared desktop/listener gates for both inputs. Only an already-admitted typed
+    // reply can continue without microphone capture/finalization. — GPT-6.1 Sol
     private func notificationReplyReadiness(requiresListening: Bool) -> NotificationReplyCoordinator.Readiness {
         guard !quitting else { return .desktopUnavailable }
         if requiresListening {
@@ -93,8 +103,9 @@ import SwiftUI
             guard detectionRunning, !checkingSpeech, !changingModel else { return .listenerUnavailable }
         }
         guard DesktopSessionState.current == .interactive else { return .desktopUnavailable }
-        if voiceStartContext != nil || observedVoicePresence == .active { return .voiceActive }
-        guard observedVoicePresence == .inactive else { return .voiceUnknown }
+        let voiceGate = Self.notificationReplyVoiceReadiness(presence: observedVoicePresence,
+                                                             startPending: voiceStartContext != nil)
+        guard voiceGate == .ready else { return voiceGate }
         guard VoiceBridge.currentApplication() != nil else { return .codexUnavailable }
         return .ready
     }

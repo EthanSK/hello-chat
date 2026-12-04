@@ -776,6 +776,49 @@ import SwiftUI
             await m.shutdown()
         }
     }
+    // Exercise the real app's Voice policy through an actual accepted Reply. A lost
+    // native reading must keep the draft, while a confirmed call/start still cancels.
+    // No live Voice, microphone, audio or delivery is used.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    func testAppUnknownVoiceDoesNotDiscardAnOrdinaryReply() async throws {
+        for pendingStart in [false, true] {
+            let f = try fixture(), event = UUID(), m = f.coordinator
+            var presence: VoiceCallPresence = .unknown
+            var starting = false
+            var presentation: NotificationReplyCoordinator.Presentation?
+            m.showPresentation = { presentation = $0 }
+            m.currentReadiness = {
+                GateModel.notificationReplyVoiceReadiness(presence: presence, startPending: starting)
+            }
+            _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "Original fixture.", manualFinish: true)
+            _ = try await fallback(f, event: event)
+            f.clock.time = 102
+            m.recognized(.init(batch: UUID(), text: "Reply keep it closed", words: [
+                .init(text: "reply", start: 101, end: 101.1),
+                .init(text: "keep", start: 101.2, end: 101.3),
+                .init(text: "it", start: 101.4, end: 101.5),
+                .init(text: "closed", start: 101.6, end: 101.7)], stableWords: 4))
+            XCTAssertTrue(m.isComposing)
+            let draft = try XCTUnwrap(presentation?.replyText)
+            XCTAssertTrue(draft.contains("keep it closed"))
+            for observed in [VoiceCallPresence.inactive, .unknown] {
+                presence = observed
+                m.checkBounds()
+                XCTAssertTrue(m.isComposing, "A missing Voice reading is independent of this reply")
+                XCTAssertEqual(presentation?.replyText, draft)
+                XCTAssertEqual(f.calls.count, 0)
+            }
+            starting = pendingStart
+            if !pendingStart { presence = .active }
+            m.checkBounds()
+            XCTAssertFalse(m.isComposing)
+            XCTAssertEqual(try m.status(event: event, instance: m.instance)["reason"] as? String, "voiceActive")
+            XCTAssertEqual(f.calls.count, 0, "An actual call conflict cannot deliver the captured answer")
+            await m.shutdown()
+        }
+    }
+
     func testStopSpeakingStillHonoursVoiceGuard() async throws {
         let f = try fixture(), event = UUID(), m = f.coordinator
         _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
