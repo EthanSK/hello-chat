@@ -69,7 +69,7 @@ Speech recognition runs on your Mac, by default with the bundled Nemotron model 
 5. Turn on **Listening enabled**. Hello Chat prepares the local model, then shows the live microphone level. Listening status is also in the menu bar.
 6. Say **Hello Chat**. When you're done, say **Bye Chat**.
 
-If Microphone access was denied, use **Microphone settings…** on Home. After allowing access in macOS, return to H Chat: it resumes the retained Listening On choice once. Turning Listening Off cancels that recovery. The menu's **Open Home** item opens the window; the separate Voice item keeps your configured start or end phrase.
+If Microphone access was denied, use **Microphone settings…** on Home. After allowing access in macOS, return to H Chat: it resumes the retained Listening On choice once. Turning Listening Off cancels that recovery. Click the **H Chat** version row at the top of the menu to open Home; the separate Voice item keeps your configured start or end phrase.
 
 ## Agent Bridge
 
@@ -81,7 +81,7 @@ Local agents can also use H Chat as an MCP server: configure your client to star
 
 Hello Chat provides ten native actions in Apple's Shortcuts app: Start chat, End chat, Mute chat microphone, Unmute chat microphone, Silence chat speakers, Restore chat speakers, Set Voice to Ultrafast, Get chat status, Call Dot and Hang up Dot. They use the same controls as the app. Dot actions target Your dot; the other call actions target Codex Voice. Start can work while local listening is off; it does not turn the local speech model on. Get chat status only reads the current state.
 
-**Set Voice to Ultrafast**, also in Settings and the menu bar, opens the current local Voice chat and selects Ultrafast in Codex’s native Speed menu. It keeps that chat’s model, reasoning and draft. The selection applies to its next turn; it does not change a running turn or the realtime speaking voice. If Voice is off, the chat name is ambiguous, more than one chat pane is open or you start interacting during selection, the action refuses rather than guessing. Like Codex’s own speed control, it may remember the selected speed for future chats.
+**Set Voice to Ultrafast**, also in Settings, opens the current local Voice chat and selects Ultrafast in Codex’s native Speed menu. It keeps that chat’s model, reasoning and draft. The selection applies to its next turn; it does not change a running turn or the realtime speaking voice. If Voice is off, the chat name is ambiguous, more than one chat pane is open or you start interacting during selection, the action refuses rather than guessing. Like Codex’s own speed control, it may remember the selected speed for future chats.
 
 Install and open [Model Bar](https://ethansk.github.io/codex-model-bar/) build 62 or newer before Voice setup. H Chat shows the exact newly started Voice chat, asks Model Bar to inspect its model and speed, then applies and verifies the requested settings there. No empty draft or extra window is needed. New calls use the latest supported Sol model, keeping the reasoning level; the saved Ultrafast option controls speed separately. Explicit speed commands preserve the current model. Codex’s native speed control may also remember that speed for future chats. A missing or outdated bar leaves the settings alone. Settings links to Home reveal the requested Speech model or Commands section in the existing window.
 

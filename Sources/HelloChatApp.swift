@@ -2557,19 +2557,13 @@ struct MenuView: View {
         .disabled(model.busy && model.status != "Connecting")
         Button("Refresh chat status") { model.refreshVoice() }
             .disabled(model.busy)
-        Button("Set Voice to Ultrafast") { Task { _ = try? await model.performShortcut(.ultrafast) } }
-            .disabled(model.busy)
         Divider()
-        // The Voice action keeps its configured phrase; this item only opens Home.
-        // Found by Claude Opus 5.5; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-        Button("Open Home", action: showHome)
         // The history opens in the default text editor, so H Chat doesn't take focus back.
         Button("Show Command History") { model.openCommandHistory() }
         Button("Settings…") { openWindow(id: "settings"); NSApp.activate(ignoringOtherApps: true) }
         Button("Quit H Chat") { model.quit() }
     }
-    // Extraction of the existing Open Home action. The identity row opens that
-    // same normal window and changes no listener, call or recording state. — GPT-6.1 Sol
+    // The top menu row opens Home without changing listener, call or recording state. — GPT-6.1 Sol
     private func showHome() {
         openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true)
     }
