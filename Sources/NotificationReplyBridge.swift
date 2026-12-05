@@ -65,6 +65,10 @@ enum NotificationReplyBridge {
         guard let executable = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
             throw Failure.dependencyUnavailable
         }
+        return try run(request, executable: executable, home: home)
+    }
+
+    static func run(_ request: Request, executable: URL, home: URL) throws -> Receipt {
         let process = Process(), input = Pipe(), output = Pipe()
         let data = try request.data
         process.executableURL = executable
