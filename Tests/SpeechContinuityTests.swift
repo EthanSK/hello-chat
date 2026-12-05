@@ -210,6 +210,21 @@ import Foundation
         clock.now = 52
         precondition(cursor.lastCapturedAt == 26 && cursor.takeMeter()?.rmsAmplitude == 999, "A delayed meter cannot renew capture time")
         precondition(cursor.offerMeter(.init(rmsAmplitude: 1, peakAmplitude: 1, capturedAt: 26)), "The next real meter update may schedule again")
+        precondition(SpeechHandoffBoundary.isQuiet(quietSeconds: 2, hasWords: false, lastWordEnd: nil, inputTime: nil, pauseSeconds: 2), "Actual quiet without words can hand off")
+        precondition(!SpeechHandoffBoundary.isQuiet(quietSeconds: 1.9, hasWords: false, lastWordEnd: nil, inputTime: nil, pauseSeconds: 2), "No extra early-quiet threshold")
+        precondition(!SpeechHandoffBoundary.isQuiet(quietSeconds: 8, hasWords: true, lastWordEnd: 9.9, inputTime: 10, pauseSeconds: 2), "Soft recognized speech still protects the boundary despite low RMS")
+        precondition(SpeechHandoffBoundary.isQuiet(quietSeconds: 3, hasWords: true, lastWordEnd: 8, inputTime: 10, pauseSeconds: 2), "Existing word-clock pause permits handoff")
+        precondition(!SpeechHandoffBoundary.isQuiet(quietSeconds: 8, hasWords: true, lastWordEnd: nil, inputTime: 10, pauseSeconds: 2), "Untimed words cannot be invented as quiet")
+        precondition(!SpeechHandoffBoundary.isQuiet(quietSeconds: 8, hasWords: true, lastWordEnd: 11, inputTime: 10, pauseSeconds: 2), "Reversed word clock cannot authorize handoff")
+        let handoff = SpeechCaptureCursor(clock: { clock.now })
+        let complete = handoff.captureIfOpen()!
+        clock.now += 1
+        let newer = handoff.captureIfOpen()!
+        precondition(!handoff.claimHandoff(processedAt: complete.capturedAt), "New captured audio defeats an older commit")
+        precondition(handoff.claimHandoff(processedAt: newer.capturedAt), "Only the latest fully committed frame can claim handoff")
+        precondition(handoff.handoffAt == clock.now && handoff.lastCapturedAt == newer.capturedAt, "Handoff has its own measured gap clock")
+        precondition(handoff.captureIfOpen() == nil, "No later frame is silently represented as committed")
+        precondition(!handoff.claimHandoff(processedAt: newer.capturedAt), "One capture ownership handoff only")
     }
 }
 

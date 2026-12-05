@@ -198,6 +198,7 @@ swiftc -swift-version 5 -parse-as-library Sources/StartupOwnership.swift Tests/S
 "$build_dir/StartupOwnershipTests"
 swiftc -swift-version 5 -parse-as-library Sources/UpdateInstallation.swift Tests/UpdateInstallationTests.swift -o "$build_dir/UpdateInstallationTests"
 "$build_dir/UpdateInstallationTests"
+zsh scripts/test-warm-speech.sh
 
 swiftc -swift-version 5 -parse-as-library Sources/DesktopSession.swift Tests/DesktopSessionTests.swift -o "$build_dir/DesktopSessionTests" -framework AppKit
 "$build_dir/DesktopSessionTests"

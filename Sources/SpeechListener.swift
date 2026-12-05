@@ -39,6 +39,7 @@ import CoreAudio
     private var recordingProducer: Task<Void, Never>?
     private(set) var resultAudioSeconds = 0.0
     private(set) var resultWasFlushed = false
+    private(set) var adoptedSpeech: WarmSpeechRPC?
     private(set) var recordingError: String?
     init(diagnostics: Diagnostics? = .shared) { self.diagnostics = diagnostics }
 #if DEBUG
@@ -64,6 +65,24 @@ import CoreAudio
     private var watchdog: Task<Void, Never>?
     private var contextBoundary = SpeechContextBoundary()
     private var captureCursor = SpeechCaptureCursor()
+    private var lastCommittedCaptureAt: Double?
+    var canHandoffCurrentCapture: Bool {
+        let now = Diagnostics.now
+        guard capture != nil, !recoveringStaleAudio, let processed = lastCommittedCaptureAt,
+              resultCapturedAt == processed,
+              let captured = captureCursor.lastCapturedAt, let deadline = liveFrameDeadline,
+              captured <= processed, now >= captured, now <= deadline else { return false }
+        return contextBoundary.accepts(capturedAt: processed)
+    }
+    func pauseCaptureForHandoff() -> Bool {
+        guard canHandoffCurrentCapture, let committed = lastCommittedCaptureAt,
+              captureCursor.claimHandoff(processedAt: committed) else { return false }
+        capture?.stop(); capture = nil
+        diagnostics?.record("speech.update.capture_handoff", numbers: [
+            "last_capture_uptime": captureCursor.lastCapturedAt ?? 0,
+            "last_committed_uptime": committed, "handoff_uptime": captureCursor.handoffAt ?? 0])
+        return true
+    }
     private var replySpeech = NotificationReplySpeech()
     private var replyFinalize: ((Double) async throws -> Void)?
     private var replyFinalizeTask: Task<Void, Never>?
@@ -159,15 +178,24 @@ import CoreAudio
         guard session == token else { throw CancellationError() }
         let captureCursor = SpeechCaptureCursor()
         self.captureCursor = captureCursor
+        lastCommittedCaptureAt = nil
         contextBoundary = SpeechContextBoundary()
         // Recorded checks may use the same checksum-qualified installed models without
         // copying them into the test host. Live capture uses the bundled default or a
         // verified download, through SpeechModel.directory.
-        guard let directory = recording != nil ? recordedModelDirectory ?? selectedModel.directory : selectedModel.directory else { throw BridgeError.message(selectedModel.missingFilesMessage) }
+        let selectedDirectory = recording != nil ? recordedModelDirectory ?? selectedModel.directory : selectedModel.directory
+        // Resolve/retire an update receipt even if settings changed to Apple
+        // Speech or an unavailable model. Never leave the old prepared neural
+        // worker resident merely because that branch won't use it. — Codex
+        let warmed = recording == nil ? try await WarmSpeechStart.take(model: selectedModel, directory: selectedDirectory, diagnostics: diagnostics) : nil
+        guard let directory = selectedDirectory else { throw BridgeError.message(selectedModel.missingFilesMessage) }
         let worker: any SpeechBackend
+        var adoptedChannel: WarmSpeechRPC?
         if selectedModel == .appleLocal {
             if #available(macOS 26.0, *) { worker = AppleLocalSpeech(phrases: contextualPhrases) }
             else { throw BridgeError.message("Apple local speech needs macOS 26 or later.") }
+        } else if let adopted = warmed {
+            worker = adopted.backend; adoptedChannel = adopted.channel
         } else { worker = NeuralSpeech(model: selectedModel) }
         let preparing = Diagnostics.now
         var appliedWordHintsRevision = wordHintsRevision
@@ -179,6 +207,10 @@ import CoreAudio
                 appliedWordHintsRevision = wordHintsRevision
                 await worker.setWordHints(phrases)
                 guard session == token else { throw CancellationError() }
+                // SpeechBackend's hint API is nonthrowing. A failed remote
+                // exchange must still fail readiness before capture/logging.
+                // Found and fixed during warm integration by Codex.
+                if let warmed = worker as? WarmSpeechBackend { try await warmed.ensureReady() }
                 diagnostics?.record("speech.word_hints.applied", numbers: ["phrases": Double(phrases.count)], info: ["model": selectedModel.rawValue])
             }
             onComputePlan?(share)
@@ -223,10 +255,12 @@ import CoreAudio
             let deliver: (AVAudioPCMBuffer) -> Void = { [weak self] buffer in
                 if !reportedBufferFormat {
                     reportedBufferFormat = true
-                    captureDiagnostics?.record("speech.capture.first_buffer", numbers: ["sample_rate": buffer.format.sampleRate, "channels": Double(buffer.format.channelCount)])
+                    // Same uptime clock as capture_handoff; measured once, never per frame.
+                    captureDiagnostics?.record("speech.capture.first_buffer", numbers: ["sample_rate": buffer.format.sampleRate,
+                        "channels": Double(buffer.format.channelCount), "capture_uptime": Diagnostics.now])
                 }
                 guard let mono = SpeechPCM.mono(buffer) else { return }
-                let mark = captureCursor.capture()
+                guard let mark = captureCursor.captureIfOpen() else { return }
                 continuation.yield(Frame(buffer: mono, sequence: mark.sequence, capturedAt: mark.capturedAt, audioEnd: nil))
             }
             let level: (InputAudioLevel) -> Void = { [weak self] reading in
@@ -263,6 +297,7 @@ import CoreAudio
             diagnostics?.record("speech.capture.formats", numbers: capture.formatDiagnostics(), info: ["phase": "after_start"])
         }
         resultAudioSeconds = 0; resultWasFlushed = false; recordingError = nil
+        adoptedSpeech = adoptedChannel
         replyFinalize = { try await worker.finalizeRecognition(through: $0) }
         replyEndFinalize = { try await worker.finalizeNotificationCommand(through: $0) }
         replyUsesAnalyzer = selectedModel == .appleLocal
@@ -291,6 +326,7 @@ import CoreAudio
                     if selectedModel.supportsWordHints, appliedWordHintsRevision != self.wordHintsRevision {
                         let phrases = self.recognitionWordHints, revision = self.wordHintsRevision
                         await worker.setWordHints(phrases)
+                        if let warmed = worker as? WarmSpeechBackend { try await warmed.ensureReady() }
                         guard self.session == token else { break }
                         guard self.contextBoundary.accepts(sequence: frame.sequence, capturedAt: frame.capturedAt) else { continue }
                         appliedWordHintsRevision = revision
@@ -428,6 +464,9 @@ import CoreAudio
                             for utterance in completed { observeCommand(utterance) }
                         }
                     }
+                    if self.session == token {
+                        self.lastCommittedCaptureAt = frame.capturedAt
+                    }
                     if Diagnostics.now - summaryAt >= 5 {
                         self.diagnostics?.record("speech.performance", numbers: ["frames": Double(frames), "text_updates": Double(textUpdates), "gaps": Double(gaps), "queue_max_ms": queueMax, "inference_max_ms": processMax, "inference_total_ms": processTotal, "audio_seconds": audioTotal])
                         summaryAt = Diagnostics.now; frames = 0; textUpdates = 0; gaps = 0; queueMax = 0; processMax = 0; processTotal = 0; audioTotal = 0
@@ -533,6 +572,7 @@ import CoreAudio
         return mono
     }
     func stop() {
+        adoptedSpeech = nil
         onReplyInterruption?("listening-stopped")
         replyFinalizeTask?.cancel(); replyFinalizeTask = nil; replyFinalizeRequested = nil; replyFinalize = nil; replyEndFinalize = nil
         watchdog?.cancel(); watchdog = nil

@@ -76,6 +76,21 @@ What a compliant client receives is fixed: the instructions string in the handsh
 - Updater actions go through Sparkle. A restart request applies to an update that is already waiting to install. Normal Quit uses H Chat's usual call-preserving shutdown.
 - The `paired.*` operations retain the separate paired Voice protocol and its existing arbitration checks. An explicit manual End uses the specific session selected by the caller.
 
+## Local development updates
+
+These operations are for an already-authorized, single-owner local installation. They do not replace the installer or Sparkle. Read the live catalogue for availability and schemas.
+
+1. Copy and verify the signed candidate into the installer's same-volume temporary staging directory. Give `update.prepareLocal` its exact `stagedAppPath` and a stable transaction UUID. Prepare the staged app that will be **renamed** into place: copying another app after warming changes the worker's pinned file identity. The candidate must have a newer build, the same signing identity, the worker protocol and the currently selected neural model. Apple Speech is not warmed and its selection is never changed.
+2. Preparation returns `accepted` while ordinary listening and commands continue. `update.localStatus` reports its phase, model, candidate version/build, transaction and whether the current command/capture boundary permits handoff. `update.waitLocal` awaits preparation without occupying the action lane; normal request expiry still applies. Check the original receipt/status after a timeout, rather than starting another preparation. There is no idle app poll or automatic retry.
+3. After readiness, take **fresh** settings, routes, input, foreground, window, FIFO and own-operation baselines. Call `update.armLocal` for that transaction. It refuses during speech, unfinished viable device phrases, capture backlog, Reply, startup capture or H Chat's own operations. An external Voice call or recording is not itself a blocker. No fixed settling wait is added.
+4. Use the normal guarded `app.quit`, adding `localUpdateTransaction`. H Chat rechecks the boundary and atomically stops capture only if the last fully handled frame is still the newest captured frame. A racing frame refuses Quit. Verify actual process exit before the normal filesystem swap and relaunch. Ordinary Quit without the transaction cancels preparation; it does not request End in Codex.
+5. The new GUI authenticates and adopts the prepared model, retaining the one normal microphone capture and all command/receipt handling. The worker has no microphone or Apple Events entitlements. A missing/expired/incompatible receipt falls back to the user's selected normal backend; foreign recovery files are preserved. Turning listening off, changing model, or restarting capture cancels an unfinished preparation. No permanently duplicated model or microphone is added.
+6. On failure or rollback call `update.cancelLocal` with the exact transaction through the surviving/restored app, and require confirmed retirement before deleting its staged source. The maintained staging boundary's `retire_preparation` callback makes this ordering part of failure and interrupted-run cleanup. Never cancel an already adopted worker after a successful installation.
+
+The warm lane removes model preparation from the stopped-listener interval; it does **not** promise zero interruption between old capture stopping and new capture starting. Measure that interval in the actual installed update. Sparkle keeps its standard mechanism because its public API does not supply the extracted candidate path used here.
+
+Resource reporting includes an adopted worker in the existing visible-only CPU/memory sample. `diagnostics` retains GUI-only `processMB` and adds `speechWorkerPID`/`speechWorkerMB`; `neuralMB` includes both owners. Closing the resource view does not cancel the recognition connection. No hidden resource timer or second capture is added.
+
 ## Receipts
 
 | State | Meaning |

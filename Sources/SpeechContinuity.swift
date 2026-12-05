@@ -79,16 +79,35 @@ final class SpeechCaptureCursor: @unchecked Sendable {
     private let lock = NSLock()
     private var next: UInt64 = 0
     private var latest: Double?
+    private var handoff: Double?
     private var meter: InputAudioLevel?
     private let clock: () -> Double
     init(clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }) { self.clock = clock }
     func capture() -> Mark {
         lock.lock(); defer { lock.unlock() }
+        return nextMark()
+    }
+    func captureIfOpen() -> Mark? {
+        lock.lock(); defer { lock.unlock() }
+        guard handoff == nil else { return nil }
+        return nextMark()
+    }
+    private func nextMark() -> Mark {
         let mark = Mark(sequence: next, capturedAt: clock())
         latest = mark.capturedAt
         next &+= 1
         return mark
     }
+    // Freeze only if the fully committed result is STILL the latest producer
+    // frame. New audio racing the quit guard refuses handoff instead of being
+    // mistaken for already processed speech. No queue replay or second capture.
+    func claimHandoff(processedAt: Double) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard processedAt.isFinite, latest == processedAt, handoff == nil else { return false }
+        handoff = clock()
+        return true
+    }
+    var handoffAt: Double? { lock.lock(); defer { lock.unlock() }; return handoff }
     func boundary() -> Mark {
         lock.lock(); defer { lock.unlock() }
         return Mark(sequence: next, capturedAt: clock())
@@ -131,6 +150,22 @@ struct SpeechFrameFreshness {
         // Account for that deliberate pause, while retaining BOTH the captured frame's
         // original queue horizon and a bounded word age. A long stall stays expired.
         return frameDeadline.map { $0 - max(0, modelAge - finalizationPause) }
+    }
+}
+
+// A quiet RMS reading alone can still contain softly spoken recognized words.
+// Update handoff uses both existing audio quiet and the actual word/input clock,
+// with the recognizer's existing pause threshold supplied by its owner. No new
+// capture, delay, timer or ordinary command admission rule is added. — Codex
+enum SpeechHandoffBoundary {
+    static func isQuiet(quietSeconds: Double, hasWords: Bool, lastWordEnd: Double?,
+                        inputTime: Double?, pauseSeconds: Double) -> Bool {
+        guard pauseSeconds.isFinite, pauseSeconds > 0, quietSeconds.isFinite,
+              quietSeconds >= pauseSeconds else { return false }
+        guard hasWords else { return true }
+        guard let lastWordEnd, let inputTime, lastWordEnd.isFinite, inputTime.isFinite,
+              inputTime >= lastWordEnd else { return false }
+        return inputTime - lastWordEnd >= pauseSeconds
     }
 }
 

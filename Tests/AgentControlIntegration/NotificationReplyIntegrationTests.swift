@@ -1105,6 +1105,12 @@ import SwiftUI
                 XCTAssertEqual(other.optionalFields.keys.sorted(), ["microphone"])
                 XCTAssertEqual(other.optionalFields["microphone"]?.schema["format"] as? String, "uuid")
                 XCTAssertTrue(other.fields.isEmpty)
+            } else if name == "app.quit" {
+                // Only the explicit prepared-update UUID is new; the ordinary
+                // empty Quit request and every other strict schema stay valid.
+                XCTAssertEqual(other.optionalFields.keys.sorted(), ["localUpdateTransaction"])
+                XCTAssertEqual(other.optionalFields["localUpdateTransaction"]?.schema["format"] as? String, "uuid")
+                XCTAssertTrue(other.fields.isEmpty)
             } else {
                 XCTAssertTrue(other.optionalFields.isEmpty, "Existing strict schema changed: \(name)")
             }

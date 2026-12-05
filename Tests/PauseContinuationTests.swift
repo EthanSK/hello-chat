@@ -386,6 +386,17 @@ struct PauseContinuationTests {
         _ = onset.consumed(seconds: 1, quiet: true)
         t.check(!notYet && onset.reachedPause && onset.consumed(seconds: 0.1, quiet: false), "timing: onset re-prime still needs 2 s quiet")
         #if !ORIGINAL_SOURCE
+        var unfinished = Run(audio)
+        unfinished.hear("Switch audio", spans("Switch audio", from: 10))
+        unfinished.boundary(at: 12.7, pause: 2)
+        t.check(unfinished.pending?.canFinish(at: 12.8, commands: audio.map(\.pattern)) == true,
+                "update: a still-viable direct split phrase protects its reading boundary")
+        t.check(unfinished.pending?.canFinish(at: 30, commands: audio.map(\.pattern)) == false,
+                "update: an expired unfinished prefix cannot hold an update forever")
+        t.check(unfinished.pending?.canFinish(at: .nan, commands: audio.map(\.pattern)) == false,
+                "update: an invalid clock cannot grant phrase continuation")
+        t.check(unfinished.pending?.canFinish(at: 12.8, commands: []) == false,
+                "update: changed or disabled phrase configuration drops the old protection")
         var measured = SpeechOnset()
         _ = measured.consumed(seconds: 2.4, quiet: true)
         t.check(measured.quietSeconds == 2.4 && SpeechOnset.pauseSeconds == 2 && rollover.quietSeconds == 0.8 && SpeechRollover.pauseSeconds == 0.8,

@@ -33,6 +33,72 @@ import SwiftUI
     private let voiceCalls = VoiceCallMonitor()
     private let receipts = SpokenCommandJournal.shared
     private let repetitions: RepeatedCommands
+    // Update preparation is deliberately separate from busy/listening. It exists
+    // only for an explicit local transaction; ordinary starts have no idle worker.
+    // Ethan approved overlap only if normal operation stays efficient. — Codex
+    private var localSpeechUpdate: WarmSpeechUpdate?
+    private var localUpdateQuit: UUID?
+    var localUpdateSnapshot: WarmSpeechUpdate.Snapshot {
+        localSpeechUpdate?.snapshot ?? .init(phase: .idle, transaction: nil, model: nil, version: nil, build: nil, reason: nil)
+    }
+    private func localUpdateIsCurrent(_ model: String) -> Bool {
+        enabled && detectionRunning && !quitting && !checkingSpeech && !changingModel && inputTask == nil
+            && !speechModels.isTransferring && speechModel == runningSpeechModel
+            && runningSpeechModel != .appleLocal && runningSpeechModel.rawValue == model
+    }
+    var canHandoffLocalUpdate: Bool {
+        guard localUpdateIsCurrent(runningSpeechModel.rawValue), !busy, !runningCustomScript,
+              !capturingStartupSpeech, !notificationReplies.hasOpenAttempt, !switchingSpeakerOutput,
+              !repetitions.hasPendingWork, listener.canHandoffCurrentCapture,
+              SpeechHandoffBoundary.isQuiet(quietSeconds: standaloneWake.quietSeconds,
+                  hasWords: standaloneWake.hasTranscriptWords, lastWordEnd: standaloneWake.latestWordAudioEnd,
+                  inputTime: listener.resultInputAudioTime, pauseSeconds: SpeechOnset.pauseSeconds) else { return false }
+        let now = Diagnostics.now
+        func unfinished(_ detector: StandaloneWake, _ commands: [(pattern: PhrasePattern, output: String)],
+                        _ pending: StandaloneWake.PauseContinuation?) -> Bool {
+            let patterns = commands.map(\.pattern)
+            if pending?.canFinish(at: now, commands: patterns) == true { return true }
+            return StandaloneWake.PauseContinuation(interrupting: detector, commands: patterns, claimed: contextClaims,
+                pause: min(standaloneWake.quietSeconds, SpeechOnset.pauseSeconds),
+                capturedAt: listener.resultCapturedAt, inputAudioTime: listener.resultInputAudioTime)?
+                .canFinish(at: now, commands: patterns) == true
+        }
+        return !unfinished(speakerOutputDetector, activeSpeakerCommands, pendingPauseContinuations?.speaker)
+            && !unfinished(switchInputNamedDetector, activeSwitchInputCommands, pendingPauseContinuations?.input)
+    }
+    private func localUpdateController() -> WarmSpeechUpdate {
+        if let localSpeechUpdate { return localSpeechUpdate }
+        let controller = WarmSpeechUpdate(store: WarmSpeechStart.store,
+            isCurrent: { [weak self] in self?.localUpdateIsCurrent($0) == true },
+            canHandoff: { [weak self] in self?.canHandoffLocalUpdate == true },
+            changed: { state in
+                Diagnostics.shared.record("speech.update.state", info: ["phase": state.phase.rawValue,
+                    "transaction": state.transaction?.uuidString ?? "", "model": state.model ?? "",
+                    "reason": state.reason ?? ""])
+            }, failed: { Diagnostics.shared.failure("speech.update.failed", $0) })
+        localSpeechUpdate = controller
+        return controller
+    }
+    func prepareLocalUpdate(stagedApp: URL, transaction: UUID, permit: @escaping @Sendable () throws -> Void) -> Bool {
+        guard let build = Int64(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") else { return false }
+        return localUpdateController().begin(stagedApp: stagedApp, model: runningSpeechModel.rawValue,
+            transaction: transaction, minimumBuild: build, permit: permit)
+    }
+    func waitForLocalUpdate(transaction: UUID) async -> WarmSpeechUpdate.Snapshot {
+        guard let localSpeechUpdate else { return localUpdateSnapshot }
+        return await localSpeechUpdate.waitForPreparation(transaction: transaction)
+    }
+    func armLocalUpdate(transaction: UUID, permit: () throws -> Void) async -> Bool {
+        await localSpeechUpdate?.arm(transaction: transaction, permit: permit) == true
+    }
+    func cancelLocalUpdate(transaction: UUID) async -> Bool {
+        await localUpdateController().cancel(transaction: transaction)
+    }
+    func speechWorkerResources() async -> ResourceUsage.Worker? {
+        guard let owner = listener.adoptedSpeech else { return nil }
+        let sample = await owner.resources()
+        return listener.adoptedSpeech === owner ? sample : nil
+    }
     private var repeatAppTargets: [UUID: AppCommandCandidate] = [:]
     private var repetitionDetails: [UUID: (String?, String?)] = [:]
     private final class SpotifySpokenVolume {
@@ -1452,7 +1518,7 @@ import SwiftUI
             self.startupSpeech = capture
             if complete { self.finishStartupSpeech(preserveRequested: true, boundary: .utterance) }
         }
-        listener.onWaiting = { [weak self] in self?.repetitions.cancelPending(); self?.archive.boundary(); self?.standaloneWake.reset(); self?.resetAudioPhrases(); self?.detectionRunning = false; self?.meter.reset() }
+        listener.onWaiting = { [weak self] in self?.localSpeechUpdate?.cancelForListeningStop(); self?.repetitions.cancelPending(); self?.archive.boundary(); self?.standaloneWake.reset(); self?.resetAudioPhrases(); self?.detectionRunning = false; self?.meter.reset() }
         listener.onAudioActivity = { [weak self] level, seconds, audioTime in
             self?.latestAudioTime = audioTime
             self?.standaloneWake.audio(level: level, seconds: seconds, at: audioTime)
@@ -2000,6 +2066,7 @@ import SwiftUI
         var selection = speechSelection
         let outcome = selection.request(model, canRun: speechModels.canRun)
         guard outcome == .committed else { return outcome }
+        localSpeechUpdate?.cancelForListeningStop()
         speechSelection = selection
         UserDefaults.standard.set(speechModel.rawValue, forKey: "speechModel")
         applyRunningSpeechModel(immediately: true)
@@ -2008,6 +2075,7 @@ import SwiftUI
     // After an explicit Download. `select` records it as the requested model.
     func downloadSpeechModel(_ model: SpeechModel, select: Bool) {
         guard speechModels.needsDownload(model) else { return }
+        localSpeechUpdate?.cancelForListeningStop()
         if select {
             var selection = speechSelection
             selection.awaitDownload(model)
@@ -2086,6 +2154,7 @@ import SwiftUI
     }
     private func restartMicrophone(settle: Bool = false, stalledAt: Double? = nil) {
         guard enabled, !checkingSpeech, !quitting else { return }
+        localSpeechUpdate?.cancelForListeningStop()
         inputTask?.cancel()
         let token = UUID(); inputGeneration = token
         inputTask = Task {
@@ -3738,7 +3807,7 @@ import SwiftUI
             info: ["request": capture.id.uuidString, "alignment": capture.alignment.rawValue,
                    "opening_words": String(capture.hasOpeningWords)])
     }
-    func quit() { NSApp.terminate(nil) }
+    func quit(localUpdate transaction: UUID? = nil) { localUpdateQuit = transaction; NSApp.terminate(nil) }
     func restoreAfterFailedUpdate() async {
         guard quitting else { return }
         // Keep an in-progress dock deadline (or an already-active session).
@@ -3763,10 +3832,31 @@ import SwiftUI
     }
     func prepareToQuit(preservingSpotify: Bool = false) async -> Bool {
         guard !quitting, !runningCustomScript else { return false }
+        let handoff = localUpdateQuit; localUpdateQuit = nil
+        if let handoff {
+            guard localSpeechUpdate?.beginQuit(transaction: handoff) == true else {
+                Diagnostics.shared.record("speech.update.quit_refused", info: ["reason": "boundary-changed"])
+                return false
+            }
+            guard listener.pauseCaptureForHandoff() else {
+                localSpeechUpdate?.refuseQuit()
+                Diagnostics.shared.record("speech.update.quit_refused", info: ["reason": "capture-advanced"])
+                return false
+            }
+        }
         Diagnostics.shared.record("app.quit.requested")
         updateListeningDelay = dockDelay
         if enabled { updateListeningDelay?.resumeActiveSession() }
         quitting = true
+        if handoff != nil { await localSpeechUpdate?.relinquishForQuit() }
+        else if await localSpeechUpdate?.cancelCurrent() == false {
+            // No capture/call cleanup has started yet. Keep the original listener
+            // useful when its exact prepared worker's retirement is unconfirmed.
+            // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            quitting = false; updateListeningDelay = nil
+            Diagnostics.shared.record("speech.update.quit_refused", info: ["reason": "retirement-unconfirmed"])
+            return false
+        }
         spotifyVolume.videoMusicGate.invalidate()
         permissionRecoveryPending = false; permissionRecoveryTask?.cancel(); permissionRecoveryTask = nil
         // Begin releasing H Chat's Voice audio path before other quit work. — Claude Opus 5.5; GPT-6.2 Sol

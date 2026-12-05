@@ -45,6 +45,7 @@ def install_transaction(
     transaction_record: Path,
     allocate_staging: Callable[[Path], Path] | None = None,
     applications_roots: tuple[Path, ...] | None = None,
+    retire_preparation: Callable[[], None] | None = None,
 ) -> None:
     """Replace through owned native staging; reconcile interruptions before reuse. — GPT-6.1 Sol"""
     applications_roots = applications_roots or (Path("/Applications"), Path.home() / "Applications")
@@ -72,7 +73,7 @@ def install_transaction(
             state = json.loads(previous)
             if state:
                 reconcile_transaction(state, installed, applications_roots, prepare_replacement,
-                                      stop_failed_candidate, resume_restored_app)
+                                      stop_failed_candidate, resume_restored_app, retire_preparation)
                 save({})
                 # Recovery changes the baseline captured by main. Validate it anew on the next run.
                 raise RuntimeError("Interrupted installation reconciled; rerun with the restored baseline")
@@ -113,6 +114,12 @@ def install_transaction(
                 save(state)
             restore_transaction(state, installed, stop_failed_candidate, resume_restored_app,
                                 resume_intact=prepared)
+            # A prepared speech worker may still map the staged executable/model.
+            # Restore the app normally, then require actual retirement before
+            # deleting that worker's source. Unconfirmed cleanup keeps the journal.
+            # Found and fixed during approved warm-update integration. — Codex
+            if retire_preparation is not None:
+                retire_preparation()
             clean_transaction(state, installed)
             save({})
             raise
@@ -124,6 +131,7 @@ def reconcile_transaction(
     state: TransactionState, installed: Path, applications_roots: tuple[Path, ...],
     prepare_replacement: Callable[[], None], stop_failed_candidate: Callable[[], None],
     resume_restored_app: Callable[[Path], None],
+    retire_preparation: Callable[[], None] | None = None,
 ) -> None:
     """Use recorded directory identities, never guessed paths, on interrupted re-entry. — GPT-6.1 Sol"""
     if state.get("version") != 1 or state.get("installed") != str(installed.resolve()):
@@ -132,6 +140,8 @@ def reconcile_transaction(
     if not root.exists():
         expected = state["incoming"] if state["verified"] else state["before"]
         require_identity(installed, expected)
+        if not state["verified"] and retire_preparation is not None:
+            retire_preparation()
         return  # No remaining staging, and the recorded installed state is intact.
     validate_staging_directory(root, installed, applications_roots)
     require_identity(root, state["root_identity"])
@@ -139,6 +149,8 @@ def reconcile_transaction(
     if not work.exists():
         expected = state["incoming"] if state["verified"] else state["before"]
         require_identity(installed, expected)
+        if not state["verified"] and retire_preparation is not None:
+            retire_preparation()
         remove_empty_staging_directory(root)
         return
     require_identity(work, state["work_identity"])
@@ -156,6 +168,8 @@ def reconcile_transaction(
             require_identity(installed, state["incoming"])
         prepare_replacement()  # Normal busy/process checks still apply to interrupted recovery.
         restore_transaction(state, installed, stop_failed_candidate, resume_restored_app)
+    if not state["verified"] and retire_preparation is not None:
+        retire_preparation()
     clean_transaction(state, installed)
 
 

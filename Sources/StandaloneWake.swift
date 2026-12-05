@@ -200,6 +200,9 @@ struct StandaloneWake {
     private var audioBoundary = 0
     private var directAudioBoundaries: [Int] = []
     private var quiet = 1.0
+    var quietSeconds: Double { quiet } // Existing processed-audio counter, read only; no extra capture or delay.
+    var hasTranscriptWords: Bool { !context.isEmpty }
+    var latestWordAudioEnd: Double? { wordTimings?.last?.end }
     private var audioTime: Double?
     private var changedAt = 0.0
     private var consumed = 0
@@ -716,6 +719,22 @@ struct StandaloneWake {
             let model = inputAudioTime - capturedAt
             next.timings = timings.map { (word: $0.word, start: $0.start + model, end: $0.end + model) }
             return next
+        }
+        // Update handoff must protect only a prefix that can still finish under
+        // the REAL command timing policy. Project the earliest future suffix
+        // on this same clock; an expired prefix must not hold updates forever.
+        // The existing measured pause credit remains unchanged. — Codex
+        func canFinish(at time: Double, commands: [PhrasePattern]) -> Bool {
+            guard time.isFinite, commands == configuration, let last = timings.last else { return false }
+            let earliest = max(time, last.end)
+            for command in commands {
+                let tokens = PhraseMatcher.words(command.text)
+                guard tokens.count > words.count, tokens.starts(with: words) else { continue }
+                let future = tokens.dropFirst(words.count).map { (word: $0, start: earliest, end: earliest) }
+                if PhraseMatcher.closeInTime(start: 0, end: tokens.count, tokens: tokens, timings: timings + future,
+                    pauseJunction: PauseJunction(index: words.count, quietSeconds: pause)) { return true }
+            }
+            return false
         }
     }
 

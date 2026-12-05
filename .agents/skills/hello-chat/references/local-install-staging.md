@@ -14,6 +14,10 @@ The required callbacks are the existing installer operations:
 
 Supply a task-private `transaction_record` outside Applications with a stable path for that transaction. Keep it for interrupted re-entry; do not erase it to force another attempt. Record source/build/artifact and live-state receipts beside it. The helper uses one locked journal inode and recorded filesystem identities. On interrupted re-entry it reconciles the recorded state and returns an explicit refusal, requiring the owner to inspect the changed baseline rather than automatically repeat Quit/install.
 
+For an explicitly prepared speech update, also supply `retire_preparation()`. It must cancel the exact recorded transaction through the surviving/restored signed app and return only after actual worker retirement. Raising preserves the journal and staging for recovery. The boundary calls it after normal restoration and before deleting staged source on failure or unverified interrupted re-entry; successful/verified installations retain their adopted worker. A cold install has no prepared worker and may omit this callback.
+
+Prepare the **verified staged app** inside `copy_app`, using `update.prepareLocal`; wait for its readiness before taking fresh live-state baselines in `prepare_replacement`. Arm the transaction at the real quiet/command boundary and include its UUID in the normal `app.quit`. Keep the same stage-to-install rename so the authenticated helper executable's inode survives. Follow [the app-owned control contract](../../../../docs/agent-control.md#local-development-updates). Derive the actual current catalogue from capabilities instead of treating the historical 97-operation count as a fixed schema.
+
 The maintained filesystem fixtures exercise the real mechanical boundary with disposable fake bundles, injected app callbacks and one actual Foundation directory request. They never call a production H Chat control, native Quit, build/sign/release or real app launch. Run:
 
 ```sh

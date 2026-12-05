@@ -38,13 +38,67 @@ class InstallTransactionTests(unittest.TestCase):
     def tearDown(self):
         self.scratch.cleanup()
 
-    def install(self, verify=lambda app: None, copy=shutil.copytree, prepare=lambda: None, stop=lambda: None):
+    def install(self, verify=lambda app: None, copy=shutil.copytree, prepare=lambda: None, stop=lambda: None, retire=None):
         for path in [self.candidate, self.installed, self.staging]:
             self.assertTrue(path.is_relative_to(self.root))
         installer.install_transaction(self.candidate, self.installed, copy, prepare, verify, stop,
                                       lambda app: self.events.append((app / "version").read_text()),
                                       transaction_record=self.record, allocate_staging=self.allocate_staging,
-                                      applications_roots=(self.root / "Applications",))
+                                      applications_roots=(self.root / "Applications",), retire_preparation=retire)
+
+    def test_success_does_not_retire_adopted_model(self):
+        self.install(retire=lambda: self.fail("successful installed worker belongs to the new app"))
+
+    def test_preparation_failure_retires_before_removing_staged_source(self):
+        def refuse():
+            raise RuntimeError("busy")
+        def retire():
+            self.assertEqual((self.work / self.installed.name / "version").read_text(), "new")
+            self.assertEqual((self.installed / "version").read_text(), "old")
+            self.events.append("retired")
+        with self.assertRaisesRegex(RuntimeError, "busy"):
+            self.install(prepare=refuse, retire=retire)
+        self.assertEqual(self.events, ["retired"])
+        self.assertFalse(self.staging.exists())
+
+    def test_failed_candidate_restores_before_retiring_preparation(self):
+        def failed(app):
+            raise RuntimeError("not ready")
+        def retire():
+            self.assertEqual(self.events, ["old"])
+            self.assertEqual((self.installed / "version").read_text(), "old")
+            self.events.append("retired")
+        with self.assertRaisesRegex(RuntimeError, "not ready"):
+            self.install(verify=failed, retire=retire)
+        self.assertEqual(self.events, ["old", "retired"])
+
+    def test_unconfirmed_retirement_preserves_staging_and_reconciles_on_reentry(self):
+        def refuse():
+            raise RuntimeError("busy")
+        def unconfirmed():
+            raise RuntimeError("worker exit unconfirmed")
+        with self.assertRaisesRegex(RuntimeError, "worker exit unconfirmed"):
+            self.install(prepare=refuse, retire=unconfirmed)
+        self.assertTrue(self.work.exists())
+        self.assertTrue(json.loads(self.record.read_text()))
+        with self.assertRaisesRegex(RuntimeError, "Interrupted installation reconciled"):
+            self.install(retire=lambda: self.events.append("retired"))
+        self.assertEqual(self.events, ["retired"])
+        self.assertFalse(self.staging.exists())
+
+    def test_interrupted_preparation_retires_before_cleanup(self):
+        self.interrupt("staged")
+        def retire():
+            self.assertTrue(self.work.exists())
+            self.events.append("retired")
+        with self.assertRaisesRegex(RuntimeError, "Interrupted installation reconciled"):
+            self.install(retire=retire)
+        self.assertEqual(self.events, ["retired"])
+
+    def test_interrupted_verified_install_keeps_adopted_worker(self):
+        self.interrupt("verified")
+        with self.assertRaisesRegex(RuntimeError, "Interrupted installation reconciled"):
+            self.install(retire=lambda: self.fail("never cancel the successfully adopted worker"))
 
     def allocate_staging(self, installed):
         self.staging.mkdir()

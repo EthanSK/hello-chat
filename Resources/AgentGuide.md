@@ -44,6 +44,8 @@ Each `hchat_read` or `hchat_run` result has `request` (its `id`, `operation` and
 
 H Chat runs one action at a time. A second action while one is still running is `unavailable`; wait for the first. Reads and settings edits are not blocked by a running action.
 
+For an authorized local development update, `update.prepareLocal` prepares the same selected neural model from the exact signed staged app while current commands continue. Its transaction stays separate from ordinary action admission. Discover `update.localStatus`, `update.waitLocal`, `update.armLocal` and `update.cancelLocal` in capabilities; use the transaction-bound `app.quit` only through the existing guarded installer. A normal Quit still preserves Codex Voice. Follow the full local-update contract in the project's docs/agent-control.md, including fresh live-state guards and confirmed worker retirement before failed staging cleanup. Preparation is not installation, and a warm update still has a measurable capture handoff gap.
+
 ## Receipts
 
 | State | Meaning | What to do |

@@ -8,6 +8,10 @@ import Foundation
 // Core ML permits CPU and ANE; it has no public ANE-only execution mode. Refuse
 // a CPU-only / CPU-majority encoder plan rather than silently ignoring ANE.
 actor NeuralSpeech: SpeechBackend {
+    static func rememberQualifiedPlan(directory: URL, model: SpeechModel, share: Double) async throws {
+        guard model != .appleLocal, share.isFinite, share > 0.5, share <= 1 else { throw WarmSpeechService.Failure.invalidRequest }
+        await NeuralPlan.shared.remember(directory: directory, encoder: model.encoderPath, share: share)
+    }
     private let configuration: MLModelConfiguration
     private let manager: StreamingEouAsrManager?
     private let nemotron: StreamingNemotronAsrManager?
@@ -261,6 +265,9 @@ private extension StreamingEouAsrManager {
 private actor NeuralPlan {
     static let shared = NeuralPlan()
     private var shares: [URL: Double] = [:]
+    func remember(directory: URL, encoder: String, share: Double) {
+        shares[directory.appendingPathComponent(encoder)] = share
+    }
     func check(directory: URL, encoder: String) async throws -> Double {
         let modelURL = directory.appendingPathComponent(encoder)
         if let share = shares[modelURL] { return share }

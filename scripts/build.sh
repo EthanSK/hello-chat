@@ -57,6 +57,13 @@ PY
 mkdir -p "$app/Contents/Frameworks"
 rm -rf "$app/Contents/Frameworks/Sparkle.framework"
 ditto "$framework" "$app/Contents/Frameworks/Sparkle.framework"
+# A recognisable no-capture worker is derived from this same compiled program.
+# Supply the pinned framework for this raw SwiftPM CLI; it isn't yet running
+# from a finished app's ../Frameworks layout. The spec role enters no GUI.
+worker_spec="$(DYLD_FRAMEWORK_PATH="${framework:h}" "$bin_dir/HelloChat" --speech-worker-spec)"
+worker_name="$(python3 -c 'import json,sys; x=json.loads(sys.argv[1]); assert isinstance(x["version"],int) and x["version"] > 0 and isinstance(x["executable"],str) and x["executable"].isalnum(); print(x["executable"])' "$worker_spec")"
+mkdir -p "$app/Contents/Helpers"
+cp "$bin_dir/HelloChat" "$app/Contents/Helpers/$worker_name"
 install -m 644 "$build_dir/checkouts/Sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 # Ship only SpeechModels.json's bundled (default) model so listening works offline at
 # first launch. The script replaces LocalSpeech with exactly those pinned files, so a
@@ -91,6 +98,13 @@ fi
 mkdir -p "$app/Contents/Resources/Sounds"
 cp Resources/Sounds/*.wav "$app/Contents/Resources/Sounds/"
 cp Info.plist "$app/Contents/Info.plist"
+python3 - "$app/Contents/Info.plist" "$worker_spec" <<'PY'
+import json,plistlib,sys
+from pathlib import Path
+path=Path(sys.argv[1]); spec=json.loads(sys.argv[2]); info=plistlib.loads(path.read_bytes())
+info['HChatSpeechProtocol']=spec['version']; info['HChatSpeechExecutable']=spec['executable']
+path.write_bytes(plistlib.dumps(info,sort_keys=False))
+PY
 if $local_release; then
   python3 scripts/prepare-release.py --local --plist "$app/Contents/Info.plist" \
     --installed-plist /Applications/HelloChat.app/Contents/Info.plist \
@@ -122,6 +136,7 @@ if [[ -n "$identity" ]]; then
       "$app/Contents/Frameworks/Sparkle.framework"; do
     codesign --force --options runtime --timestamp --sign "$identity" "$component"
   done
+  codesign --force --options runtime --timestamp --sign "$identity" --identifier com.ethansk.HeyChat "$app/Contents/Helpers/$worker_name"
   codesign --force --options runtime --timestamp --sign "$identity" --identifier com.ethansk.HeyChat --entitlements Resources/HelloChat.entitlements "$app"
 else
   for component in "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate" \
@@ -131,6 +146,7 @@ else
       "$app/Contents/Frameworks/Sparkle.framework"; do
     codesign --force --sign - "$component"
   done
+  codesign --force --sign - --identifier com.ethansk.HeyChat "$app/Contents/Helpers/$worker_name"
   codesign --force --sign - --identifier com.ethansk.HeyChat --entitlements Resources/HelloChat.entitlements "$app"
 fi
 codesign --verify --deep --strict "$app"

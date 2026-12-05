@@ -136,6 +136,9 @@ enum CommandRepetition {
     private var boundaries: Set<Int> = []
     private var contextFinal = false
     var onProgress: (Progress) -> Void = { _ in }
+    // Cancellation stops future repeats but may still own an in-flight native
+    // effect. A warm update must drain that physical step too. — Codex
+    var hasPendingWork: Bool { records.contains { $0.executing || (!$0.stopped && $0.completed < $0.requested) } }
     func contains(_ id: UUID) -> Bool { records.contains { $0.id == id } }
     func root(for step: UUID) -> UUID? { steps[step]?.id }
     func isFirst(_ step: UUID) -> Bool { steps[step].map { $0.firstStep == step } ?? true }

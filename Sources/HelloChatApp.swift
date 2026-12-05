@@ -11,6 +11,21 @@ import Darwin
 @main enum Main {
     static func main() {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments == ["--speech-worker-spec"] {
+            guard let data = try? WarmSpeechWorker.specification() else { exit(1) }
+            print(String(decoding: data, as: UTF8.self)); return
+        }
+        if URL(fileURLWithPath: CommandLine.arguments[0]).lastPathComponent == WarmSpeechProtocol.executableName {
+            guard arguments.count == 2, arguments[0] == "--speech-worker" else { exit(2) }
+            Task {
+                do { try await WarmSpeechWorker.run(root: URL(fileURLWithPath: arguments[1])); exit(0) }
+                catch { exit(1) }
+            }
+            dispatchMain()
+        }
+        // The normal app cannot accidentally enter the worker role or fall
+        // through a malformed helper invocation into a second GUI/listener.
+        if arguments.first == "--speech-worker" { exit(2) }
         if arguments == ["--agent-control-v1"] { exit(HControlMailbox.command()) }
         // A stdio MCP server over the same mailbox. Like the CLI above, it never starts H Chat,
         // listening, a window or a call; it only reaches an already running desktop. — Claude Opus 5.5
@@ -2187,7 +2202,7 @@ struct SettingsView: View {
                 chooseOnHome: { model.revealHome(.speechModel) }, headingFocus: $speechModelsFocused)
             DisabledCommandsSection(model: model)
             Section("Resources") {
-                ResourceStatus()
+                ResourceStatus(workerResources: model.speechWorkerResources)
                 Text(model.computeText)
                 Text(model.computeDetail).foregroundStyle(.secondary)
                 Text("CPU includes audio capture, conversion, decoding and app controls. Neural Engine utilization is not measured.")
@@ -2512,12 +2527,15 @@ struct DockStatus: View {
 struct ResourceStatus: View {
     @State private var usage = ResourceUsage()
     @State private var text = "Measuring…"
+    var workerResources: () async -> ResourceUsage.Worker? = { nil }
     var body: some View {
         Text(text).monospacedDigit()
             .accessibilityIdentifier("resourceUsage")
             .task {
                 while !Task.isCancelled {
-                    text = usage.sample()
+                    let worker = await workerResources()
+                    guard !Task.isCancelled else { return }
+                    text = usage.sample(worker: worker)
                     do { try await Task.sleep(for: .seconds(5)) } catch { return }
                 }
             }

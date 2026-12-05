@@ -316,7 +316,11 @@ import Foundation
             return .init(.sent)
         }
         add("diagnostics") { [unowned self] _ in
-            .init(.confirmed, ["recent": Diagnostics.shared.tail(), "resources": self.resources.sample(), "processMB": ResourceUsage.footprintMB(), "neuralMB": ResourceUsage.neuralFootprintMB(),
+            let worker = await self.model.speechWorkerResources()
+            let ownNeural = ResourceUsage.neuralFootprintMB()
+            return .init(.confirmed, ["recent": Diagnostics.shared.tail(), "resources": self.resources.sample(worker: worker), "processMB": ResourceUsage.footprintMB(),
+                "speechWorkerPID": worker?.pid as Any? ?? NSNull(), "speechWorkerMB": worker?.footprintMB as Any? ?? NSNull(),
+                "neuralMB": ownNeural >= 0 && (worker?.neuralFootprintMB ?? 0) >= 0 ? ownNeural + (worker?.neuralFootprintMB ?? 0) : -1,
                 "microphoneMeterTiming": self.model.meter.timing.fields])
         }
         add("window.open", "action", ["window": .oneOf(["main","settings"])]) { [unowned self] request in
@@ -336,7 +340,43 @@ import Foundation
             guard updater.waitingToInstall else { throw HControlFailure.unavailable("No update is waiting to install.") }
             return .init(.accepted, afterReceipt: { updater.resumeIfIdle() })
         }
-        add("app.quit", "action") { [model] _ in .init(.accepted, afterReceipt: { model.quit() }) }
+        // Local developer updates reuse the existing signed app, mailbox and
+        // guarded Quit. Preparing does not occupy the ordinary action lane or
+        // stop the current listener. No public updater/private Sparkle API. — Codex
+        add("update.localStatus") { [model] _ in
+            .init(.confirmed, try model.localUpdateSnapshot.controlResult(canHandoff: model.canHandoffLocalUpdate))
+        }
+        add("update.prepareLocal", "action", ["stagedAppPath": .text, "transaction": .uuid]) { [model] request in
+            let path = request.string("stagedAppPath"), expires = request.expires
+            guard path.hasPrefix("/"), !path.contains("\0"), let transaction = UUID(uuidString: request.string("transaction")) else {
+                return .init(.invalid)
+            }
+            let accepted = model.prepareLocalUpdate(stagedApp: URL(fileURLWithPath: path), transaction: transaction) {
+                guard Date().timeIntervalSince1970 < expires else { throw CancellationError() }
+            }
+            return .init(accepted ? .accepted : .unavailable, try model.localUpdateSnapshot.controlResult(canHandoff: model.canHandoffLocalUpdate))
+        }
+        add("update.waitLocal", "read", ["transaction": .uuid]) { [model] request in
+            let result = await model.waitForLocalUpdate(transaction: UUID(uuidString: request.string("transaction"))!)
+            try request.checkExpiry()
+            return .init(.confirmed, try result.controlResult(canHandoff: model.canHandoffLocalUpdate))
+        }
+        add("update.armLocal", "action", ["transaction": .uuid]) { [model] request in
+            let accepted = await model.armLocalUpdate(transaction: UUID(uuidString: request.string("transaction"))!, permit: request.checkExpiry)
+            return .init(accepted ? .confirmed : .unavailable, try model.localUpdateSnapshot.controlResult(canHandoff: model.canHandoffLocalUpdate))
+        }
+        add("update.cancelLocal", "action", ["transaction": .uuid]) { [model] request in
+            let cancelled = await model.cancelLocalUpdate(transaction: UUID(uuidString: request.string("transaction"))!)
+            return .init(cancelled ? .confirmed : .unknown, try model.localUpdateSnapshot.controlResult(canHandoff: model.canHandoffLocalUpdate))
+        }
+        operations["app.quit"] = Operation(kind: "action", fields: [:], optionalFields: ["localUpdateTransaction": .uuid]) { [model] request in
+            let transaction = (request.arguments["localUpdateTransaction"] as? String).flatMap(UUID.init(uuidString:))
+            if let transaction {
+                guard model.localUpdateSnapshot.phase == .armed, model.localUpdateSnapshot.transaction == transaction,
+                      model.canHandoffLocalUpdate else { return .init(.unavailable) }
+            }
+            return .init(.accepted, afterReceipt: { model.quit(localUpdate: transaction) })
+        }
         addSettings(to: &operations)
         addNotificationReplies(to: &operations)
         return operations

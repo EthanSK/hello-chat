@@ -203,6 +203,10 @@ import Foundation
         let nativePermit = launched.dispatchPermission(for: launching)!
         launched.cancelPending()
         precondition(!nativePermit.permits(), "The same thread-safe permit refuses native follow-up after cancellation")
+        precondition(launched.hasPendingWork, "An update still waits for an already active native step after cancellation")
+        launched.finish(launching, .submitted)
+        precondition(!launched.hasPendingWork, "A drained cancelled step cannot hold updates forever")
+        precondition(!idle.hasPendingWork, "Completed command history does not count as active work")
         now = 126
         let repeated = RepeatedCommands(); repeated.clock = { now }
         repeated.update(["next", "track", "two"], timings: nil)
