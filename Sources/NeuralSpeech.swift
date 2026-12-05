@@ -39,7 +39,21 @@ enum NeuralRolloverDrain {
             // Publish even when the text is identical: the final drain can supply
             // accurate word spans that an earlier editable hypothesis did not have.
             result.text = final.text
-            result.wordTimings = final.timings.map { (word: $0.word, start: min(inputEnd, $0.start), end: min(inputEnd, $0.end)) }
+            // Retiring this decoder freezes its native words, not the speaker's
+            // utterance. Reply controls need that stable prefix after the reset.
+            // Native Parakeet point timestamps are valid; arrival estimates never
+            // enter this SDK-only seam. Found by GPT-6.2 Astra, fixed by GPT-6.1 Sol.
+            let aligned = PhraseMatcher.words(final.text) == final.timings.map(\.word)
+                && !final.timings.isEmpty
+                && final.timings.allSatisfy { $0.start.isFinite && $0.end.isFinite
+                    && $0.start >= 0 && $0.end >= $0.start && $0.start < inputEnd }
+                && zip(final.timings, final.timings.dropFirst()).allSatisfy { $0.start <= $1.start }
+            // Keep invalid or padding-only times out of both native provenance
+            // and the cached notification finalizer, not just its stable count.
+            result.wordTimings = aligned ? final.timings.map {
+                (word: $0.word, start: $0.start, end: min(inputEnd, $0.end))
+            } : nil
+            result.finalizedWordCount = aligned ? final.timings.count : nil
             if result.utteranceEnded { result.completedCommandUtterances = [CustomCommandUtterance(final.text)] }
         }
         return DrainedSpeechRollover(quiet: clock.quietSeconds, text: final.text, update: result)
@@ -143,9 +157,8 @@ actor NeuralSpeech: SpeechBackend {
             let old = recentAudio.removeFirst()
             recentSeconds -= Double(old.frameLength) / old.format.sampleRate
         }
-        // Only these between-words re-primes report their measured quiet, so an unfinished
-        // command can continue across them. A notification, discontinuity or mid-speech
-        // rollover reset still reports none. — Claude Opus 5.5
+        // A re-prime can report its measured quiet. A drained scheduled rotation can
+        // continue even without quiet. A notification or audio loss starts fresh.
         var continuablePause: Double?
         var continuousRollover = false
         let quietBeforeOnset = onset.quietSeconds

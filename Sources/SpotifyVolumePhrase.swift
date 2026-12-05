@@ -12,8 +12,10 @@ struct SpokenValuePhrase<Value: Equatable> {
         var count = 1
         var revised = false
         var invalid = false
+        var countWords = 0
     }
-    private struct Occurrence { let id = UUID(); var prefix: Range<Int>; var audio: Range<Double>?; var value: Value?; var count = 1; var range: Range<Int>?; var finalized = false; var cancelled = false }
+    private struct Occurrence { let id = UUID(); var prefix: Range<Int>; var audio: ClosedRange<Double>?; var value: Value?; var count = 1; var range: Range<Int>?; var finalized = false; var cancelled = false }
+    private var occurrenceClock = SpeechOccurrenceTimings()
     private var detector = StandaloneWake()
     private var text = ""
     private var words: [String] = []
@@ -26,14 +28,15 @@ struct SpokenValuePhrase<Value: Equatable> {
     mutating func reset() { self = Self(parse: parse) }
     mutating func audio(level: Double, seconds: Double, at time: Double) { detector.audio(level: level, seconds: seconds, at: time) }
     mutating func update(_ text: String, at time: Double, timings: [(word: String, start: Double, end: Double)]?,
-                         commandSequence: DirectCommandSequence? = nil) {
+                         commandSequence: DirectCommandSequence? = nil, occurrenceTimings: SpeechOccurrenceTimings? = nil) {
         let next = PhraseMatcher.words(text)
         let common = zip(words, next).prefix { $0 == $1 }.count
         var suffix = 0
         while suffix < min(words.count, next.count) - common,
               words[words.count - suffix - 1] == next[next.count - suffix - 1] { suffix += 1 }
         let suffixStart = words.count - suffix, shift = next.count - words.count
-        let timed = timings?.map(\.word) == next && timings?.contains(where: { $0.end > $0.start }) == true
+        occurrenceClock = (occurrenceTimings ?? .init(spans: timings ?? [])).aligned(with: next)
+        let timed = occurrenceClock.spans.contains { $0.end > $0.start } || !occurrenceClock.nativePoints.isEmpty
         let ambiguousRemoval = next.count < words.count && admitted.filter({ !$0.cancelled && !$0.finalized }).count > 1 && !timed
         for index in admitted.indices {
             if ambiguousRemoval { admitted[index].cancelled = true; continue }
@@ -46,7 +49,7 @@ struct SpokenValuePhrase<Value: Equatable> {
             } else { admitted[index].cancelled = true }
         }
         self.text = text; words = next; self.timings = timings
-        detector.update(text, at: time, timings: timings, commandSequence: commandSequence)
+        detector.update(text, at: time, timings: timings, commandSequence: commandSequence, occurrenceTimings: occurrenceTimings)
     }
     mutating func endUtterance() { for index in admitted.indices { admitted[index].finalized = true } }
     mutating func cancelPending(prefixes: [PhrasePattern], endPatterns: [PhrasePattern]) {
@@ -55,7 +58,7 @@ struct SpokenValuePhrase<Value: Equatable> {
         guard let end = endPatterns.flatMap({ $0.matches(in: words, timings: timings) }).map(\.end).max() else { return }
         for index in admitted.indices where admitted[index].prefix.upperBound <= end { admitted[index].cancelled = true }
     }
-    mutating func poll(at time: Double, prefixes: [PhrasePattern], onDecision: ((String) -> Void)? = nil) -> [Command] {
+    mutating func poll(at time: Double, prefixes: [PhrasePattern], freshWordsFrom: Int = 0, onDecision: ((String) -> Void)? = nil) -> [Command] {
         guard checkedText != text else { return [] }
         let prefixes = recognitionPrefixes(prefixes)
         guard let first = prefixes.first else { return [] }
@@ -63,7 +66,7 @@ struct SpokenValuePhrase<Value: Equatable> {
         let prefixesByPosition = ranges(prefixes)
         for index in admitted.indices where !admitted[index].cancelled {
             if let audio = admitted[index].audio, timings?.map(\.word) == words {
-                let matches = prefixesByPosition.filter { prefixAudio($0).map { $0.overlaps(audio) } == true }
+                let matches = prefixesByPosition.filter { prefixAudio($0).map { SpeechOccurrenceTimings.overlaps($0, audio) } == true }
                 guard matches.count == 1 else { admitted[index].cancelled = true; continue }
                 if admitted[index].prefix != matches[0] { admitted[index].range = nil }
                 admitted[index].prefix = matches[0]
@@ -90,7 +93,7 @@ struct SpokenValuePhrase<Value: Equatable> {
             guard let candidate = candidates.first(where: { $0.range.lowerBound == occurrence.prefix.lowerBound }),
                   detector.permitsDirectCommand(in: candidate.range) else {
                 onDecision?(candidates.contains(where: { $0.range.lowerBound == occurrence.prefix.lowerBound }) ? "rejected_context" : "no_valid_value")
-                if let previous = occurrence.value {
+                if let previous = occurrence.value, words.count > freshWordsFrom {
                     admitted[index].cancelled = true
                     result.append(Command(id: occurrence.id, value: previous, range: occurrence.prefix,
                         pattern: PhrasePattern(text: words[occurrence.prefix].joined(separator: " "), similar: false), revised: true, invalid: true))
@@ -102,6 +105,10 @@ struct SpokenValuePhrase<Value: Equatable> {
             let revised = occurrence.value != nil
             occurrence.value = candidate.value; occurrence.count = candidate.count; occurrence.range = candidate.range; admitted[index] = occurrence
             onDecision?("accepted_value")
+            // Count words can revise a root even when the value range is entirely
+            // in the old generation. Only the detector's contributing fresh words
+            // can authorize a revision after rotation.
+            guard !revised || candidate.range.upperBound + candidate.countWords > freshWordsFrom else { continue }
             result.append(Command(id: occurrence.id, value: candidate.value, range: candidate.range, pattern: candidate.pattern, count: candidate.count, revised: revised))
         }
         return result
@@ -120,9 +127,8 @@ struct SpokenValuePhrase<Value: Equatable> {
         for range in matches where !result.contains(where: { $0.overlaps(range) }) { result.append(range) }
         return result
     }
-    private func prefixAudio(_ range: Range<Int>) -> Range<Double>? {
-        guard let timings, timings.map(\.word) == words, DesktopSpeechBoundaries.hasAudioSpans(timings, in: range) else { return nil }
-        return timings[range.lowerBound].start..<timings[range.upperBound - 1].end
+    private func prefixAudio(_ range: Range<Int>) -> ClosedRange<Double>? {
+        occurrenceClock.hasMeasuredWords(in: range) ? occurrenceClock.audioRange(in: range) : nil
     }
     // Match configured spelling forms individually. The general matcher prefers
     // an exact short prefix, which can otherwise hide its longer “… to” form.
@@ -140,11 +146,11 @@ struct SpokenValuePhrase<Value: Equatable> {
             guard let parsed = parse(text, words, match.end), parsed.end > match.end, parsed.end <= words.count else { return nil }
             let range = match.start..<parsed.end
             guard seen.insert(range).inserted else { return nil }
-            let requested: Int
-            if case .value(let value, let used) = CommandRepetition.count(in: words, after: parsed.end), words[parsed.end + used - 1] == "times" { requested = value }
-            else { requested = 1 }
+            let requested: Int, countWords: Int
+            if case .value(let value, let used) = CommandRepetition.count(in: words, after: parsed.end), words[parsed.end + used - 1] == "times" { requested = value; countWords = used }
+            else { requested = 1; countWords = 0 }
             return Command(id: UUID(), value: parsed.value, range: range,
-                           pattern: PhrasePattern(text: words[range].joined(separator: " "), similar: false), count: requested)
+                           pattern: PhrasePattern(text: words[range].joined(separator: " "), similar: false), count: requested, countWords: countWords)
         }
     }
     // Reuse this command's actual argument parser when deriving shared boundaries;

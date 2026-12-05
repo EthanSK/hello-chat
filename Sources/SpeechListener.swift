@@ -10,7 +10,7 @@ import CoreAudio
     var onSession: (() -> Void)?
     var onWaiting: (() -> Void)?
     var onAudioActivity: ((Double, Double, Double) -> Void)?
-    var onFrame: ((Bool) -> Void)?
+    var onFrame: ((SpeechUpdate) -> Void)?
     var onCompletedCommandUtterance: ((CustomCommandUtterance) -> Void)?
     var commandRecognitionContext: (() -> CommandRecognitionContext?)?
     var matchesCustomCommandPhrase: ((String) -> Bool)?
@@ -146,32 +146,53 @@ import CoreAudio
             }
         }
     }
-    // Non-nil only during onSession for the model's own between-words re-prime
-    // (SpeechUpdate.continuablePause). Every other boundary reports nil. — Claude Opus 5.5
+    // These describe the provider boundary only during its synchronous session callback.
     private(set) var boundaryPause: Double?
     private(set) var boundaryContinuousRollover = false
-    private func recognitionBoundary(continuablePause: Double? = nil, continuousRollover: Bool = false) {
+    private(set) var boundaryLostAudio = false
+    private func recognitionBoundary(continuablePause: Double? = nil, continuousRollover: Bool = false, lostAudio: Bool = false) {
         replyFinalizeTask?.cancel(); replyFinalizeTask = nil; replyFinalizeRequested = nil
         replyFinalizedThrough = -.infinity; replySpeech.boundary()
+        boundaryLostAudio = lostAudio
         boundaryPause = continuablePause
         boundaryContinuousRollover = continuousRollover
-        defer { boundaryPause = nil; boundaryContinuousRollover = false }
+        defer { boundaryPause = nil; boundaryContinuousRollover = false; boundaryLostAudio = false }
         onSession?()
         // Recording/SpeechCheck has no GateModel command context to advance
         // the custom grouping generation. Its provider batches stay independent.
         if commandRecognitionContext?() == nil { customSpeech = TimedCustomSpeech(); customGroup = nil }
     }
+    private(set) var hasAlignedNativeWordTimes = false
+    func deliverCommandText(_ text: String, aligned: [CommandRecognitionContext.Span], native: [CommandRecognitionContext.Span]?) {
+        // An SDK timestamp may be a real point. The tracker's arrival fallbacks
+        // have the same shape and must never authorize a cross-model join.
+        // Establish SDK origin and lexical alignment here. The context validates
+        // each original clock and checks ordering across the whole junction.
+        hasAlignedNativeWordTimes = native?.map(\.word) == PhraseMatcher.words(text)
+        defer { hasAlignedNativeWordTimes = false }
+        onText?(text, aligned)
+    }
+    func deliverCommandFrame(_ result: SpeechUpdate, usesNativeSegments: Bool = false) {
+        var frame = result
+        if usesNativeSegments && frame.genuineFinalCount == nil { frame.genuineFinalCount = 0 }
+        onFrame?(frame)
+    }
     private var customSpeech = TimedCustomSpeech()
     private var customGroup: UUID?
-    func completedCommandUtterances(_ result: SpeechUpdate, usesTimedGrouping: Bool, matches: (String) -> Bool) -> [CustomCommandUtterance] {
+    func completedCommandUtterances(_ result: SpeechUpdate, usesTimedGrouping: Bool, usesNativeSegments: Bool = false, matches: (String) -> Bool) -> [CustomCommandUtterance] {
         let view = commandRecognitionContext?()
-        if view?.customGroup != customGroup {
+        guard view?.needsFreshWords != true || view?.canCompleteFrozen == true else { return [] }
+        let changedGroup = view?.customGroup != customGroup
+        if changedGroup {
             customSpeech = TimedCustomSpeech(); customGroup = view?.customGroup
         }
-        guard view?.needsFreshWords != true, view?.suppressed != true else { return [] }
         let repeats = repeatedCustomCommandAttempt ?? { _ in nil }
         guard usesTimedGrouping else {
-            return result.completedCommandUtterances.compactMap { utterance in
+            if let completed = view?.pendingNativeCustom(), matches(completed.text) { return [completed] }
+            // Apple's scheduled flush may retire a native segment before the
+            // speaker has finished. Only pre-flush finals have immediate authority.
+            let count = result.genuineFinalCount ?? (usesNativeSegments ? 0 : result.completedCommandUtterances.count)
+            return result.completedCommandUtterances.prefix(max(0, count)).compactMap { utterance in
                 guard let view else { return utterance }
                 return view.nativeFinal(utterance) { matches($0) || repeats($0) != nil }
             }
@@ -182,7 +203,7 @@ import CoreAudio
             guard let view, view.hasPrefix else { return CustomCommandUtterance(CommandRecognitionContext.softLines(utterance.text), wordRange: utterance.wordRange) }
             return CustomCommandUtterance(view.text, wordRange: 0..<view.spans.count)
         }
-        if let text = result.text {
+        if let text = result.text ?? (changedGroup ? view?.text : nil) {
             customSpeech.update(view?.text ?? CommandRecognitionContext.softLines(text),
                 timings: view?.spans ?? result.wordTimings, matches: matches, repeats: repeats)
         }
@@ -400,10 +421,8 @@ import CoreAudio
                         let resetting = Diagnostics.now
                         try await worker.resetForDiscontinuity()
                         guard self.session == token else { break }
-                        self.recognitionBoundary()
+                        self.completeDiscontinuity(missingBuffers: gap)
                         timing = SpeechTimingTracker()
-                        self.customSpeech = TimedCustomSpeech(); self.customGroup = nil
-                        if gap || self.recoveringStaleAudio { self.onRecovery?(); self.recoveringStaleAudio = false }
                         if gap { self.onReplyInterruption?("recognition-audio-gap") }
                         self.diagnostics?.record(boundaryReset ? "speech.context.discarded" : "speech.recovered", numbers: ["ms": (Diagnostics.now - resetting) * 1000])
                         if gap {
@@ -434,7 +453,7 @@ import CoreAudio
                         self.diagnostics?.record("speech.context.reset", info: ["continuous_rollover": String(!result.lostAudio && result.continuousRollover)])
                         // Before this frame's clock: onSession maps the interrupted context's words. — Claude Opus 5.5
                         self.recognitionBoundary(continuablePause: result.lostAudio ? nil : result.continuablePause,
-                                                 continuousRollover: !result.lostAudio && result.continuousRollover)
+                                                 continuousRollover: !result.lostAudio && result.continuousRollover, lostAudio: result.lostAudio)
                         timing = SpeechTimingTracker()
 
                     }
@@ -472,7 +491,7 @@ import CoreAudio
                                     // Archive/display the same native final before consuming its
                                     // End command. Terminal cancellation may invalidate this frame.
                                     if let text = final.text {
-                                        self.onText?(text, timing.update(text, at: final.audioTime, supplied: final.wordTimings))
+                                        self.deliverCommandText(text, aligned: timing.update(text, at: final.audioTime, supplied: final.wordTimings), native: final.wordTimings)
                                         publishedNativeFinal = true
                                     }
                                     if let recognition = self.replySpeech.observe(text: final.text, timings: final.wordTimings,
@@ -499,17 +518,17 @@ import CoreAudio
                     }
                     if let text = result.text, !publishedNativeFinal {
                         textUpdates += 1
-                        self.onText?(text, timing.update(text, at: modelAudioTime, supplied: result.wordTimings))
+                        self.deliverCommandText(text, aligned: timing.update(text, at: modelAudioTime, supplied: result.wordTimings), native: result.wordTimings)
                     }
                     if result.utteranceEnded && selectedModel != .appleLocal {
                         self.diagnostics?.record("speech.utterance.ended", info: ["source": "model_eou"])
                         self.onUtteranceEnd?()
                     }
                     self.progress.processed(at: Diagnostics.now)
-                    self.onFrame?(result.utteranceEnded)
+                    self.deliverCommandFrame(result, usesNativeSegments: selectedModel == .appleLocal)
                     let observeCommand = recording == nil ? self.onCompletedCommandUtterance : self.onRecordedCommandUtterance
                     if let observeCommand, let matches = self.matchesCustomCommandPhrase {
-                        let completed = self.completedCommandUtterances(result, usesTimedGrouping: selectedModel.usesTimedCommandGrouping,
+                        let completed = self.completedCommandUtterances(result, usesTimedGrouping: selectedModel.usesTimedCommandGrouping, usesNativeSegments: selectedModel == .appleLocal,
                             matches: matches)
                         if !handlingReply, self.session == token,
                            self.contextBoundary.accepts(sequence: frame.sequence, capturedAt: frame.capturedAt) {
@@ -528,7 +547,7 @@ import CoreAudio
                 if recording != nil, !Task.isCancelled, let self, self.session == token {
                     let text = try await worker.finish()
                     self.resultWasFlushed = true
-                    if !text.isEmpty { self.onText?(text, timing.update(text, at: modelAudioTime, supplied: nil)) }
+                    if !text.isEmpty { self.deliverCommandText(text, aligned: timing.update(text, at: modelAudioTime, supplied: nil), native: nil) }
                 }
             } catch is CancellationError { }
             catch {
@@ -605,10 +624,22 @@ import CoreAudio
         }
     }
     func waitForRecording() async { await recordingProducer?.value; await processing?.value }
+    private func completeDiscontinuity(missingBuffers: Bool) {
+        let lostAudio = missingBuffers || recoveringStaleAudio
+        recognitionBoundary(lostAudio: lostAudio)
+        customSpeech = TimedCustomSpeech(); customGroup = nil
+        if lostAudio { onRecovery?(); recoveringStaleAudio = false }
+    }
+#if DEBUG
+    func commandFixtureDiscardAndRecoverStaleFrame() {
+        discardStaleRecognition(capturedAt: Diagnostics.now - 5, stage: "fixture")
+        completeDiscontinuity(missingBuffers: false)
+    }
+#endif
     private func discardStaleRecognition(capturedAt: Double, stage: String) {
         recoveringStaleAudio = true
         discardPendingRecognition()
-        recognitionBoundary()
+        recognitionBoundary(lostAudio: true)
         onWaiting?(); onDelay?(); onReplyInterruption?("recognition-audio-gap")
         diagnostics?.record("speech.audio.expired", numbers: ["age_ms": (Diagnostics.now - capturedAt) * 1_000], info: ["stage": stage])
     }

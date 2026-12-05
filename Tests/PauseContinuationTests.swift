@@ -27,12 +27,12 @@ struct Dispatch: Equatable, CustomStringConvertible {
     var description: String { "\(output) \(range)\(acrossPause ? " across pause" : "")" }
 }
 
-/// One GateModel-shaped carrying detector (speaker or named input): the same update/dispatch
+/// The shared recognition context with its original speaker/named-input detector: the same update/dispatch
 /// calls as GateModel.heard, and the same capture → reset → resume order as onSession.
 struct Run {
     var commands: Commands
     var detector = StandaloneWake(speakerRoute: true)
-    var offset = 50.0 // model time = host time − offset; each context has its own clock
+    var offset = 0.0 // The first simulated decoder starts at time zero. Each later context gets its own clock.
     var lastHost = 0.0
     var dispatched: [Dispatch] = []
     #if !ORIGINAL_SOURCE
@@ -57,7 +57,7 @@ struct Run {
         #else
         if patterns.map(\.pattern) != commands.map(\.pattern) { view = CommandRecognitionContext(); detector.reset() }
         if !view.update(text, timings: local ?? [], capturedAt: frame, inputTime: frame - offset) { detector.reset() }
-        guard !view.needsFreshWords, !view.suppressed else { return }
+        guard !view.needsFreshWords else { return }
         let input = view.text, wordTimes = view.spans, at = view.commandTime(frame - offset)
         #endif
         if quietBefore > 0 { detector.audio(level: 0, seconds: quietBefore, at: at - 0.1) }

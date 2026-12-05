@@ -79,12 +79,13 @@ struct SpeechUpdate {
     var recognitionRevision: UInt64? = nil
     var lostAudio = false // A recovery reset after dropped input is different from a normal context rollover. — GPT-6.1 Sol
     var completedCommandUtterances: [CustomCommandUtterance] = []
-    // Set only when `reset` is the model's own between-words re-prime: the measured quiet
-    // before it, capped at SpeechOnset.pauseSeconds. An unfinished command may continue
-    // across only this boundary; every other reset leaves it nil. — Claude Opus 5.5
+    // Apple can publish several semantic finals and then a flush-only final in
+    // one consume. Only the native pre-flush ranges are complete utterances.
+    var genuineFinalCount: Int? = nil
+    // Quiet measured at a re-prime or scheduled rotation, capped by the existing
+    // onset policy. Receipts and repeat counts always retain the physical clock.
     var continuablePause: Double? = nil
-    // A lossless duration reset may split a value prefix even without a pause.
-    // It is distinct from device/gap resets. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    // A drained provider generation can split any command without losing audio.
     var continuousRollover = false
 }
 

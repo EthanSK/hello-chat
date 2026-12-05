@@ -554,7 +554,10 @@ struct NotificationReplyCore {
         let adjacentBatch = before.last.map {
             $0.position.batch != span.first.position.batch && span.first.word.start - $0.word.end <= 0.6
         } ?? false
-        if beginsSentence(span.first.position) && !adjacentBatch { return true }
+        let writtenBreak = before.last.map {
+            hasWrittenSentenceBreak(after: $0.position, before: span.first.position)
+        } ?? false
+        if writtenBreak || (beginsSentence(span.first.position) && !adjacentBatch) { return true }
         let preceding = before.suffix(2).map { $0.word.text }
         return !preceding.suffix(1).contains(where: { ["not", "never", "say", "saying", "phrase", "command"].contains($0) })
             && Array(preceding) != ["don", "t"]
@@ -633,6 +636,30 @@ struct NotificationReplyCore {
         guard words.indices.contains(position.index) else { return false }
         return batch.text[words[position.index - 1].range.upperBound..<words[position.index].range.lowerBound]
             .contains(where: { ".!?".contains($0) })
+    }
+    // A provider boundary removes neither the previous batch's trailing punctuation
+    // nor the next batch's leading punctuation. Read the same stored text used by
+    // beginsSentence; a display newline alone is still not a sentence ending.
+    // Found by GPT-6.2 Astra; fixed by GPT-6.1 Sol.
+    private func hasWrittenSentenceBreak(after previous: Position, before current: Position) -> Bool {
+        guard previous.batch != current.batch,
+              let first = batches.firstIndex(where: { $0.batch == previous.batch }),
+              let last = batches.firstIndex(where: { $0.batch == current.batch }), first < last else { return false }
+        for index in first...last {
+            let text = batches[index].text
+            let words = Self.tokens(text)
+            var lower = text.startIndex, upper = text.endIndex
+            if index == first {
+                guard words.indices.contains(previous.index) else { return false }
+                lower = words[previous.index].range.upperBound
+            }
+            if index == last {
+                guard words.indices.contains(current.index) else { return false }
+                upper = words[current.index].range.lowerBound
+            }
+            if text[lower..<upper].contains(where: { ".!?".contains($0) }) { return true }
+        }
+        return false
     }
     private struct TimedToken { let position: Position; let word: Word; let stable: Bool; let confirmedStart: Bool }
     private func flattened() -> [TimedToken] {

@@ -933,6 +933,7 @@ struct PhrasePattern: Equatable {
     // Formerly customRewindOwners/customRewindKeys; duration and new video-volume arguments share ownership. — GPT-6.1 Sol
     private var customArgumentOwners: [[String]] = []
     private var customArgumentKeys: Set<String> = []
+    var finalizedOccurrence: Range<Int>?
     init(text: String, similar: Bool, ending: Bool = false, dictionaries: PhraseDictionaries = .init(), slot: PhraseSlot? = nil) {
         self.text = text; self.similar = similar; self.ending = ending; self.dictionaries = dictionaries; self.slot = slot
     }
@@ -1037,6 +1038,7 @@ struct PhrasePattern: Equatable {
         }
         return PhraseMatcher.matches(in: tokens, phrase: text, similar: similar, ending: ending, timings: timings,
                                      dictionaries: dictionaries, blockSplitUn: blockSplitUn, startingAt: startingAt).filter { match in
+            if let finalizedOccurrence, match.start..<match.end != finalizedOccurrence { return false }
             let next = tokens[safe: match.end]
             switch slot {
             case .rewindVideoPhrase:
@@ -1171,6 +1173,35 @@ struct PauseJunction: Equatable {
     let quietSeconds: Double
 }
 
+// Occurrence identity uses the original word clock. The phrase matcher's
+// pause-adjusted timing has a separate job. Native point times are measured;
+// estimated arrival points retain the detector's existing positional fallback.
+struct SpeechOccurrenceTimings {
+    typealias Span = (word: String, start: Double, end: Double)
+    var spans: [Span] = []
+    var nativePoints: Set<Int> = []
+    func aligned(with words: [String]) -> Self {
+        spans.map(\.word) == words ? self : Self()
+    }
+    func hasMeasuredWords(in range: Range<Int>) -> Bool {
+        DesktopSpeechBoundaries.hasAudioSpans(spans, in: range, nativePoints: nativePoints)
+    }
+    func audioRange(in words: Range<Int>) -> ClosedRange<Double>? {
+        guard !words.isEmpty, words.lowerBound >= 0, words.upperBound <= spans.count else { return nil }
+        let start = spans[words.lowerBound].start, end = spans[words.upperBound - 1].end
+        return start.isFinite && end.isFinite && start <= end ? start...end : nil
+    }
+    static func overlaps(_ a: ClosedRange<Double>, _ b: ClosedRange<Double>) -> Bool {
+        // Positive-duration samples retain half-open interval semantics. A native
+        // point can identify itself without inventing an acoustic duration.
+        if a.lowerBound == a.upperBound {
+            return a.lowerBound == b.lowerBound || b.lowerBound < a.lowerBound && a.lowerBound < b.upperBound
+        }
+        if b.lowerBound == b.upperBound { return overlaps(b, a) }
+        return a.lowerBound < b.upperBound && b.lowerBound < a.upperBound
+    }
+}
+
 // Desktop commands can follow earlier speech in one unpunctuated ASR result.
 // Use real word spans, never synthesized hypothesis-arrival timestamps, to
 // recognize the same audio boundary already used by the microphone detector.
@@ -1181,9 +1212,13 @@ enum DesktopSpeechBoundaries {
     // SpeechTimingTracker uses zero-length spans for arrival estimates. They can locate
     // a receipt but cannot replace an already-consumed occurrence's identity.
     // Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-    static func hasAudioSpans(_ timings: [(word: String, start: Double, end: Double)]?, in range: Range<Int>) -> Bool {
+    static func hasAudioSpans(_ timings: [(word: String, start: Double, end: Double)]?, in range: Range<Int>, nativePoints: Set<Int> = []) -> Bool {
         guard let timings, !range.isEmpty, range.lowerBound >= 0, range.upperBound <= timings.count else { return false }
-        return timings[range].allSatisfy { $0.start.isFinite && $0.end.isFinite && $0.end > $0.start }
+        return range.allSatisfy { index in
+            let span = timings[index]
+            return span.start.isFinite && span.end.isFinite
+                && (span.end > span.start || nativePoints.contains(index) && span.end == span.start)
+        }
     }
     // A short hesitation can split a quoted example from “a case where” or “it picked up”.
     // Keep the grammatical lead-in across acoustic pauses, until the next written sentence.
@@ -1364,6 +1399,18 @@ struct PhraseMatcher {
     }
     // Extraction of the existing matches scan bound, shared with transcript
     // invalidation so longer dictionary/spelled-letter aliases cannot be missed. — GPT-6.1 Sol
+    enum LiteralPrefix { case partial, complete, different }
+    // A decoder can split or fuse configured words. Use the same compact text
+    // and word scan bound for an unfinished literal as for the complete match.
+    static func literalPrefix(_ tokens: ArraySlice<String>, compact: String, maximumSpan: Int) -> LiteralPrefix {
+        guard !tokens.isEmpty, !compact.isEmpty else { return .different }
+        var candidate = ""
+        for word in tokens.prefix(maximumSpan) {
+            candidate += word
+            if candidate == compact { return .complete }
+        }
+        return tokens.count < maximumSpan && compact.hasPrefix(candidate) ? .partial : .different
+    }
     static func maximumMatchSpan(expected: [String], similar: Bool, ending: Bool, dictionaries: PhraseDictionaries) -> Int {
         let common = similar && (expected == ["hello", "chat"] && !ending || expected == ["bye", "chat"] && ending)
         return max(common ? maximumDefaultSpan : expected.count + 1,

@@ -2,6 +2,7 @@
 // test profile. All destinations are deliberately absent; no audio, route, Voice or window
 // change is permitted. Run through the existing app integration fixture. — GPT-6.1 Sol
 import AppKit
+import AVFoundation
 import XCTest
 import FluidAudio
 @testable import HelloChat
@@ -265,6 +266,51 @@ import FluidAudio
         }
     }
 
+    func testLongOrdinarySpeechRetainsEachOwnersNormalDecisionAcrossRollover() async throws {
+        try await withModel { model in
+            var runs: [(String, String)] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, target, _ in runs.append((action, target)) })
+            let lead = Array(repeating: "green", count: 85).joined(separator: " ")
+            for slot: PhraseSlot in [.wakePhrase, .sleepPhrase, .pauseVideoPhrase] {
+                for qualifier in ["", " do not", " I said"] {
+                    let left = lead + qualifier
+                    runs.removeAll()
+                    self.frames(model, [left + " " + slot.defaultText])
+                    let whole = runs.map(\.0)
+                    // The wake owner has its own negation semantics. Compare its
+                    // result across the boundary without changing what a wake is.
+                    if slot != .wakePhrase || qualifier != " do not" {
+                        XCTAssertEqual(whole, qualifier.isEmpty ? [slot.rawValue] : [])
+                    }
+                    runs.removeAll()
+                    self.frames(model, [left, slot.defaultText])
+                    XCTAssertEqual(runs.map(\.0), whole, "Full and split use the same owner: \(slot), \(qualifier)")
+                }
+            }
+            for parts in [[lead + ". Show chat project next track"], [lead + ". Show chat project", "next track"]] {
+                runs.removeAll(); self.frames(model, parts)
+                XCTAssertEqual(runs.map(\.0), [PhraseSlot.showChatPhrase.rawValue])
+                XCTAssertEqual(runs.map(\.1), ["project next track"])
+            }
+            for parts in [["show chat " + lead + " next track bye chat"],
+                          ["show chat " + lead, "next track", "bye chat"]] {
+                runs.removeAll(); self.frames(model, parts)
+                XCTAssertTrue(runs.isEmpty, "An already-overlong title still owns its words")
+            }
+            for pause: Double? in [nil, SpeechOnset.pauseSeconds] {
+                runs.removeAll()
+                self.frames(model, ["show chat " + lead, "next track", "bye chat"], repeatEmptyBoundary: true)
+                XCTAssertTrue(runs.isEmpty, "Empty intervening rotations preserve the true title endpoint")
+                let now = Diagnostics.now
+                _ = model.commandFixtureBoundary(pause: pause, capturedAt: now, inputAudioTime: 1, continuousRollover: pause == nil)
+                let words = self.prefixSpans("Next track")
+                _ = model.commandFixtureFrame("Next track", timings: words, finalized: true, capturedAt: now,
+                    inputAudioTime: words.last!.end, liveDeadline: now + 5)
+                XCTAssertEqual(runs.map(\.0), [PhraseSlot.nextTrackPhrase.rawValue], "EOU releases the next utterance at either provider boundary")
+            }
+        }
+    }
+
     func testScheduledNeuralDrainPublishesRealFinalWordsAndPreservesInputClock() async throws {
         let modelFamilies: [SpeechModel] = [.parakeet160, .parakeet320, .nemotron560, .nemotron35Latin560]
         for model in modelFamilies {
@@ -330,9 +376,656 @@ import FluidAudio
             XCTAssertEqual(listener.completedCommandUtterances(result, usesTimedGrouping: true, matches: matches).map(\.text), [words])
             XCTAssertTrue(listener.completedCommandUtterances(result, usesTimedGrouping: true, matches: matches).isEmpty)
         }
+        let candidates = [CustomCommandUtterance("canvas wide"), CustomCommandUtterance("canvas narrow")]
+        for count: Int? in [nil, 0, 1, 2] {
+            let result = SpeechUpdate(text: "canvas wide canvas narrow", audioTime: 2,
+                completedCommandUtterances: candidates, genuineFinalCount: count)
+            XCTAssertEqual(listener.completedCommandUtterances(result, usesTimedGrouping: false, usesNativeSegments: true,
+                matches: { _ in true }), Array(candidates.prefix(count ?? 0)), "Recording certifies only native Apple finals")
+        }
     }
 
-    private func frames(_ model: GateModel, _ parts: [String], customGrouping: Bool? = nil, gap: Double = 0.08, quiet: Double? = nil) {
+    func testCompoundsHesitationsChainsAndProtectedClauseThroughMeasuredReset() async throws {
+        try await withModel { model in
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            let original = model.nextTrackPhrase, previousDictionary = model.phraseDictionaries
+            defer { model.nextTrackPhrase = original; model.phraseDictionaries = previousDictionary }
+            model.nextTrackPhrase = "sunflower garden"
+            for similar in [false, true] {
+                model.similarPhrases = similar
+                if similar { model.phraseDictionaries[PhraseSlot.nextTrackPhrase.spellingKey(for: "sunflower garden")] = ["moonflower garden"] }
+                let first = similar ? "moon" : "sun"
+                for parts in [[first + " flower garden"], [first, "flower garden"]] {
+                    runs.removeAll()
+                    self.frames(model, parts, gap: 2.08, quiet: 2)
+                    XCTAssertEqual(runs, [PhraseSlot.nextTrackPhrase.rawValue], "\(parts) similar=\(similar)")
+                }
+            }
+            model.nextTrackPhrase = original; model.similarPhrases = false
+            for parts in [["you tube volume ten"], ["you", "tube volume ten"]] {
+                runs.removeAll(); self.frames(model, parts, gap: 2.08, quiet: 2)
+                XCTAssertEqual(runs, [PhraseSlot.youtubeVolumePhrase.rawValue])
+            }
+            for parts in [["um next track"], ["um next", "track"]] {
+                runs.removeAll(); self.frames(model, parts, gap: 2.08, quiet: 2)
+                XCTAssertEqual(runs, [PhraseSlot.nextTrackPhrase.rawValue])
+            }
+            for parts in [["go back and um next track"], ["go back and um next", "track"]] {
+                runs.removeAll(); self.frames(model, parts, gap: 2.08, quiet: 2)
+                XCTAssertEqual(runs, [PhraseSlot.nextTrackPhrase.rawValue], "The original owners accept only Next in this phrasing")
+            }
+            runs.removeAll(); self.frames(model, ["Go back, go forward."])
+            XCTAssertEqual(runs, [PhraseSlot.backPhrase.rawValue, PhraseSlot.forwardPhrase.rawValue])
+            for firstComplete in [false, true] {
+                for rotated in [false, true] {
+                    runs.removeAll()
+                    let now = Diagnostics.now, all = self.prefixSpans("Go back, go forward.")
+                    let left = Array(all.prefix(3)), last = all[3]
+                    _ = model.commandFixtureFrame("", reset: true)
+                    if firstComplete {
+                        _ = model.commandFixtureFrame("Go back,", timings: Array(left.prefix(2)),
+                            capturedAt: now - last.end + left[1].end, inputAudioTime: left[1].end, liveDeadline: now + 5)
+                    }
+                    _ = model.commandFixtureFrame("Go back, go", timings: left, capturedAt: now - last.end + left[2].end,
+                        inputAudioTime: left[2].end, liveDeadline: now + 5)
+                    if rotated {
+                        _ = model.commandFixtureBoundary(pause: nil, capturedAt: now - last.end + left[2].end,
+                            inputAudioTime: left[2].end, continuousRollover: true)
+                    }
+                    _ = model.commandFixtureFrame(rotated ? "forward." : "Go back, go forward.",
+                        timings: rotated ? [last] : all, finalized: true, capturedAt: now, inputAudioTime: last.end, liveDeadline: now + 5)
+                    let expected = firstComplete ? [PhraseSlot.backPhrase.rawValue, PhraseSlot.forwardPhrase.rawValue] : [PhraseSlot.forwardPhrase.rawValue]
+                    XCTAssertEqual(runs, expected, "Same editable hypotheses, rotated=\(rotated), first complete=\(firstComplete)")
+                }
+            }
+            let lead = "I said " + Array(repeating: "green", count: 75).joined(separator: " ")
+            for parts in [[lead + " um next track"], [lead, "um next track"]] {
+                runs.removeAll(); self.frames(model, parts)
+                XCTAssertTrue(runs.isEmpty, "A trimmed, still-current mention continues to govern the hesitation")
+            }
+            for parts in [[lead + ". Um next track"], [lead + ".", "um next track"]] {
+                runs.removeAll(); self.frames(model, parts)
+                XCTAssertEqual(runs, [PhraseSlot.nextTrackPhrase.rawValue], "A genuine new sentence releases the earlier mention")
+            }
+        }
+    }
+
+    func testValueCorrectionsCountsAndRelativeRetirementUseTheOriginalPlayerRequest() async throws {
+        let lock = NSLock()
+        var volume = 50, writes: [Int] = []
+        let player = SpotifyVolumeSession.Access(read: { lock.withLock { volume } },
+            write: { value, expected, _ in lock.withLock {
+                XCTAssertEqual(volume, expected); volume = value; writes.append(value); return value
+            } }, load: { nil }, save: { _ in })
+        try await withModel(spotifyAccess: player) { model in
+            for rotated in [false, true] {
+                for (left, suffix, gap, expected, target) in [
+                    ("Spotify volume forty", "five", 0.08, [40, 45], "45"),
+                    ("Spotify volume plus ten", "three times", 0.08, [60, 70, 80], "relative:10"),
+                    ("Spotify volume plus ten", "three times", 0.9, [60], "relative:10"),
+                    ("Spotify volume plus forty", "five three times", 0.08, [90], "relative:40"),
+                    ("Spotify volume plus ten", "dollars three times", 0.08, [60], "relative:10")] {
+                    lock.withLock { volume = 50; writes = [] }
+                    let prior = Set(try self.entries().map(\.id))
+                    let now = Diagnostics.now, old = self.prefixSpans(left), next = self.prefixSpans(suffix)
+                    let oldEnd = old.last!.end, newEnd = next.last!.end, firstNew = next.first!.start
+                    let oldHost = now - gap - newEnd + firstNew
+                    _ = model.commandFixtureFrame(left, reset: true, timings: old, capturedAt: oldHost,
+                        inputAudioTime: oldEnd, liveDeadline: now + 5)
+                    let ready = Diagnostics.now + 2
+                    while try self.newEntries(prior).first?.phase != .confirmed, Diagnostics.now < ready { await Task.yield() }
+                    XCTAssertEqual(lock.withLock { writes.count }, 1)
+                    let raw: String, spans: [(word: String, start: Double, end: Double)]
+                    if rotated {
+                        _ = model.commandFixtureBoundary(pause: nil, capturedAt: oldHost, inputAudioTime: oldEnd, continuousRollover: true)
+                        raw = suffix; spans = next
+                    } else {
+                        raw = left + " " + suffix
+                        let offset = oldEnd + gap - firstNew
+                        spans = old + next.map { ($0.word, $0.start + offset, $0.end + offset) }
+                    }
+                    _ = model.commandFixtureFrame(raw, timings: spans, finalized: true, capturedAt: now,
+                        inputAudioTime: spans.last!.end, liveDeadline: now + 5)
+                    let until = Diagnostics.now + 2
+                    while lock.withLock({ writes.count < expected.count }), Diagnostics.now < until { await Task.yield() }
+                    _ = model.commandFixtureFrame(raw + ".", timings: spans, finalized: true, capturedAt: now,
+                        inputAudioTime: spans.last!.end, liveDeadline: now + 5)
+                    let entries = try self.newEntries(prior)
+                    XCTAssertEqual(entries.count, 1, "\(left) | \(suffix), rotated=\(rotated)")
+                    XCTAssertEqual(entries.first?.target, target)
+                    XCTAssertEqual(lock.withLock { writes }, expected, "\(left) | \(suffix), gap=\(gap), rotated=\(rotated)")
+                }
+            }
+        }
+    }
+
+    func testSpecialEndUsesOnlyTheEntireGenuinelyFinalizedUtterance() async throws {
+        try await withModel { model in
+            model.similarPhrases = true
+            model.commandFixtureVoicePresence(.active, session: "fixture-active-call")
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            for parts in [["pie chart"], ["pie", "chart"]] {
+                runs.removeAll(); self.frames(model, parts)
+                XCTAssertEqual(runs, [PhraseSlot.sleepPhrase.rawValue])
+            }
+            for parts in [["I said", "pie chart"], ["these are my", "pie chart"], ["Spotify", "pie chart"],
+                          [Array(repeating: "green", count: 85).joined(separator: " "), "pie chart"]] {
+                runs.removeAll(); self.frames(model, parts)
+                XCTAssertTrue(runs.isEmpty, "Only the entire known final can end the fixture call")
+            }
+            for count in [0, 1, 2] {
+                runs.removeAll()
+                let text = "green. Pie chart.", words = self.prefixSpans(text), now = Diagnostics.now
+                _ = model.commandFixtureFrame(text, reset: true, timings: words, finalized: count > 0, capturedAt: now,
+                    inputAudioTime: words.last!.end, liveDeadline: now + 5,
+                    completedCustom: [.init("green.", wordRange: 0..<1), .init("Pie chart.", wordRange: 1..<3)],
+                    genuineFinalCount: count)
+                XCTAssertEqual(runs, count == 2 ? [PhraseSlot.sleepPhrase.rawValue] : [], "Native preflush segment count \(count)")
+            }
+        }
+    }
+
+    func testContinuousRolloverCompletesPendingOwnersOnQuietWithoutNewText() async throws {
+        try await withModel { model in
+            var runs: [(String, String)] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, target, _ in runs.append((action, target)) })
+            let oldCustom = try XCTUnwrap(model.customCommands)
+            let script = CustomScriptPhrases.Command(name: "Fixture quiet", phrases: ["Fixture green canvas"],
+                executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+            try model.saveCustomCommand(script, at: nil, replacing: oldCustom)
+            defer { if let current = model.customCommands, let i = current.firstIndex(of: script) { try? model.removeCustomCommand(at: i, replacing: current) } }
+            model.similarPhrases = true
+            for (text, action) in [("Fixture green canvas", "customScript"), ("Open Safari", "app"),
+                                   ("Show chat fixture kitchen", PhraseSlot.showChatPhrase.rawValue),
+                                   ("Rewind video", PhraseSlot.rewindVideoPhrase.rawValue),
+                                   ("Unmute", VoiceAudioAction.unsilenceSpeakers.rawValue)] {
+                runs.removeAll()
+                let now = Diagnostics.now, words = self.prefixSpans(text), last = words.last!.end
+                _ = model.commandFixtureFrame(text, reset: true, timings: words, capturedAt: now - 2.5,
+                    inputAudioTime: last, liveDeadline: now + 5, nativeCustomGrouping: true)
+                XCTAssertTrue(runs.isEmpty, "The owner is still pending: \(text)")
+                _ = model.commandFixtureBoundary(pause: 0.8, capturedAt: now - 1.7,
+                    inputAudioTime: last + 0.8, continuousRollover: true)
+                model.commandFixtureQuiet(seconds: 1.7, capturedAt: now, inputTime: 1.7, deadline: now + 5)
+                model.commandFixtureQuiet(seconds: 0.1, capturedAt: now + 0.1, inputTime: 1.8, deadline: now + 5)
+                XCTAssertEqual(runs.map(\.0), [action], text)
+                let fresh = self.prefixSpans("ordinary speech")
+                _ = model.commandFixtureFrame("ordinary speech", timings: fresh, finalized: true,
+                    capturedAt: now + 0.3, inputAudioTime: fresh.last!.end, liveDeadline: now + 5)
+                XCTAssertEqual(runs.map(\.0), [action], "No replay: \(text)")
+            }
+        }
+    }
+
+    func testNativePointTimestampsSurviveRolloverWithoutTrustingArrivalFallbacks() async throws {
+        for hasHostClock in [true, false] {
+            var view = CommandRecognitionContext(), tracker = SpeechTimingTracker()
+            let listener = SpeechListener()
+            listener.onText = { [weak listener] text, aligned in
+                let input = aligned.last?.end ?? 0
+                _ = view.update(text, timings: aligned, capturedAt: hasHostClock ? 100 + input : nil,
+                    inputTime: hasHostClock ? input : nil, nativePoints: listener?.hasAlignedNativeWordTimes == true)
+            }
+            let spans: [CommandRecognitionContext.Span] = [("bad", -0.2, -0.1), ("real", 0.1, 0.3), ("point", 0.4, 0.4)]
+            listener.deliverCommandText("Bad real point", aligned: tracker.update("Bad real point", at: 0.5, supplied: spans), native: spans)
+            let measured = view.occurrenceTimings
+            XCTAssertFalse(measured.hasMeasuredWords(in: 0..<1), "Rebasing cannot validate a negative SDK duration")
+            XCTAssertTrue(measured.hasMeasuredWords(in: 1..<3), "Independent native duration and point retain their own clocks")
+            listener.deliverCommandText("same text", aligned: tracker.update("same text", at: 0.7, supplied: nil), native: nil)
+            XCTAssertFalse(view.occurrenceTimings.hasMeasuredWords(in: 0..<2))
+            XCTAssertNotNil(view.occurrenceTimings.audioRange(in: 0..<2), "Same-context provisional point keeps the old positional fallback")
+        }
+        try await withModel { model in
+            var runs: [(String, String)] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, target, _ in runs.append((action, target)) })
+            for supplied in [false, true] {
+                runs.removeAll()
+                let now = Diagnostics.now, left: [CommandRecognitionContext.Span]? = supplied ? [("spotify", 0.1, 0.1)] : nil
+                _ = model.commandFixtureFrame("Spotify", reset: true, timings: left,
+                    capturedAt: now - 0.56, inputAudioTime: 0.1, liveDeadline: now + 3)
+                _ = model.commandFixtureBoundary(pause: nil, capturedAt: now - 0.56, inputAudioTime: 0.1, continuousRollover: true)
+                let points: [CommandRecognitionContext.Span] = [("volume", 1, 1), ("plus", 1.24, 1.24), ("ten", 1.48, 1.48)]
+                for text in ["Volume plus ten", "Volume plus ten."] {
+                    _ = model.commandFixtureFrame(text, timings: points, finalized: true,
+                        capturedAt: now, inputAudioTime: 1.48, liveDeadline: now + 3)
+                }
+                XCTAssertEqual(runs.map(\.1), supplied ? ["relative:10"] : [], "Only aligned native point times carry the old word")
+            }
+            let now = Diagnostics.now
+            let invalidPrefixes: [[CommandRecognitionContext.Span]] = [
+                [("wrong", 0.1, 0.1)], [("spotify", -0.1, -0.1)], [("spotify", -0.2, -0.1)], [("spotify", .nan, .nan)],
+                [("spotify", 0.2, 0.1)]
+            ]
+            for prefix in invalidPrefixes {
+                runs.removeAll()
+                _ = model.commandFixtureFrame("Spotify", reset: true, timings: prefix,
+                    capturedAt: now - 0.56, inputAudioTime: 0.1, liveDeadline: now + 3)
+                _ = model.commandFixtureBoundary(pause: nil, capturedAt: now - 0.56, inputAudioTime: 0.1, continuousRollover: true)
+                _ = model.commandFixtureFrame("Volume plus ten", timings: [("volume", 1, 1), ("plus", 1.24, 1.24), ("ten", 1.48, 1.48)],
+                    finalized: true, capturedAt: now, inputAudioTime: 1.48, liveDeadline: now + 3)
+                XCTAssertTrue(runs.isEmpty, "Unusable old word clock cannot authorize a join")
+            }
+            for gap in [0.08, 0.9] {
+                runs.removeAll()
+                let now = Diagnostics.now
+                let prefix: [CommandRecognitionContext.Span] = [("next", 1, 1), ("track", 1.24, 1.24)]
+                let suffix: [CommandRecognitionContext.Span] = [("three", 1, 1), ("times", 1.24, 1.24)]
+                _ = model.commandFixtureFrame("Next track", reset: true, timings: prefix, capturedAt: now - gap - 0.24,
+                    inputAudioTime: 1.24, liveDeadline: now + 3)
+                _ = model.commandFixtureBoundary(pause: nil, capturedAt: now - gap - 0.24, inputAudioTime: 1.24, continuousRollover: true)
+                _ = model.commandFixtureFrame("three times", timings: suffix, finalized: true,
+                    capturedAt: now, inputAudioTime: 1.24, liveDeadline: now + 3)
+                XCTAssertEqual(runs.map(\.0), Array(repeating: PhraseSlot.nextTrackPhrase.rawValue, count: gap < 0.35 ? 3 : 1))
+            }
+        }
+    }
+
+    func testDiscardedTimingStaleAudioAndOpeningQuotesCannotAuthorizeEnd() async throws {
+        try await withModel { model in
+            model.similarPhrases = true
+            model.commandFixtureVoicePresence(.active, session: "fixture-active-call")
+            var actions: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in actions.append(action) })
+            for oldWasComplete in [false, true] {
+                for discardedAudio in [false, true] {
+                    actions.removeAll()
+                    let now = Diagnostics.now, old = self.prefixSpans("make a"), fresh = self.prefixSpans("Pie chart.")
+                    _ = model.commandFixtureFrame("make a", reset: true, timings: nil, finalized: oldWasComplete,
+                        capturedAt: now - 1, inputAudioTime: old.last!.end, liveDeadline: now + 5)
+                    if discardedAudio { model.commandFixtureDiscardAndRecoverStaleFrame() }
+                    else {
+                        _ = model.commandFixtureBoundary(pause: nil, capturedAt: now - 1, inputAudioTime: old.last!.end, continuousRollover: true)
+                    }
+                    _ = model.commandFixtureFrame("Pie chart.", timings: fresh, finalized: true,
+                        capturedAt: now, inputAudioTime: fresh.last!.end, liveDeadline: now + 5)
+                    XCTAssertEqual(actions, oldWasComplete && !discardedAudio ? [PhraseSlot.sleepPhrase.rawValue] : [])
+                    actions.removeAll()
+                    _ = model.commandFixtureBoundary(pause: nil, capturedAt: now, inputAudioTime: fresh.last!.end, continuousRollover: true)
+                    _ = model.commandFixtureFrame("Pie chart.", timings: fresh, finalized: true, capturedAt: now + 1,
+                        inputAudioTime: fresh.last!.end, liveDeadline: now + 5)
+                    XCTAssertEqual(actions, [PhraseSlot.sleepPhrase.rawValue], "Genuine end restores the next utterance's known start")
+                }
+            }
+            for opening in ["", "“", "\""] {
+                actions.removeAll()
+                let now = Diagnostics.now, old = self.prefixSpans("Green Pie"), fresh = self.prefixSpans("chart.")
+                _ = model.commandFixtureFrame("Green. " + opening + "Pie", reset: true, timings: old, finalized: true,
+                    capturedAt: now - 0.4, inputAudioTime: old.last!.end, liveDeadline: now + 5,
+                    completedCustom: [.init("Green.", wordRange: 0..<1)], genuineFinalCount: 1)
+                _ = model.commandFixtureBoundary(pause: nil, capturedAt: now - 0.4, inputAudioTime: old.last!.end, continuousRollover: true)
+                _ = model.commandFixtureFrame("chart.", timings: fresh, finalized: true, capturedAt: now,
+                    inputAudioTime: fresh.last!.end, liveDeadline: now + 5,
+                    completedCustom: [.init("chart.", wordRange: 0..<1)], genuineFinalCount: 1)
+                XCTAssertEqual(actions, opening.isEmpty ? [PhraseSlot.sleepPhrase.rawValue] : [], "Preserve actual opening punctuation")
+            }
+        }
+    }
+
+    func testNativeRetiredCustomPhraseFinishesOnlyOnUninterruptedQuiet() async throws {
+        try await withModel { model in
+            let original = try XCTUnwrap(model.customCommands)
+            let script = CustomScriptPhrases.Command(name: "Native quiet", phrases: ["Fixture green canvas"],
+                executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+            try model.saveCustomCommand(script, at: nil, replacing: original)
+            defer { if let current = model.customCommands, let i = current.firstIndex(of: script) { try? model.removeCustomCommand(at: i, replacing: current) } }
+            var actions: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in actions.append(action) })
+            for hasValidTimes in [true, false] {
+                for speechResumes in [false, true] {
+                    actions.removeAll()
+                    let now = Diagnostics.now, text = "Fixture green canvas"
+                    let points: [CommandRecognitionContext.Span] = [("fixture", 0.1, 0.1), ("green", 0.4, 0.4), ("canvas", 0.6, 0.6)]
+                    var clock = SpeechRollover()
+                    clock.consumed(seconds: 120.1, quiet: false)
+                    let chunk = StreamingChunkSize.ms320
+                    let drained = try await NeuralRolloverDrain.publishIfDue(clock, current: .init(text: text, audioTime: 0.7),
+                        realSamples: 11_200) {
+                            .overlapping(chunk: chunk.chunkSamples, shift: chunk.shiftSamples, padAndProcess: { _ in },
+                                read: { (text, hasValidTimes ? points : []) })
+                        }
+                    let frame = try XCTUnwrap(drained?.update)
+                    XCTAssertFalse(frame.utteranceEnded); XCTAssertTrue(frame.completedCommandUtterances.isEmpty)
+                    _ = model.commandFixtureFrame(try XCTUnwrap(frame.text), reset: true, timings: frame.wordTimings,
+                        capturedAt: now - 2.4, inputAudioTime: frame.inputAudioTime, liveDeadline: now + 3,
+                        nativeCustomGrouping: false, finalizedWordCount: frame.finalizedWordCount)
+                    _ = model.commandFixtureBoundary(pause: 0.8, capturedAt: now - 1.6, inputAudioTime: 1.5, continuousRollover: true)
+                    if speechResumes { model.commandFixtureQuiet(seconds: 0.1, capturedAt: now - 1.5, inputTime: 0.1,
+                        deadline: now + 3, nativeCustomGrouping: false, level: 0.2) }
+                    model.commandFixtureQuiet(seconds: 2.1, capturedAt: now + 0.5, inputTime: 2.1, deadline: now + 3, nativeCustomGrouping: false)
+                    model.commandFixtureQuiet(seconds: 0.1, capturedAt: now + 0.6, inputTime: 2.2, deadline: now + 3, nativeCustomGrouping: false)
+                    XCTAssertEqual(actions, hasValidTimes && !speechResumes ? ["customScript"] : [])
+                }
+            }
+            for oldWasProven in [false, true] {
+                actions.removeAll()
+                let now = Diagnostics.now
+                let old: [CommandRecognitionContext.Span] = [("fixture", 0.1, 0.1), ("green", 0.4, 0.4)]
+                _ = model.commandFixtureFrame("Fixture green", reset: true, timings: old, capturedAt: now - 2.8,
+                    inputAudioTime: 0.5, liveDeadline: now + 3, nativeCustomGrouping: false, finalizedWordCount: oldWasProven ? 2 : nil)
+                _ = model.commandFixtureBoundary(pause: nil, capturedAt: now - 2.8, inputAudioTime: 0.5, continuousRollover: true)
+                _ = model.commandFixtureFrame("canvas", timings: [("canvas", 0.3, 0.3)], capturedAt: now - 2.5,
+                    inputAudioTime: 0.4, liveDeadline: now + 3, nativeCustomGrouping: false, finalizedWordCount: 1)
+                _ = model.commandFixtureBoundary(pause: 0.8, capturedAt: now - 1.7, inputAudioTime: 1.2, continuousRollover: true)
+                model.commandFixtureQuiet(seconds: 2.1, capturedAt: now + 0.5, inputTime: 2.1, deadline: now + 3, nativeCustomGrouping: false)
+                XCTAssertEqual(actions, oldWasProven ? ["customScript"] : [], "Native proof must cover every part of the saved phrase")
+            }
+        }
+    }
+
+    func testAppleCustomFinalNeedsANativeEndOrStableRetiredWordsAndActualQuiet() async throws {
+        try await withModel { model in
+            let original = try XCTUnwrap(model.customCommands)
+            let script = CustomScriptPhrases.Command(name: "Apple custom final", phrases: ["Fixture green canvas"],
+                executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+            try model.saveCustomCommand(script, at: nil, replacing: original)
+            defer { if let current = model.customCommands, let i = current.firstIndex(of: script) { try? model.removeCustomCommand(at: i, replacing: current) } }
+            var actions: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in actions.append(action) })
+            for nativeFinal in [false, true] {
+                for continuesSpeaking in [false, true] {
+                    actions.removeAll()
+                    let now = Diagnostics.now, host = now - 2.2
+                    let (partial, retired) = try await self.appleRetirement(tail: "Fixture green canvas", genuineTail: nativeFinal)
+                    XCTAssertEqual(partial.text, retired.text)
+                    XCTAssertEqual(retired.wordTimings?.count, 3)
+                    XCTAssertEqual(retired.genuineFinalCount, nativeFinal ? 1 : 0)
+                    XCTAssertEqual(retired.utteranceEnded, nativeFinal)
+                    try self.publishApple(partial, model, reset: true, host: host - 0.1)
+                    try self.publishApple(retired, model, host: host)
+                    XCTAssertEqual(actions, nativeFinal ? ["customScript"] : [])
+                    _ = model.commandFixtureBoundary(pause: nil, capturedAt: host, inputAudioTime: retired.inputAudioTime!, continuousRollover: true)
+                    if continuesSpeaking {
+                        let right = self.prefixSpans("looks blue")
+                        _ = model.commandFixtureFrame("looks blue", timings: right, finalized: true, capturedAt: host + 0.25,
+                            inputAudioTime: right.last!.end, liveDeadline: now + 3, completedCustom: [.init("looks blue")],
+                            nativeCustomGrouping: false, genuineFinalCount: 1, finalizedWordCount: right.count)
+                    }
+                    model.commandFixtureQuiet(seconds: 2.1, capturedAt: now + 0.5, inputTime: 2.1, deadline: now + 3, nativeCustomGrouping: false)
+                    XCTAssertEqual(actions, nativeFinal || !continuesSpeaking ? ["customScript"] : [])
+                }
+            }
+        }
+    }
+
+    func testAppleEarlierNativeFinalLeavesTheEditableTitleAndAbsoluteValueOpen() async throws {
+        let lock = NSLock()
+        var volume = 50, writes: [Int] = []
+        let player = SpotifyVolumeSession.Access(read: { lock.withLock { volume } },
+            write: { value, expected, _ in lock.withLock {
+                XCTAssertEqual(volume, expected); volume = value; writes.append(value); return value
+            } }, load: { nil }, save: { _ in })
+        try await withModel(spotifyAccess: player) { model in
+            let prior = Set(try self.entries().map(\.id))
+            let (partial, retired) = try await self.appleRetirement(earlierFinal: "Green.", tail: "Spotify volume forty")
+            let host = Diagnostics.now - 0.25
+            XCTAssertEqual(retired.text, "Green. Spotify volume forty")
+            XCTAssertEqual(retired.genuineFinalCount, 1)
+            XCTAssertFalse(retired.utteranceEnded)
+            try self.publishApple(partial, model, reset: true, host: host - 0.1)
+            try self.publishApple(retired, model, host: host)
+            let ready = Diagnostics.now + 2
+            while try self.newEntries(prior).first?.phase != .confirmed, Diagnostics.now < ready { await Task.yield() }
+            XCTAssertEqual(lock.withLock { writes }, [40])
+            _ = model.commandFixtureBoundary(pause: nil, capturedAt: host, inputAudioTime: retired.inputAudioTime!, continuousRollover: true)
+            let right = self.prefixSpans("five")
+            _ = model.commandFixtureFrame("five.", timings: right, finalized: true, capturedAt: host + 0.2,
+                inputAudioTime: right.last!.end, liveDeadline: host + 5)
+            let settled = Diagnostics.now + 2
+            while lock.withLock({ writes.count < 2 }), Diagnostics.now < settled { await Task.yield() }
+            XCTAssertEqual(lock.withLock { writes }, [40, 45])
+            XCTAssertEqual(try self.newEntries(prior).count, 1)
+        }
+        try await withModel { model in
+            var titles: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { _, target, _ in titles.append(target) })
+            for genuineTail in [false, true] {
+                titles.removeAll()
+                let (partial, retired) = try await self.appleRetirement(earlierFinal: "Green.", tail: "Show chat fixture", genuineTail: genuineTail)
+                let host = Diagnostics.now - 0.3
+                XCTAssertEqual(retired.completedCommandUtterances.map(\.text), ["Green.", "Show chat fixture"])
+                XCTAssertEqual(retired.genuineFinalCount, genuineTail ? 2 : 1)
+                XCTAssertEqual(retired.utteranceEnded, genuineTail)
+                try self.publishApple(partial, model, reset: true, host: host - 0.1)
+                try self.publishApple(retired, model, host: host)
+                XCTAssertEqual(titles, genuineTail ? ["fixture"] : [])
+                if !genuineTail {
+                    _ = model.commandFixtureBoundary(pause: nil, capturedAt: host, inputAudioTime: retired.inputAudioTime!, continuousRollover: true)
+                    let right = self.prefixSpans("kitchen")
+                    for _ in 0..<2 {
+                        _ = model.commandFixtureFrame("kitchen.", timings: right, finalized: true, capturedAt: host + 0.2,
+                            inputAudioTime: right.last!.end, liveDeadline: host + 5, completedCustom: [.init("kitchen.")],
+                            nativeCustomGrouping: false, genuineFinalCount: 1, finalizedWordCount: 1)
+                    }
+                    XCTAssertEqual(titles, ["fixture kitchen"])
+                }
+            }
+        }
+    }
+
+    func testOneWordNativeRepeatRootRelocatesAcrossCroppedBatch() async throws {
+        try await withModel { model in
+            let priorForward = model.forwardPhrase
+            defer { model.forwardPhrase = priorForward }
+            model.forwardPhrase = "Forward"
+            var roots: [UUID] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, id in
+                XCTAssertEqual(action, PhraseSlot.forwardPhrase.rawValue); roots.append(id)
+            })
+            for long in [false, true] {
+                for rotates in [false, true] {
+                    for gap in [0.2, 0.9] {
+                        roots.removeAll()
+                        let head = Array(repeating: "green", count: long ? 85 : 1).joined(separator: " ") + ". Forward"
+                        let old: [CommandRecognitionContext.Span] = PhraseMatcher.words(head).enumerated().map {
+                            let time = 0.1 + Double($0.offset) * 0.05
+                            return ($0.element, time, time)
+                        }
+                        let suffix: [CommandRecognitionContext.Span] = [("three", 0.1, 0.1), ("times", 0.3, 0.3)]
+                        let last = old.last!.end, now = Diagnostics.now, host = now - 0.2 - gap
+                        _ = model.commandFixtureFrame(head, reset: true, timings: old, capturedAt: host,
+                            inputAudioTime: last, liveDeadline: now + 5)
+                        XCTAssertEqual(roots.count, 1)
+                        let text: String, spans: [CommandRecognitionContext.Span]
+                        if rotates {
+                            _ = model.commandFixtureBoundary(pause: nil, capturedAt: host, inputAudioTime: last, continuousRollover: true)
+                            text = "three times"; spans = suffix
+                        } else {
+                            text = head + " three times"
+                            spans = old + suffix.map { ($0.word, last + gap + $0.start - 0.1, last + gap + $0.end - 0.1) }
+                        }
+                        for _ in 0..<2 {
+                            _ = model.commandFixtureFrame(text, timings: spans, finalized: true, capturedAt: now,
+                                inputAudioTime: spans.last!.end, liveDeadline: now + 5)
+                        }
+                        XCTAssertEqual(roots.count, gap < 0.35 ? 3 : 1, "long=\(long), rotates=\(rotates), gap=\(gap)")
+                        XCTAssertEqual(Set(roots).count, 1)
+                    }
+                }
+            }
+        }
+    }
+
+    private func appleRetirement(earlierFinal: String? = nil, tail: String, genuineTail: Bool = false) async throws -> (SpeechUpdate, SpeechUpdate) {
+        guard #available(macOS 26.0, *) else { throw XCTSkip("Apple SpeechAnalyzer requires macOS 26") }
+        let provider = AppleLocalSpeech()
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1600))
+        buffer.frameLength = 1600
+        buffer.floatChannelData![0].update(repeating: 0, count: 1600)
+        func spans(_ text: String, from base: Double) -> [SpeechOccurrenceTimings.Span] {
+            PhraseMatcher.words(text).enumerated().map {
+                let start = base + Double($0.offset) * 0.14
+                return ($0.element, start, start + 0.1)
+            }
+        }
+        let old = spans(earlierFinal ?? tail, from: earlierFinal == nil ? 119.4 : 118)
+        let current = spans(tail, from: 119.4)
+        await provider.commandFixtureInput(format: format, processed: 119.85) {
+            if !genuineTail { await provider.commandFixtureResult(tail, timings: current, final: true) }
+        }
+        await provider.commandFixtureResult(earlierFinal ?? tail, timings: old, final: false)
+        let partial = try await provider.consume(buffer)
+        if let earlierFinal {
+            await provider.commandFixtureResult(earlierFinal, timings: old, final: true)
+            await provider.commandFixtureResult(tail, timings: current, final: false)
+        }
+        if genuineTail { await provider.commandFixtureResult(tail, timings: current, final: true) }
+        let retired = try await provider.consume(buffer)
+        await provider.close()
+        return (partial, retired)
+    }
+
+    private func publishApple(_ update: SpeechUpdate, _ model: GateModel, reset: Bool = false, host: Double) throws {
+        _ = model.commandFixtureFrame(try XCTUnwrap(update.text), reset: reset, timings: update.wordTimings,
+            finalized: update.utteranceEnded, capturedAt: host, inputAudioTime: update.inputAudioTime,
+            liveDeadline: host + 5, completedCustom: update.completedCommandUtterances, nativeCustomGrouping: false,
+            genuineFinalCount: update.genuineFinalCount, finalizedWordCount: update.finalizedWordCount)
+    }
+
+    func testNativeCustomOwnershipFollowsCapturedSpeechWhenEditableWordsMove() async throws {
+        var view = CommandRecognitionContext()
+        let previous: [CommandRecognitionContext.Span] = [("next", 80, 80.2), ("track", 80.3, 80.5)]
+        _ = view.update("Next track", timings: previous, capturedAt: 180.5, inputTime: 80.5)
+        view.claim(0..<2)
+        let lead: [CommandRecognitionContext.Span] = (0..<80).map { ("green", Double($0), Double($0) + 0.1) }
+        let revised = lead + previous + [("canvas", 80.8, 81.0), ("green", 81.2, 81.4)]
+        _ = view.update(revised.map(\.word).joined(separator: " "), timings: revised, capturedAt: 181.4, inputTime: 81.4)
+        XCTAssertTrue(view.boundary(rollover: true, quiet: nil, forms: []))
+        let start = try XCTUnwrap(view.spans.firstIndex { $0.word == "next" })
+        XCTAssertTrue(view.claimedByBuiltIn(in: start..<(start + 2)), "A crop retains the claim at the shifted recording")
+        XCTAssertFalse(view.claimedByBuiltIn(in: (start + 2)..<(start + 4)), "Nearby fresh words use another recording")
+        try await withModel { model in
+            let original = try XCTUnwrap(model.customCommands)
+            let script = CustomScriptPhrases.Command(name: "Native acoustic ownership", phrases: ["Canvas green"],
+                executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+            try model.saveCustomCommand(script, at: nil, replacing: original)
+            defer { if let current = model.customCommands, let i = current.firstIndex(of: script) { try? model.removeCustomCommand(at: i, replacing: current) } }
+            var actions: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in actions.append(action) })
+            for sameRecording in [false, true] {
+                actions.removeAll()
+                let now = Diagnostics.now
+                let first: [CommandRecognitionContext.Span] = [("please", 0, 0.2), ("just", 0.25, 0.5),
+                    ("next", 0.55, 0.75), ("track", 0.85, 1.1)]
+                _ = model.commandFixtureFrame("Please just next track", reset: true, timings: first, capturedAt: now - 0.6,
+                    inputAudioTime: 1.1, liveDeadline: now + 3)
+                XCTAssertEqual(actions, [PhraseSlot.nextTrackPhrase.rawValue])
+                let next: [CommandRecognitionContext.Span] = sameRecording ? [("canvas", 0.55, 0.75), ("green", 0.85, 1.1)]
+                    : Array(first.suffix(2)) + [("canvas", 1.2, 1.4), ("green", 1.5, 1.7)]
+                let text = sameRecording ? "Canvas green." : "Next track. Canvas green."
+                _ = model.commandFixtureFrame(text, timings: next, finalized: true, capturedAt: now, inputAudioTime: 1.7,
+                    liveDeadline: now + 3, completedCustom: [.init("Canvas green.", wordRange: (next.count - 2)..<next.count)],
+                    nativeCustomGrouping: false, genuineFinalCount: 1)
+                XCTAssertEqual(actions, sameRecording ? [PhraseSlot.nextTrackPhrase.rawValue]
+                    : [PhraseSlot.nextTrackPhrase.rawValue, "customScript"])
+            }
+        }
+    }
+
+    func testLongNativePointBatchesKeepFreshFixedAppAndValueCommandsAfterCrop() async throws {
+        try await withModel { model in
+            model.commandFixtureVoicePresence(.active, session: "fixture-active-call")
+            var desktop = DesktopCommands.Environment()
+            desktop.session = { .interactive }; desktop.running = { [AppCandidate(id: "fixture.editor", names: ["Fixture Editor"], url: nil, pid: 123)] }
+            desktop.installed = { [] }; desktop.activate = { _ in XCTFail("No activation"); return false }
+            desktop.open = { _ in XCTFail("No launch"); return false }; model.desktopCommands = DesktopCommands(environment: desktop)
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            for duration in [0.0, 0.08] {
+                func spans(_ text: String) -> [CommandRecognitionContext.Span] {
+                    PhraseMatcher.words(text).enumerated().map { word in
+                        let start = 0.1 + Double(word.offset) * 0.18
+                        return (word.element, start, start + duration)
+                    }
+                }
+                for (phrase, action) in [("Next track", PhraseSlot.nextTrackPhrase.rawValue),
+                                         ("Bye Chat", PhraseSlot.sleepPhrase.rawValue), ("Open app Fixture Editor", "app"),
+                                         ("Spotify volume ten", PhraseSlot.spotifyVolumePhrase.rawValue)] {
+                    for earlierAccepted in [false, true] {
+                        runs.removeAll()
+                        let first = earlierAccepted ? phrase + "." : "I said " + phrase + "."
+                        let old = first + " " + Array(repeating: "green", count: 85).joined(separator: " ") + "."
+                        let prefix = spans(first), all = spans(old), fresh = spans(phrase), now = Diagnostics.now
+                        let host = now - fresh.last!.end + fresh[0].start - 0.08
+                        _ = model.commandFixtureFrame(first, reset: true, timings: prefix, finalized: true,
+                            capturedAt: host - all.last!.end + prefix.last!.end, inputAudioTime: prefix.last!.end, liveDeadline: now + 30)
+                        XCTAssertEqual(runs, earlierAccepted ? [action] : [], "Original decision for \(first)")
+                        _ = model.commandFixtureFrame(old, timings: all, capturedAt: host, inputAudioTime: all.last!.end, liveDeadline: now + 30)
+                        XCTAssertEqual(runs, earlierAccepted ? [action] : [], "No re-execution in the editable old batch")
+                        _ = model.commandFixtureBoundary(pause: nil, capturedAt: host, inputAudioTime: all.last!.end, continuousRollover: true)
+                        for freshText in [phrase, phrase + "."] {
+                            _ = model.commandFixtureFrame(freshText, timings: fresh, finalized: true, capturedAt: now,
+                                inputAudioTime: fresh.last!.end, liveDeadline: now + 30)
+                        }
+                        XCTAssertEqual(runs, Array(repeating: action, count: earlierAccepted ? 2 : 1),
+                            "Fresh occurrence after crop: \(phrase), duration=\(duration), earlierAccepted=\(earlierAccepted)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testPendingRewindCountsKeepTheirPhysicalGapAtAQuietRollover() async throws {
+        try await withModel { model in
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            self.frames(model, ["Rewind video three times"])
+            XCTAssertEqual(runs, Array(repeating: PhraseSlot.rewindVideoPhrase.rawValue, count: 3), "Established whole-command control")
+            for (quiet, gap, count): (Double?, Double, Int) in [(0.8, 1.0, 1), (nil, 0.2, 3)] {
+                runs.removeAll(); self.frames(model, ["Rewind video", "three times"], gap: gap, quiet: quiet)
+                XCTAssertEqual(runs, Array(repeating: PhraseSlot.rewindVideoPhrase.rawValue, count: count))
+            }
+            for slot in [PhraseSlot.forwardPhrase, PhraseSlot.rewindVideoPhrase] {
+                let key = HomeCommand.forAction(slot.rawValue)?.id ?? slot.rawValue
+                let wasEnabled = CommandRepetition.enabled(key)
+                defer { CommandRepetition.setEnabled(wasEnabled, command: key) }
+                for repeats in [true, false] {
+                    CommandRepetition.setEnabled(repeats, command: key)
+                    for gap in [0.2, 1.0] {
+                        var baseline: [String] = []
+                        for rotated in [false, true] {
+                            runs.removeAll()
+                            let now = Diagnostics.now, left = self.prefixSpans(slot.defaultText), right = self.prefixSpans("three times")
+                            let offset = left.last!.end + gap - right[0].start
+                            let full = left + right.map { (word: $0.word, start: $0.start + offset, end: $0.end + offset) }
+                            let host = now - right.last!.end + right[0].start - gap
+                            _ = model.commandFixtureFrame(slot.defaultText, reset: true, timings: left, capturedAt: host,
+                                inputAudioTime: left.last!.end, liveDeadline: now + 5)
+                            if rotated { _ = model.commandFixtureBoundary(pause: gap > 0.8 ? 0.8 : nil, capturedAt: host,
+                                inputAudioTime: left.last!.end, continuousRollover: true) }
+                            _ = model.commandFixtureFrame(rotated ? "three times" : slot.defaultText + " three times",
+                                timings: rotated ? right : full, finalized: true, capturedAt: now,
+                                inputAudioTime: rotated ? right.last!.end : full.last!.end, liveDeadline: now + 5)
+                            if !rotated {
+                                baseline = runs
+                                XCTAssertEqual(baseline, Array(repeating: slot.rawValue, count: repeats && gap <= 0.35 ? 3 : 1))
+                            } else { XCTAssertEqual(runs, baseline, "Same owner, acoustic gap and repeat setting across reset") }
+                        }
+                    }
+                }
+            }
+            let now = Diagnostics.now
+            let old = self.prefixSpans("Rewind video"), last = self.prefixSpans("three times")
+            for expired in [true, false] {
+                runs.removeAll()
+                let leftHost = now - last.last!.end + last[0].start - 0.2, deadline = expired ? now - 1 : now + 5
+                _ = model.commandFixtureFrame("Rewind video", reset: true, timings: old, finalized: !expired,
+                    capturedAt: leftHost, inputAudioTime: old.last!.end, liveDeadline: deadline)
+                _ = model.commandFixtureBoundary(pause: nil, capturedAt: leftHost, inputAudioTime: old.last!.end, continuousRollover: true)
+                for text in ["three times", "three times."] {
+                    _ = model.commandFixtureFrame(text, timings: last, finalized: true, capturedAt: now,
+                        inputAudioTime: last.last!.end, liveDeadline: deadline)
+                }
+                // A genuine prior final closes its count root. An expired old root
+                // cannot acquire a later occurrence merely from the count words.
+                XCTAssertEqual(runs, expired ? [] : [PhraseSlot.rewindVideoPhrase.rawValue])
+            }
+        }
+    }
+
+    private func frames(_ model: GateModel, _ parts: [String], customGrouping: Bool? = nil, gap: Double = 0.08, quiet: Double? = nil, repeatEmptyBoundary: Bool = false) {
         let now = Diagnostics.now
         let spans = parts.map { text in
             if PhraseMatcher.words(text).count <= 14 { return prefixSpans(text) }
@@ -352,6 +1045,9 @@ import FluidAudio
                 completedCustom: native, nativeCustomGrouping: customGrouping)
             if !final {
                 _ = model.commandFixtureBoundary(pause: quiet, capturedAt: hostEnd, inputAudioTime: localEnd, continuousRollover: true)
+                if repeatEmptyBoundary {
+                    _ = model.commandFixtureBoundary(pause: nil, capturedAt: hostEnd, inputAudioTime: 0, continuousRollover: true)
+                }
                 hostEnd += gap
             } else {
                 _ = model.commandFixtureFrame(parts[index] + ".", timings: words, finalized: true,
@@ -380,7 +1076,7 @@ import FluidAudio
         }
         XCTAssertFalse(model.switchingSpeakerOutput, "Await only this fixture's finite unavailable-output result")
     }
-    private func withModel(_ body: (GateModel) async throws -> Void) async throws {
+    private func withModel(spotifyAccess: SpotifyVolumeSession.Access? = nil, _ body: (GateModel) async throws -> Void) async throws {
         guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
               home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
@@ -400,7 +1096,7 @@ import FluidAudio
             requestEnd: { XCTFail("No End"); throw CancellationError() },
             startSession: { .interactive }, audioTargetPID: { nil }, physicalInput: { [0] }))
         let model = GateModel(enableSpotifyControl: false, voice: voice,
-            spotifyVolumeAccess: .init(read: { throw SpotifyControlError.unavailable },
+            spotifyVolumeAccess: spotifyAccess ?? .init(read: { throw SpotifyControlError.unavailable },
                 write: { _, _, _ in XCTFail("No real Spotify write"); throw SpotifyControlError.unavailable },
                 load: { nil }, save: { _ in }),
             spotifyAuthorization: { XCTFail("No Spotify authorization") })

@@ -873,3 +873,22 @@ Keep recognition text and archived batches faithful to the provider. A bounded c
 Qualify internal word splits against the active Home inventory, saved phrases, names, value arguments, custom finals and notification controls. Compare identical unsplit and split inputs through actual owners. A detector match, an isolated scheduled action, an installed running build and naturally recognized speech are separate observations.
 
 Before classifying a scheduled rotation as continuous, drain the provider’s actual buffered audio and publish its old-generation words and timings. FluidAudio’s Nemotron variants expose a timed finish. Parakeet’s destructive finish clears token timings, so complete its final overlap window through its non-clearing SDK drain and read the real tokens. Decoder padding cannot extend the capture clock or create an utterance end. A standalone recording listener still resets its custom grouping when its own provider batch changes.
+
+When bounding long recognition batches, keep the nearby words that ordinary command detectors use for negation, quotation and direct address. Never silence the fresh side of a rollover merely because earlier unrelated narration was trimmed. A verified Show chat title keeps its own real prefix and at least its first over-limit word. Preserve the actual latest capture time across empty rotations, and release that title after a genuine utterance end.
+
+
+Configured commands share the phrase matcher’s compact spelling and saved-dictionary rules across a reset. Keep owners’ hesitation and mixed-command decisions intact. When trimming a long clause, retain whether its omitted lead contained a protected reference, and release that reference at the next genuine sentence boundary.
+
+A fresh value or repeat suffix may revise the original receipt under its existing policy. Keep the actual acoustic gap for repeat counts and retire a changed relative amount without applying it twice. Quiet after rotation can still complete an unclaimed pending command on its original clock. The special End spelling belongs to a whole genuinely finalized utterance, including its verified start and Apple’s real final segments.
+
+Parakeet can report a genuine word at a single timestamp. Preserve that native timing through a reset and use it to measure repeat gaps. A transcript arrival estimate of the same shape supplies no acoustic evidence for joining generations. Native fixtures exercised the common dispatch path and an in-memory Spotify player. They cannot establish physical speech recognition or playback on an installed computer.
+
+A failed continuation keeps the old utterance start unknown until an actual native end proves where the next one begins. Retain the punctuation following an Apple final, including an opening quote before split “pie chart.” An expired captured frame also breaks utterance-start authority even when the next sequence number is consecutive.
+
+For a native-EOU Parakeet custom command whose last word preceded rotation, require a fully aligned stable retired decode and the original measured quiet. Resumed speech cancels that quiet completion. The provider's artificial flush never creates a native utterance end.
+
+Treat word positions inside an editable hypothesis as a fallback for occurrence ownership. When both observations have real word times, compare their original capture ranges. A transcription edit can move a genuinely fresh custom command onto the old positions of an earlier built-in. Qualification compares identical partial updates, since a single coalesced result can legitimately differ from an earlier incomplete hypothesis followed by the final result.
+
+The same native point provenance reaches each fixed, app and value detector’s occurrence memory when long context is cropped. Count attachment always uses the original capture spans across each rotation. A measured quiet waiver for matching the command cannot shorten the scheduler’s repeat-count gap.
+
+Apple can finish a generation with exactly the words it already displayed. Publish their native spans at retirement. A genuine earlier segment final only closes the aggregate when it covers the current tail. A one-word repeatable command can occupy one native timestamp. Preserve that timestamp to relocate the same scheduler request after old words are cropped.

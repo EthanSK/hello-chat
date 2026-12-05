@@ -105,7 +105,7 @@ enum CommandRepetition {
         let serialGroup: String?
         var words: [String]
         var range: Range<Int>
-        var audio: Range<Double>?
+        var audio: ClosedRange<Double>?
         let repeats: Bool
         let requiresTimes: Bool
         let valueArgument: Bool
@@ -122,7 +122,7 @@ enum CommandRepetition {
         var acceptsRevisions = true
         var valueChanged = false
         var dispatchPermission: SpokenDispatchPermission!
-        init(id: UUID, command: String?, serialGroup: String?, words: [String], range: Range<Int>, audio: Range<Double>?, repeats: Bool,
+        init(id: UUID, command: String?, serialGroup: String?, words: [String], range: Range<Int>, audio: ClosedRange<Double>?, repeats: Bool,
              requiresTimes: Bool, valueArgument: Bool, requested: Int, run: @escaping (UUID) -> Void) {
             self.id = id; self.command = command; self.serialGroup = serialGroup; self.words = words; self.range = range; self.audio = audio
             self.repeats = repeats; self.requiresTimes = requiresTimes; self.requested = requested; self.run = run
@@ -132,7 +132,8 @@ enum CommandRepetition {
     private var records: [Record] = []
     private var steps: [UUID: Record] = [:]
     private var words: [String] = []
-    private var timings: [(word: String, start: Double, end: Double)]?
+    private var occurrenceClock = SpeechOccurrenceTimings()
+    private var timings: [SpeechOccurrenceTimings.Span]? { occurrenceClock.spans.isEmpty ? nil : occurrenceClock.spans }
     private var boundaries: Set<Int> = []
     private var contextFinal = false
     var onProgress: (Progress) -> Void = { _ in }
@@ -190,9 +191,7 @@ enum CommandRepetition {
         if record.repeats, count(after: range.upperBound, requiresTimes: record.requiresTimes) == .invalid { return false }
         guard authorize() else { return false }
         record.range = range; record.words = Array(words[range])
-        if let timings, timings[range.lowerBound].start < timings[range.upperBound - 1].end {
-            record.audio = timings[range.lowerBound].start..<timings[range.upperBound - 1].end
-        } else { record.audio = nil }
+        record.audio = occurrenceClock.hasMeasuredWords(in: range) ? occurrenceClock.audioRange(in: range) : nil
         if reapply {
             if record.executing { record.valueChanged = true }
             else if record.completed > 0 { record.completed -= 1 }
@@ -207,7 +206,7 @@ enum CommandRepetition {
     func endUtterance() { contextFinal = true; records.forEach { $0.acceptsRevisions = false } }
     func boundary() {
         records.forEach { $0.acceptsRevisions = false }
-        words = []; timings = nil; boundaries = []; contextFinal = false
+        words = []; occurrenceClock = .init(); boundaries = []; contextFinal = false
     }
     func cancelPending(command: String? = nil) {
         for record in records where !record.stopped && (command == nil || record.command == command) {
@@ -219,11 +218,11 @@ enum CommandRepetition {
     // Poll after ordinary End priority checks. A partial update must not send an earlier repeat
     // before a new End in that same transcript has had a chance to cancel it. — GPT-6.1 Sol
     func poll() { for record in records where !record.executing && !record.stopped && record.completed < record.requested { advance(record) } }
-    func update(_ words: [String], timings: [(word: String, start: Double, end: Double)]?, boundaries: Set<Int> = []) {
+    func update(_ words: [String], timings: [(word: String, start: Double, end: Double)]?, boundaries: Set<Int> = [], nativePoints: Set<Int> = []) {
         if words != self.words { contextFinal = false }
         self.words = words
         self.boundaries = boundaries
-        self.timings = timings?.map(\.word) == words ? timings : nil
+        self.occurrenceClock = SpeechOccurrenceTimings(spans: timings ?? [], nativePoints: nativePoints).aligned(with: words)
         for record in records where !record.stopped && record.repeats && record.acceptsRevisions && !record.valueArgument {
             guard let range = relocated(record) else { continue }
             revise(record, after: range.upperBound)
@@ -243,10 +242,7 @@ enum CommandRepetition {
         guard count != .invalid else { return nil }
         let requested: Int
         if case .value(let value, _) = count { requested = value } else { requested = 1 }
-        let audio: Range<Double>?
-        if let timings, timings[range.lowerBound].start < timings[range.upperBound - 1].end {
-            audio = timings[range.lowerBound].start..<timings[range.upperBound - 1].end
-        } else { audio = nil }
+        let audio = occurrenceClock.hasMeasuredWords(in: range) ? occurrenceClock.audioRange(in: range) : nil
         let record = Record(id: id, command: command, serialGroup: serialGroup, words: Array(words[range]), range: range, audio: audio,
                             repeats: repeats, requiresTimes: requiresTimes, valueArgument: valueArgument, requested: requested, run: run)
         record.dispatchPermission = .init(expires: firstDispatchBefore, clock: clock)
@@ -315,11 +311,11 @@ enum CommandRepetition {
 
     private func relocated(_ record: Record) -> Range<Int>? {
         guard record.words.count <= words.count else { return nil }
-        if let audio = record.audio, let timings {
+        if let audio = record.audio, timings != nil {
             let matches = (0...(words.count - record.words.count)).compactMap { start -> Range<Int>? in
                 let range = start..<(start + record.words.count)
-                guard words[range].elementsEqual(record.words), timings[start].start < audio.upperBound,
-                      timings[range.upperBound - 1].end > audio.lowerBound else { return nil }
+                guard words[range].elementsEqual(record.words), occurrenceClock.hasMeasuredWords(in: range),
+                      let candidate = occurrenceClock.audioRange(in: range), SpeechOccurrenceTimings.overlaps(audio, candidate) else { return nil }
                 return range
             }
             return matches.count == 1 ? matches[0] : nil
@@ -378,7 +374,8 @@ enum CommandRepetition {
         if requiresTimes && words[end + used - 1] != "times" { return .absent }
         // Use the existing speech-boundary distance, not a new post-keyword timer.
         if let timings, end > 0 {
-            for i in end..<(end + used) where timings[i - 1].end > timings[i - 1].start && timings[i].end > timings[i].start {
+            for i in end..<(end + used) where (timings[i - 1].end > timings[i - 1].start || occurrenceClock.nativePoints.contains(i - 1))
+                && (timings[i].end > timings[i].start || occurrenceClock.nativePoints.contains(i)) {
                 if timings[i].start - timings[i - 1].end >= 0.35 { return .absent }
             }
         }

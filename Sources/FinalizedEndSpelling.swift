@@ -4,17 +4,23 @@
 import Foundation
 
 struct FinalizedEndSpelling {
+    static let spelling = "pie chart"
+    static func enabled(presence: VoiceCallPresence, hasCallIdentity: Bool, eligible: Bool,
+                        alternativesEnabled: Bool, endPatterns: [PhrasePattern]) -> Bool {
+        presence == .active && hasCallIdentity && eligible && alternativesEnabled
+            && endPatterns.contains { PhraseMatcher.words($0.text) == PhraseMatcher.words(PhraseSlot.sleepPhrase.defaultText) }
+    }
     static func pattern(in text: String, finalized: Bool, presence: VoiceCallPresence, hasCallIdentity: Bool,
                         eligible: Bool = true, alternativesEnabled: Bool,
                         endPatterns: [PhrasePattern], ownedElsewhere: @autoclosure () -> Bool) -> PhrasePattern? {
         // Use the existing monitor's call evidence. NativeVoice.connected only tracks
         // this helper's own control session and is false after preserving a live call
         // across an H Chat restart. Unknown evidence never grants End. — GPT-6.1 Sol
-        guard finalized, presence == .active, hasCallIdentity, eligible, alternativesEnabled,
+        guard finalized, enabled(presence: presence, hasCallIdentity: hasCallIdentity, eligible: eligible, alternativesEnabled: alternativesEnabled, endPatterns: endPatterns),
               text.range(of: #"^\s*pie\s+chart[.!?]?\s*$"#, options: [.regularExpression, .caseInsensitive]) != nil,
-              endPatterns.contains(where: { PhraseMatcher.words($0.text) == PhraseMatcher.words(PhraseSlot.sleepPhrase.defaultText) }), !ownedElsewhere() else { return nil }
+              !ownedElsewhere() else { return nil }
         // Deliberately absent from PhraseDictionaries / broad phrase search.
         // The existing End detector still checks quotes, timing and consumption.
-        return PhrasePattern(text: "pie chart", similar: false, ending: true)
+        return PhrasePattern(text: spelling, similar: false, ending: true)
     }
 }

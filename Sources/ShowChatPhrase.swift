@@ -13,7 +13,8 @@ struct ShowChatPhrase {
     private var detector = StandaloneWake()
     private var pending: Request?
     private var sourceWords: [String] = []
-    private(set) var protectsCommands = false
+    private(set) var protectedPrefix: Range<Int>?
+    var protectsCommands: Bool { protectedPrefix != nil }
     mutating func reset() { self = Self() }
     mutating func audio(level: Double, seconds: Double, at time: Double?) {
         detector.audio(level: level, seconds: seconds, at: time)
@@ -21,14 +22,14 @@ struct ShowChatPhrase {
     mutating func update(_ text: String, at time: Double,
                          patterns: [PhrasePattern], timings: [(word: String, start: Double, end: Double)]? = nil) {
         detector.update(text, at: time, timings: timings)
-        pending = nil; protectsCommands = false
+        pending = nil; protectedPrefix = nil
         let words = PhraseMatcher.words(text)
         sourceWords = words
         var prefixes: [(start: Int, end: Int)] = []
         for pattern in patterns { prefixes.append(contentsOf: pattern.matches(in: words, timings: timings)) }
         prefixes.sort { left, right in left.start == right.start ? left.end > right.end : left.start < right.start }
         guard let prefix = prefixes.first(where: { detector.permitsDirectCommandPrefix(in: $0.start..<$0.end) }) else { return }
-        protectsCommands = true
+        protectedPrefix = prefix.start..<prefix.end
         guard prefix.end < words.count, words.count - prefix.end <= Self.maximumTitleWords,
               detector.permitsDirectCommand(in: prefix.start..<words.count) else { return }
         pending = Request(query: words[prefix.end...].joined(separator: " "),

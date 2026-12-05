@@ -26,6 +26,7 @@ struct SpeechUpdateWire: Codable, Equatable {
     let recognitionRevision: UInt64?
     let lostAudio: Bool
     let completedCommandUtterances: [Completed]
+    let genuineFinalCount: Int?
     let continuablePause: Double?
     let continuousRollover: Bool?
 
@@ -38,6 +39,7 @@ struct SpeechUpdateWire: Codable, Equatable {
         completedCommandUtterances = update.completedCommandUtterances.map {
             Completed(text: $0.text, lower: $0.wordRange.lowerBound, upper: $0.wordRange.upperBound)
         }
+        genuineFinalCount = update.genuineFinalCount
         continuablePause = update.continuablePause
         continuousRollover = update.continuousRollover
     }
@@ -45,6 +47,7 @@ struct SpeechUpdateWire: Codable, Equatable {
         guard audioTime.isFinite, audioTime >= 0,
               inputAudioTime.map({ $0.isFinite && $0 >= 0 }) != false,
               continuablePause.map({ $0.isFinite && $0 >= 0 && $0 <= SpeechOnset.pauseSeconds }) != false,
+              genuineFinalCount.map({ (0...completedCommandUtterances.count).contains($0) }) != false,
               finalizedWordCount.map({ $0 >= 0 }) != false,
               wordTimings?.allSatisfy({ $0.start.isFinite && $0.end.isFinite && $0.start >= 0 && $0.end >= $0.start }) != false,
               completedCommandUtterances.allSatisfy({ $0.lower >= 0 && $0.upper >= $0.lower }) else { throw SpeechWorkerWire.Failure.invalidMessage }
@@ -53,7 +56,7 @@ struct SpeechUpdateWire: Codable, Equatable {
             finalizedWordCount: finalizedWordCount, inputAudioTime: inputAudioTime, recognitionRevision: recognitionRevision,
             lostAudio: lostAudio, completedCommandUtterances: completedCommandUtterances.map {
                 CustomCommandUtterance($0.text, wordRange: $0.lower..<$0.upper)
-            }, continuablePause: continuablePause, continuousRollover: continuousRollover ?? false)
+            }, genuineFinalCount: genuineFinalCount, continuablePause: continuablePause, continuousRollover: continuousRollover ?? false)
     }
 }
 

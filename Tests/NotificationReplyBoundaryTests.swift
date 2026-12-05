@@ -71,6 +71,18 @@ import Foundation
             var (punctuated, punctuationAdapter) = prepared(control)
             feed("do not. " + phrase, at: 12, adapter: &punctuationAdapter, core: &punctuated)
             check(punctuated.acceptedControls.contains(control), "\(control.rawValue): written full stop remains a sentence boundary")
+            for mark in [".", "!", "?"] {
+                var (ended, endedAdapter) = prepared(control)
+                feed("do not" + mark, at: 12, adapter: &endedAdapter, core: &ended)
+                endedAdapter.boundary()
+                feed(phrase, at: 12.4, adapter: &endedAdapter, core: &ended)
+                check(ended.acceptedControls.contains(control), "\(control.rawValue): trailing \(mark) survives a batch boundary")
+                var (leading, leadingAdapter) = prepared(control)
+                feed("do not", at: 12, adapter: &leadingAdapter, core: &leading)
+                leadingAdapter.boundary()
+                feed(mark + " " + phrase, at: 12.4, adapter: &leadingAdapter, core: &leading)
+                check(leading.acceptedControls.contains(control), "\(control.rawValue): leading \(mark) starts a sentence across batches")
+            }
         }
         print("Notification boundary checks: \(checks), failures: \(failures.count)")
         failures.forEach { print("FAIL: " + $0) }

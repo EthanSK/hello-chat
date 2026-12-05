@@ -83,7 +83,8 @@ struct AppCommandDetector {
     // skip the left-context check entirely.
     private var audioBoundaries: [Int] = []
     private static let maximumAudioBoundaries = 64
-    private var consumedAudio: [Range<Double>] = []
+    private var consumedAudio: [ClosedRange<Double>] = []
+    private var occurrenceClock = SpeechOccurrenceTimings()
     private var consumedCount = 0
     // Reserving a later speaker prefix must leave an earlier app request eligible.
     // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
@@ -120,14 +121,15 @@ struct AppCommandDetector {
             heardSpeech = true; quiet = 0
         }
     }
-    mutating func update(_ text: String, at time: Double, timings: [(word: String, start: Double, end: Double)]? = nil) {
-        directContext.update(text, at: time, timings: timings)
+    mutating func update(_ text: String, at time: Double, timings: [(word: String, start: Double, end: Double)]? = nil, occurrenceTimings: SpeechOccurrenceTimings? = nil) {
+        directContext.update(text, at: time, timings: timings, occurrenceTimings: occurrenceTimings)
         var words: [String] = [], starts: [Int] = []
         let source = text.lowercased() as NSString
         for match in Self.tokenizer.matches(in: source as String, range: NSRange(location: 0, length: source.length)) {
             let token = source.substring(with: match.range)
             if token.rangeOfCharacter(from: .alphanumerics) != nil { words.append(token) } else { starts.append(words.count) }
         }
+        occurrenceClock = (occurrenceTimings ?? .init(spans: timings ?? [])).aligned(with: words)
         wordTimings = timings
         let left = DesktopSpeechBoundaries.indices(words: words, timings: timings, gap: 0.35)
         let ends = DesktopSpeechBoundaries.indices(words: words, timings: timings, gap: Self.finalizationSeconds)
@@ -154,11 +156,10 @@ struct AppCommandDetector {
     // inside that accepted command, leaving later app commands in the transcript eligible.
     mutating func consume(overlapping range: Range<Int>, switchPrefixes: [PhrasePattern], openPrefixes: [PhrasePattern]) {
         let found = prefixes(switchPrefixes: switchPrefixes, openPrefixes: openPrefixes)
-        let alignedTimings = wordTimings.flatMap { $0.map(\.word) == context ? $0 : nil }
         for (index, prefix) in found.enumerated() where (prefix.start..<prefix.end).overlaps(range) {
-            if !DesktopSpeechBoundaries.hasAudioSpans(alignedTimings, in: prefix.start..<prefix.end) { consumedUntimed.insert(index) }
-            if let audio = audioRange(start: prefix.start, end: prefix.end, timings: alignedTimings) {
-                if !consumedAudio.contains(where: { $0.overlaps(audio) }) { consumedAudio.append(audio) }
+            if !occurrenceClock.hasMeasuredWords(in: prefix.start..<prefix.end) { consumedUntimed.insert(index) }
+            if let audio = occurrenceClock.audioRange(in: prefix.start..<prefix.end) {
+                if !consumedAudio.contains(where: { SpeechOccurrenceTimings.overlaps($0, audio) }) { consumedAudio.append(audio) }
             } else { suppressedStarts.insert(prefix.start) }
         }
         checkedRevision = -1
@@ -183,8 +184,8 @@ struct AppCommandDetector {
         for (index, prefix) in prefixes(switchPrefixes: switchPrefixes, openPrefixes: openPrefixes).enumerated() {
             if consumedUntimed.contains(index) { continue }
             if suppressedStarts.contains(prefix.start) { continue }
-            if let range = audioRange(start: prefix.start, end: prefix.end, timings: alignedTimings) {
-                if consumedAudio.contains(where: { $0.overlaps(range) }) { continue }
+            if let range = occurrenceClock.audioRange(in: prefix.start..<prefix.end) {
+                if consumedAudio.contains(where: { SpeechOccurrenceTimings.overlaps($0, range) }) { continue }
             } else if index < consumedCount { continue }
             // Ethan wants this for all apps automatically, with editable spelling overrides.
             // An exact catalog name completes a listed app prefix without room silence. Bare
@@ -345,17 +346,11 @@ struct AppCommandDetector {
         guard words.count >= 2, words.last == "app" else { return nil }
         return PhrasePattern(text: words.dropLast().joined(separator: " "), similar: false)
     }
-    private func audioRange(start: Int, end: Int, timings: [(word: String, start: Double, end: Double)]?) -> Range<Double>? {
-        guard let timings, start < end, end <= timings.count else { return nil }
-        let from = timings[start].start, to = timings[end - 1].end
-        return from.isFinite && to.isFinite && from <= to ? from..<max(to, from.nextUp) : nil
-    }
     private mutating func consume(index: Int, start: Int, end: Int) {
         consumedCount = max(consumedCount, index + 1)
-        let alignedTimings = wordTimings.flatMap { $0.map(\.word) == context ? $0 : nil }
-        if !DesktopSpeechBoundaries.hasAudioSpans(alignedTimings, in: start..<end) { consumedUntimed.insert(index) }
-        if let range = audioRange(start: start, end: end, timings: alignedTimings),
-           !consumedAudio.contains(where: { $0.overlaps(range) }) { consumedAudio.append(range) }
+        if !occurrenceClock.hasMeasuredWords(in: start..<end) { consumedUntimed.insert(index) }
+        if let range = occurrenceClock.audioRange(in: start..<end),
+           !consumedAudio.contains(where: { SpeechOccurrenceTimings.overlaps($0, range) }) { consumedAudio.append(range) }
     }
 }
 

@@ -80,6 +80,22 @@ actor AppleLocalSpeech: SpeechBackend {
         }
         if final { finalized = latest; finalizedTimings = latestTimings }
     }
+#if DEBUG
+    // Exercise the real receive/consume/finish ordering with deterministic
+    // analyzer callbacks, without loading a model or opening a microphone.
+    func commandFixtureInput(format: AVAudioFormat, processed: Double, onFinish: @escaping @Sendable () async -> Void) {
+        targetFormat = format; processedSeconds = processed; duration = processed
+        let (stream, input) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(12))
+        continuation = input
+        results = Task { for await _ in stream { }; await onFinish() }
+    }
+    func commandFixtureResult(_ text: String, timings: [SpeechOccurrenceTimings.Span], final: Bool) {
+        guard let first = timings.first, let last = timings.last else { return }
+        let range = CMTimeRange(start: CMTime(seconds: first.start, preferredTimescale: 16_000),
+            end: CMTime(seconds: last.end, preferredTimescale: 16_000))
+        receive(text, timings: timings, final: final, range: range, token: generation)
+    }
+#endif
     private func failed(_ error: Error, token: UUID) { if token == generation { failure = error } }
     func consume(_ mono: AVAudioPCMBuffer) async throws -> SpeechUpdate {
         try Task.checkCancellation()
@@ -118,7 +134,10 @@ actor AppleLocalSpeech: SpeechBackend {
             processedSeconds += Double(buffer.frameLength) / buffer.format.sampleRate
         }
         await Task.yield()
-        let utteranceEnded = finalizedFramePending
+        // A real final can precede another editable segment in the same analyzer
+        // batch. Only a genuine final covering the aggregate tail closes it.
+        let genuineAggregate = finalizedFramePending ? finalized : nil
+        let genuineFinalCount = completedCommandUtterances.count
         let retiresGeneration = duration >= 120 || (duration >= 45 && quiet >= SpeechRollover.pauseSeconds)
         if retiresGeneration {
             // Native finish joins the existing producer before its generation is
@@ -128,14 +147,17 @@ actor AppleLocalSpeech: SpeechBackend {
             _ = try await finish()
         }
         let completed = completedCommandUtterances
-        let changed = latest != emitted && !latest.isEmpty
+        // Retiring an unchanged hypothesis still publishes its final native
+        // spans. Later quiet can qualify a literal custom command from that proof.
+        let changed = !latest.isEmpty && (retiresGeneration || latest != emitted)
+        let utteranceEnded = !latest.isEmpty && genuineAggregate == latest
         finalizedFramePending = false
         completedCommandUtterances.removeAll(keepingCapacity: true)
         if changed { emitted = latest }
         let update = SpeechUpdate(text: changed ? latest : nil, audioTime: processedSeconds, reset: rolloverQuiet != nil,
                             utteranceEnded: utteranceEnded, wordTimings: changed ? latestTimings : nil,
                             finalizedWordCount: finalizedTimings.count, inputAudioTime: processedSeconds, recognitionRevision: recognitionRevision,
-                            completedCommandUtterances: completed,
+                            completedCommandUtterances: completed, genuineFinalCount: genuineFinalCount,
                             continuablePause: rolloverQuiet.flatMap { $0 >= SpeechRollover.pauseSeconds ? min($0, SpeechOnset.pauseSeconds) : nil },
                             continuousRollover: rolloverQuiet != nil)
         if retiresGeneration { scheduledRollover = DrainedSpeechRollover(quiet: quiet, text: latest, update: update) }
