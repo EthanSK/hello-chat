@@ -102,5 +102,69 @@ import XCTest
         XCTAssertEqual(try entries().filter { !before.contains($0.id) && $0.action == "customScript" }.map(\.phase), [.failedBeforeDispatch, .unknown])
         await model.notificationReplies.shutdown()
     }
+    // The real listener publishes ordinary onFrame before completed custom words.
+    // That consumes the general final-frame flag; a fresh quiet-final command must
+    // still account for its own existing model pause, without reviving old audio.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    func testFreshCustomQuietFinalRetainsItsOwnFinalizationAcrossActualCallbackOrder() async throws {
+        for finalized in [false, true] {
+            let (model, dir) = try fixture()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let phrase = finalized ? "Fixture final" : "Fixture quiet"
+            let marker = dir.appendingPathComponent("ran.txt")
+            let command = CustomScriptPhrases.Command(name: phrase, phrases: [phrase], executable: "/usr/bin/touch",
+                arguments: [marker.path], workingDirectory: dir.path)
+            try save([command], model: model)
+            let before = Set(try entries().map(\.id))
+            let now = Diagnostics.now, capturedAt = now - 0.05
+            let horizon = try XCTUnwrap(SpeechFrameFreshness(liveSampleRate: 16000).maximumAge)
+            let timings = [(word: "fixture", start: 0.1, end: 0.3),
+                           (word: finalized ? "final" : "quiet", start: 0.4, end: 0.6)]
+            var speech = TimedCustomSpeech()
+            speech.update(phrase, timings: timings, matches: { $0 == phrase })
+            let completed = speech.completed(through: 2.64, quietFinals: [.init(phrase)], matches: { $0 == phrase })
+            XCTAssertEqual(completed.count, 1)
+            XCTAssertTrue(model.commandFixtureFrame(phrase, reset: true, timings: timings, finalized: finalized,
+                capturedAt: capturedAt, inputAudioTime: 2.64, liveDeadline: capturedAt + horizon,
+                completedCustom: completed))
+            try await wait(model)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path), "A fresh2.04s quiet final runs the harmless script")
+            let results = try entries().filter { !before.contains($0.id) && $0.action == "customScript" }
+            XCTAssertEqual(results.count, 1); XCTAssertEqual(results.first?.phase, .submitted)
+            XCTAssertEqual(model.lastCommandMessage, phrase + " · Finished")
+            speech.update(phrase, timings: timings, matches: { $0 == phrase })
+            let republished = speech.completed(through: 2.64, quietFinals: [.init(phrase)], matches: { $0 == phrase })
+            XCTAssertTrue(republished.isEmpty, "The actual custom utterance detector owns once-only publication")
+            XCTAssertTrue(model.commandFixtureFrame(phrase, timings: timings, finalized: true,
+                capturedAt: Diagnostics.now, inputAudioTime: 2.64, liveDeadline: Diagnostics.now + horizon,
+                completedCustom: republished))
+            try await wait(model)
+            XCTAssertEqual(try entries().filter { !before.contains($0.id) && $0.action == "customScript" }.count, 1,
+                "Republished same final must not launch a second command")
+            await model.notificationReplies.shutdown()
+        }
+    }
+    func testQuietFinalNeverRevivesAnExpiredCapturedFrameOrLongOldWords() async throws {
+        for staleFrame in [false, true] {
+            let (model, dir) = try fixture()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let phrase = staleFrame ? "Fixture stale" : "Fixture old"
+            let marker = dir.appendingPathComponent("must-not-run.txt")
+            let command = CustomScriptPhrases.Command(name: phrase, phrases: [phrase], executable: "/usr/bin/touch",
+                arguments: [marker.path], workingDirectory: dir.path)
+            try save([command], model: model)
+            let before = Set(try entries().map(\.id)), now = Diagnostics.now
+            let words = PhraseMatcher.words(phrase)
+            let timings = [(word: words[0], start: 0.1, end: 0.3), (word: words[1], start: 0.4, end: 0.6)]
+            XCTAssertTrue(model.commandFixtureFrame(phrase, reset: true, timings: timings, finalized: true,
+                capturedAt: staleFrame ? now - 3 : now, inputAudioTime: staleFrame ? 2.64 : 26.6,
+                liveDeadline: staleFrame ? now - 1 : now + 2,
+                completedCustom: [.init(phrase)]))
+            XCTAssertFalse(model.runningCustomScript)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+            XCTAssertEqual(try entries().filter { !before.contains($0.id) && $0.action == "customScript" }.map(\.phase), [.failedBeforeDispatch])
+            await model.notificationReplies.shutdown()
+        }
+    }
 }
 #endif

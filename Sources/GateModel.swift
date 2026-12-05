@@ -206,7 +206,14 @@ import SwiftUI
         // A title/duration deliberately waits for Nemotron's existing two-second model
         // pause. Do not expire it merely for that pause, or extend a stale queued frame.
         // Ordinary commands and other recognition backends keep their previous clock. — GPT-6.1 Sol
-        let finalizationPause = finalizedArgument && finalValueFrame && runningSpeechModel.usesTimedCommandGrouping ? SpeechOnset.pauseSeconds : 0
+        // Completed custom utterances arrive after onFrame consumes finalValueFrame.
+        // Their detector already waited for this same existing model pause; retain
+        // that finalization credit independently of unrelated command evaluation.
+        // The captured-frame deadline and excess word age are still enforced below.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        let finalizedCustomUtterance = action == "customScript" && finalizedArgument
+        let finalizationPause = finalizedArgument && (finalValueFrame || finalizedCustomUtterance)
+            && runningSpeechModel.usesTimedCommandGrouping ? SpeechOnset.pauseSeconds : 0
         let dispatchBefore = SpeechFrameFreshness.commandDeadline(frameDeadline: listener.liveFrameDeadline,
             modelAge: age, finalizationPause: finalizationPause)
         let expired = dispatchBefore.map({ Diagnostics.now <= $0 }) == false
