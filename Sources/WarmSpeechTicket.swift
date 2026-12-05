@@ -47,13 +47,16 @@ struct WarmSpeechTicket: Codable, Equatable, Sendable {
         return uuid.uuidString
     }()
     func validate() throws {
+        // Compare the producer's forward deadline directly: subtraction can
+        // round an exact ten-minute interval above 600 at short uptimes.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
         guard version == WarmSpeechProtocol.version, UUID(uuidString: bootSession) != nil,
               applicationCodeHash.count == 20, workerCodeHash.count == 20,
               worker.pid > 0, worker.lifetime > 0, worker.lifetime <= UInt64(UInt32.max),
               SpeechModelPath.isSafe(selection.model), !selection.model.contains("/"),
               selection.modelFingerprint.utf8.count == 64,
               selection.modelFingerprint.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
-              created.isFinite, expires.isFinite, created >= 0, expires > created, expires - created <= 600,
+              created.isFinite, expires.isFinite, created >= 0, expires > created, expires <= created + 600,
               endpointDirectory.isFileURL, endpointDirectory.deletingLastPathComponent().path == "/private/tmp",
               endpointDirectory.lastPathComponent.hasPrefix("hchat-speech-"), endpointDirectory.lastPathComponent.hasSuffix(".noindex"),
               UUID(uuidString: String(endpointDirectory.lastPathComponent.dropFirst("hchat-speech-".count).dropLast(".noindex".count))) != nil,

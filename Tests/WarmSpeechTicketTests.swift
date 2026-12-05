@@ -36,6 +36,23 @@ import Darwin
             selection: .init(model: "nemotron560", modelFingerprint: String(repeating: "a", count: 64), computePolicy: .cpuAndNeuralEngine),
             endpointDirectory: endpoint, directoryIdentity: .init(directoryInfo), created: now, expires: now + 60)
         try ticket.validate()
+        // Reproduce the producer's exact ten-minute deadline at short and long
+        // uptimes. The immediately following representable deadline must still
+        // be refused. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        for created in [0.0, 1.0 / 17, 424.3529411764706, 512.0, 1023.5, 65_536.25] {
+            func candidate(expires: Double) -> WarmSpeechTicket {
+                WarmSpeechTicket(transaction: UUID(), applicationCodeHash: ticket.applicationCodeHash,
+                    workerCodeHash: ticket.workerCodeHash, worker: ticket.worker,
+                    selection: ticket.selection, endpointDirectory: endpoint,
+                    directoryIdentity: ticket.directoryIdentity, created: created, expires: expires)
+            }
+            let limit = created + 600
+            try candidate(expires: limit).validate()
+            check(true, "producer's exact deadline validates at uptime \(created)")
+            rejects("next representable deadline beyond the ten-minute limit is refused") {
+                try candidate(expires: limit.nextUp).validate()
+            }
+        }
         check(ticket.isFresh(at: now) && !ticket.isFresh(at: now - 1) && !ticket.isFresh(at: now + 60), "monotonic expiry cannot revive across time reversal")
         check(ticket.hasSameEndpointDirectory(), "exact private socket directory")
         let stored = try store.publish(ticket)

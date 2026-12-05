@@ -22,11 +22,13 @@ private final class Count: @unchecked Sendable {
 
 @main enum WarmSpeechAdoptionTests {
     static func main() throws {
+        let peerReady = Data("peer-authenticated".utf8)
         if let index = CommandLine.arguments.firstIndex(of: "--peer") {
             let fd = try WarmSpeechSocket.make()
             defer { close(fd) }
             try WarmSpeechSocket.connect(fd, path: CommandLine.arguments[index + 1])
             _ = try WarmSpeechPeer.verified(fd, requirement: WarmSpeechPeer.ownRequirement())
+            try WarmSpeechChannel.send(peerReady, to: fd)
             while let packet = try? WarmSpeechChannel.receive(from: fd) { try WarmSpeechChannel.send(packet, to: fd) }
             return
         }
@@ -56,6 +58,11 @@ private final class Count: @unchecked Sendable {
             descriptors.append(fd)
             let identity = try WarmSpeechPeer.verified(fd, requirement: WarmSpeechPeer.ownRequirement())
             check(identity.pid == child.processIdentifier && identity.processVersion != 0, "kernel process incarnation")
+            // A connected child may still be authenticating this parent. Wait
+            // for its explicit acknowledgement before any fixture can close
+            // that socket. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            let acknowledgement = try WarmSpeechChannel.receive(from: fd)
+            check(acknowledgement == peerReady, "child authenticated before parent can close its socket")
             return (child, fd, identity)
         }
         let selection = WarmSpeechLease.Selection(model: "selected", modelFingerprint: "pins", computePolicy: .cpuAndNeuralEngine)

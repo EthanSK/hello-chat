@@ -1,5 +1,11 @@
 # Hello Chat engineering notes
 
+## 5 December 2026 — Qualify warm handoffs at short uptimes and authenticate both fixture peers
+
+- Release run 47532791207 failed three unchanged-source attempts before publication. The native ticket regression reproduced a real short-uptime rounding defect: `created + 600`, then subtracting `created`, can produce `600.0000000000001`. Ticket validation now compares the forward deadline directly, as the existing service does. Exact ten-minute deadlines at short/long uptimes pass; the next representable deadline beyond that limit is still refused. No expiry budget or authentication policy was relaxed. Found and fixed by GPT-6.1 Sol.
+- The adoption fixture returned after authenticating its child, before the child had necessarily authenticated the parent. Closing the socket then could make native `LOCAL_PEERTOKEN` unavailable to the child. The fixture now exchanges an explicit authenticated-ready acknowledgement before returning. This is test-only synchronization, with no sleep, retry or production peer-authentication change. The retained native close/keep-open probe establishes the socket-lifetime mechanism; the hosted log did not record the precise scheduling branch. Found and fixed by GPT-6.1 Sol.
+- Reproduce and fix a native failure before another intentional Actions run. Re-running the same source can change which timing-sensitive check fails without repairing it.
+
 ## 4 December 2026 — Attribution text must not end Voice; hesitations remain direct requests
 
 At18:40:48 the saved phrase “God, these sent by Chat GBTS from another chat thing …” falsely matched a configured End homophone. H Chat sent its native End at18:40:49 and confirmed the call ended at18:40:50. The same label in the later complaint produced another End detection. A written attribution verb before by/buy/bye/byte now rejects that End match immediately, including the partial text before GPT arrives; an acoustic gap cannot erase the verb. Standalone End aliases, negation and other command families retain their checks. `EndAttributionTests` uses the real End poll flags and configured forms, without a call.
