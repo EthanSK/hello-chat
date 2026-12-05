@@ -57,6 +57,8 @@ swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources
 "$build_dir/SpotifyVolumeTests" "$build_dir/SpotifyVolumeChecks.noindex"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VolumeCommandGrammar.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Tests/SpotifyVolumePhraseTests.swift -o "$build_dir/SpotifyVolumePhraseTests"
 "$build_dir/SpotifyVolumePhraseTests"
+swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VolumeCommandGrammar.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Tests/ValueRolloverTests.swift -o "$build_dir/ValueRolloverTests"
+"$build_dir/ValueRolloverTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/SystemOutputVolume.swift Tests/SystemOutputVolumeTests.swift -o "$build_dir/SystemOutputVolumeTests" -framework CoreAudio -framework AudioToolbox
 "$build_dir/SystemOutputVolumeTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/SystemOutputVolume.swift Tests/SystemOutputVolumeDrainTests.swift -o "$build_dir/SystemOutputVolumeDrainTests" -framework CoreAudio -framework AudioToolbox

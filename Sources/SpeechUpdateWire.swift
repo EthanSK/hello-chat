@@ -27,6 +27,7 @@ struct SpeechUpdateWire: Codable, Equatable {
     let lostAudio: Bool
     let completedCommandUtterances: [Completed]
     let continuablePause: Double?
+    let continuousRollover: Bool?
 
     init(_ update: SpeechUpdate) {
         text = update.text; audioTime = update.audioTime; reset = update.reset
@@ -38,6 +39,7 @@ struct SpeechUpdateWire: Codable, Equatable {
             Completed(text: $0.text, lower: $0.wordRange.lowerBound, upper: $0.wordRange.upperBound)
         }
         continuablePause = update.continuablePause
+        continuousRollover = update.continuousRollover
     }
     func update() throws -> SpeechUpdate {
         guard audioTime.isFinite, audioTime >= 0,
@@ -51,7 +53,7 @@ struct SpeechUpdateWire: Codable, Equatable {
             finalizedWordCount: finalizedWordCount, inputAudioTime: inputAudioTime, recognitionRevision: recognitionRevision,
             lostAudio: lostAudio, completedCommandUtterances: completedCommandUtterances.map {
                 CustomCommandUtterance($0.text, wordRange: $0.lower..<$0.upper)
-            }, continuablePause: continuablePause)
+            }, continuablePause: continuablePause, continuousRollover: continuousRollover ?? false)
     }
 }
 

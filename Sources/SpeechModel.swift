@@ -83,6 +83,9 @@ struct SpeechUpdate {
     // before it, capped at SpeechOnset.pauseSeconds. An unfinished command may continue
     // across only this boundary; every other reset leaves it nil. — Claude Opus 5.5
     var continuablePause: Double? = nil
+    // A lossless duration reset may split a value prefix even without a pause.
+    // It is distinct from device/gap resets. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    var continuousRollover = false
 }
 
 protocol SpeechBackend: Actor {

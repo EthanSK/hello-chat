@@ -92,6 +92,7 @@ actor NeuralSpeech: SpeechBackend {
         // command can continue across them. A notification, discontinuity or mid-speech
         // rollover reset still reports none. — Claude Opus 5.5
         var continuablePause: Double?
+        var continuousRollover = false
         let quietBeforeOnset = onset.quietSeconds
         let beginsAfterPause = onset.consumed(seconds: duration, quiet: quiet)
         if beginsAfterPause || (completedUtterance && !quiet) {
@@ -105,6 +106,7 @@ actor NeuralSpeech: SpeechBackend {
         } else if rollover.shouldReset {
             let rolloverQuiet = rollover.quietSeconds
             try await resetForDiscontinuity()
+            continuousRollover = !reset
             if !reset, rolloverQuiet >= SpeechRollover.pauseSeconds { continuablePause = min(rolloverQuiet, SpeechOnset.pauseSeconds) }
             reset = true
             try await process(mono)
@@ -137,7 +139,7 @@ actor NeuralSpeech: SpeechBackend {
                             wordTimings: changed ? await currentWordTimings() : nil, inputAudioTime: Double(fedSamples) / 16000,
                             recognitionRevision: UInt64(max(0, (decodedTime * 16000).rounded())),
                             completedCommandUtterances: ended ? [CustomCommandUtterance(text)] : [],
-                            continuablePause: continuablePause)
+                            continuablePause: continuablePause, continuousRollover: continuousRollover)
     }
     private func currentWordTimings() async -> [(word: String, start: Double, end: Double)] {
         let tokens: [TokenTiming]

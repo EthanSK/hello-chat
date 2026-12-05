@@ -46,11 +46,11 @@ import CoreAudio
     // The existing isolated GateModel callback fixture supplies a real admission
     // clock without opening capture. Release has no test clock or control route. — GPT-6.1 Sol
     func commandFixtureClock(capturedAt: Double?, deadline: Double?, inputAudioTime: Double? = nil,
-                             reset: Bool = false, continuablePause: Double? = nil, perform: () -> Void) {
+                             reset: Bool = false, continuablePause: Double? = nil, continuousRollover: Bool = false, perform: () -> Void) {
         let previousCapture = resultCapturedAt, previousDeadline = liveFrameDeadline, previousInputTime = resultInputAudioTime
         resultCapturedAt = capturedAt; liveFrameDeadline = deadline; resultInputAudioTime = inputAudioTime
         defer { resultCapturedAt = previousCapture; liveFrameDeadline = previousDeadline; resultInputAudioTime = previousInputTime }
-        if reset { recognitionBoundary(continuablePause: continuablePause) }
+        if reset { recognitionBoundary(continuablePause: continuablePause, continuousRollover: continuousRollover) }
         perform()
     }
 #endif
@@ -148,11 +148,13 @@ import CoreAudio
     // Non-nil only during onSession for the model's own between-words re-prime
     // (SpeechUpdate.continuablePause). Every other boundary reports nil. — Claude Opus 5.5
     private(set) var boundaryPause: Double?
-    private func recognitionBoundary(continuablePause: Double? = nil) {
+    private(set) var boundaryContinuousRollover = false
+    private func recognitionBoundary(continuablePause: Double? = nil, continuousRollover: Bool = false) {
         replyFinalizeTask?.cancel(); replyFinalizeTask = nil; replyFinalizeRequested = nil
         replyFinalizedThrough = -.infinity; replySpeech.boundary()
         boundaryPause = continuablePause
-        defer { boundaryPause = nil }
+        boundaryContinuousRollover = continuousRollover
+        defer { boundaryPause = nil; boundaryContinuousRollover = false }
         onSession?()
     }
     private struct Frame {
@@ -397,9 +399,10 @@ import CoreAudio
                     audioTotal += Double(frame.buffer.frameLength) / frame.buffer.format.sampleRate
                     self.resultAudioSeconds = frame.audioEnd ?? audioTotal
                     if result.reset {
-                        self.diagnostics?.record("speech.context.reset")
+                        self.diagnostics?.record("speech.context.reset", info: ["continuous_rollover": String(!result.lostAudio && result.continuousRollover)])
                         // Before this frame's clock: onSession maps the interrupted context's words. — Claude Opus 5.5
-                        self.recognitionBoundary(continuablePause: result.lostAudio ? nil : result.continuablePause)
+                        self.recognitionBoundary(continuablePause: result.lostAudio ? nil : result.continuablePause,
+                                                 continuousRollover: !result.lostAudio && result.continuousRollover)
                         timing = SpeechTimingTracker(); customSpeech = TimedCustomSpeech()
                     }
                     if result.lostAudio { self.onReplyInterruption?("recognition-audio-gap") }

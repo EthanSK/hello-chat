@@ -246,6 +246,7 @@ import SwiftUI
     private var contextClaims: [StandaloneWake.PauseContinuation.Claim] = []
     private var continuedClaims: [Range<Int>] = []
     private var pendingPauseContinuations: (speaker: StandaloneWake.PauseContinuation?, input: StandaloneWake.PauseContinuation?)?
+    private var pendingValueContinuations: (spotify: SpotifyCommandVolumePhrase.Continuation?, output: OutputCommandVolumePhrase.Continuation?, youtube: VolumeCommandPhrase.Continuation?, speed: ChatSpeedPhrase.Continuation?)?
 
     // Use the accepted words' audio time, even when an ASR revision arrives after Voice's handoff.
     // Every speech action supplies its normal replay route here. New actions cannot opt out
@@ -1503,12 +1504,14 @@ import SwiftUI
         listener.onSession = { [weak self] in
             // Read before the reset below; nil unless this is the model's pause re-prime. — Claude Opus 5.5
             let continuing = self?.capturePauseContinuations()
+            let values = self?.captureValueContinuations()
             // Admit the new archive/display identity with its first actual words,
             // rather than relabelling the previous batch's held text. — GPT-6.1 Sol
             self?.pendingTranscriptBatchID = UUID()
             self?.customTranscriptHighlights.removeAll()
             self?.archive.boundary(); self?.endPhrase.resetContext(); self?.standaloneWake.resetContext(); self?.resetAudioPhrases(); self?.detectionRunning = true
             self?.pendingPauseContinuations = continuing
+            self?.pendingValueContinuations = values
             // A context reset is not the end of the opening. Keep both the M5's
             // startup capture and the independent command detector resets.
             self?.startupSpeech?.boundary()
@@ -2364,6 +2367,18 @@ import SwiftUI
         let input = capture(switchInputNamedDetector, activeSwitchInputCommands)
         return speaker == nil && input == nil ? nil : (speaker, input)
     }
+    // Keep literal value prefixes over the recognizer's lossless duration rollover,
+    // without extending word-age/phrase limits or carrying a previously sent delta.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    private func captureValueContinuations() -> (spotify: SpotifyCommandVolumePhrase.Continuation?, output: OutputCommandVolumePhrase.Continuation?, youtube: VolumeCommandPhrase.Continuation?, speed: ChatSpeedPhrase.Continuation?)? {
+        guard listener.boundaryContinuousRollover, enabled, detectionRunning, !quitting,
+              !notificationReplies.interceptsSpeech, !showChatDetector.protectsCommands else { return nil }
+        return (
+            spotifyVolumeDetector.captureContinuation(prefixes: patterns(for: .spotifyVolumePhrase), claimed: contextClaims, capturedAt: listener.resultCapturedAt, inputAudioTime: listener.resultInputAudioTime),
+            outputVolumeDetector.captureContinuation(prefixes: patterns(for: .outputVolumePhrase), claimed: contextClaims, capturedAt: listener.resultCapturedAt, inputAudioTime: listener.resultInputAudioTime),
+            youtubeVolumeDetector.captureContinuation(prefixes: patterns(for: .youtubeVolumePhrase), claimed: contextClaims, capturedAt: listener.resultCapturedAt, inputAudioTime: listener.resultInputAudioTime),
+            speedDetector.captureContinuation(prefixes: patterns(for: .setSpeedPhrase), claimed: contextClaims, capturedAt: listener.resultCapturedAt, inputAudioTime: listener.resultInputAudioTime))
+    }
     private func runCustomScript(for utterance: CustomCommandUtterance) {
         guard let command = customScriptPhrases?.command(for: utterance.text),
               customScriptAdmissible(utterance, command: command),
@@ -2427,6 +2442,7 @@ import SwiftUI
 
     private func resetAudioPhrases() {
         pendingPauseContinuations = nil; contextClaims.removeAll(); continuedClaims.removeAll()
+        pendingValueContinuations = nil
         repetitions.boundary()
         spotifyVolumeRequests.removeAll()
         speedRequests.values.forEach { $0.valid = false }; speedRequests.removeAll()
@@ -3205,6 +3221,7 @@ import SwiftUI
     private func heard(_ text: String, timings: [(word: String, start: Double, end: Double)]) {
         // Only the next recognized fragment may complete a carried prefix. — Claude Opus 5.5
         let continuing = pendingPauseContinuations; pendingPauseContinuations = nil
+        let values = pendingValueContinuations; pendingValueContinuations = nil
         guard enabled else { return }
         // A rewritten transcript can have a different token layout from its timing hypothesis.
         // Never attribute its command to an unrelated word in the previous timing batch.
@@ -3238,6 +3255,13 @@ import SwiftUI
             patterns: (configuredPatterns[.showChatPhrase] ?? []).filter { !customOwnsNewStockPhrase($0, slot: .showChatPhrase) }, timings: timings)
         let ambientText = showChatDetector.protectsCommands ? "" : text
         let ambientTimings = showChatDetector.protectsCommands ? [] : timings
+        if let values, !showChatDetector.protectsCommands {
+            let capturedAt = listener.resultCapturedAt, inputAudioTime = listener.resultInputAudioTime
+            spotifyVolumeDetector.continueAfterRollover(values.spotify, capturedAt: capturedAt, inputAudioTime: inputAudioTime)
+            outputVolumeDetector.continueAfterRollover(values.output, capturedAt: capturedAt, inputAudioTime: inputAudioTime)
+            youtubeVolumeDetector.continueAfterRollover(values.youtube, capturedAt: capturedAt, inputAudioTime: inputAudioTime)
+            speedDetector.continueAfterRollover(values.speed, capturedAt: capturedAt, inputAudioTime: inputAudioTime)
+        }
         if let continuing, !showChatDetector.protectsCommands {
             // This frame's own clock places the carried words before the fragment's first word.
             let capturedAt = listener.resultCapturedAt, inputAudioTime = listener.resultInputAudioTime
@@ -3414,6 +3438,7 @@ import SwiftUI
         let showPatterns = patterns(for: .showVoicePhrase)
         for command in spotifyVolumeDetector.poll(at: Diagnostics.now, prefixes: patterns(for: .spotifyVolumePhrase),
             onDecision: { Diagnostics.shared.record("volume.phrase.evaluated", info: ["slot": PhraseSlot.spotifyVolumePhrase.rawValue, "decision": $0]) }) {
+            if command.acrossRollover { continuedClaims.append(command.range) }
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: [command.pattern])
             if command.revised {
                 guard let request = spotifyVolumeRequests[command.id], let root = request.root else { continue }
@@ -3447,6 +3472,7 @@ import SwiftUI
         }
         for command in outputVolumeDetector.poll(at: Diagnostics.now, prefixes: patterns(for: .outputVolumePhrase),
             onDecision: { Diagnostics.shared.record("volume.phrase.evaluated", info: ["slot": PhraseSlot.outputVolumePhrase.rawValue, "decision": $0]) }) {
+            if command.acrossRollover { continuedClaims.append(command.range) }
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: [command.pattern])
             if command.revised {
                 guard let request = outputVolumeRequests[command.id], let root = request.root else { continue }
@@ -3480,6 +3506,7 @@ import SwiftUI
         }
         for command in speedDetector.poll(at: Diagnostics.now, prefixes: patterns(for: .setSpeedPhrase),
             onDecision: { Diagnostics.shared.record("speed.phrase.evaluated", info: ["decision": $0]) }) {
+            if command.acrossRollover { continuedClaims.append(command.range) }
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: [command.pattern])
             if command.revised {
                 guard let request = speedRequests[command.id], let root = request.root else { continue }
@@ -3505,6 +3532,7 @@ import SwiftUI
         }
         for command in youtubeVolumeDetector.poll(at: Diagnostics.now, prefixes: patterns(for: .youtubeVolumePhrase),
             onDecision: { Diagnostics.shared.record("volume.phrase.evaluated", info: ["slot": PhraseSlot.youtubeVolumePhrase.rawValue, "decision": $0]) }) {
+            if command.acrossRollover { continuedClaims.append(command.range) }
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: [command.pattern])
             if command.revised {
                 guard let request = youtubeVolumeRequests[command.id], let root = request.root else { continue }
@@ -3741,10 +3769,10 @@ import SwiftUI
     }
     // Exercise the actual listener boundary with the interrupted frame's clock, without
     // recognition or device I/O. The same private-profile guard protects both fixtures. — GPT-6.1 Sol
-    func commandFixtureBoundary(pause: Double?, capturedAt: Double?, inputAudioTime: Double?) -> Bool {
+    func commandFixtureBoundary(pause: Double?, capturedAt: Double?, inputAudioTime: Double?, continuousRollover: Bool = false) -> Bool {
         guard hasCommandFixtureHome else { return false }
         listener.commandFixtureClock(capturedAt: capturedAt, deadline: nil, inputAudioTime: inputAudioTime,
-                                     reset: true, continuablePause: pause) { }
+                                     reset: true, continuablePause: pause, continuousRollover: continuousRollover) { }
         commandFixtureTiming = SpeechTimingTracker(); commandFixtureAudioTime = 0
         return true
     }

@@ -6,6 +6,17 @@ import XCTest
 @testable import HelloChat
 
 final class WarmSpeechIntegrationTests: XCTestCase {
+    // The same boundary classification must survive the real worker transport.
+    // Older senders omit it and safely retain reset semantics. — GPT-6.1 Sol
+    func testContinuousRolloverSurvivesWorkerWireAndOldMessagesStayClosed() throws {
+        let update = SpeechUpdate(text: "volume plus ten", audioTime: 2, reset: true, continuousRollover: true)
+        let data = try JSONEncoder().encode(SpeechUpdateWire(update))
+        XCTAssertTrue(try JSONDecoder().decode(SpeechUpdateWire.self, from: data).update().continuousRollover)
+        var old = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        old.removeValue(forKey: "continuousRollover")
+        let oldData = try JSONSerialization.data(withJSONObject: old)
+        XCTAssertFalse(try JSONDecoder().decode(SpeechUpdateWire.self, from: oldData).update().continuousRollover)
+    }
     private func requireIsolatedHome() throws {
         guard let expected = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
               expected == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],

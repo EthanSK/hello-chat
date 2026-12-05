@@ -7,6 +7,36 @@ import XCTest
 
 #if DEBUG
 @MainActor final class PauseContinuationIntegrationTests: XCTestCase {
+    // Exercise the real listener → GateModel → receipt path with Spotify writes
+    // disabled by withModel. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    func testSpotifyPrefixSurvivesOnlyContinuousRolloverOnce() async throws {
+        for continuous in [false, true] {
+            try await withModel { model in
+                let before = Set(try self.entries().map(\.id)), now = Diagnostics.now
+                XCTAssertTrue(model.commandFixtureFrame("Spotify", reset: true,
+                    timings: [(word: "spotify", start: 2.3, end: 2.6)],
+                    capturedAt: now - 1.2, inputAudioTime: 2.7, liveDeadline: now + 2))
+                XCTAssertTrue(model.commandFixtureBoundary(pause: nil, capturedAt: now - 1.2,
+                    inputAudioTime: 2.7, continuousRollover: continuous))
+                let text = "Volume plus ten"
+                let spans: [(word: String, start: Double, end: Double)] = [
+                    ("volume", 1, 1.2), ("plus", 1.3, 1.5), ("ten", 1.6, 1.8)]
+                XCTAssertTrue(model.commandFixtureFrame(text, timings: spans,
+                    capturedAt: now, inputAudioTime: 1.9, liveDeadline: now + 2))
+                let fresh = try self.newEntries(before)
+                XCTAssertEqual(fresh.count, continuous ? 1 : 0)
+                if continuous {
+                    XCTAssertEqual(fresh.first?.action, PhraseSlot.spotifyVolumePhrase.rawValue)
+                    XCTAssertEqual(fresh.first?.target, "relative:10")
+                    XCTAssertEqual(fresh.first?.phase, .failedBeforeDispatch, "Spotify control is deliberately disabled")
+                }
+                XCTAssertEqual(model.transcript, text, "Keep the actual transcript fragment unchanged")
+                XCTAssertTrue(model.commandFixtureFrame(text + ".", timings: spans,
+                    capturedAt: now, inputAudioTime: 1.9, liveDeadline: now + 2))
+                XCTAssertEqual(try self.newEntries(before).count, continuous ? 1 : 0)
+            }
+        }
+    }
     func testSplitSpeakerUsesActualBoundaryAndFreshFragmentReceiptOnce() async throws {
         try await withModel { model in
             let before = Set(try self.entries().map(\.id))
