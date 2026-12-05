@@ -339,6 +339,21 @@ struct StandaloneWake {
             var starts = Set<Int>()
             candidates = candidates.reversed().filter { starts.insert($0.start).inserted }.reversed()
         }
+        // A timed “Unmute speaker” also contains the short “Unmute”. Rejecting that
+        // short prefix for its trailing word used to consume the same audio span and
+        // suppress the complete request. Let the known complete restore own the span;
+        // its normal mention/negation/freshness checks still decide acceptance. This
+        // never revives audio already consumed by an earlier recognition update.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        var completeRestoreEnds: [Int: Int] = [:]
+        for match in candidates {
+            let range = match.start..<match.end
+            guard let index = patternByRange[range]?.index else { continue }
+            let pattern = patterns[index]
+            if pattern.isSpeakerRestore && !pattern.isBareSpeakerRestore(context[range]) {
+                completeRestoreEnds[match.start] = max(completeRestoreEnds[match.start] ?? 0, match.end)
+            }
+        }
         let alignedTimings = wordTimings.flatMap { $0.map(\.word) == context ? $0 : nil }
         let audioRanges: [Range<Double>?] = candidates.map { match in
             guard let alignedTimings else { return nil }
@@ -351,6 +366,10 @@ struct StandaloneWake {
         var evaluatedFreshOccurrence = false
         var rejection = "rejected_context"
         for (index, match) in candidates.enumerated() {
+            let range = match.start..<match.end
+            let pattern = patternByRange[range].map { patterns[$0.index] }
+            if pattern?.isBareSpeakerRestore(context[range]) == true,
+               (completeRestoreEnds[match.start] ?? 0) > match.end { continue }
             if index < consumedUntimed { continue }
             if let range = audioRanges[index] {
                 if consumedAudioRanges.contains(where: { $0.overlaps(range) }) {
@@ -363,8 +382,6 @@ struct StandaloneWake {
                 && $0.dictionaries[PhraseMatcher.words($0.text).joined()] == nil }
                 && PhraseMatcher.isWeakWakeVariant(context[match.start..<match.end].joined())
                 && sentenceStarts.contains { $0 > match.start && $0 < match.end }
-            let range = match.start..<match.end
-            let pattern = patternByRange[range].map { patterns[$0.index] }
             if pattern?.isRewindCommand == true, RewindDuration.invalidPunctuation(sourceText, words: context, range: range) {
                 consumed = index + 1; rememberConsumed(audioRanges[index]); continue
             }

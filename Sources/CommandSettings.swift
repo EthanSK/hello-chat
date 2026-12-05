@@ -55,7 +55,9 @@ struct CommandEnabledToggle: View {
 }
 
 // Ethan's default-on plural choice (4 December 2026), beside Repeat count, with its explanation
-// directly below. `example` is a plural recognition actually uses, or nil. — Claude Opus 5.5
+// directly below. `example` is a plural recognition actually uses, or nil. Since 5 December
+// speaker and microphone names take plurals too (PluralForms.namePlural); app names don't.
+// — Claude Opus 5.5
 struct CommandPluralsToggle: View {
     let command: HomeCommand
     @Binding var isOn: Bool
@@ -65,7 +67,7 @@ struct CommandPluralsToggle: View {
         VStack(alignment: .leading, spacing: 4) {
             Toggle("Plurals", isOn: $isOn)
                 .toggleStyle(.checkbox)
-                .help("When a phrase ends in a word such as output, input, speaker, mic, app, video or track, also hear it with an “s”. Speaker, microphone and app names stay exactly as saved.")
+                .help("When a phrase ends in a word such as output, input, speaker, mic, app, video or track, also hear it with an “s”. Speaker and microphone names also work as plurals, such as “Headsets”. App names stay exactly as saved.")
                 .accessibilityIdentifier(command.id + "Plurals")
             Text(caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier(command.id + "PluralsExplanation")

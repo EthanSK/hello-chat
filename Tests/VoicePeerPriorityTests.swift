@@ -108,6 +108,7 @@ private func call(pid: Int32) -> VoicePeerCall { VoicePeerCall(token: "\(UUID())
 
 @main enum VoicePeerPriorityTests {
     @MainActor static func main() async {
+        checkLocalIdentityReasons()
         let thread = UUID(), session = UUID()
         let identifier = "\(thread):\(session)"
         let local = VoicePeerCall(token: identifier + ":42")!
@@ -217,6 +218,93 @@ private func call(pid: Int32) -> VoicePeerCall { VoicePeerCall(token: "\(UUID())
             }
         }
         print("\(count) schedule, call-order and start-gap combinations passed")
+    }
+
+    // Actual discovery policy with inert app/ledger/native ports. A completed
+    // negative scan plus one saved call remains unknown, with its exact reason;
+    // no fixture touches Codex, its database, focus, microphone or audio. — GPT-6.1 Sol
+    private static func checkLocalIdentityReasons() {
+        let pid: Int32 = 42, launch = Date(timeIntervalSince1970: 100)
+        let key = "\(UUID()):\(UUID())"
+        let saved: [String: Int64] = [key: 200_000]
+        var current: [String: Int64]? = saved
+        var second: [String: Int64]? = saved
+        var native = VoiceSnapshot(pid: pid, inputRunning: true, recorderRunning: false,
+            microphone: nil, accessibilityAllowed: true, endControlAvailable: true)
+        var application: VoicePeerControl.LocalStatusEnvironment.Application? = .init(pid: pid, launch: launch)
+        var running = true, reads = 0
+        var reasons = [VoicePeerControl.LocalStatusReason]()
+        var environment = VoicePeerControl.LocalStatusEnvironment()
+        environment.application = { application }; environment.isRunning = { running }
+        environment.sessions = { date in precondition(date == launch); reads += 1; return reads == 1 ? current : second }
+        environment.snapshot = { native }
+        environment.trace = { reason, _, _, _ in reasons.append(reason) }
+        func verify(_ status: VoicePeerReceipt.Status, _ reason: VoicePeerControl.LocalStatusReason) {
+            reads = 0; reasons = []
+            let result = VoicePeerControl.localStatus(environment: environment)
+            precondition(result.status == status && reasons == [reason])
+            if status == .active { precondition(result.call?.pid == pid && result.call?.matches(key) == true) }
+        }
+        verify(.active, .active)
+        native.endControlAvailable = false; native.microphone = .muted; native.controlsComplete = false
+        verify(.active, .active)
+        native.microphone = nil; native.controlsComplete = true
+        verify(.unknown, .savedCallControlsMissing)
+        native.controlsComplete = false
+        verify(.unknown, .savedCallControlsMissing)
+        current = [:]; second = [:]; native.controlsComplete = true
+        verify(.inactive, .inactive)
+        native.controlsComplete = false
+        verify(.unknown, .incompleteControlRead)
+        native.controlsComplete = true
+        native.endControlAvailable = true
+        verify(.unknown, .controlsWithoutSavedCall)
+        current = saved; second = [:]
+        verify(.unknown, .ledgerChanged)
+        second = nil
+        verify(.unknown, .ledgerUnavailable)
+        current = nil
+        verify(.unknown, .ledgerUnavailable); precondition(reads == 1)
+        current = saved; second = saved; native.pid = pid + 1
+        verify(.unknown, .processChanged)
+        native.pid = pid; native.accessibilityAllowed = false
+        verify(.unknown, .accessibilityUnavailable)
+        native.accessibilityAllowed = true
+        current = saved.merging(["\(UUID()):\(UUID())": 201_000]) { $1 }; second = current
+        verify(.unknown, .multipleSavedCalls)
+        current = ["malformed": 200_000]; second = current
+        verify(.unknown, .invalidSavedCall)
+        application = nil
+        verify(.unknown, .applicationUnidentified)
+        running = false
+        verify(.inactive, .applicationAbsent)
+        application = .init(pid: pid, launch: launch)
+        var parityCases = 0
+        for ledger in [[:], saved, saved.merging(["\(UUID()):\(UUID())": 201_000]) { $1 }] {
+            for end in [false, true] {
+                for microphone in [Optional<MicrophoneState>.none, .some(.muted), .some(.listening)] {
+                    for complete in [false, true] {
+                        for allowed in [false, true] {
+                            for matchingPID in [false, true] {
+                                current = ledger; second = ledger
+                                native = VoiceSnapshot(pid: matchingPID ? pid : pid + 1, inputRunning: true,
+                                    recorderRunning: false, microphone: microphone, accessibilityAllowed: allowed,
+                                    endControlAvailable: end, controlsComplete: complete)
+                                reads = 0
+                                let actual = VoicePeerControl.localStatus(environment: environment).status
+                                let original: VoicePeerReceipt.Status
+                                if !matchingPID || !allowed { original = .unknown }
+                                else if ledger.count == 1, let id = ledger.first?.key,
+                                        end || microphone != nil, VoicePeerCall(token: id + ":\(pid)") != nil { original = .active }
+                                else { original = ledger.isEmpty && complete && !end && microphone == nil ? .inactive : .unknown }
+                                precondition(actual == original); parityCases += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        print("16 actual local Voice identity diagnostic cases and \(parityCases) original-policy parity cases passed")
     }
 
     @MainActor private static func checkBoundariesAndRetries(in root: URL) async {

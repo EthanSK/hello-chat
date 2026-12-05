@@ -46,8 +46,10 @@ struct SpeakerOutputSettings: Codable, Equatable {
     // A shipped spelling must never switch off previously valid commands.
     // `plurals` (Switch audio's default-on Plurals choice) also adds each prefix's and
     // spelling's PluralForms, such as “Switch outputs”, under the same rule: one at a time,
-    // kept only when it adds no ambiguity or conflict. The result is a derived copy; saved
-    // prefixes and explicit spelling lists are never rewritten. — Claude Opus 5.5
+    // kept only when it adds no ambiguity or conflict. Since 5 December it also adds each
+    // speaker name's PluralForms.namePlural (“Headset” → “Headsets”) the same way. The result
+    // is a derived copy; saved prefixes, names and spelling lists are never rewritten.
+    // — Claude Opus 5.5
     func omittingConflictingBuiltIns(avoiding otherPatterns: [PhrasePattern], plurals: Bool = false, literalPhrases: [String] = []) -> Self {
         var conflicts = SpeakerPhraseConflicts(otherPatterns)
         var settings = self
@@ -76,6 +78,45 @@ struct SpeakerOutputSettings: Codable, Equatable {
                     settings.prefixSpellings?[key]?.removeLast()
                 }
             }
+        }
+        return settings.addingNamePlurals(conflicts: &conflicts, literalPhrases: literalPhrases)
+    }
+
+    // Ethan's missed “Switch audio headsets” (5 December 2026, 00:26:17 GMT): the prefix was
+    // pluralised but the saved name “Headset” was matched only exactly. A name's plural is
+    // skipped when any saved name already has those words, and when any command it would form
+    // lies inside a custom-script phrase. The remaining plurals are first validated together:
+    // ambiguity and conflicts only grow as phrases are added, so when all of them pass, adding
+    // them one at a time would keep every one, and the usual case pays for one validation.
+    // Otherwise each is tried in saved order and kept only when it adds no ambiguity or
+    // conflict, so a plural can never disable a valid speaker command.
+    // Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+    private func addingNamePlurals(conflicts: inout SpeakerPhraseConflicts, literalPhrases: [String]) -> Self {
+        var claimed = Set(destinations.flatMap { Self.lines($0.names) }.map(PhraseList.key))
+        let forms = prefixForms(alternateSpellings: true)
+        var additions: [(destination: Int, plural: String)] = []
+        for (index, destination) in destinations.enumerated() {
+            for name in Self.lines(destination.names) {
+                guard let plural = PluralForms.namePlural(of: name), claimed.insert(PhraseList.key(plural)).inserted,
+                      !forms.contains(where: { PluralForms.appears("\($0.text)\($0.connector) \(plural)", inAny: literalPhrases) })
+                else { continue }
+                additions.append((index, plural))
+            }
+        }
+        func adding(_ chosen: ArraySlice<(destination: Int, plural: String)>, to settings: Self) -> Self {
+            var next = settings
+            for addition in chosen { next.destinations[addition.destination].names += "\n" + addition.plural }
+            return next
+        }
+        guard !additions.isEmpty else { return self }
+        let all = adding(additions[...], to: self)
+        if all.issue == nil, all.conflictingPhrase(using: &conflicts, alternateSpellings: true) == nil { return all }
+        // An already invalid list can't gain anything; skip the per-name checks. — Claude Opus 5.5
+        guard issue == nil, conflictingPhrase(using: &conflicts, alternateSpellings: true) == nil else { return self }
+        var settings = self
+        for index in additions.indices {
+            let next = adding(additions[index...index], to: settings)
+            if next.issue == nil, next.conflictingPhrase(using: &conflicts, alternateSpellings: true) == nil { settings = next }
         }
         return settings
     }
@@ -200,12 +241,16 @@ struct SpeakerOutputSettings: Codable, Equatable {
         return commands(alternateSpellings: alternateSpellings).first { conflicts.contains($0.pattern.text) }?.pattern.text
     }
     // Both recognition engines identify a speaker by its saved output, even when one heard its alias.
-    func receiptTarget(_ spoken: String) -> String? {
+    // With `plurals` (Switch audio's Plurals choice and alternate spellings both on), a name's
+    // PluralForms.namePlural names the same output, so Voice's “headsets” finds H Chat's receipt.
+    // A plural that two outputs would share stays unresolved. — Claude Opus 5.5
+    func receiptTarget(_ spoken: String, plurals: Bool = false) -> String? {
         let words = PhraseList.key(spoken)
         guard !words.isEmpty, issue == nil else { return nil }
         let outputs = Set(destinations.compactMap { destination -> String? in
             let output = destination.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            let forms = Self.lines(destination.names) + [output]
+            let names = Self.lines(destination.names)
+            let forms = names + [output] + (plurals ? names.compactMap(PluralForms.namePlural(of:)) : [])
             return forms.contains(where: { PhraseList.key($0) == words }) ? output.lowercased() : nil
         })
         return outputs.count == 1 ? outputs.first : nil

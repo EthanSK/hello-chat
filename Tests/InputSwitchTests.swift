@@ -158,6 +158,9 @@ import CoreAudio
         check(bare("Switch input. Headset.") == [false], "A split named request still wins")
         check(bare("Switch input to headset. Switch input") == [false, true], "A later bare request after a named one counts")
 
+        namePluralChecks(check, named: named, input: input, owners: patterns, configuration: configuration,
+                         headsetID: headsetID, laptopID: laptopID, devices: (headset.uid, builtIn.uid))
+
         // Saved form: round trip and forward-compatible decoding.
         named.save(to: defaults)
         check(SwitchInputNamedMicrophones.load(from: defaults) == named, "Named microphones persist through restart")
@@ -168,6 +171,86 @@ import CoreAudio
 
         upgradeChecks(check)
         print("InputSwitchTests: \(checks) checks passed")
+    }
+
+    // Named-microphone plurals (Ethan's missed “Switch audio headsets”, 5 December 2026): Switch
+    // input's Plurals choice also hears each saved name with its plural, as Switch audio does.
+    // Pure configuration and detection only; nothing is selected. — Claude Opus 5.5
+    @MainActor static func namePluralChecks(_ check: (Bool, String) -> Void, named: SwitchInputNamedMicrophones, input: [PhrasePattern],
+                                            owners: [PhrasePattern], configuration: PhraseConfiguration,
+                                            headsetID: String, laptopID: String, devices: (headset: String, builtIn: String)) {
+        func dispatch(_ text: String, _ commands: [(pattern: PhrasePattern, output: String)]) -> String? {
+            var detector = StandaloneWake(speakerRoute: true)
+            detector.audio(level: 0.2, seconds: 0.1, at: 0)
+            detector.update(text, at: 1)
+            guard let first = commands.first,
+                  detector.poll(at: 1, phrase: first.pattern.text, similar: false, rejectNegated: true,
+                                patterns: commands.map(\.pattern), directOnly: true, embeddedCommand: true),
+                  let index = detector.acceptedPatternIndex, commands.indices.contains(index) else { return nil }
+            return commands[index].output
+        }
+        let saved = named
+        let plain = named.commands(prefixes: input)
+        let plural = named.commands(prefixes: input, plurals: true, owners: owners)
+        check(dispatch("Switch input to headsets", plain) == nil, "Before: a plural name wasn't heard")
+        check(dispatch("Switch input to headsets", plural) == headsetID, "A plural name selects the same microphone")
+        check(dispatch("Switch input headsets", plural) == headsetID && dispatch("Switch input to headset", plural) == headsetID,
+              "Without a connector, and the singular still works")
+        check(dispatch("Switch microphone to the MacBook Pros", plural) == laptopID, "A multiword name takes the plural of its last word")
+        check(dispatch("Switch input to laptops", plural) == laptopID && dispatch("Switch input to desks", plural) != nil,
+              "Every complete microphone's names take plurals")
+        check(!plural.contains { PhraseList.key($0.pattern.text).hasSuffix("headphoness") || PhraseList.key($0.pattern.text).hasSuffix("scarletts") },
+              "A name already ending in s, and a draft, take no plural")
+        check(Set(plain.map { PhraseList.key($0.pattern.text) }).isSubset(of: Set(plural.map { PhraseList.key($0.pattern.text) })),
+              "Plurals only add phrases")
+        check(named == saved && named.microphones[0].names == ["Headset", "Headphones"], "Saved names are never rewritten")
+        for text in ["Don't switch input to headsets", "I said switch input to headsets", "Switch audio to headsets", "Headsets are great"] {
+            check(dispatch(text, plural) == nil, "Negation, mention and other commands stay separate: " + text)
+        }
+
+        // Prefix plurals come from the prefix pattern's dictionaries; both combine. — Claude Opus 5.5
+        let pluralDictionaries = PhraseDictionaries(savedByTrigger: [:], active: configuration, plurals: CommandPlurals())
+        let pluralPrefixes = configuration.phrases(for: .switchInputPhrase).map {
+            PhrasePattern(slot: .switchInputPhrase, text: $0, similar: true, dictionaries: pluralDictionaries)
+        }
+        check(dispatch("Switch inputs to headsets", named.commands(prefixes: pluralPrefixes, plurals: true, owners: owners)) == headsetID,
+              "A plural prefix and a plural name together")
+
+        // One request, revised from singular to plural, is one occurrence. — Claude Opus 5.5
+        var revised = StandaloneWake(speakerRoute: true)
+        revised.audio(level: 0.2, seconds: 0.1, at: 0)
+        var selections: [String] = []
+        for text in ["Switch input to headset", "Switch input to headsets", "Switch input to headsets."] {
+            revised.update(text, at: 1)
+            if let first = plural.first, revised.poll(at: 1, phrase: first.pattern.text, similar: false, rejectNegated: true,
+                                                      patterns: plural.map(\.pattern), directOnly: true, embeddedCommand: true),
+               let index = revised.acceptedPatternIndex { selections.append(plural[index].output) }
+        }
+        check(selections == [headsetID], "A singular-to-plural revision dispatches once")
+
+        // Other owners keep their words: an explicit phrase reaching the plural word withholds it. — Claude Opus 5.5
+        let owned = named.commands(prefixes: input, plurals: true, owners: owners + [PhrasePattern(text: "Headsets", similar: false)])
+        check(dispatch("Switch input to headsets", owned) == nil && dispatch("Switch input to laptops", owned) == laptopID
+              && dispatch("Switch input to headset", owned) == headsetID, "Only the owned plural is withheld")
+        check(dispatch("Switch input to headsets", plural) == headsetID, "Owners matching earlier words (Switch, Switch input) don't block")
+        let scripted = named.commands(prefixes: input, plurals: true, owners: owners, literalPhrases: ["Switch input to headsets and lights"])
+        check(dispatch("Switch input to headsets", scripted) == nil && dispatch("Switch input to laptops", scripted) == laptopID,
+              "A custom-script phrase keeps its words")
+        check(named.commands(prefixes: input, plurals: true, owners: owners).count == plural.count, "Derivation is stable")
+
+        // Explicit names win, and a plural never makes names ambiguous. — Claude Opus 5.5
+        let explicit = SwitchInputNamedMicrophones(microphones: [SwitchInputMicrophone(names: ["Headset", "Headsets"], uid: devices.headset)])
+        let explicitCommands = explicit.commands(prefixes: input, plurals: true, owners: owners)
+        check(Set(explicitCommands.map { PhraseList.key($0.pattern.text) }).count == explicitCommands.count
+              && explicitCommands.count == explicit.commands(prefixes: input).count, "A saved plural isn't generated again")
+        let nearly = SwitchInputNamedMicrophones(microphones: [SwitchInputMicrophone(names: ["Study"], uid: devices.headset),
+                                                               SwitchInputMicrophone(names: ["Studi"], uid: devices.builtIn),
+                                                               SwitchInputMicrophone(names: ["Kitchen"], uid: SwitchInputMicrophone.commandMicrophone)])
+        let nearlyCommands = nearly.commands(prefixes: input, plurals: true, owners: owners)
+        check(nearly.issue(prefixes: input) == nil && !nearlyCommands.isEmpty
+              && !nearlyCommands.contains { PhraseList.key($0.pattern.text).hasSuffix("studies") }
+              && nearlyCommands.contains { PhraseList.key($0.pattern.text).hasSuffix("kitchens") },
+              "“Studies” would start like “Studi” on another microphone, so only it is left out")
     }
 
     // The 3 December stock phrase becomes the new prefix plus an unchosen Headset entry. Settings only. — Claude Opus 5.5

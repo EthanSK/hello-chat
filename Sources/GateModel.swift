@@ -730,11 +730,18 @@ import SwiftUI
     }
     // Compiled when settings change, not on the audio-frame path, as Switch audio is.
     // Disabled commands keep reserving their words. — Claude Opus 5.5
+    // Name plurals (“Switch input to Headsets”) follow Switch input's Plurals choice and the
+    // alternate-spellings switch, like its prefix plurals. They yield to every other configured
+    // phrase and Switch audio phrase, and to custom-script phrases. Runs after
+    // rebuildSpeakerCommands in updatePhrases, so those speaker phrases are current.
+    // Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
     private func rebuildSwitchInputCommands() {
         let prefixes = switchInputPrefixes
         let issue = switchInputNamedMicrophones.issue(prefixes: prefixes)
         if switchInputNamedIssue != issue { switchInputNamedIssue = issue }
-        configuredSwitchInputCommands = switchInputNamedMicrophones.commands(prefixes: prefixes)
+        configuredSwitchInputCommands = switchInputNamedMicrophones.commands(prefixes: prefixes,
+            plurals: similarPhrases && commandPlurals.isEnabled(.switchInputPhrase),
+            owners: speakerOutputConflictingPhrases + configuredSpeakerCommands.map(\.pattern), literalPhrases: customLiteralPhrases)
         activeSwitchInputCommands = commandAvailability.isEnabled(.switchInputPhrase) ? configuredSwitchInputCommands : []
     }
     private var showChatDetector = ShowChatPhrase()
@@ -2201,7 +2208,7 @@ import SwiftUI
         if let problem = CustomScriptCheck.script(command.executable).problem { throw BridgeError.message(problem) }
         if let problem = CustomScriptCheck.folder(command.workingDirectory ?? "") { throw BridgeError.message(problem) }
         let validated = try CustomScriptPhrases(entries: updated)
-        if let conflict = command.phrases.first(where: { reservesCustomPhrase($0, includeDisabledSpeakers: true) }) {
+        if let conflict = command.phrases.first(where: { reservesCustomPhrase($0, includeDisabledSpeakers: true, includingGeneratedPlurals: false) }) {
             throw BridgeError.message("Another command already uses “\(conflict)”.")
         }
         do { try validated.save(replacing: expected) }
@@ -2226,18 +2233,41 @@ import SwiftUI
     }
 
     // Saved built-in phrases keep precedence even when their command is disabled.
-    func reservesCustomPhrase(_ utterance: String, includeDisabledSpeakers: Bool = false, excluding slot: PhraseSlot? = nil) -> Bool {
+    func reservesCustomPhrase(_ utterance: String, includeDisabledSpeakers: Bool = false, excluding slot: PhraseSlot? = nil,
+                              includingGeneratedPlurals: Bool = true) -> Bool {
         let words = PhraseMatcher.words(utterance)
         let speakers = includeDisabledSpeakers ? configuredSpeakerCommands : activeSpeakerCommands
+        // A new saved custom phrase must have the same priority as an existing one: only
+        // generated plurals yield, never an explicit phrase, spelling or device name. Reuse
+        // the current reservation first, retaining its argument/custom-owner exceptions;
+        // the save-only comparison removes matches absent from the saved forms. No extra
+        // dictionaries or device combinations are built on the recognition path.
+        // Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        let savedDictionaries: PhraseDictionaries? = includingGeneratedPlurals ? nil
+            : PhraseDictionaries(savedByTrigger: phraseDictionaries, active: phraseConfiguration)
+        let savedSpeakerKeys: Set<String>? = savedDictionaries.map { _ in
+            let settings = similarPhrases ? speakerOutputSettings.omittingConflictingBuiltIns(avoiding: speakerOutputConflictingPhrases)
+                : speakerOutputSettings
+            return Set(settings.commands(alternateSpellings: similarPhrases).map { PhraseList.key($0.pattern.text) })
+        }
+        let savedInputKeys: Set<String>? = savedDictionaries.map { dictionaries in
+            let prefixes = switchInputPrefixes.map {
+                PhrasePattern(slot: .switchInputPhrase, text: $0.text, similar: similarPhrases, dictionaries: dictionaries)
+            }
+            return Set(switchInputNamedMicrophones.commands(prefixes: prefixes).map { PhraseList.key($0.pattern.text) })
+        }
         return configuredPatterns.filter { $0.key != slot }.contains { entry in
             if entry.key == .showChatPhrase, customScriptPhrases?.command(for: utterance) != nil { return false }
-            return (entry.key == .rewindVideoPhrase ? configuredRewindPatterns : entry.key == .youtubeVolumePhrase ? configuredVideoVolumePatterns : entry.value).contains {
-                !customOwnsNewStockPhrase($0, slot: entry.key) && !$0.matches(in: words, forReservation: true).isEmpty
+            return (entry.key == .rewindVideoPhrase ? configuredRewindPatterns : entry.key == .youtubeVolumePhrase ? configuredVideoVolumePatterns : entry.value).contains { pattern in
+                guard !customOwnsNewStockPhrase(pattern, slot: entry.key), !pattern.matches(in: words, forReservation: true).isEmpty else { return false }
+                guard let dictionaries = savedDictionaries else { return true }
+                return !PhrasePattern(slot: entry.key, text: pattern.text, similar: similarPhrases, dictionaries: dictionaries)
+                    .matches(in: words, forReservation: true).isEmpty
             }
         }
-            || speakers.contains { !$0.pattern.matches(in: words).isEmpty }
+            || speakers.contains { (savedSpeakerKeys?.contains(PhraseList.key($0.pattern.text)) ?? true) && !$0.pattern.matches(in: words).isEmpty }
             || (slot != .switchInputPhrase && (includeDisabledSpeakers ? configuredSwitchInputCommands : activeSwitchInputCommands)
-                .contains { !$0.pattern.matches(in: words).isEmpty })
+                .contains { (savedInputKeys?.contains(PhraseList.key($0.pattern.text)) ?? true) && !$0.pattern.matches(in: words).isEmpty })
     }
 
     private func customScriptAdmissible(_ utterance: CustomCommandUtterance,
@@ -3546,7 +3576,11 @@ import SwiftUI
         let actions = VoiceAudioAction.allCases.compactMap { action -> (action: VoiceAudioAction, position: Int, slot: PhraseSlot)? in
             let entries = patterns(for: action)
             guard let first = entries.first,
-                  audioPhraseDetectors[action, default: StandaloneWake()].poll(at: Diagnostics.now, phrase: first.pattern.text, similar: similarPhrases, rejectNegated: true, patterns: entries.map(\.pattern), utteranceEnded: utteranceEnded),
+                  audioPhraseDetectors[action, default: StandaloneWake()].poll(at: Diagnostics.now, phrase: first.pattern.text, similar: similarPhrases, rejectNegated: true, patterns: entries.map(\.pattern), utteranceEnded: utteranceEnded,
+                    onDecision: { decision, quiet, stable in
+                        Diagnostics.shared.record("voice.audio.phrase.evaluated", numbers: ["quiet_s": quiet, "stable_s": stable],
+                            info: ["action": action.rawValue, "decision": decision])
+                    }),
                   let detector = audioPhraseDetectors[action], let position = detector.acceptedRange?.lowerBound,
                   let patternIndex = detector.acceptedPatternIndex, entries.indices.contains(patternIndex) else { return nil }
             return (action, position, entries[patternIndex].slot)

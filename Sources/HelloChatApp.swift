@@ -114,7 +114,11 @@ import Darwin
             switch action {
             case "app": target = AppNameSpellings(saved: UserDefaults.standard.object(forKey: AppNameSpellings.defaultsKey)).commandTarget(supplied)
             case "speakerOutput":
-                guard let output = SpeakerOutputSettings.load().receiptTarget(supplied) else { print("unknownSpeaker"); return }
+                // A plural name (“Headsets”) resolves only under the switches recognition uses for
+                // it: Switch audio's Plurals choice and alternate spellings. — Claude Opus 5.5
+                let plurals = CommandPlurals.load().isEnabled(.speakerOutput)
+                    && (UserDefaults.standard.object(forKey: "similarPhrases") as? Bool ?? true)
+                guard let output = SpeakerOutputSettings.load().receiptTarget(supplied, plurals: plurals) else { print("unknownSpeaker"); return }
                 target = output
             case PhraseSlot.spotifyVolumePhrase.rawValue:
                 guard ["normal", "lowered"].contains(supplied) || VolumeAdjustment.receipt(supplied) != nil else { print("invalid"); exit(2) }
@@ -1040,15 +1044,22 @@ struct SpeakerOutputEditor: View {
         let effective = cleaned.omittingConflictingBuiltIns(avoiding: otherPatterns)
         let issue = effective.issue ?? effective.conflictingPhrase(with: otherPatterns).map { "Another command already uses “\($0)”." }
         // Plurals never change validity; they are only kept when unambiguous. The caption names
-        // one that recognition would actually use. — Claude Opus 5.5
+        // one that recognition would actually use: a prefix plural, otherwise a speaker name's
+        // plural after the first phrase, such as “Switch audio to Headsets”. — Claude Opus 5.5
         var example: String?
         if issue == nil {
             func forms(_ settings: SpeakerOutputSettings) -> Set<String> {
                 Set((SpeakerOutputSettings.lines(settings.prefixes) + (settings.prefixSpellings ?? [:]).values.flatMap { $0 }).map(PhraseList.key))
             }
-            let added = forms(cleaned.omittingConflictingBuiltIns(avoiding: otherPatterns, plurals: true, literalPhrases: literalPhrases)).subtracting(forms(effective))
+            let plural = cleaned.omittingConflictingBuiltIns(avoiding: otherPatterns, plurals: true, literalPhrases: literalPhrases)
+            let added = forms(plural).subtracting(forms(effective))
             let spoken = SpeakerOutputSettings.lines(cleaned.prefixes).flatMap { [$0] + (effective.prefixSpellings?[PhraseList.key($0)] ?? []) }
             example = CommandPluralsToggle.example(phrases: spoken) { _, candidate in added.contains(PhraseList.key(candidate)) }
+            if example == nil, let prefix = SpeakerOutputSettings.lines(cleaned.prefixes).first {
+                let saved = Set(cleaned.destinations.flatMap { SpeakerOutputSettings.lines($0.names) }.map(PhraseList.key))
+                example = plural.destinations.lazy.flatMap { SpeakerOutputSettings.lines($0.names) }
+                    .first { !saved.contains(PhraseList.key($0)) }.map { "\(prefix) to \($0)" }
+            }
         }
         return Validation(problem: issue, spellings: effective.prefixSpellings ?? [:], pluralExample: example)
     }

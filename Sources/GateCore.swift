@@ -470,28 +470,47 @@ struct CommandPlurals: Equatable {
     }
 }
 
-// The one plural rule, shared by phrase rows, their spellings, Switch audio prefixes and Switch
-// input names' prefixes. When a phrase of two or more words ends in a listed countable command
-// noun, its plural adds a regular “s” to that last word: “Switch output” → “Switch outputs”.
-// No other English form is generated. A singular determiner keeps its noun singular (“Pause this
-// video”), and a one-word phrase is never inflected, so ordinary words don't become commands.
-// Speaker, microphone and app names are user-owned destinations and stay exactly as saved.
-// — Claude Opus 5.5
+// The plural rules, shared by phrase rows, their spellings, Switch audio prefixes, Switch input
+// names' prefixes and (namePlural) the speaker and microphone names themselves.
+// Command phrases: when a phrase of two or more words ends in a listed countable command noun,
+// its plural adds a regular “s” to that last word: “Switch output” → “Switch outputs”. A
+// singular determiner keeps its noun singular (“Pause this video”), and a one-word phrase is
+// never inflected, so ordinary words don't become commands. Command words are a closed list on
+// purpose: an open rule would also make “Mute Chats” or “Go backs”, and Chat words stay out
+// for H Chat / B Chat discussion safety. App names stay exactly as saved. — Claude Opus 5.5
 enum PluralForms {
-    static let nouns: Set<String> = ["app", "application", "device", "headphone", "input", "mic", "microphone", "output",
-                                     "song", "speaker", "tab", "track", "transcription", "vid", "video", "window"]
+    // “headset”, “earbud” and “earphone” join the audio-device nouns for phrase rows such as
+    // the retired “Switch input headset”. “dot” covers Call/Hang up Dot rows: “Call dots” was
+    // already a shipped spelling, and Ethan saved “Call my dots” himself. — Claude Opus 5.5
+    static let nouns: Set<String> = ["app", "application", "device", "dot", "earbud", "earphone", "headphone", "headset", "input",
+                                     "mic", "microphone", "output", "song", "speaker", "tab", "track", "transcription", "vid", "video", "window"]
     private static let singularDeterminers: Set<String> = ["a", "an", "another", "each", "every", "one", "that", "this"]
     static func plural(of text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let words = PhraseMatcher.words(trimmed)
         guard words.count >= 2, let last = words.last, nouns.contains(last),
-              !singularDeterminers.contains(words[words.count - 2]),
-              let end = trimmed.unicodeScalars.lastIndex(where: { CharacterSet.alphanumerics.contains($0) }) else { return nil }
-        let ending = trimmed.unicodeScalars[end]
-        let suffix = CharacterSet.uppercaseLetters.contains(ending) && ending.properties.changesWhenLowercased ? "S" : "s"
-        let split = trimmed.unicodeScalars.index(after: end)
-        let plural = String(trimmed.unicodeScalars[..<split]) + suffix + String(trimmed.unicodeScalars[split...])
-        return plural.count <= 120 ? plural : nil
+              !singularDeterminers.contains(words[words.count - 2]) else { return nil }
+        return appending("s", to: trimmed, replacingLast: false)
+    }
+    // Ethan, 5 December 2026, after H Chat heard “Switch audio headsets” and did nothing: “The
+    // plural version of any word should trigger it.” Speaker and named-microphone names are
+    // user-chosen, so no noun list can anticipate them. A name's last word takes its regular
+    // English plural instead: Headset → Headsets, Head search → Head searches, Study → Studies.
+    // The full command prefix must still be heard, so a name never becomes a command alone.
+    // A last word that already ends in “s”, contains a digit, is a single letter or a number
+    // word, or follows a singular determiner (“This computer”) stays as saved. Irregular
+    // plurals are not guessed. Callers add the result only when no saved name, other command
+    // or custom-script phrase already has those words. — Claude Opus 5.5
+    static func namePlural(of name: String) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = PhraseMatcher.words(trimmed)
+        guard let last = words.last, last.count >= 2, last.allSatisfy(\.isLetter), !last.hasSuffix("s"),
+              CommandNumber.read([last], at: 0) == nil,
+              words.count < 2 || !singularDeterminers.contains(words[words.count - 2]) else { return nil }
+        if last.hasSuffix("y"), let before = last.dropLast().last, !"aeiou".contains(before) {
+            return appending("ies", to: trimmed, replacingLast: true)
+        }
+        return appending(["x", "z", "ch", "sh"].contains(where: last.hasSuffix) ? "es" : "s", to: trimmed, replacingLast: false)
     }
     // Custom-script phrases are exact and user-owned. A generated form that appears inside one,
     // word for word, is withheld so a built-in plural never starts reserving that phrase.
@@ -503,6 +522,18 @@ enum PluralForms {
             return literal.count >= words.count
                 && (0...(literal.count - words.count)).contains { literal[$0..<($0 + words.count)].elementsEqual(words) }
         }
+    }
+    // Adds `suffix` after the last letter or digit, keeping trailing punctuation after it and
+    // an upper-case ending upper case. `replacingLast` drops that last character first (y → ies).
+    // — Claude Opus 5.5
+    private static func appending(_ suffix: String, to trimmed: String, replacingLast: Bool) -> String? {
+        guard let end = trimmed.unicodeScalars.lastIndex(where: { CharacterSet.alphanumerics.contains($0) }) else { return nil }
+        let ending = trimmed.unicodeScalars[end]
+        let upper = CharacterSet.uppercaseLetters.contains(ending) && ending.properties.changesWhenLowercased
+        let split = trimmed.unicodeScalars.index(after: end)
+        let stem = String(trimmed.unicodeScalars[..<(replacingLast ? end : split)])
+        let plural = stem + (upper ? suffix.uppercased() : suffix) + String(trimmed.unicodeScalars[split...])
+        return plural.count <= 120 ? plural : nil
     }
 }
 
@@ -990,6 +1021,7 @@ struct PhrasePattern: Equatable {
         result.customArgumentKeys = customArgumentKeys
         return result
     }
+    var isSpeakerRestore: Bool { slot == .unsilencePhrase }
     func isBareSpeakerRestore(_ words: ArraySlice<String>) -> Bool {
         guard slot == .unsilencePhrase else { return false }
         let spoken = words.joined()
@@ -1346,6 +1378,14 @@ struct PhraseMatcher {
         guard !expected.isEmpty else { return [] }
         let compact = expected.joined()
         let maxSpan = maximumMatchSpan(expected: expected, similar: similar, ending: ending, dictionaries: dictionaries)
+        // Exact-mode phrases without a natural video variant (every Switch audio and named Switch
+        // input phrase) match only their own compact words. For plain ASCII text, equal strings
+        // are equal bytes, so once an ASCII candidate stops being a byte prefix of the phrase no
+        // longer candidate can equal it: stop growing it there. Name plurals nearly doubled these
+        // phrases on every recognition update. Non-ASCII words keep the full scan, where
+        // canonical equivalence could still join them. PluralPhraseTests compares the results
+        // with the full scan. Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+        let exactASCII = !similar && videoVariants[expected.joined(separator: " ")] == nil && compact.utf8.allSatisfy { $0 < 0x80 }
         var result: [(start: Int, end: Int)] = [], start = min(tokens.count, max(0, startingAt))
         while start < tokens.count {
             // A letter-split inverse cannot execute its embedded silence command.
@@ -1358,7 +1398,7 @@ struct PhraseMatcher {
                 start += 1; continue // A split "un mute" / "un silence" / "un pause" must never also match the opposite command.
             }
             var found = false
-            var candidate = "", exactEnd: Int?, firstVariantEnd: Int?
+            var candidate = "", exactEnd: Int?, firstVariantEnd: Int?, asciiCandidate = exactASCII
             // Preserve exact-over-shorter-dictionary precedence while growing each
             // candidate once; repeated slice joins were in the live main-thread sample.
             // A timed-out exact match still cannot fall back to a shorter spelling.
@@ -1367,6 +1407,12 @@ struct PhraseMatcher {
                 let end = start + length
                 candidate += tokens[end - 1]
                 if candidate == compact { exactEnd = end; break }
+                if exactASCII {
+                    // No variant can match an exact-mode phrase, so only the prefix test remains. — Claude Opus 5.5
+                    asciiCandidate = asciiCandidate && tokens[end - 1].utf8.allSatisfy { $0 < 0x80 }
+                    if asciiCandidate && !compact.utf8.starts(with: candidate.utf8) { break }
+                    continue
+                }
                 if firstVariantEnd == nil,
                    equivalentCompact(candidate, expected: expected, compact: compact,
                                      similar: similar, allowEndAddressEdit: ending, dictionaries: dictionaries),

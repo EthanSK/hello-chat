@@ -221,13 +221,17 @@ struct SwitchInputNamedMicrophones: Codable, Equatable {
     }
 
     // The output is the entry's private ID. Neither UIDs nor names reach diagnostics. — Claude Opus 5.5
-    func commands(prefixes: [PhrasePattern]) -> [(pattern: PhrasePattern, output: String)] {
+    // `plurals` (Switch input's Plurals choice with alternate spellings on) also hears each name's
+    // PluralForms.namePlural, as Switch audio does; see withNamePlurals. — Claude Opus 5.5
+    func commands(prefixes: [PhrasePattern], plurals: Bool = false, owners: [PhrasePattern] = [],
+                  literalPhrases: [String] = []) -> [(pattern: PhrasePattern, output: String)] {
         let forms = Self.prefixForms(prefixes)
         guard issue(forms: forms) == nil else { return [] }
+        let named = plurals ? withNamePlurals(forms: forms, owners: owners, literalPhrases: literalPhrases) : self
         var result: [(pattern: PhrasePattern, output: String)] = [], seen = Set<String>()
         for prefix in forms {
             for connector in Self.connectors {
-                for entry in complete {
+                for entry in named.complete {
                     for name in entry.spokenNames {
                         let phrase = "\(prefix)\(connector) \(name)"
                         if seen.insert(PhraseList.key(phrase)).inserted {
@@ -238,6 +242,66 @@ struct SwitchInputNamedMicrophones: Codable, Equatable {
             }
         }
         return result
+    }
+
+    // A derived copy whose complete pairings also list each name's plural (“Headset” →
+    // “Headsets”), for Ethan's “The plural version of any word should trigger it” (5 December
+    // 2026). Saved names are never rewritten. A plural is skipped when a saved name already has
+    // those words, when a phrase it forms lies inside a custom-script phrase, or when another
+    // command (`owners`: the other configured phrases and Switch audio phrases) matches words
+    // reaching the plural. Only matches reaching that last word count: one ending earlier also
+    // matches the singular phrase, which is existing behavior a plural must not newly block.
+    // The plurals are then validated together, falling back to one at a time in saved order, so
+    // a plural never makes the names ambiguous or disables them. — Claude Opus 5.5
+    private func withNamePlurals(forms: [String], owners: [PhrasePattern], literalPhrases: [String]) -> Self {
+        var claimed = Set(complete.flatMap(\.spokenNames).map(PhraseList.key))
+        var candidates: [(entry: Int, plural: String)] = []
+        for (index, entry) in microphones.enumerated() where entry.isComplete {
+            for name in entry.spokenNames {
+                if let plural = PluralForms.namePlural(of: name), claimed.insert(PhraseList.key(plural)).inserted {
+                    candidates.append((index, plural))
+                }
+            }
+        }
+        guard !candidates.isEmpty else { return self }
+        // Index the owners' finite spellings once, as Switch audio's conflict check does, so the
+        // real matcher runs only for an owner whose spelling equals a phrase's final words. — Claude Opus 5.5
+        var ownersBySpelling: [String: [Int]] = [:]
+        for (index, owner) in owners.enumerated() {
+            let spellings = PhraseMatcher.knownSpellings(for: owner.text, similar: owner.similar, ending: owner.ending, dictionaries: owner.dictionaries)
+            for key in Set(spellings.map(PhraseList.key)) { ownersBySpelling[key, default: []].append(index) }
+        }
+        func ownedElsewhere(_ phrase: String) -> Bool {
+            let words = PhraseMatcher.words(phrase)
+            var suffix = "", possible = Set<Int>()
+            for word in words.reversed() {
+                suffix = word + suffix
+                possible.formUnion(ownersBySpelling[suffix] ?? [])
+            }
+            return possible.contains { owners[$0].matches(in: words).contains { $0.end == words.count } }
+        }
+        let additions = candidates.filter { candidate in
+            !forms.contains { form in
+                Self.connectors.contains { connector in
+                    let phrase = "\(form)\(connector) \(candidate.plural)"
+                    return PluralForms.appears(phrase, inAny: literalPhrases) || ownedElsewhere(phrase)
+                }
+            }
+        }
+        func adding(_ chosen: ArraySlice<(entry: Int, plural: String)>, to named: Self) -> Self {
+            var next = named
+            for addition in chosen { next.microphones[addition.entry].names.append(addition.plural) }
+            return next
+        }
+        guard !additions.isEmpty else { return self }
+        let all = adding(additions[...], to: self)
+        if all.issue(forms: forms) == nil { return all }
+        var named = self
+        for index in additions.indices {
+            let next = adding(additions[index...index], to: named)
+            if next.issue(forms: forms) == nil { named = next }
+        }
+        return named
     }
 
     // One complete replacement list from Agent Control (settings.namedMicrophones), validated

@@ -18,7 +18,7 @@ enum ShowVoiceCommand {
     }
 
     @MainActor static func perform(
-        resolve: () async -> VoicePeerReceipt = { await Task.detached { VoicePeerControl.localStatus() }.value },
+        resolve: () async -> VoicePeerReceipt = { await Task.detached { VoicePeerControl.localStatus(environment: .showVoice) }.value },
         recent: () async -> VoiceTimeline.RecentChat = {
             await Task.detached { VoiceTimeline.mostRecentChat(database: VoiceTimeline.databaseURL()) }.value
         },

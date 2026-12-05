@@ -192,25 +192,75 @@ enum VoicePeerControl {
     }
 
     // Single-Mac actions need actual local Voice evidence without enabling peer control. — GPT-6.1 Sol
-    static func localStatus(role: VoicePeerConfiguration.Role? = nil, schedule: VoicePeerSchedule? = nil) -> VoicePeerReceipt {
-        guard let app = VoiceBridge.currentApplication(), let launch = app.launchDate else {
-            let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
-                .contains { !$0.isTerminated }
+    static func localStatus(role: VoicePeerConfiguration.Role? = nil, schedule: VoicePeerSchedule? = nil,
+                            environment e: LocalStatusEnvironment = .init()) -> VoicePeerReceipt {
+        guard let app = e.application() else {
+            let running = e.isRunning()
+            e.trace?(running ? .applicationUnidentified : .applicationAbsent, nil, nil, nil)
             return .init(status: running ? .unknown : .inactive, role: role, schedule: schedule)
         }
-        let database = VoiceTimeline.databaseURL()
-        let before = VoiceTimeline.sessions(database: database, since: launch)?.startedAtMilliseconds
-        let state = VoiceBridge.snapshot(requireEnd: true)
-        guard state.pid == app.processIdentifier, state.accessibilityAllowed,
-              let before, before == VoiceTimeline.sessions(database: database, since: launch)?.startedAtMilliseconds else {
+        let before = e.sessions(app.launch)
+        let state = e.snapshot()
+        func unknown(_ reason: LocalStatusReason, _ after: [String: Int64]? = nil) -> VoicePeerReceipt {
+            e.trace?(reason, before, after, state)
             return .init(status: .unknown)
         }
+        guard state.pid == app.pid else { return unknown(.processChanged) }
+        guard state.accessibilityAllowed else { return unknown(.accessibilityUnavailable) }
+        guard let before else { return unknown(.ledgerUnavailable) }
+        let after = e.sessions(app.launch)
+        guard before == after else { return unknown(after == nil ? .ledgerUnavailable : .ledgerChanged, after) }
         if let (id, startedAt) = before.first, before.count == 1, state.endControlAvailable || state.microphone != nil,
-           let call = VoicePeerCall(token: id + ":\(app.processIdentifier)") {
+           let call = VoicePeerCall(token: id + ":\(app.pid)") {
+            e.trace?(.active, before, after, state)
             return .init(status: .active, call: call, role: role, startedAtMilliseconds: startedAt, schedule: schedule)
         }
         let absent = before.isEmpty && state.controlsComplete && !state.endControlAvailable && state.microphone == nil
+        let reason: LocalStatusReason = absent ? .inactive : before.count > 1 ? .multipleSavedCalls
+            : !before.isEmpty && state.endControlAvailable == false && state.microphone == nil ? .savedCallControlsMissing
+            : before.isEmpty ? (state.controlsComplete ? .controlsWithoutSavedCall : .incompleteControlRead) : .invalidSavedCall
+        e.trace?(reason, before, after, state)
         return .init(status: absent ? .inactive : .unknown, role: role, schedule: schedule)
+    }
+
+    // Explicit Show Voice can report why its existing identity checks refused. The
+    // old stale-element log described only the AX scan, not the separate ledger/PID
+    // checks. Reuse these exact reads; ordinary observers add no logging or polling.
+    // This instruments an unresolved incident, not a relaxed call guard. — GPT-6.1 Sol
+    enum LocalStatusReason: String {
+        case active, inactive, applicationAbsent, applicationUnidentified, processChanged
+        case accessibilityUnavailable, ledgerUnavailable, ledgerChanged, multipleSavedCalls
+        case savedCallControlsMissing, controlsWithoutSavedCall, incompleteControlRead, invalidSavedCall
+    }
+    struct LocalStatusEnvironment {
+        struct Application { let pid: Int32; let launch: Date }
+        var application: () -> Application? = {
+            guard let app = VoiceBridge.currentApplication(), let launch = app.launchDate else { return nil }
+            return Application(pid: app.processIdentifier, launch: launch)
+        }
+        var isRunning: () -> Bool = {
+            NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").contains { !$0.isTerminated }
+        }
+        var sessions: (Date) -> [String: Int64]? = {
+            VoiceTimeline.sessions(database: VoiceTimeline.databaseURL(), since: $0)?.startedAtMilliseconds
+        }
+        var snapshot: () -> VoiceSnapshot = { VoiceBridge.snapshot(requireEnd: true) }
+        var trace: ((LocalStatusReason, [String: Int64]?, [String: Int64]?, VoiceSnapshot?) -> Void)?
+
+        static var showVoice: Self {
+            var value = Self()
+            value.trace = { reason, before, after, state in
+                Diagnostics.shared.record("show_voice.identity.checked", numbers: [
+                    "saved_calls_before": Double(before?.count ?? -1), "saved_calls_after": Double(after?.count ?? -1),
+                    "pid": Double(state?.pid ?? 0), "scan_nodes": Double(state?.scanNodes ?? 0),
+                    "scan_timeouts": Double(state?.scanTimeouts ?? 0)
+                ], info: ["reason": reason.rawValue, "controls_complete": String(state?.controlsComplete ?? false),
+                          "end_available": String(state?.endControlAvailable ?? false),
+                          "microphone_control": String(state?.microphone != nil),
+                          "scan_failure": state?.scanFailure ?? ""])
+            }
+            return value
+        }
     }
 
     private static func end(_ call: VoicePeerCall, request: VoicePeerMailbox.Request) -> VoicePeerReceipt {

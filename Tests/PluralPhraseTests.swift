@@ -168,7 +168,7 @@ import Foundation
         let namedOff = PhraseMatcher.knownSpellings(for: prefixOff.text, similar: true, ending: false, dictionaries: prefixOff.dictionaries).map(PhraseList.key)
         check(namedOn.contains("switchinputs") && !namedOff.contains("switchinputs"), "Named-microphone prefixes include the plural only when enabled")
 
-        // Switch audio: prefixes take plurals; destination names never do.
+        // Switch audio: prefixes take plurals, and since 5 December so do speaker names. — Claude Opus 5.5
         var speakers = SpeakerOutputSettings()
         speakers.destinations = [SpeakerDestination(names: "kitchen", output: "Fixture kitchen"),
                                  SpeakerDestination(names: "desk", output: "Fixture desk")]
@@ -180,7 +180,8 @@ import Foundation
         func texts(_ settings: SpeakerOutputSettings) -> Set<String> { Set(settings.commands.map { PhraseList.key($0.pattern.text) }) }
         check(texts(plural).contains("switchoutputskitchen") && texts(plural).contains("switchoutputstodesk"), "Switch outputs kitchen is a command")
         check(!texts(plain).contains("switchoutputskitchen"), "Plurals off keeps Switch audio as saved")
-        check(!texts(plural).contains("switchoutputkitchens"), "Destination names are never inflected")
+        check(texts(plural).contains("switchoutputkitchens") && !texts(plain).contains("switchoutputkitchens"),
+              "Speaker names take plurals only with Plurals on")
         check(plural.issue == nil && plural.conflictingPhrase(with: otherPatterns) == nil, "Speaker plurals add no conflict")
         check(texts(plain).isSubset(of: texts(plural)), "Plurals only add commands")
         check(speakers.prefixSpellings == nil, "The saved speaker settings are untouched")
@@ -214,6 +215,176 @@ import Foundation
         let speakerReserved = dictionaries(PhraseConfiguration(rows: speakerRows), literals: ["Use inputs kitchen"])
         check(pattern(.switchInputPhrase, "Use input", speakerReserved).kind(for: "Use inputs") == nil, "Saved speaker phrases reserve their words")
 
+        namePluralChecks(check, otherPatterns: otherPatterns, on: on, off: off)
+        exactScanParityChecks(check)
         print("PluralPhraseTests: \(checks) checks passed")
+    }
+
+    // Ethan's missed “Switch audio headsets” (5 December 2026, 00:26:17 GMT): H Chat heard the
+    // plural, but the saved speaker name “Headset” matched only exactly. Portable names and
+    // fixture outputs only; no personal device is configured. — Claude Opus 5.5
+    static func namePluralChecks(_ check: (Bool, String) -> Void, otherPatterns: [PhrasePattern],
+                                 on: PhraseDictionaries, off: PhraseDictionaries) {
+        // The name rule: the last word's regular plural, only where it is clearly a word. — Claude Opus 5.5
+        for (name, plural) in [("Headset", "Headsets"), ("HEADSET", "HEADSETS"), ("Headset.", "Headsets."), ("JLab", "JLabs"),
+                               ("Head search", "Head searches"), ("Box", "Boxes"), ("Study", "Studies"), ("Day", "Days"),
+                               ("MacBook Pro", "MacBook Pros"), ("Kitchen", "Kitchens")] {
+            check(PluralForms.namePlural(of: name) == plural, "\(name) → \(plural)")
+        }
+        for name in ["Headphones", "Kitchen speakers", "EPOS", "This computer", "Scarlett 18i8", "Scarlet eighteen I eight", "I", "Room 2", ""] {
+            check(PluralForms.namePlural(of: name) == nil, "\(name.debugDescription) stays as saved")
+        }
+        // Command words stay a closed list; device nouns and Dot joined it. — Claude Opus 5.5
+        check(PluralForms.plural(of: "Switch input headset") == "Switch input headsets" && PluralForms.plural(of: "Call the dot") == "Call the dots",
+              "Device nouns and Dot are command nouns")
+        check(PluralForms.plural(of: "Headset") == nil && PluralForms.plural(of: "Mute Chat") == nil && PluralForms.plural(of: "Go back") == nil,
+              "Command phrases keep the one-word, closed-list rule")
+        func pattern(_ slot: PhraseSlot, _ text: String, _ dictionaries: PhraseDictionaries) -> PhrasePattern {
+            PhrasePattern(slot: slot, text: text, similar: true, dictionaries: dictionaries)
+        }
+        check(pattern(.callDotPhrase, PhraseSlot.callDotPhrase.defaultText, on).kind(for: "Call the dots") == .dictionary
+              && pattern(.callDotPhrase, PhraseSlot.callDotPhrase.defaultText, off).kind(for: "Call the dots") == nil,
+              "A Dot spelling's plural follows Plurals")
+
+        // Speaker names, as in the incident: the prefix is heard, then the name with an “s”. — Claude Opus 5.5
+        var speakers = SpeakerOutputSettings()
+        speakers.destinations = [SpeakerDestination(names: "Kitchen\nKitchen speakers", output: "Fixture kitchen"),
+                                 SpeakerDestination(names: "Computer\nThis computer", output: "Fixture computer"),
+                                 SpeakerDestination(names: "Headset\nHeadphones", output: "Fixture headset"),
+                                 SpeakerDestination(names: "Desk monitor", output: "Fixture desk")]
+        let saved = speakers
+        let plain = speakers.omittingConflictingBuiltIns(avoiding: otherPatterns)
+        let plural = speakers.omittingConflictingBuiltIns(avoiding: otherPatterns, plurals: true)
+        check(plural.issue == nil && plural.conflictingPhrase(with: otherPatterns) == nil, "Speaker name plurals add no conflict")
+        check(speakers == saved, "Saved speaker names are never rewritten")
+        func texts(_ settings: SpeakerOutputSettings) -> Set<String> { Set(settings.commands.map { PhraseList.key($0.pattern.text) }) }
+        check(texts(plain).isSubset(of: texts(plural)), "Plurals only add speaker commands")
+        func detect(_ steps: [String], _ settings: SpeakerOutputSettings, timed: Bool = true) -> [String] {
+            var detector = StandaloneWake(speakerRoute: true)
+            detector.audio(level: 0.2, seconds: 0.2)
+            var selected: [String] = []
+            for text in steps {
+                let words = PhraseMatcher.words(text)
+                let timings = words.enumerated().map { index, word in (word: word, start: Double(index) * 0.15, end: Double(index) * 0.15 + 0.12) }
+                detector.update(text, at: 1, timings: timed ? timings : nil)
+                detector.dispatchSpeaker(at: 1, commands: settings.commands) { output, _ in selected.append(output) }
+            }
+            return selected
+        }
+        check(detect(["Switch audio headsets"], plain) == [], "Before: the archived plural matched nothing")
+        check(detect(["Switch audio headsets"], plural) == ["Fixture headset"], "The archived plural now selects the headset")
+        check(detect(["switch K tell it to uh make sure it gets down to look at the log anyway switch audio headset"], plural) == ["Fixture headset"],
+              "The later archived singular still works mid-sentence")
+        check(detect(["Switch audio computer"], plural) == ["Fixture computer"] && detect(["Switch audio to computers"], plural) == ["Fixture computer"],
+              "Singular and plural for another speaker")
+        check(detect(["Switch outputs to headsets"], plural) == ["Fixture headset"], "A plural prefix and a plural name together")
+        check(detect(["Switch audio to desk monitors"], plural) == ["Fixture desk"], "A multiword name takes the plural of its last word")
+        check(!texts(plural).contains { $0.hasSuffix("speakerss") || $0.hasSuffix("headphoness") } && detect(["Switch audio to this computers"], plural) == [],
+              "Plural names and singular-determiner names stay as saved")
+        for text in ["Don't switch audio headsets", "the app didn't switch audio headsets", "I said switch audio headsets", "Headsets are great"] {
+            check(detect([text], plural) == [], "Negation and mention still apply: " + text)
+        }
+        // One request revised between singular and plural is one dispatch, with and without word times. — Claude Opus 5.5
+        for timed in [true, false] {
+            check(detect(["Switch audio headset", "Switch audio headsets", "Switch audio headsets."], plural, timed: timed) == ["Fixture headset"],
+                  "Singular then plural dispatches once (timed: \(timed))")
+            check(detect(["Switch audio headsets", "Switch audio headset"], plural, timed: timed) == ["Fixture headset"],
+                  "Plural then singular dispatches once (timed: \(timed))")
+        }
+
+        // Ownership: explicit names, other commands and custom scripts keep their words. — Claude Opus 5.5
+        var explicit = speakers
+        explicit.destinations[2].names = "Headset\nHeadsets\nHeadphones"
+        let explicitNames = SpeakerOutputSettings.lines(explicit.omittingConflictingBuiltIns(avoiding: otherPatterns, plurals: true).destinations[2].names)
+        check(explicitNames.filter { PhraseList.key($0) == "headsets" }.count == 1, "A saved plural isn't generated again")
+        let owned = speakers.omittingConflictingBuiltIns(avoiding: otherPatterns + [PhrasePattern(text: "Switch audio headsets", similar: false)], plurals: true)
+        check(!texts(owned).contains("switchaudioheadsets") && texts(owned).contains("switchaudiokitchens")
+              && owned.conflictingPhrase(with: otherPatterns) == nil && texts(owned).contains("switchaudioheadset"),
+              "A plural another command owns is withheld, without disabling Switch audio or other plurals")
+        let scripted = speakers.omittingConflictingBuiltIns(avoiding: otherPatterns, plurals: true, literalPhrases: ["Switch audio to headsets and dim lights"])
+        check(!texts(scripted).contains("switchaudiotoheadsets") && !texts(scripted).contains("switchaudioheadsets")
+              && texts(scripted).contains("switchaudiotocomputers"), "A custom-script phrase keeps a name plural out, for that name only")
+        var nearly = SpeakerOutputSettings()
+        nearly.destinations = [SpeakerDestination(names: "Study", output: "Fixture study"), SpeakerDestination(names: "Studi", output: "Fixture other"),
+                               SpeakerDestination(names: "Kitchen", output: "Fixture kitchen")]
+        let nearlyPlural = nearly.omittingConflictingBuiltIns(avoiding: otherPatterns, plurals: true)
+        check(nearly.issue == nil && nearlyPlural.issue == nil && !texts(nearlyPlural).contains("switchaudiostudies")
+              && texts(nearlyPlural).contains("switchaudiokitchens"), "“Studies” would start like “Studi”, so only it is left out")
+        var invalid = speakers
+        invalid.destinations.append(SpeakerDestination(names: "Kitchen", output: "Fixture other"))
+        check(invalid.omittingConflictingBuiltIns(avoiding: otherPatterns, plurals: true).commands.isEmpty, "An ambiguous list gains nothing")
+
+        // Receipts: Voice's spoken name maps to the output only with plurals on. — Claude Opus 5.5
+        check(speakers.receiptTarget("Headsets") == nil && speakers.receiptTarget("Headsets", plurals: true) == "fixture headset"
+              && speakers.receiptTarget("headset", plurals: true) == "fixture headset" && speakers.receiptTarget("This computers", plurals: true) == nil,
+              "Receipt names follow the same rule")
+
+        // Highlighting uses the same compiled phrases. — Claude Opus 5.5
+        let runs = PhraseHighlights.runs(in: "Okay, switch audio headsets.", phrase: "", similar: false, patterns: plural.commands.map(\.pattern))
+        check(runs.filter { $0.kind != nil }.map(\.text) == ["switch audio headsets"], "The plural is highlighted as heard")
+        check(PhraseHighlights.runs(in: "switch audio headsets", phrase: "", similar: false, patterns: plain.commands.map(\.pattern)).allSatisfy { $0.kind == nil },
+              "Without plurals nothing is highlighted")
+    }
+
+    // PhraseMatcher stops growing an ASCII candidate for an exact-mode phrase once it is no longer
+    // a prefix of the phrase. This oracle is the full scan as it was before (each start grows to
+    // the phrase's span; only an exact compact match counts; a split “un” is skipped for control
+    // and video phrases), run on a seeded corpus with ASCII, accented and combining-mark words,
+    // with and without word times. Ranges must be identical. — Claude Opus 5.5
+    static func exactScanParityChecks(_ check: (Bool, String) -> Void) {
+        func fullScan(_ tokens: [String], _ phrase: String, timings: [(word: String, start: Double, end: Double)]?) -> [(start: Int, end: Int)] {
+            let expected = PhraseMatcher.words(phrase), compact = expected.joined(), spoken = expected.joined(separator: " ")
+            let span = PhraseMatcher.maximumMatchSpan(expected: expected, similar: false, ending: false, dictionaries: .init())
+            var result: [(start: Int, end: Int)] = [], start = 0
+            while start < tokens.count {
+                let splitUn = start > 0 && tokens[start - 1] == "un" || start > 1 && tokens[start - 2] == "u" && tokens[start - 1] == "n"
+                if splitUn, PhraseMatcher.controlPhrases.contains(spoken) || PhraseMatcher.videoPhrases.contains(spoken),
+                   expected.first?.hasPrefix("un") == false { start += 1; continue }
+                var candidate = "", end: Int?
+                for length in 1...min(span, tokens.count - start) {
+                    candidate += tokens[start + length - 1]
+                    if candidate == compact { end = start + length; break }
+                }
+                if let end, PhraseMatcher.closeInTime(start: start, end: end, tokens: tokens, timings: timings) {
+                    result.append((start, end)); start = end
+                } else { start += 1 }
+            }
+            return result
+        }
+        let phrases = ["Switch audio to Headset", "Switch audio Headsets", "Switch outputs to Desk monitors", "Switch input to the MacBook Pros",
+                       "Change audio to Kitchen", "Switch back now to the Bose", "Switch audio to Café", "Switch audio to cafe\u{301}",
+                       "Switch audio to JLab GO Work Pops", "Mute Chat", "Switch audio to switch audio"]
+        let vocabulary = ["switch", "audio", "to", "headset", "headsets", "outputs", "desk", "monitors", "input", "the", "macbook", "pros",
+                          "change", "kitchen", "back", "now", "bose", "café", "cafe\u{301}", "cafe", "\u{301}", "switchaudio", "s", "un", "u", "n",
+                          "mute", "chat", "pause", "video", "jlab", "go", "work", "pops", "please", "don", "t"]
+        var seed: UInt64 = 0x5EED_2026_1205
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        var compared = 0, mismatches = 0
+        for round in 0..<4000 {
+            var tokens = (0..<next(14)).map { _ in vocabulary[next(vocabulary.count)] }
+            if round % 3 == 0 {
+                let phrase = phrases[next(phrases.count)]
+                tokens.insert(contentsOf: PhraseMatcher.words(phrase), at: next(tokens.count + 1))
+            }
+            let timed = round % 2 == 0
+            let timings = timed ? tokens.enumerated().map { (word: $0.element, start: Double($0.offset) * (round % 4 == 0 ? 1.7 : 0.2),
+                                                             end: Double($0.offset) * (round % 4 == 0 ? 1.7 : 0.2) + 0.15) } : nil
+            for phrase in phrases {
+                let fast = PhraseMatcher.matches(in: tokens, phrase: phrase, similar: false, timings: timings)
+                let full = fullScan(tokens, phrase, timings: timings)
+                compared += 1
+                if fast.map({ [$0.start, $0.end] }) != full.map({ [$0.start, $0.end] }) { mismatches += 1 }
+            }
+        }
+        check(mismatches == 0, "The exact-phrase early stop matches the full scan (\(mismatches) of \(compared) differ)")
+        let joined = ["switch", "audio", "to", "cafe", "\u{301}"]
+        check(PhraseMatcher.matches(in: joined, phrase: "Switch audio to Café", similar: false).count == 1
+              && fullScan(joined, "Switch audio to Café", timings: nil).count == 1,
+              "A combining mark after a separator keeps the full scan's canonical match")
+        check(PhraseMatcher.matches(in: ["pause", "the", "video"], phrase: "Pause video", similar: false).count == 1,
+              "Exact mode's natural video variants keep the full scan")
     }
 }
