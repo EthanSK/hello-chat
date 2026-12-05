@@ -258,17 +258,16 @@ import SwiftUI
         guard age.isFinite else { return nil }
         let spokenAt = SpeechFrameFreshness.spokenAt(capturedAt: listener.resultCapturedAt,
             hostNow: Diagnostics.now, wallNow: now, modelAge: age)
-        // A title/duration deliberately waits for Nemotron's existing two-second model
-        // pause. Do not expire it merely for that pause, or extend a stale queued frame.
-        // Ordinary commands and other recognition backends keep their previous clock. — GPT-6.1 Sol
-        // Completed custom utterances arrive after onFrame consumes finalValueFrame.
-        // Their detector already waited for this same existing model pause; retain
-        // that finalization credit independently of unrelated command evaluation.
-        // The captured-frame deadline and excess word age are still enforced below.
-        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        // A timed provider can finalize arguments on its model pause. Across a
+        // rollover any pending owner can require the same measured quiet, even
+        // a fixed Unmute waiting to see whether an argument follows. Subtract
+        // only that deliberate wait from word age; the frame deadline still holds.
         let finalizedCustomUtterance = action == "customScript" && finalizedArgument
-        let finalizationPause = finalizedArgument && (finalValueFrame || finalizedCustomUtterance)
-            && (runningSpeechModel.usesTimedCommandGrouping || finalizedCustomUtterance && commandContext.hasNativeQuietCompletion) ? SpeechOnset.pauseSeconds : 0
+        let waitedForModel = finalizedArgument && (finalValueFrame || finalizedCustomUtterance)
+            && runningSpeechModel.usesTimedCommandGrouping
+        let waitedAfterRollover = frozenEnd != nil && commandContext.quietCompleted
+            && (!finalizedCustomUtterance || runningSpeechModel.usesTimedCommandGrouping || commandContext.hasNativeQuietCompletion)
+        let finalizationPause = waitedForModel || waitedAfterRollover ? SpeechOnset.pauseSeconds : 0
         let dispatchBefore = SpeechFrameFreshness.commandDeadline(frameDeadline: listener.liveFrameDeadline,
             modelAge: age, finalizationPause: finalizationPause)
         let expired = dispatchBefore.map({ Diagnostics.now <= $0 }) == false
@@ -3811,6 +3810,10 @@ import SwiftUI
         guard hasCommandFixtureHome else { return }
         listener.commandFixtureDiscardAndRecoverStaleFrame()
         commandFixtureTiming = SpeechTimingTracker(); commandFixtureAudioTime = 0
+    }
+    func commandFixtureRunningModel(_ model: SpeechModel) {
+        guard hasCommandFixtureHome else { return }
+        speechSelection = SpeechModelSelection(saved: model, canRun: { _ in true })
     }
     func commandFixtureQuiet(seconds: Double, capturedAt: Double, inputTime: Double, deadline: Double, nativeCustomGrouping: Bool = true, level: Double = 0) {
         guard hasCommandFixtureHome else { return }

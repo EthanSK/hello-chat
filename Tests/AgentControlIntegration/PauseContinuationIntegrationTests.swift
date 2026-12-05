@@ -559,6 +559,107 @@ import FluidAudio
         }
     }
 
+    func testPendingQuietUsesTheOriginalLiveFrameHorizonAcrossBackends() async throws {
+        try await withModel { model in
+            var actions: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in actions.append(action) })
+            model.similarPhrases = true
+            let original = try XCTUnwrap(model.customCommands)
+            let script = CustomScriptPhrases.Command(name: "Production quiet deadline", phrases: ["Fixture green canvas"],
+                executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+            try model.saveCustomCommand(script, at: nil, replacing: original)
+            defer { if let current = model.customCommands, let i = current.firstIndex(of: script) { try? model.removeCustomCommand(at: i, replacing: current) } }
+            let families = [("Show chat fixture kitchen", PhraseSlot.showChatPhrase.rawValue),
+                            ("Rewind video", PhraseSlot.rewindVideoPhrase.rawValue),
+                            ("Unmute", VoiceAudioAction.unsilenceSpeakers.rawValue), ("Switch input", PhraseSlot.switchInputPhrase.rawValue),
+                            ("Fixture green canvas", "customScript")]
+            for (backend, rate) in [(SpeechModel.nemotron560, 44_100.0), (.appleLocal, 48_000.0), (.parakeet320, 96_000.0)] {
+                model.commandFixtureRunningModel(backend)
+                XCTAssertEqual(model.runningSpeechModel, backend)
+                let horizon = try XCTUnwrap(SpeechFrameFreshness(liveSampleRate: rate).maximumAge)
+                let timed = backend.usesTimedCommandGrouping
+                for (phrase, action) in families {
+                    for condition in ["continuous quiet", "stale frame", "stale words", "speech resumed"] {
+                        actions.removeAll()
+                        let old = self.prefixSpans(phrase), last = old.last!.end
+                        let age = condition == "stale words" ? SpeechOnset.pauseSeconds + horizon + 0.5 : (condition == "speech resumed" ? 3.1 : 2.5)
+                        let at = Diagnostics.now
+                        let finish = condition == "stale frame" ? at - horizon - 0.2 : at
+                        let spoken = finish - age
+                        _ = model.commandFixtureFrame(phrase, reset: true, timings: old, capturedAt: spoken,
+                            inputAudioTime: last, liveDeadline: spoken + horizon, nativeCustomGrouping: timed,
+                            genuineFinalCount: 0, finalizedWordCount: old.count)
+                        XCTAssertTrue(actions.isEmpty)
+                        _ = model.commandFixtureBoundary(pause: 0.8, capturedAt: spoken + 0.8,
+                            inputAudioTime: last + 0.8, continuousRollover: true)
+                        if condition == "speech resumed" {
+                            model.commandFixtureQuiet(seconds: 0.1, capturedAt: spoken + 0.9, inputTime: 0.1,
+                                deadline: spoken + 0.9 + horizon, nativeCustomGrouping: timed, level: 0.2)
+                        }
+                        model.commandFixtureQuiet(seconds: age - 0.8, capturedAt: finish, inputTime: age - 0.8,
+                            deadline: finish + horizon, nativeCustomGrouping: timed)
+                        model.commandFixtureQuiet(seconds: 0.05, capturedAt: finish + 0.05, inputTime: age - 0.75,
+                            deadline: finish + 0.05 + horizon, nativeCustomGrouping: timed)
+                        XCTAssertEqual(actions, condition == "continuous quiet" ? [action] : [], "\(backend) / \(rate) Hz / \(phrase) / \(condition)")
+                        // A Voice audio owner clears its synchronous busy flag on its
+                        // task, including when the private sink handled every action.
+                        let ready = Diagnostics.now + 2
+                        while model.busy, Diagnostics.now < ready { await Task.yield() }
+                        XCTAssertFalse(model.busy)
+                    }
+                }
+            }
+        }
+    }
+
+    func testAppleFinalTriviaPreservesNewlinesAndOpeningQuotesAcrossRotation() async throws {
+        try await withModel { model in
+            model.commandFixtureRunningModel(.appleLocal)
+            model.commandFixtureVoicePresence(.active, session: "fixture-active-call")
+            model.similarPhrases = true
+            var actions: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in actions.append(action) })
+            let original = try XCTUnwrap(model.customCommands)
+            let script = CustomScriptPhrases.Command(name: "Native LF continuation", phrases: ["Fixture green canvas"],
+                executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+            try model.saveCustomCommand(script, at: nil, replacing: original)
+            defer { if let current = model.customCommands, let i = current.firstIndex(of: script) { try? model.removeCustomCommand(at: i, replacing: current) } }
+            for newline in ["\n", "\r\n", "\u{2028}"] {
+                let prior = "Green." + newline
+                for opening in ["", "“"] {
+                    actions.removeAll()
+                    let (partial, retired) = try await self.appleRetirement(earlierFinal: prior, tail: opening + "Pie")
+                    let host = Diagnostics.now - 0.4
+                    try self.publishApple(partial, model, reset: true, host: host - 0.1)
+                    try self.publishApple(retired, model, host: host)
+                    XCTAssertTrue(actions.isEmpty)
+                    _ = model.commandFixtureBoundary(pause: nil, capturedAt: host, inputAudioTime: retired.inputAudioTime!, continuousRollover: true)
+                    let right = self.prefixSpans("chart")
+                    _ = model.commandFixtureFrame("chart.", timings: right, finalized: true, capturedAt: host + 0.2,
+                        inputAudioTime: right.last!.end, liveDeadline: host + 5, completedCustom: [.init("chart.")],
+                        nativeCustomGrouping: false, genuineFinalCount: 1, finalizedWordCount: 1)
+                    XCTAssertEqual(actions, opening.isEmpty ? [PhraseSlot.sleepPhrase.rawValue] : [])
+                }
+                actions.removeAll()
+                let host = Diagnostics.now - 2.8
+                let (partial, retired) = try await self.appleRetirement(earlierFinal: prior, tail: "Fixture" + newline + "green")
+                try self.publishApple(partial, model, reset: true, host: host - 0.1)
+                try self.publishApple(retired, model, host: host)
+                _ = model.commandFixtureBoundary(pause: nil, capturedAt: host, inputAudioTime: retired.inputAudioTime!, continuousRollover: true)
+                let right = self.prefixSpans("canvas")
+                _ = model.commandFixtureFrame("canvas", timings: right, capturedAt: host + 0.2,
+                    inputAudioTime: right.last!.end, liveDeadline: host + 5, nativeCustomGrouping: false, genuineFinalCount: 0, finalizedWordCount: 1)
+                XCTAssertTrue(actions.isEmpty)
+                _ = model.commandFixtureBoundary(pause: 0.8, capturedAt: host + 1.0, inputAudioTime: right.last!.end + 0.8, continuousRollover: true)
+                for offset in [0.0, 0.05] {
+                    model.commandFixtureQuiet(seconds: offset == 0 ? 1.7 : 0.05, capturedAt: host + 2.7 + offset,
+                        inputTime: 1.7 + offset, deadline: host + 5, nativeCustomGrouping: false)
+                }
+                XCTAssertEqual(actions, ["customScript"], "Fully proven native words following the prior final keep the literal script open until quiet")
+            }
+        }
+    }
+
     func testNativePointTimestampsSurviveRolloverWithoutTrustingArrivalFallbacks() async throws {
         for hasHostClock in [true, false] {
             var view = CommandRecognitionContext(), tracker = SpeechTimingTracker()

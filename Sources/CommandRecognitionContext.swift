@@ -50,14 +50,14 @@ struct CommandRecognitionContext {
     private(set) var quietCompleted = false
     mutating func observePendingAudio(level: Double, seconds: Double, capturedAt: Double?) {
         guard needsFreshWords, let capturedAt, capturedAt.isFinite, let last = previousLastHost,
-              capturedAt >= last, anchor != nil else { canCompleteFrozen = false; return }
+              capturedAt >= last, anchor != nil else { canCompleteFrozen = false; quietCompleted = false; return }
         if level < 0.02 {
             pendingQuiet += max(0, seconds)
         } else {
             pendingQuiet = 0
             resumedBeforeWords = true
         }
-        canCompleteFrozen = level < 0.02
+        canCompleteFrozen = level < 0.02 && !resumedBeforeWords
         quietCompleted = canCompleteFrozen && pendingQuiet + 1e-9 >= SpeechOnset.pauseSeconds
             && capturedAt - last + 1e-9 >= SpeechOnset.pauseSeconds
     }
@@ -142,8 +142,9 @@ struct CommandRecognitionContext {
         var finals: [CustomCommandUtterance] = []
         guard !needsFreshWords else { return finals }
         for segment in native {
+            let logicalText = Self.softLines(segment.text)
             let start = prefixCount + segment.wordRange.lowerBound, end = prefixCount + segment.wordRange.upperBound
-            guard start >= prefixCount, end <= spans.count, start < end, spans[start..<end].map(\.word) == PhraseMatcher.words(segment.text) else {
+            guard start >= prefixCount, end <= spans.count, start < end, spans[start..<end].map(\.word) == PhraseMatcher.words(logicalText) else {
                 genuineUtteranceStart = nil
                 continue
             }
@@ -152,14 +153,14 @@ struct CommandRecognitionContext {
                 let finalText: String?
                 if knownStart < prefixCount {
                     finalText = Self.afterGenuineFinal(frozenText, at: knownStart, previousTrivia: previousFinalTrivia)
-                        .map { $0 + " " + segment.text }
+                        .map { $0 + " " + logicalText }
                 } else {
-                    finalText = Self.afterGenuineFinal(segment.text, at: max(0, knownStart - start), previousTrivia: previousFinalTrivia)
+                    finalText = Self.afterGenuineFinal(logicalText, at: max(0, knownStart - start), previousTrivia: previousFinalTrivia)
                 }
                 if let finalText { finals.append(.init(finalText, wordRange: knownStart..<end)) }
             }
             genuineUtteranceStart = end
-            previousFinalTrivia = Self.trailingTrivia(segment.text)
+            previousFinalTrivia = Self.trailingTrivia(logicalText)
         }
         return finals
     }
