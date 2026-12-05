@@ -406,8 +406,13 @@ import SwiftUI
         let deadline = f.clock.wallBase + f.clock.time + 2
         _ = try await f.coordinator.authorizeBridgeSend(event: event, instance: f.coordinator.instance,
             request: relay.request.id, relayThread: relay.thread, expiresAt: deadline, preview: true)
-        return try await f.coordinator.authorizeBridgeSend(event: event, instance: f.coordinator.instance,
+        var grant = try await f.coordinator.authorizeBridgeSend(event: event, instance: f.coordinator.instance,
             request: relay.request.id, relayThread: relay.thread, expiresAt: deadline)
+        let digest = SHA256.hash(data: Data(relay.request.prompt.utf8)).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(grant["messageSHA256"] as? String, digest)
+        XCTAssertNil(grant["message"], "The signed app's control mailbox never contains the reply")
+        grant["message"] = relay.request.prompt
+        return grant
     }
     private func arrive(_ f: Fixture, event: UUID, envelope: [String: Any]) async throws {
         let relay = try XCTUnwrap(f.relays.latest), message = try XCTUnwrap(envelope["message"] as? String)

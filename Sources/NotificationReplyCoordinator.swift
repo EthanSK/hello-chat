@@ -412,10 +412,12 @@ import Foundation
             relay.sendClaimed = true
             publish(session)
         }
+        let message = try origin.candidateMessage(event: event, spokenText: session.spokenText, body: body, typed: session.core.typedReply)
+        let digest = SHA256.hash(data: Data(message.utf8)).map { String(format: "%02x", $0) }.joined()
         return ["eventID": event.uuidString.lowercased(), "instance": instance.uuidString.lowercased(),
                 "bridgeRequestID": request.uuidString.lowercased(), "relayThreadID": relayThread.uuidString.lowercased(),
                 "threadID": session.thread.uuidString.lowercased(),
-                "message": try origin.candidateMessage(event: event, spokenText: session.spokenText, body: body, typed: session.core.typedReply),
+                "messageSHA256": digest,
                 "sendBeforeWall": min(relay.expires, expiresAt)]
     }
 

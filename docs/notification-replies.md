@@ -148,12 +148,12 @@ unavailable, H Chat reports the attempted delivery as unavailable. There is no s
 route or automatic retry.
 
 Agent Bridge owns the empty, unpinned Sol relay and background Desktop wake. It asks the signed
-running H Chat app for fresh authorization at the native send boundary using
+running H Chat app for fresh authorization before review and again at the native send boundary using
 `notificationReply.authorizeBridgeSend`. The request binds `eventID`, `instance`,
 `bridgeRequestID` and `relayThreadID`. H Chat checks the final FIFO acknowledgement, End-finished
 body, current Voice/readiness, lease, dismissal, Desktop PID/executable, expiry, question and
 newer-user boundary. A durable event claim refuses a duplicate. Agent Bridge correlates the
-returned request, relay, recipient, exact text and deadline before invoking Codex's native
+returned request, relay, recipient, exact message digest and deadline before invoking Codex's native
 messaging tool once.
 
 Saved arrival requires ONLY the expected native `response_item/function_call_output` from
