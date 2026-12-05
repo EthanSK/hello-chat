@@ -850,10 +850,10 @@ import FluidAudio
     private func appleRetirement(earlierFinal: String? = nil, tail: String, genuineTail: Bool = false) async throws -> (SpeechUpdate, SpeechUpdate) {
         guard #available(macOS 26.0, *) else { throw XCTSkip("Apple SpeechAnalyzer requires macOS 26") }
         let provider = AppleLocalSpeech()
-        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false))
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true))
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1600))
         buffer.frameLength = 1600
-        buffer.floatChannelData![0].update(repeating: 0, count: 1600)
+        buffer.int16ChannelData![0].update(repeating: 0, count: 1600)
         func spans(_ text: String, from base: Double) -> [SpeechOccurrenceTimings.Span] {
             PhraseMatcher.words(text).enumerated().map {
                 let start = base + Double($0.offset) * 0.14
