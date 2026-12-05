@@ -142,28 +142,19 @@ handoff. The original three-second callback must still be valid at that reservat
 relay then owns the existing sixty-second arrival bound and gets a fresh guarded send request;
 it does not reuse an expired client callback.
 
-The app asks the documented stdio protocol for the source's authoritative first turn with
-`thread/turns/list`, ascending order, then forks BEFORE that turn. It requires an ordinary,
-non-ephemeral, unpinned idle fork, an independently empty turns page with no next cursor, and a
-persisted metadata-only rollout after orderly creator EOF. It never copies user history or starts
-a headless model turn. Goal continuation is deferred; any inherited goal is cleared ONLY on the
-new owned relay and re-read absent before wake. The source goal and selected model stay unchanged.
+H Chat submits the exact reply to the local Agent Bridge CLI after this reservation. Notification
+delivery requires Agent Bridge 4.17.1 or later. When the CLI or its local notification protocol is
+unavailable, H Chat reports the attempted delivery as unavailable. There is no second delivery
+route or automatic retry.
 
-Only a fixed broker prompt containing identifiers is queued to that temporary chat. No microphone
-body is included. `codex://threads/wake/<relayUUID>` asks the running Desktop to resume that broker
-without navigation, using its normal host tools. A broker queue receipt does not establish that
-the target chat accepted or received the reply.
-
-The broker must use ONE `functions.exec` orchestration with a fresh request UUID to call
-`notificationReply.claimRelaySend` through the existing signed app mailbox. Required arguments are
-`eventID`, `instance` and `relayThreadID`. The app rechecks the exact registered relay, final FIFO
-acknowledgement, End-finished body, current Voice/readiness, lease, dismissal, desktop PID/executable,
-expiry, question and newer-user boundary before disclosing a data-only exact envelope once.
-A durable second claim refuses a duplicate even with a different request UUID. The result contains
-`eventID`, `instance`, `relayThreadID`, `threadID`, `message` and `sendBeforeWall`. Without another
-model step or intervening tool, the same exec verifies the finite deadline and calls the native
-`send_message_to_thread` once, passing message as opaque data. Missing tools, refused/accepted-only
-receipts, expiry and unknown outcomes cannot cause a resend or an original-queue fallback.
+Agent Bridge owns the empty, unpinned Sol relay and background Desktop wake. It asks the signed
+running H Chat app for fresh authorization before review and again at the native send boundary using
+`notificationReply.authorizeBridgeSend`. The request binds `eventID`, `instance`,
+`bridgeRequestID` and `relayThreadID`. H Chat checks the final FIFO acknowledgement, End-finished
+body, current Voice/readiness, lease, dismissal, Desktop PID/executable, expiry, question and
+newer-user boundary. A durable event claim refuses a duplicate. Agent Bridge correlates the
+returned request, relay, recipient, exact message digest and deadline before invoking Codex's native
+messaging tool once.
 
 Saved arrival requires ONLY the expected native `response_item/function_call_output` from
 `codex_app/send_message_to_thread`, the exact registered relay UUID and the complete canonically
@@ -174,16 +165,14 @@ revoked readiness suppresses navigation. A navigation failure never resends or c
 Delivery may arrive between the origin agent's actions; this cannot cancel an in-flight tool or
 promise zero latency.
 
-The private snapshot additionally advertises `outcomeProtocolVersion:1`, exact `turnID` (UUID or empty string), `questionID`, `releaseAcknowledged`, `replyAccepted` and `delivery`. Delivery contains `state` (`not-submitted`, `pending`, `arrived` or `unconfirmed`), `sendClaimed`, original immutable `sendBeforeWall`, and `observeBeforeWall`. Observation is null until exact native acceptance, then one immutable accepted-time plus the existing sixty-second arrival allowance. Action/claim expiry is never extended. Native acceptance requires the exact owned source/turn/tool/local target, complete envelope digest, success result and valid action timestamps, not model prose. A delayed receipt is compared with the actual read-time clock; an archive error cannot erase that proof.
+The private snapshot additionally advertises `outcomeProtocolVersion:1`, exact `turnID` (UUID or empty string), `questionID`, `releaseAcknowledged`, `replyAccepted` and `delivery`. Delivery contains `state` (`not-submitted`, `pending`, `arrived` or `unconfirmed`), `sendClaimed`, original immutable `sendBeforeWall`, and `observeBeforeWall`. Observation is null until exact native acceptance, then one immutable accepted-time plus the existing sixty-second arrival allowance. Action/claim expiry is never extended. Native acceptance requires the exact owned source/turn/tool/local target, complete envelope digest, success result and valid action timestamps, not model prose. A delayed receipt is compared with the actual read-time clock.
 
 A question producer observes only this original private status after literal FIFO finalization, while yielding its own tool so arrival can reach the busy source. It never renews status, claims, sends, retries or interprets metadata as permission. Missing state and observation uncertainty do not mean No or prove no reply. Authoritative closed-unsent or terminal-unconfirmed outcomes can inform the still-needed question workflow, after checking newer input.
 
-The existing file-watcher mechanism observes the relay's matching terminal turn before archiving ONLY
-that app-owned chat. A private metadata-only cleanup record permits a later app startup/prepare to
-finish an interrupted archive; it contains no reply body and can never authorize a send. Failed
-cleanup stays unconfirmed and never retries delivery. The broker is explicitly unpinned, silent,
-has an empty final response and performs no other work. Live microphone and natural relay acceptance
-remain distinct from protocol fixtures and the separately recorded synthetic host-tool proof.
+Both Agent Bridge follow-ups and H Chat notification replies keep their completed helpers
+unpinned in the normal Codex chat history. The helper transcript retains its reviewed message.
+Agent Bridge removes the temporary private send payload after claim or expiry, independently of
+the chat's retention. Live microphone acceptance remains separate from transport fixtures.
 
 H Chat admits at most one listening/composing notification at a time. After its decision, it freezes
 the old event's body/origin and stops feeding it speech; the old event may await release acknowledgement

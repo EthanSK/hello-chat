@@ -109,16 +109,7 @@ import Foundation
     private var originTasks: [UUID: Task<Void, Never>] = [:]
     private var originAgain: Set<UUID> = []
     private var deliveryTasks: [UUID: Task<Void, Never>] = [:]
-    private var relayCleanupTasks: [UUID: Task<Void, Never>] = [:]
-    var queueCommand: ([String]) throws -> Int32 = NotificationReplyCoordinator.runQueue
-    var provisionRelay: (NotificationReplyOrigin, URL, () -> Bool) throws -> NotificationReplyRelay = NotificationReplyRelay.prepare
-    var wakeRelay: (Int32, UUID) async -> Bool = { pid, id in
-        guard let link = URL(string: "codex://threads/wake/" + id.uuidString.lowercased()) else { return false }
-        return await VoiceBridge.openChat(pid, link, activate: false)
-    }
-    var archiveRelay: (NotificationReplyRelay, URL) throws -> Void = { try $0.archive(executable: $1) }
-    // A scheduling boundary for deterministic transport fixtures, not an app/UI action.
-    var beforeRelayObservation: () -> Void = {}
+    var submitRelay: (NotificationReplyBridge.Request) throws -> NotificationReplyBridge.Receipt = NotificationReplyBridge.submit
     var clock: () -> Double = { Diagnostics.now }
     var wallClock: () -> Double = { Date().timeIntervalSince1970 }
     var captureOrigin: (UUID, UUID?, String) async throws -> NotificationReplyOrigin = { thread, turn, question in
@@ -155,11 +146,9 @@ import Foundation
         self.settings = settings ?? NotificationReplySettings()
         files = NotificationReplyFiles(directory: directory)
         self.settings.changed = { [weak self] in self?.cancelAll("settings-changed") }
-        recoverRelayCleanup()
     }
 
     func prepare(event: UUID, thread: UUID, turn: UUID?, question: String, spokenText: String, manualFinish: Bool = false, stopSpeaking: Bool = false, expiresAt: Double = .infinity) async throws -> [String: Any] {
-        recoverRelayCleanup()
         guard !spokenText.isEmpty, spokenText.count <= 2048, question.count <= 160 else { throw Failure.invalidEvent }
         // Refresh unknown evidence through the current monitor before creating an
         // attempt. Recheck every admission guard after the await; duplicate prepares
@@ -349,88 +338,110 @@ import Foundation
             session.lease.cancel(); publish(session); return snapshot(session)
         }
         let claims = files.directory.appendingPathComponent("dispatch-claims"), lease = session.lease
-        let executable = desktop.executable, pid = desktop.pid
-        let spokenText = session.spokenText, validate = validateOrigin, wall = wallClock
-        let provision = provisionRelay
-        // The short client callback must admit the durable transition before expiry. The app then owns
-        // the existing finite arrival budget; the later host send gets its own fresh guarded request. — GPT-6.1 Sol
+        let validate = validateOrigin, wall = wallClock, submit = submitRelay
         let deadline = wall() + 60
-        session.replyIdentity = try origin.replyIdentity(event: event, spokenText: spokenText, body: body, typed: session.core.typedReply)
-        // Reserve before provisioning; the original chat is NEVER queued as a fallback for an uncertain relay. — GPT-6.1 Sol
+        let prompt = try origin.candidateMessage(event: event, spokenText: session.spokenText, body: body, typed: session.core.typedReply)
+        let request = NotificationReplyBridge.Request(id: UUID(), event: event, instance: instance,
+                                                       thread: session.thread, prompt: prompt, expires: deadline)
+        session.replyIdentity = try origin.replyIdentity(event: event, spokenText: session.spokenText, body: body, typed: session.core.typedReply)
         deliveryTasks[event] = Task { [weak self, weak session] in
-            let result: Result<NotificationReplyRelay, Error> = await Task.detached(priority: .utility) {
+            let reserved: Result<Void, Error> = await Task.detached(priority: .utility) {
                 Result {
-                    let valid = { lease.valid && wall() < deadline && kill(pid, 0) == 0 }
                     try origin.reserve(event: event, claims: claims, validate: { try validate(origin) }, valid: {
-                        valid() && wall() < expiresAt
+                        lease.valid && wall() < min(deadline, expiresAt) && kill(desktop.pid, 0) == 0
                     })
-                    return try provision(origin, executable, valid)
                 }
             }.value
             guard let self, let session, self.sessions[event] === session else { return }
-            switch result {
-            case .success(let relay):
-                session.relay = .init(relay: relay, executable: executable, pid: pid, expires: deadline)
-                session.replyIdentity = session.replyIdentity?.acceptingRelay(from: relay.thread)
-                do {
-                    guard lease.valid, self.dispatchReadiness(session) == .ready, wall() < deadline,
-                          let current = self.currentDesktop(), current.pid == pid, current.executable == executable,
-                          let appExecutable = Bundle.main.executableURL else { throw Failure.unavailable }
-                    try validate(origin)
-                    let prompt = try relay.brokerPrompt(event: event, instance: self.instance, appExecutable: appExecutable, expiresAt: deadline)
-                    let relay = relay.bindingBroker(prompt)
-                    session.relay = .init(relay: relay, executable: executable, pid: pid, expires: deadline)
-                    self.installRelayObserver(session)
-                    try self.files.recordRelay(relay, event: event, executable: executable)
-                    let run = self.queueCommand
-                    try await Task.detached(priority: .utility) {
-                        guard lease.valid, wall() < deadline else { throw Failure.unavailable }
-                        guard try run([executable.path, "queue", "--thread", relay.thread.uuidString.lowercased(), "--message=" + prompt]) == 0 else {
-                            throw NotificationReplyOrigin.Failure.submissionUnknown
-                        }
-                    }.value
-                    guard lease.valid, wall() < deadline, self.dispatchReadiness(session) == .ready,
-                          let latest = self.currentDesktop(), latest.pid == pid, latest.executable == executable,
-                          await self.wakeRelay(pid, relay.thread) else { throw NotificationReplyRelay.Failure.relayWakeUnknown }
-                    // This accepted a broker prompt, not the reply at its destination. Keep that distinction until actual arrival. — GPT-6.1 Sol
-                } catch {
-                    session.lease.cancel(); session.core.cancel("relay-start-unconfirmed", unavailable: true)
-                }
-            case .failure(let error): session.core.cancel(Self.reason(error), unavailable: true)
+            defer {
+                self.deliveryTasks[event] = nil
+                self.publish(session)
+                self.checkOrigin(session)
             }
-            self.deliveryTasks[event] = nil
-            self.publish(session)
-            self.checkOrigin(session)
+            do {
+                try reserved.get()
+                guard lease.valid, self.dispatchReadiness(session) == .ready, wall() < deadline,
+                      let current = self.currentDesktop(), current.pid == desktop.pid, current.executable == desktop.executable else {
+                    throw Failure.unavailable
+                }
+                session.relay = .init(request: request.id, executable: desktop.executable, pid: desktop.pid, expires: deadline)
+                self.publish(session)
+                let receipt = try await Task.detached(priority: .utility) {
+                    guard lease.valid, wall() < deadline else { throw Failure.unavailable }
+                    return try submit(request)
+                }.value
+                self.receiveBridgeReceipt(receipt, event: event)
+                if !lease.valid && session.core.canDispatch { throw Failure.unavailable }
+            } catch {
+                let unavailable = (error as? NotificationReplyBridge.Failure) == .dependencyUnavailable
+                if session.relay?.sendClaimed == true {
+                    self.cancelSession(session, reason: "relay-send-unconfirmed")
+                } else {
+                    session.lease.cancel()
+                    session.core.cancel(unavailable ? "agent-bridge-unavailable" :
+                        (session.relay == nil ? Self.reason(error) : "relay-start-unconfirmed"), unavailable: true)
+                }
+            }
         }
         return snapshot(session)
     }
 
-    /// The relay may obtain the exact envelope once, at the host-send boundary; never from its initial prompt. — GPT-6.1 Sol
-    func claimRelaySend(event: UUID, instance: UUID, relayThread: UUID, expiresAt: Double) async throws -> [String: Any] {
+    /// Agent Bridge has already verified the actual relay, exclusive claim and
+    /// payload hash. This fresh authorization still belongs to the exact live
+    /// H Chat attempt, source question, captured reply and desktop process.
+    func authorizeBridgeSend(event: UUID, instance: UUID, request: UUID, relayThread: UUID, expiresAt: Double, preview: Bool = false) async throws -> [String: Any] {
         let session = try selected(event, instance)
-        guard let relay = session.relay, relay.relay.thread == relayThread, !relay.sendClaimed,
+        guard let relay = session.relay, relay.request == request, relayThread != session.thread, !relay.sendClaimed,
+              relay.thread == relayThread || (preview && relay.thread == nil),
               session.releaseAcknowledged, session.core.canDispatch, session.lease.valid,
-              dispatchReadiness(session) == .ready, !session.presentationDismissed, wallClock() < relay.expires,
-              wallClock() < expiresAt, let origin = session.origin, let body = session.core.body,
+              dispatchReadiness(session) == .ready, !session.presentationDismissed, wallClock() < min(relay.expires, expiresAt),
+              let origin = session.origin, let body = session.core.body, let identity = session.replyIdentity,
               let current = currentDesktop(), current.pid == relay.pid, current.executable == relay.executable else { throw Failure.unavailable }
-        let validate = validateSubmittedOrigin, identity = session.replyIdentity
-        guard let identity else { throw Failure.unavailable }
-        try await Task.detached(priority: .utility) {
-            try validate(origin, identity)
-            guard try relay.relay.isActiveBroker() else { throw Failure.unavailable }
-        }.value
-        // Actor suspension can admit a cancellation, different process, or a competing claim. Recheck before disclosing data. — GPT-6.1 Sol
+        let validate = validateSubmittedOrigin
+        try await Task.detached(priority: .utility) { try validate(origin, identity) }.value
         guard sessions[event] === session, session.relay === relay, !relay.sendClaimed, session.lease.valid,
               session.core.canDispatch, dispatchReadiness(session) == .ready, !session.presentationDismissed,
               wallClock() < min(relay.expires, expiresAt), let latest = currentDesktop(),
               latest.pid == relay.pid, latest.executable == relay.executable else { throw Failure.unavailable }
-        try files.claimRelaySend(event)
-        relay.sendClaimed = true
-        publish(session)
+        guard relay.thread == relayThread || (preview && relay.thread == nil) else { throw Failure.unavailable }
+        if preview {
+            relay.thread = relayThread
+        } else {
+            try files.claimRelaySend(event)
+            session.replyIdentity = identity.acceptingRelay(from: relayThread)
+            relay.sendClaimed = true
+            publish(session)
+        }
+        let message = try origin.candidateMessage(event: event, spokenText: session.spokenText, body: body, typed: session.core.typedReply)
+        let digest = SHA256.hash(data: Data(message.utf8)).map { String(format: "%02x", $0) }.joined()
         return ["eventID": event.uuidString.lowercased(), "instance": instance.uuidString.lowercased(),
-                "relayThreadID": relayThread.uuidString.lowercased(), "threadID": session.thread.uuidString.lowercased(),
-                "message": try origin.candidateMessage(event: event, spokenText: session.spokenText, body: body, typed: session.core.typedReply),
+                "bridgeRequestID": request.uuidString.lowercased(), "relayThreadID": relayThread.uuidString.lowercased(),
+                "threadID": session.thread.uuidString.lowercased(),
+                "messageSHA256": digest,
                 "sendBeforeWall": min(relay.expires, expiresAt)]
+    }
+
+    func receiveBridgeReceipt(_ receipt: NotificationReplyBridge.Receipt, event: UUID) {
+        guard let session = sessions[event], let relay = session.relay, receipt.id == relay.request else { return }
+        let exact = relay.sendClaimed && receipt.thread == session.thread && receipt.relay == relay.thread
+        switch receipt.state {
+        case .confirmed:
+            if exact { checkOrigin(session) }
+        case .accepted:
+            if exact, let accepted = receipt.acceptedAt, accepted.isFinite,
+               accepted <= min(relay.expires, wallClock() + 0.5), relay.nativeAcceptedWall == nil {
+                relay.nativeAcceptedWall = accepted
+                session.queuedAt = now - max(0, wallClock() - accepted)
+                session.core.queued()
+                publish(session)
+                checkOrigin(session)
+            }
+        case .unknown:
+            break // A lost local receipt cannot revoke an already dispatched native call.
+        case .unavailable, .invalid, .conflict:
+            session.lease.cancel()
+            session.core.cancel(relay.sendClaimed ? "relay-send-unconfirmed" : "relay-start-unconfirmed", unavailable: true)
+        }
     }
 
     func recognized(_ recognition: NotificationReplyCore.Recognition) {
@@ -505,7 +516,6 @@ import Foundation
         timer?.invalidate(); timer = nil
         for task in originTasks.values { task.cancel() }; originTasks.removeAll()
         for task in deliveryTasks.values { await task.value }
-        for task in relayCleanupTasks.values { await task.value }
         showPresentation?(nil); await files.flush()
     }
     private func cancelSession(_ session: Session, reason: String) {
@@ -545,17 +555,16 @@ import Foundation
         var interruptionReason: String?
         var typingError: String?
         final class Relay {
-            let relay: NotificationReplyRelay
+            let request: UUID
             let executable: URL
             let pid: Int32
             let expires: Double
-            var sendClaimed = false, checkingCleanup = false, cleanupFinished = false, checkAgain = false
+            var thread: UUID?
+            var sendClaimed = false
             var nativeAcceptedWall: Double?
-            var observer: DispatchSourceFileSystemObject?
-            init(relay: NotificationReplyRelay, executable: URL, pid: Int32, expires: Double) {
-                self.relay = relay; self.executable = executable; self.pid = pid; self.expires = expires
+            init(request: UUID, executable: URL, pid: Int32, expires: Double) {
+                self.request = request; self.executable = executable; self.pid = pid; self.expires = expires
             }
-            deinit { observer?.cancel() }
         }
         var relay: Relay?
         var revision = 0, signature = ""
@@ -753,8 +762,6 @@ import Foundation
                     if relay.sendClaimed { session.core.relayDeliveryExpired(); publish(session) }
                     else { cancelSession(session, reason: "relay-send-unconfirmed") }
                 }
-                if !relay.cleanupFinished { checkRelayCleanup(session) }
-                relay.observer?.cancel(); relay.observer = nil
                 retireHeavyState(session)
             }
             if session.started == nil, session.core.opportunityAt == nil, session.core.releaseRequested, !session.releaseAcknowledged, now - session.core.preparedAt > 10 {
@@ -786,7 +793,7 @@ import Foundation
         let observingArrival = sessions.values.contains { session in
             (session.core.phase == .queued && session.origin != nil) ||
             awaitingRelayArrival(session) ||
-            (session.relay.map { wallClock() < $0.expires && (!$0.cleanupFinished || session.origin != nil) } ?? false)
+            (session.core.canDispatch && (session.relay.map { wallClock() < $0.expires } ?? false))
         }
         if active == nil, deliveryTasks.isEmpty, !observingArrival, sessions.values.allSatisfy({ $0.releaseAcknowledged }) {
             timer?.invalidate(); timer = nil
@@ -807,96 +814,8 @@ import Foundation
             session.observers.append(source); source.resume()
         }
     }
-    private func installRelayObserver(_ session: Session) {
-        guard let relay = session.relay else { return }
-        let fd = open(relay.relay.rollout.path, O_EVTONLY | O_NOFOLLOW)
-        guard fd >= 0 else { cancelSession(session, reason: "relay-watch-unavailable"); return }
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .extend, .delete, .rename, .revoke], queue: .main)
-        source.setCancelHandler { close(fd) }
-        source.setEventHandler { [weak self, weak session] in if let session { self?.checkRelayCleanup(session) } }
-        relay.observer = source; source.resume()
-    }
-    private func checkRelayCleanup(_ session: Session) {
-        guard let relay = session.relay, !relay.cleanupFinished else { return }
-        if relay.checkingCleanup { relay.checkAgain = true; return }
-        relay.checkingCleanup = true
-        let archive = archiveRelay, reply = session.replyIdentity, destination = session.thread, wall = wallClock
-        let beforeRead = beforeRelayObservation
-        relayCleanupTasks[session.event] = Task { [weak self, weak session] in
-            let result: Result<(owner: NotificationReplyRelay.Ownership, accepted: Double?, cleanupFinished: Bool), Error> = await Task.detached(priority: .utility) {
-                Result {
-                    beforeRead()
-                    let owner = try relay.relay.ownership()
-                    let accepted = try relay.sendClaimed ? reply.flatMap {
-                        try relay.relay.acceptedSend(to: destination, reply: $0, sendBefore: relay.expires, observationClock: wall)
-                    } : nil
-                    guard owner == .completed else { return (owner, accepted, owner == .relinquished) }
-                    do { try archive(relay.relay, relay.executable) }
-                    catch NotificationReplyRelay.Failure.relayTakenOver { return (.relinquished, accepted, true) }
-                    catch { return (.completed, accepted, false) }
-                    return (.completed, accepted, true)
-                }
-            }.value
-            guard let self, let session else { return }
-            self.relayCleanupTasks[session.event] = nil
-            relay.checkingCleanup = false
-            if case .success(let observation) = result {
-                if let accepted = observation.accepted, relay.nativeAcceptedWall == nil {
-                    relay.nativeAcceptedWall = accepted
-                    session.queuedAt = self.now - max(0, self.wallClock() - accepted)
-                    session.core.queued()
-                    self.publish(session)
-                }
-                if observation.cleanupFinished {
-                    relay.cleanupFinished = true; relay.observer?.cancel(); relay.observer = nil
-                    self.files.forgetRelay(session.event)
-                    if observation.owner == .relinquished { self.cancelSession(session, reason: "relay-no-longer-owned") }
-                    self.checkOrigin(session)
-                }
-                if observation.owner == .completed, !observation.cleanupFinished {
-                    Diagnostics.shared.record("notification.reply.relay_archive_unconfirmed", info: ["notification_event": session.event.uuidString])
-                }
-            }
-            if case .failure = result {
-                Diagnostics.shared.record("notification.reply.relay_archive_unconfirmed", info: ["notification_event": session.event.uuidString])
-            }
-            if self.wallClock() >= relay.expires, !self.awaitingRelayArrival(session) { self.retireHeavyState(session) }
-            if relay.checkAgain { relay.checkAgain = false; self.checkRelayCleanup(session) }
-        }
-    }
-    private var recoveringRelays = false
-    private func recoverRelayCleanup() {
-        let directory = files.directory.appendingPathComponent("dispatch-claims")
-        guard !recoveringRelays,
-              ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).contains(where: { $0.hasSuffix(".relay.json") }),
-              let desktop = currentDesktop() else { return }
-        let live = Set(sessions.values.compactMap { $0.relay?.relay.thread })
-        recoveringRelays = true
-        Task { [weak self] in
-            await Task.detached(priority: .utility) {
-                // Only terminal, durably registered owned relays are recoverable; this path can NEVER send a reply. — GPT-6.1 Sol
-                let candidates = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-                let deadline = ProcessInfo.processInfo.systemUptime + 8
-                for path in candidates.filter({ $0.lastPathComponent.hasSuffix(".relay.json") }).prefix(96) {
-                    guard ProcessInfo.processInfo.systemUptime < deadline else { break }
-                    guard let record = try? NotificationReplyRelay.CleanupRecord.read(path), !live.contains(record.relay.thread),
-                          record.executable == desktop.executable else { continue }
-                    do {
-                        let owner = try record.relay.ownership()
-                        if owner == .relinquished { try? FileManager.default.removeItem(at: path) }
-                        else if owner == .completed {
-                            do { try record.relay.archive(executable: desktop.executable); try? FileManager.default.removeItem(at: path) }
-                            catch NotificationReplyRelay.Failure.relayTakenOver { try? FileManager.default.removeItem(at: path) }
-                        }
-                    } catch { if record.alreadyArchived { try? FileManager.default.removeItem(at: path) } }
-                }
-            }.value
-            self?.recoveringRelays = false
-        }
-    }
     func waitForPendingDelivery() async {
         for task in deliveryTasks.values { await task.value }
-        for task in relayCleanupTasks.values { await task.value }
         await files.flush()
     }
     private func checkOrigin(_ session: Session) {
@@ -963,17 +882,7 @@ import Foundation
     nonisolated private static func reason(_ error: Error) -> String {
         (error as? NotificationReplyOrigin.Failure)?.rawValue ?? "origin-unavailable"
     }
-    nonisolated private static func runQueue(_ command: [String]) throws -> Int32 {
-        let process = Process(); process.executableURL = URL(fileURLWithPath: command[0]); process.arguments = Array(command.dropFirst())
-        process.standardInput = FileHandle.nullDevice; process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
-        try process.run()
-        let deadline = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-        deadline.schedule(deadline: .now() + 15)
-        // Bound only our queue child even if it ignores graceful termination; never signal Desktop. — GPT-6.1 Sol
-        deadline.setEventHandler { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }; deadline.resume()
-        process.waitUntilExit(); deadline.cancel()
-        return process.terminationStatus
-    }
+
 }
 
 /// Cancellation crosses only the app's existing background validation/queue boundary, without actor-unsafe UI reads. — GPT-6.1 Sol
@@ -990,17 +899,6 @@ private final class NotificationReplyFiles {
     private let queue = DispatchQueue(label: "HelloChat.notification-reply-files", qos: .utility)
     private var revisions: [UUID: Int] = [:]
     init(directory: URL) { self.directory = directory }
-    func recordRelay(_ relay: NotificationReplyRelay, event: UUID, executable: URL) throws {
-        let path = directory.appendingPathComponent("dispatch-claims/" + event.uuidString.lowercased() + ".relay.json")
-        let bytes = try JSONEncoder().encode(NotificationReplyRelay.CleanupRecord(relay: relay, executable: executable))
-        let fd = open(path.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
-        guard fd >= 0 else { throw NotificationReplyCoordinator.Failure.unavailable }
-        defer { close(fd) }
-        guard bytes.withUnsafeBytes({ Darwin.write(fd, $0.baseAddress, $0.count) }) == bytes.count, fsync(fd) == 0 else { throw NotificationReplyCoordinator.Failure.unavailable }
-    }
-    func forgetRelay(_ event: UUID) {
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent("dispatch-claims/" + event.uuidString.lowercased() + ".relay.json"))
-    }
     func claimRelaySend(_ event: UUID) throws {
         let claims = directory.appendingPathComponent("dispatch-claims")
         try FileManager.default.createDirectory(at: claims, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

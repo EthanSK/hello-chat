@@ -55,10 +55,14 @@ extension HAgentControl {
             let ids = try request.notificationReplyIDs()
             return try replies.status(event: ids.event, instance: ids.instance)
         }
-        add("claimRelaySend", fields: event.merging(["relayThreadID": .uuid]) { $1 }) { request in
+        add("authorizeBridgeSend", fields: event.merging(["bridgeRequestID": .uuid, "relayThreadID": .uuid, "stage": .text]) { $1 }) { request in
             let ids = try request.notificationReplyIDs()
-            guard let relay = UUID(uuidString: request.string("relayThreadID")) else { throw NotificationReplyCoordinator.Failure.invalidEvent }
-            return try await replies.claimRelaySend(event: ids.event, instance: ids.instance, relayThread: relay, expiresAt: request.expires)
+            let stage = request.string("stage")
+            guard let bridge = UUID(uuidString: request.string("bridgeRequestID")),
+                  let relay = UUID(uuidString: request.string("relayThreadID")),
+                  ["review", "claim"].contains(stage) else { throw NotificationReplyCoordinator.Failure.invalidEvent }
+            return try await replies.authorizeBridgeSend(event: ids.event, instance: ids.instance, request: bridge,
+                                                         relayThread: relay, expiresAt: request.expires, preview: stage == "review")
         }
     }
 }

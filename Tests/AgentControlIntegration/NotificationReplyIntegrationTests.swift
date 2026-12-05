@@ -231,18 +231,16 @@ import SwiftUI
 
     private final class Clock { var time = 100.0; let wallBase = 1_795_500_000.0 }
     private final class Calls: @unchecked Sendable {
-        let lock = NSLock(); private var values: [[String]] = []
-        var didQueue: (([String]) -> Void)?
-        func append(_ value: [String]) { lock.lock(); values.append(value); lock.unlock(); didQueue?(value) }
+        let lock = NSLock(); private var values: [NotificationReplyBridge.Request] = []
+        func append(_ value: NotificationReplyBridge.Request) { lock.lock(); values.append(value); lock.unlock() }
         var count: Int { lock.lock(); defer { lock.unlock() }; return values.count }
     }
     private final class Relays: @unchecked Sendable {
+        struct Relay { let thread: UUID; let request: NotificationReplyBridge.Request }
         private let lock = NSLock()
-        private var value: NotificationReplyRelay?
-        private var all: [UUID: NotificationReplyRelay] = [:]
-        func set(_ relay: NotificationReplyRelay) { lock.lock(); value = relay; all[relay.thread] = relay; lock.unlock() }
-        var latest: NotificationReplyRelay? { lock.lock(); defer { lock.unlock() }; return value }
-        func get(_ id: UUID) -> NotificationReplyRelay? { lock.lock(); defer { lock.unlock() }; return all[id] }
+        private var value: Relay?
+        func set(_ request: NotificationReplyBridge.Request) { lock.lock(); value = .init(thread: UUID(), request: request); lock.unlock() }
+        var latest: Relay? { lock.lock(); defer { lock.unlock() }; return value }
     }
     private final class ReplyVideo: NotificationReplyVideoHolding {
         var state: NotificationReplyCoordinator.MediaHold = .none
@@ -296,34 +294,14 @@ import SwiftUI
         coordinator.compositionVideo = ReplyVideo()
         coordinator.settings.enabled = true
         let clock = Clock(), calls = Calls(), relays = Relays()
-        calls.didQueue = { command in
-            guard command.count == 5, command[1] == "queue", let id = UUID(uuidString: command[3]),
-                  let relay = relays.get(id), command[4].hasPrefix("--message=") else { XCTFail("Expected only the owned broker queue"); return }
-            do {
-                // Model the observed Desktop record shape with data only, including its one real broker turn. — GPT-6.1 Sol
-                let turn = UUID().uuidString, text = String(command[4].dropFirst("--message=".count))
-                let handle = try FileHandle(forWritingTo: relay.rollout); defer { try? handle.close() }; try handle.seekToEnd()
-                for row: [String: Any] in [
-                    ["type": "event_msg", "payload": ["type": "task_started", "turn_id": turn]],
-                    ["type": "response_item", "payload": ["type": "message", "role": "user", "content": [["type": "input_text", "text": text]]]]
-                ] { try handle.write(contentsOf: JSONSerialization.data(withJSONObject: row) + Data([10])) }
-            } catch { XCTFail("Cannot write inert broker fixture: \(error)") }
-        }
         coordinator.clock = { clock.time }; coordinator.wallClock = { clock.wallBase + clock.time }
         coordinator.currentReadiness = { .ready }
         coordinator.captureOrigin = { _, _, _ in origin }
         coordinator.currentDesktop = { (URL(fileURLWithPath: "/fixture/codex"), getpid()) }
-        coordinator.queueCommand = { calls.append($0); return 0 }
-        coordinator.provisionRelay = { _, _, valid in
-            guard valid() else { throw NotificationReplyOrigin.Failure.originUnavailable }
-            let id = UUID(), file = sessions.appendingPathComponent("relay-" + id.uuidString.lowercased() + ".jsonl")
-            let row: [String: Any] = ["type": "session_meta", "payload": ["id": id.uuidString.lowercased()]]
-            try (JSONSerialization.data(withJSONObject: row) + Data([10])).write(to: file)
-            let relay = try NotificationReplyRelay.verifyBlank(thread: id, rollout: file)
-            relays.set(relay); return relay
+        coordinator.submitRelay = { request in
+            calls.append(request); relays.set(request)
+            return .init(id: request.id, state: .unknown)
         }
-        coordinator.wakeRelay = { _, _ in true } // Never start a Desktop/model turn.
-        coordinator.archiveRelay = { _, _ in } // Never archive a real chat.
         coordinator.openOrigin = { _, _ in false } // Never open a real app in coordinator tests.
         addTeardownBlock { defaults.removePersistentDomain(forName: name); try? FileManager.default.removeItem(at: root) }
         return .init(coordinator: coordinator, origin: origin, clock: clock, calls: calls, relays: relays, root: root)
@@ -425,8 +403,16 @@ import SwiftUI
     }
     private func claim(_ f: Fixture, event: UUID) async throws -> [String: Any] {
         let relay = try XCTUnwrap(f.relays.latest)
-        return try await f.coordinator.claimRelaySend(event: event, instance: f.coordinator.instance,
-            relayThread: relay.thread, expiresAt: f.clock.wallBase + f.clock.time + 2)
+        let deadline = f.clock.wallBase + f.clock.time + 2
+        _ = try await f.coordinator.authorizeBridgeSend(event: event, instance: f.coordinator.instance,
+            request: relay.request.id, relayThread: relay.thread, expiresAt: deadline, preview: true)
+        var grant = try await f.coordinator.authorizeBridgeSend(event: event, instance: f.coordinator.instance,
+            request: relay.request.id, relayThread: relay.thread, expiresAt: deadline)
+        let digest = SHA256.hash(data: Data(relay.request.prompt.utf8)).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(grant["messageSHA256"] as? String, digest)
+        XCTAssertNil(grant["message"], "The signed app's control mailbox never contains the reply")
+        grant["message"] = relay.request.prompt
+        return grant
     }
     private func arrive(_ f: Fixture, event: UUID, envelope: [String: Any]) async throws {
         let relay = try XCTUnwrap(f.relays.latest), message = try XCTUnwrap(envelope["message"] as? String)
@@ -1141,9 +1127,11 @@ import SwiftUI
         let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
         var opens = 0
         f.coordinator.openOrigin = { _, thread in XCTAssertEqual(thread, f.origin.thread); opens += 1; return true }
-        f.coordinator.queueCommand = { command in
-            f.calls.append(command); entered.signal()
-            return release.wait(timeout: .now() + 5) == .success ? 0 : 1
+        let submit = f.coordinator.submitRelay
+        f.coordinator.submitRelay = { request in
+            let receipt = try submit(request); entered.signal()
+            guard release.wait(timeout: .now() + 5) == .success else { throw NotificationReplyBridge.Failure.unknown }
+            return receipt
         }
         _ = try await prepare(f, event: event); try finish(f, event: event)
         _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
@@ -1231,11 +1219,11 @@ import SwiftUI
     }
     func testAdmittedHandoffOutlivesOldCallbackButFreshGuardStillExpires() async throws {
         let f = try fixture(), event = UUID()
-        let original = f.coordinator.provisionRelay, entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
-        f.coordinator.provisionRelay = { origin, exe, valid in
-            let relay = try original(origin, exe, valid); entered.signal()
-            guard release.wait(timeout: .now() + 4) == .success else { throw NotificationReplyOrigin.Failure.originUnavailable }
-            return relay
+        let original = f.coordinator.submitRelay, entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        f.coordinator.submitRelay = { request in
+            let receipt = try original(request); entered.signal()
+            guard release.wait(timeout: .now() + 4) == .success else { throw NotificationReplyBridge.Failure.unknown }
+            return receipt
         }
         _ = try await prepare(f, event: event); try finish(f, event: event)
         _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true, expiresAt: f.clock.wallBase + f.clock.time + 1)
@@ -1258,44 +1246,30 @@ import SwiftUI
         let f = try fixture(), event = UUID()
         _ = try await prepare(f, event: event); try finish(f, event: event)
         do {
-            _ = try await f.coordinator.claimRelaySend(event: event, instance: f.coordinator.instance, relayThread: UUID(), expiresAt: f.clock.wallBase + f.clock.time + 1)
+            _ = try await f.coordinator.authorizeBridgeSend(event: event, instance: f.coordinator.instance, request: UUID(), relayThread: UUID(), expiresAt: f.clock.wallBase + f.clock.time + 1)
             XCTFail("No body before final FIFO acknowledgement")
         } catch {}
         XCTAssertEqual(f.calls.count, 0); XCTAssertNil(f.relays.latest)
         _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         await f.coordinator.waitForPendingDelivery()
         let relay = try XCTUnwrap(f.relays.latest)
-        for (instance, target) in [(UUID(), relay.thread), (f.coordinator.instance, UUID())] {
+        for (instance, request, thread) in [(UUID(), relay.request.id, relay.thread),
+                                             (f.coordinator.instance, UUID(), relay.thread),
+                                             (f.coordinator.instance, relay.request.id, f.origin.thread)] {
             do {
-                _ = try await f.coordinator.claimRelaySend(event: event, instance: instance, relayThread: target, expiresAt: f.clock.wallBase + f.clock.time + 1)
+                _ = try await f.coordinator.authorizeBridgeSend(event: event, instance: instance, request: request, relayThread: thread, expiresAt: f.clock.wallBase + f.clock.time + 1)
                 XCTFail("Mismatched identity cannot disclose the envelope")
             } catch {}
         }
         XCTAssertEqual(f.calls.count, 1)
         await f.coordinator.shutdown()
     }
-    private func nativeAccepted(_ f: Fixture, event: UUID, envelope: [String: Any], didWrite: () -> Void = {}) async throws {
+    private func nativeAccepted(_ f: Fixture, event: UUID, envelope: [String: Any]) async throws {
         let relay = try XCTUnwrap(f.relays.latest), message = try XCTUnwrap(envelope["message"] as? String)
-        let rows = try Data(contentsOf: relay.rollout).split(separator: 10).map { try JSONSerialization.jsonObject(with: Data($0)) as! [String: Any] }
-        let turn = try XCTUnwrap(rows.compactMap { ($0["payload"] as? [String: Any])?["turn_id"] as? String }.first)
-        let text = String(decoding: try JSONSerialization.data(withJSONObject: ["threadId": f.origin.thread.uuidString.lowercased()]), as: UTF8.self)
-        let queued = expectation(description: "exact native acknowledgement publishes queued"), previous = f.coordinator.outcome
-        f.coordinator.outcome = { id, phase, reason, first in
-            previous?(id, phase, reason, first)
-            if id == event && phase == .queued { queued.fulfill() }
-        }
-        defer { f.coordinator.outcome = previous }
-        let item: [String: Any] = ["type": "McpToolCall", "id": "native-fixture-send", "server": "codex_app", "tool": "send_message_to_thread",
-            "environmentId": "local", "status": "completed", "arguments": ["threadId": f.origin.thread.uuidString.lowercased(), "hostId": "local", "prompt": message],
-            "result": ["isError": false, "content": [["type": "text", "text": text]]]]
-        let receipt: [String: Any] = ["type": "event_msg", "payload": ["type": "item_completed", "thread_id": relay.thread.uuidString.lowercased(),
-            "turn_id": turn, "item": item, "started_at_ms": (f.clock.wallBase + f.clock.time - 0.01) * 1000,
-            "completed_at_ms": (f.clock.wallBase + f.clock.time) * 1000]]
-        let handle = try FileHandle(forWritingTo: relay.rollout); try handle.seekToEnd()
-        try handle.write(contentsOf: JSONSerialization.data(withJSONObject: receipt) + Data([10]))
-        try handle.write(contentsOf: JSONSerialization.data(withJSONObject: ["type": "event_msg", "payload": ["type": "task_complete", "turn_id": turn]]) + Data([10]))
-        try handle.close(); didWrite(); await fulfillment(of: [queued], timeout: 3)
-        await f.coordinator.waitForPendingDelivery()
+        XCTAssertEqual(relay.request.prompt, message)
+        f.coordinator.receiveBridgeReceipt(.init(id: relay.request.id, state: .accepted, thread: f.origin.thread,
+            relay: relay.thread, acceptedAt: f.clock.wallBase + f.clock.time), event: event)
+        XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["phase"] as? String, "queued")
     }
     func testNativeAcceptedReplyWaitsForLaterBusyDestinationWithoutResend() async throws {
         let f = try fixture(), event = UUID()
@@ -1470,79 +1444,23 @@ import SwiftUI
         XCTAssertEqual(f.calls.count, 1)
         await f.coordinator.shutdown()
     }
-    func testNativeAcceptanceUsesActualReadClockAndSurvivesArchiveFailure() async throws {
+    func testBridgeReceiptNeedsExactClaimAndAcceptsOnlyTheMatchingRelay() async throws {
         let f = try fixture(), event = UUID()
         _ = try await prepare(f, event: event); try finish(f, event: event)
         _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
         await f.coordinator.waitForPendingDelivery()
-        let envelope = try await claim(f, event: event)
-        let scheduled = DispatchSemaphore(value: 0), mayRead = DispatchSemaphore(value: 0)
-        defer { mayRead.signal() }
-        f.coordinator.beforeRelayObservation = {
-            scheduled.signal()
-            XCTAssertEqual(mayRead.wait(timeout: .now() + 3), .success)
+        let relay = try XCTUnwrap(f.relays.latest), wall = f.clock.wallBase + f.clock.time
+        for (id, source) in [(relay.request.id, relay.thread), (UUID(), relay.thread)] {
+            f.coordinator.receiveBridgeReceipt(.init(id: id, state: .accepted, thread: f.origin.thread, relay: source, acceptedAt: wall), event: event)
         }
-        f.coordinator.archiveRelay = { _, _ in throw CocoaError(.fileWriteNoPermission) }
-        let relay = try XCTUnwrap(f.relays.latest), handle = try FileHandle(forWritingTo: relay.rollout)
-        try handle.seekToEnd()
-        try handle.write(contentsOf: JSONSerialization.data(withJSONObject: ["type": "event_msg", "payload": ["type": "thread_settings_applied"]]) + Data([10]))
-        try handle.close()
-        let didSchedule = await Task.detached { scheduled.wait(timeout: .now() + 3) == .success }.value
-        XCTAssertTrue(didSchedule)
-        f.clock.time += 2
-        let written = expectation(description: "native receipt arrived after scheduling but before actual read")
-        let acceptance = Task { try await nativeAccepted(f, event: event, envelope: envelope, didWrite: { written.fulfill() }) }
-        await fulfillment(of: [written], timeout: 3)
-        f.coordinator.beforeRelayObservation = {}
-        mayRead.signal()
-        try await acceptance.value
-        let state = try f.coordinator.status(event: event, instance: f.coordinator.instance)
-        XCTAssertEqual(state["phase"] as? String, "queued")
-        XCTAssertEqual((state["delivery"] as? [String: Any])?["observeBeforeWall"] as? Double, f.clock.wallBase + f.clock.time + 60)
-        XCTAssertTrue(f.coordinator.hasOpenAttempt, "Archive failure cannot discard proven native acceptance")
+        XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["phase"] as? String, "releasing")
+        let envelope = try await claim(f, event: event)
+        f.coordinator.receiveBridgeReceipt(.init(id: relay.request.id, state: .accepted, thread: f.origin.thread, relay: UUID(), acceptedAt: wall), event: event)
+        XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["phase"] as? String, "releasing")
+        try await nativeAccepted(f, event: event, envelope: envelope)
         XCTAssertEqual(f.calls.count, 1)
         try await arrive(f, event: event, envelope: envelope)
-        XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["phase"] as? String, "delivered")
         await f.coordinator.shutdown()
-    }
-    func testOwnedRelayArchivesAfterMatchingTerminalTurnWithoutAnotherSend() async throws {
-        for claimed in [false, true] {
-        let f = try fixture(), event = UUID()
-        let archived = expectation(description: "archive exact owned terminal relay")
-        f.coordinator.archiveRelay = { relay, exe in
-            XCTAssertEqual(relay.thread, f.relays.latest?.thread); XCTAssertEqual(exe.path, "/fixture/codex")
-            archived.fulfill()
-        }
-        _ = try await prepare(f, event: event); try finish(f, event: event)
-        _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
-        await f.coordinator.waitForPendingDelivery()
-        if claimed { _ = try await claim(f, event: event) }
-        let relay = try XCTUnwrap(f.relays.latest), handle = try FileHandle(forWritingTo: relay.rollout)
-        let records = try Data(contentsOf: relay.rollout).split(separator: 10).map { try JSONSerialization.jsonObject(with: Data($0)) as! [String: Any] }
-        let terminal = try XCTUnwrap(records.compactMap { ($0["payload"] as? [String: Any])?["turn_id"] as? String }.first)
-        try handle.seekToEnd()
-        for kind in ["task_complete"] {
-            try handle.write(contentsOf: JSONSerialization.data(withJSONObject: ["type": "event_msg", "payload": ["type": kind, "turn_id": terminal]]) + Data([10]))
-        }
-        try handle.close(); await fulfillment(of: [archived], timeout: 3)
-        XCTAssertEqual(f.calls.count, 1)
-        let record = f.root.appendingPathComponent("status/dispatch-claims/" + event.uuidString.lowercased() + ".relay.json")
-        // Archive work retires only private cleanup metadata; dispatch claims remain durable. — GPT-6.1 Sol
-        await f.coordinator.waitForPendingDelivery()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: record.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: record.deletingLastPathComponent().appendingPathComponent(event.uuidString.lowercased() + ".claim").path))
-        XCTAssertTrue(f.coordinator.hasOpenAttempt, "Archival does not erase pending target delivery")
-        f.clock.time += 61; f.coordinator.checkBounds()
-        await f.coordinator.waitForPendingDelivery()
-        XCTAssertFalse(f.coordinator.hasOpenAttempt)
-        XCTAssertEqual(f.coordinator.lifecycleCounts.textBytes, 0)
-        XCTAssertEqual(f.coordinator.lifecycleCounts.watchers, 0)
-        XCTAssertFalse(f.coordinator.lifecycleCounts.checkingBounds)
-        XCTAssertEqual(f.calls.count, 1, "Expiry never retries the original or relay send")
-        let terminalPhase = try f.coordinator.status(event: event, instance: f.coordinator.instance)["phase"] as? String
-        XCTAssertEqual(terminalPhase, claimed ? "unavailable" : "cancelled")
-        await f.coordinator.shutdown()
-        }
     }
     func testVisualFallbackStartsAtNewHUDAndFinalizesOnce() async throws {
         let f = try fixture(), event = UUID()
@@ -2234,10 +2152,11 @@ import SwiftUI
     }
     func testPriorityDuringBrokerQueueNeverSendsReplyOrRetries() async throws {
         let f = try fixture(), event = UUID()
-        let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0), calls = f.calls
-        f.coordinator.queueCommand = {
-            calls.append($0); entered.signal()
-            return release.wait(timeout: .now() + 5) == .success ? 0 : 1
+        let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0), submit = f.coordinator.submitRelay
+        f.coordinator.submitRelay = { request in
+            let receipt = try submit(request); entered.signal()
+            guard release.wait(timeout: .now() + 5) == .success else { throw NotificationReplyBridge.Failure.unknown }
+            return receipt
         }
         _ = try await prepare(f, event: event); try finish(f, event: event)
         _ = try await f.coordinator.mediaReleased(event: event, instance: f.coordinator.instance, released: true)
