@@ -88,11 +88,11 @@ import Foundation
             check(!restore.poll(at: 2, phrase: unsilence.text, similar: true, rejectNegated: true, patterns: [unsilence]),
                   "Repeating the unchanged recognition never restores the speaker twice")
         }
-        func detectedAudio(_ utterance: String, finalized: Bool, timed: Bool = false) -> [VoiceAudioAction] {
+        func detectedAudio(_ utterance: String, finalized: Bool, timed: Bool = false, similar: Bool = false) -> [VoiceAudioAction] {
             VoiceAudioAction.allCases.filter { action in
                 let patterns = action.slots.flatMap { slot in
                     active.phrases(for: slot).map {
-                        PhrasePattern(slot: slot, text: $0, similar: false, dictionaries: configured)
+                        PhrasePattern(slot: slot, text: $0, similar: similar, dictionaries: configured)
                     }
                 }
                 var detector = StandaloneWake()
@@ -101,7 +101,7 @@ import Foundation
                     (word: $0.element, start: Double($0.offset) * 0.2, end: Double($0.offset) * 0.2 + 0.15)
                 }
                 detector.update(utterance, at: 1, timings: timed ? timings : nil)
-                return detector.poll(at: 1, phrase: patterns[0].text, similar: false,
+                return detector.poll(at: 1, phrase: patterns[0].text, similar: similar,
                                      rejectNegated: true, patterns: patterns, utteranceEnded: finalized)
             }
         }
@@ -112,10 +112,16 @@ import Foundation
         // The 5 December miss existed only with real word-time spans. The old text-only
         // tests passed while the short prefix suppressed the complete speaker request.
         // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-        for phrase in ["Unmute speaker", "Unmute speakers", "Unsilence speakers", "Unmute the speaker",
-                       "Unsilence Chat", "Unmute speaker. I can't hear you. Are you there"] {
-            check(detectedAudio(phrase, finalized: false, timed: true) == [.unsilenceSpeakers],
-                  "A complete timed restore outranks its bare prefix: " + phrase)
+        for similar in [false, true] {
+            for phrase in ["Unmute speaker", "Unmute speakers", "Unsilence speakers", "Unmute the speaker",
+                           "Unsilence Chat", "Unmute speaker. I can't hear you. Are you there"] {
+                // “the speaker” is a dictionary spelling, not an exact saved phrase. Keep
+                // its explicit alternate-spellings opt-out instead of manufacturing a pass.
+                // Fixture correction by GPT-6.1 Sol.
+                let expected: [VoiceAudioAction] = phrase == "Unmute the speaker" && !similar ? [] : [.unsilenceSpeakers]
+                check(detectedAudio(phrase, finalized: false, timed: true, similar: similar) == expected,
+                      "A complete timed restore retains spelling mode \(similar): " + phrase)
+            }
         }
         for phrase in ["Don't unmute speaker", "I said unmute speaker", "The phrase unmute speaker",
                        "Unmute my microphone", "Unmute the TV"] {
