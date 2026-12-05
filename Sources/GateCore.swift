@@ -1028,8 +1028,7 @@ struct PhrasePattern: Equatable {
         return spoken == "unmute" || spoken == "unsilence"
     }
     func matches(in tokens: [String], timings: [(word: String, start: Double, end: Double)]? = nil, forReservation: Bool = false,
-                 commandContinuation: (Range<Int>) -> Bool = { _ in false }, startingAt: Int = 0,
-                 pauseJunction: PauseJunction? = nil) -> [(start: Int, end: Int)] {
+                 commandContinuation: (Range<Int>) -> Bool = { _ in false }, startingAt: Int = 0) -> [(start: Int, end: Int)] {
         if !customArgumentKeys.isEmpty && customArgumentKeys.contains(tokens.joined()) { return [] }
         let blockSplitUn = slot.map { [.muteMicrophone, .silenceSpeakers, .pauseVideo].contains($0.action) } ?? false
         let rewindBoundaries = slot == .rewindVideoPhrase ? DesktopSpeechBoundaries.indices(words: tokens, timings: timings, gap: DesktopSpeechBoundaries.commandGapSeconds) : []
@@ -1037,8 +1036,7 @@ struct PhrasePattern: Equatable {
             RewindDuration.commandWords(tokens, after: prefix, boundaries: rewindBoundaries)
         }
         return PhraseMatcher.matches(in: tokens, phrase: text, similar: similar, ending: ending, timings: timings,
-                                     dictionaries: dictionaries, blockSplitUn: blockSplitUn, startingAt: startingAt,
-                                     pauseJunction: pauseJunction).filter { match in
+                                     dictionaries: dictionaries, blockSplitUn: blockSplitUn, startingAt: startingAt).filter { match in
             let next = tokens[safe: match.end]
             switch slot {
             case .rewindVideoPhrase:
@@ -1373,7 +1371,7 @@ struct PhraseMatcher {
     }
     static func matches(in tokens: [String], phrase: String, similar: Bool, ending: Bool = false,
                         timings: [(word: String, start: Double, end: Double)]? = nil, dictionaries: PhraseDictionaries = .init(),
-                        blockSplitUn: Bool = false, startingAt: Int = 0, pauseJunction: PauseJunction? = nil) -> [(start: Int, end: Int)] {
+                        blockSplitUn: Bool = false, startingAt: Int = 0) -> [(start: Int, end: Int)] {
         let expected = words(phrase)
         guard !expected.isEmpty else { return [] }
         let compact = expected.joined()
@@ -1416,12 +1414,12 @@ struct PhraseMatcher {
                 if firstVariantEnd == nil,
                    equivalentCompact(candidate, expected: expected, compact: compact,
                                      similar: similar, allowEndAddressEdit: ending, dictionaries: dictionaries),
-                   closeInTime(start: start, end: end, tokens: tokens, timings: timings, pauseJunction: pauseJunction) {
+                   closeInTime(start: start, end: end, tokens: tokens, timings: timings) {
                     firstVariantEnd = end
                 }
             }
             if let end = exactEnd ?? firstVariantEnd,
-               closeInTime(start: start, end: end, tokens: tokens, timings: timings, pauseJunction: pauseJunction) {
+               closeInTime(start: start, end: end, tokens: tokens, timings: timings) {
                 result.append((start, end)); start = end; found = true
             }
             // "Good bye Chat" must be one command, not a second nested "bye Chat".
@@ -1433,10 +1431,13 @@ struct PhraseMatcher {
     // These are model audio timestamps when exposed, with observed revision
     // times as fallback. StandaloneWake owns the separate post-keyword pause.
     // `pauseJunction` marks the first word after the recognizer's own between-words
-    // re-prime (StandaloneWake.PauseContinuation). That reset itself needs measured
+    // re-prime in CommandRecognitionContext. That reset itself needs measured
     // quiet, so the 1.5 s word gap can't hold at that one index. Only the measured
     // quiet is excluded from the phrase's existing total duration; word order and the
     // remaining duration still apply. Nil keeps every other caller unchanged. — Claude Opus 5.5
+    static let maximumWordGap = 1.5
+    static func maximumDuration(for wordCount: Int) -> Double { max(3, Double(wordCount) * maximumWordGap) }
+
     static func closeInTime(start: Int, end: Int, tokens: [String],
                             timings: [(word: String, start: Double, end: Double)]?, pauseJunction: PauseJunction? = nil) -> Bool {
         guard let timings else { return true } // Text-only callers have no audio clock.
@@ -1446,10 +1447,10 @@ struct PhraseMatcher {
               let first = phrase.first, let last = phrase.last else { return false }
         let junction = pauseJunction.flatMap { $0.index > start && $0.index < end ? $0 : nil }
         let boundaryQuiet = junction.map { min(max(0, timings[$0.index].start - timings[$0.index - 1].end), $0.quietSeconds) } ?? 0
-        guard last.end - first.start - boundaryQuiet <= max(3, Double(end - start) * 1.5) else { return false }
+        guard last.end - first.start - boundaryQuiet <= maximumDuration(for: end - start) else { return false }
         for index in (start + 1)..<end {
             guard timings[index].start >= timings[index - 1].start,
-                  index == junction?.index || timings[index].start - timings[index - 1].end <= 1.5 else { return false }
+                  index == junction?.index || timings[index].start - timings[index - 1].end <= maximumWordGap else { return false }
         }
         return true
     }

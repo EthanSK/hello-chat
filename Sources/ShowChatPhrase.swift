@@ -4,6 +4,7 @@
 import Foundation
 
 struct ShowChatPhrase {
+    static let maximumTitleWords = 32
     struct Request: Equatable {
         let query: String
         let range: Range<Int>
@@ -28,7 +29,7 @@ struct ShowChatPhrase {
         prefixes.sort { left, right in left.start == right.start ? left.end > right.end : left.start < right.start }
         guard let prefix = prefixes.first(where: { detector.permitsDirectCommandPrefix(in: $0.start..<$0.end) }) else { return }
         protectsCommands = true
-        guard prefix.end < words.count, words.count - prefix.end <= 32,
+        guard prefix.end < words.count, words.count - prefix.end <= Self.maximumTitleWords,
               detector.permitsDirectCommand(in: prefix.start..<words.count) else { return }
         pending = Request(query: words[prefix.end...].joined(separator: " "),
                           range: prefix.start..<words.count, prefixEnd: prefix.end)

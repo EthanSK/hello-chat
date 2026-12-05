@@ -36,8 +36,13 @@ struct Run {
     var lastHost = 0.0
     var dispatched: [Dispatch] = []
     #if !ORIGINAL_SOURCE
-    var pending: StandaloneWake.PauseContinuation?
-    var lastResumed: StandaloneWake.PauseContinuation?
+    var view = CommandRecognitionContext()
+    var formList: [CommandRecognitionContext.Form] {
+        commands.map { .init(words: PhraseMatcher.words($0.pattern.text), takesArgument: false, allowsEmbedded: true, preservesDevicePause: true) }
+    }
+    func canFinish(at time: Double, commands active: Commands) -> Bool {
+        active.map(\.pattern) == commands.map(\.pattern) && view.protectsHandoff(at: time, forms: formList, pause: 2)
+    }
     #endif
     init(_ commands: Commands) { self.commands = commands }
 
@@ -45,57 +50,56 @@ struct Run {
                        endPatterns: [PhrasePattern] = []) {
         let frame = max(lastHost, host?.last?.end ?? lastHost) + 0.2
         lastHost = frame
-        #if !ORIGINAL_SOURCE
-        // GateModel.heard: only the first fragment after the boundary, on this frame's own clock.
-        if let carry = pending {
-            pending = nil
-            lastResumed = carry.resumed(capturedAt: frame, inputAudioTime: frame - offset)
-            detector.continueAfterPause(lastResumed)
-        }
-        #endif
-        if quietBefore > 0 { detector.audio(level: 0, seconds: quietBefore, at: frame - offset - 0.1) }
-        detector.audio(level: 0.2, seconds: 0.1, at: frame - offset)
-        detector.update(text, at: frame - offset,
-                        timings: host.map { $0.map { (word: $0.word, start: $0.start - offset, end: $0.end - offset) } })
+        let local = host?.map { (word: $0.word, start: $0.start - offset, end: $0.end - offset) }
         let patterns = active ?? commands
-        // GateModel polls End before the speaker/input detectors and withdraws them first.
+        #if ORIGINAL_SOURCE
+        let input = text, wordTimes = local, at = frame - offset
+        #else
+        if patterns.map(\.pattern) != commands.map(\.pattern) { view = CommandRecognitionContext(); detector.reset() }
+        if !view.update(text, timings: local ?? [], capturedAt: frame, inputTime: frame - offset) { detector.reset() }
+        guard !view.needsFreshWords, !view.suppressed else { return }
+        let input = view.text, wordTimes = view.spans, at = view.commandTime(frame - offset)
+        #endif
+        if quietBefore > 0 { detector.audio(level: 0, seconds: quietBefore, at: at - 0.1) }
+        detector.audio(level: 0.2, seconds: 0.1, at: at)
+        detector.update(input, at: at, timings: wordTimes)
         if !endPatterns.isEmpty { detector.cancelPending(patterns: patterns.map(\.pattern), endPatterns: endPatterns) }
         var heard: (String, Range<Int>)?
-        detector.dispatchSpeaker(at: frame - offset, commands: patterns) { heard = ($0, $1) }
-        if let heard { dispatched.append(Dispatch(output: heard.0, range: heard.1, acrossPause: acrossPause)) }
-    }
-    var acrossPause: Bool {
-        #if ORIGINAL_SOURCE
-        return false
-        #else
-        return detector.acceptedAcrossPause
-        #endif
+        detector.dispatchSpeaker(at: at, commands: patterns) { heard = ($0, $1) }
+        if let heard {
+            #if ORIGINAL_SOURCE
+            dispatched.append(.init(output: heard.0, range: heard.1, acrossPause: false))
+            #else
+            guard view.permitsNewOccurrence(in: heard.1) else { return }
+            view.claim(heard.1)
+            dispatched.append(.init(output: heard.0, range: view.currentRange(heard.1), acrossPause: heard.1.lowerBound < view.prefixCount))
+            #endif
+        }
     }
 
-    /// The recognizer resets at `host`. `pause` is its measured quiet for its own between-words
-    /// re-prime; nil is every other reset (device, source, discontinuity, gap, stop…).
     mutating func boundary(at host: Double, pause: Double?, claims: [FixtureClaim] = [], commands active: Commands? = nil,
                            clock: Bool = true) {
-        #if !ORIGINAL_SOURCE
-        let old = offset
-        let claimed = claims.map { claim in
-            StandaloneWake.PauseContinuation.Claim(words: claim.words,
-                audio: claim.host.map { ($0.lowerBound - old)..<($0.upperBound - old) })
-        }
-        pending = pause.flatMap {
-            StandaloneWake.PauseContinuation(interrupting: detector, commands: (active ?? commands).map(\.pattern), claimed: claimed,
-                pause: $0, capturedAt: clock ? host : nil, inputAudioTime: host - old)
-        }
-        #endif
+        #if ORIGINAL_SOURCE
         detector.reset()
-        offset = host - 1.5 // the next context's clock starts at its own lead-in
+        #else
+        for claim in claims {
+            if let audio = claim.host {
+                let owned = view.spans.indices.filter { view.spans[$0].start < audio.upperBound && view.spans[$0].end > audio.lowerBound }
+                if let first = owned.first, let last = owned.last { view.claim(first..<(last + 1)) }
+            }
+            view.claim(claim.words)
+        }
+        if !clock || (active ?? commands).map(\.pattern) != commands.map(\.pattern) { view = CommandRecognitionContext() }
+        if !view.boundary(rollover: false, quiet: pause, forms: formList) { detector.reset() }
+        #endif
+        offset = host - 1.5
         lastHost = host
     }
     var carrying: Bool {
         #if ORIGINAL_SOURCE
         return false
         #else
-        return pending != nil
+        return view.needsFreshWords
         #endif
     }
 }
@@ -161,9 +165,9 @@ struct PauseContinuationTests {
             t.check(run.dispatched.count == 1, "split: punctuation and later revisions never dispatch it twice", "\(run.dispatched)")
             #if !ORIGINAL_SOURCE
             // The same physical words on the new context's clock (receipts use the fragment's own spans).
-            let carried = run.lastResumed?.timings ?? []
-            t.check(carried.count == 2 && abs(carried[0].start - (52.30 - run.offset)) < 1e-9 && abs(carried[1].end - (53.10 - run.offset)) < 1e-9,
-                    "split: carried spans keep their physical time on the next context's clock", "\(carried)")
+            let carried = Array(run.view.spans.prefix(run.view.prefixCount))
+            t.check(carried.count == 2 && abs(carried[0].start - 52.30) < 1e-9 && abs(carried[1].end - 53.10) < 1e-9,
+                    "clock: old words keep their host capture identity across the next decoder")
             #endif
         }
         t.check(split("Switch audio.", "Computer.").dispatched == [computer], "split: model punctuation on either side")
@@ -211,7 +215,7 @@ struct PauseContinuationTests {
         // MARK: Empty, noisy and untimed fragments
         t.check(split("Switch audio", "Um computer").dispatched.isEmpty && single("Switch audio um computer").isEmpty,
                 "noise: a word between the halves breaks the command, as in one context")
-        t.check(split("Switch", "Audio computer").dispatched.isEmpty, "noise: a one-word opening is never carried")
+        t.check(split("Switch", "Audio computer").dispatched == [Dispatch(output: "Computer output", range: 0..<2, acrossPause: true)], "all command positions: a direct one-word opening can finish its exact configured phrase")
         do {
             var run = Run(audio)
             run.hear("Switch audio", spans("Switch audio", from: 52.3))
@@ -389,13 +393,13 @@ struct PauseContinuationTests {
         var unfinished = Run(audio)
         unfinished.hear("Switch audio", spans("Switch audio", from: 10))
         unfinished.boundary(at: 12.7, pause: 2)
-        t.check(unfinished.pending?.canFinish(at: 12.8, commands: audio.map(\.pattern)) == true,
+        t.check(unfinished.canFinish(at: 12.8, commands: audio) == true,
                 "update: a still-viable direct split phrase protects its reading boundary")
-        t.check(unfinished.pending?.canFinish(at: 30, commands: audio.map(\.pattern)) == false,
+        t.check(unfinished.canFinish(at: 30, commands: audio) == false,
                 "update: an expired unfinished prefix cannot hold an update forever")
-        t.check(unfinished.pending?.canFinish(at: .nan, commands: audio.map(\.pattern)) == false,
+        t.check(unfinished.canFinish(at: .nan, commands: audio) == false,
                 "update: an invalid clock cannot grant phrase continuation")
-        t.check(unfinished.pending?.canFinish(at: 12.8, commands: []) == false,
+        t.check(unfinished.canFinish(at: 12.8, commands: []) == false,
                 "update: changed or disabled phrase configuration drops the old protection")
         var measured = SpeechOnset()
         _ = measured.consumed(seconds: 2.4, quiet: true)

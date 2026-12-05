@@ -547,8 +547,15 @@ struct NotificationReplyCore {
         return nil
     }
     private func finishContextAllowed(_ span: CommandSpan, in content: [TimedToken]) -> Bool {
-        if beginsSentence(span.first.position) { return true }
-        let preceding = content.prefix { $0.position != span.first.position }.suffix(2).map { $0.word.text }
+        let before = content.prefix { $0.position != span.first.position }
+        // A recognizer's adjacent batch boundary is not a new sentence that can
+        // erase “do not”. Keep actual punctuation and separate utterances intact.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        let adjacentBatch = before.last.map {
+            $0.position.batch != span.first.position.batch && span.first.word.start - $0.word.end <= 0.6
+        } ?? false
+        if beginsSentence(span.first.position) && !adjacentBatch { return true }
+        let preceding = before.suffix(2).map { $0.word.text }
         return !preceding.suffix(1).contains(where: { ["not", "never", "say", "saying", "phrase", "command"].contains($0) })
             && Array(preceding) != ["don", "t"]
     }
@@ -625,7 +632,7 @@ struct NotificationReplyCore {
         let words = Self.tokens(batch.text)
         guard words.indices.contains(position.index) else { return false }
         return batch.text[words[position.index - 1].range.upperBound..<words[position.index].range.lowerBound]
-            .contains(where: { ".!?\n".contains($0) })
+            .contains(where: { ".!?".contains($0) })
     }
     private struct TimedToken { let position: Position; let word: Word; let stable: Bool; let confirmedStart: Bool }
     private func flattened() -> [TimedToken] {

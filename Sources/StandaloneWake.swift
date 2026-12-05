@@ -218,15 +218,6 @@ struct StandaloneWake {
     private var reportedDecision: String?
     private var suppliedSequence: DirectCommandSequence?
     private var commandSequence = DirectCommandSequence(text: "", patterns: [])
-    // An unfinished command carried across the recognizer's own pause re-prime
-    // (see PauseContinuation). `carriedWords` leads `context` only while this
-    // fragment's own words have real aligned spans. — Claude Opus 5.5
-    private var continuation: PauseContinuation?
-    private(set) var carriedWords = 0
-    private(set) var acceptedAcrossPause = false
-    private var pauseJunction: PauseJunction? {
-        carriedWords > 0 ? PauseJunction(index: carriedWords, quietSeconds: continuation?.pause ?? 0) : nil
-    }
     struct Occurrence {
         let words: Range<Int>
         let audio: Range<Double>?
@@ -255,7 +246,6 @@ struct StandaloneWake {
         occurrences.removeAll()
         acceptedRange = nil
         acceptedPatternIndex = nil
-        continuation = nil; carriedWords = 0; acceptedAcrossPause = false
     }
     mutating func audio(level: Double, seconds: Double, at time: Double? = nil) {
         audioTime = time
@@ -274,17 +264,6 @@ struct StandaloneWake {
     mutating func update(_ text: String, at time: Double,
                          timings: [(word: String, start: Double, end: Double)]? = nil,
                          commandSequence: DirectCommandSequence? = nil) {
-        var text = text, timings = timings, commandSequence = commandSequence
-        carriedWords = 0
-        // A carried prefix needs this fragment's real aligned spans: without them neither the
-        // pause nor the phrase duration can be checked. Its line break keeps a command that lies
-        // wholly in this fragment judged by this fragment's own words. — Claude Opus 5.5
-        if let carried = continuation, let spoken = timings, spoken.map(\.word) == Self.tokenize(text).0 {
-            carriedWords = carried.timings.count
-            text = carried.words.joined(separator: " ") + "\n" + text
-            timings = carried.timings + spoken
-            commandSequence = nil // Its indices describe the uncarried fragment.
-        }
         let (words, starts) = Self.tokenize(text)
         suppliedSequence = commandSequence
         self.commandSequence = commandSequence ?? DirectCommandSequence(text: "", patterns: [])
@@ -316,16 +295,10 @@ struct StandaloneWake {
         // Alternative command wording shares one occurrence count, so a revised
         // hypothesis from "mute chat" to "silent chat" cannot toggle twice.
         var patternByRange: [Range<Int>: (index: Int, exact: Bool)] = [:]
-        let junction = pauseJunction
-        let continues = continuation?.configuration == patterns
         for (index, pattern) in patterns.enumerated() {
             let phraseWords = PhraseMatcher.words(pattern.text)
             for match in pattern.matches(in: context, timings: wordTimings,
-                commandContinuation: { commandSequence.contains($0) }, pauseJunction: junction) {
-                // Carried words can only begin one command of the same configuration that
-                // ends in this fragment; they never act alone or replay. — Claude Opus 5.5
-                if let junction, match.start < junction.index,
-                   !(continues && match.start == 0 && match.end > junction.index) { continue }
+                commandContinuation: { commandSequence.contains($0) }) {
                 let range = match.start..<match.end
                 let exact = context[range].elementsEqual(phraseWords)
                 // Keep one occurrence for a shared action. The exact wording
@@ -481,7 +454,6 @@ struct StandaloneWake {
         }
         acceptedRange = accepted.map { $0.start..<$0.end }
         acceptedPatternIndex = acceptedRange.flatMap { patternByRange[$0]?.index }
-        acceptedAcrossPause = junction.map { junction in acceptedRange.map { $0.lowerBound < junction.index } ?? false } ?? false
         let directAddress = accepted != nil
         checkedRevision = revision
         // Monotonic occurrence counts prevent corrections to an old sentence
@@ -528,7 +500,7 @@ struct StandaloneWake {
         // With several phrases for one command, the latest heard one bounds the consumed wakes.
         guard let end = endPatterns.compactMap({ $0.matches(in: context, timings: wordTimings).last?.end }).max() else { return }
         // A carried command is withdrawn by a later End exactly as one heard in a single context.
-        let earlier = Array(Set(patterns.flatMap { $0.matches(in: context, timings: wordTimings, pauseJunction: pauseJunction) }.filter { $0.end <= end }.map { $0.start..<$0.end })) // Count the same ranges as poll when two spellings share one action.
+        let earlier = Array(Set(patterns.flatMap { $0.matches(in: context, timings: wordTimings) }.filter { $0.end <= end }.map { $0.start..<$0.end })) // Count the same ranges as poll when two spellings share one action.
         consumed = max(consumed, earlier.count)
         let alignedTimings = wordTimings.flatMap { $0.map(\.word) == context ? $0 : nil }
         if earlier.contains(where: { !DesktopSpeechBoundaries.hasAudioSpans(alignedTimings, in: $0) }) {
@@ -598,6 +570,15 @@ struct StandaloneWake {
     // also preserve it across a local acoustic boundary. — GPT-6.1 Sol
     private static let deferredOrQualified: Set<String> = ["later", "tomorrow", "tonight", "after", "when", "if", "unless", "on", "into"]
 
+    private static func hasMarkedRestart(_ text: String, before index: Int) -> Bool {
+        let source = text as NSString
+        let matches = tokenizer.matches(in: text, range: NSRange(location: 0, length: source.length))
+            .filter { source.substring(with: $0.range).rangeOfCharacter(from: .alphanumerics) != nil }
+        guard index > 0, matches.indices.contains(index) else { return false }
+        let from = NSMaxRange(matches[index - 1].range), to = matches[index].range.location
+        return ["-", "–", "—"].contains(source.substring(with: .init(location: from, length: to - from)).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     private func isDirectCommand(start: Int, end: Int, allowEmbedded: Bool = false,
                                  allowLeadingHesitation: Bool = false) -> Bool {
         let (sentenceStart, sentenceEnd) = contextBounds(start: start, end: end, directOnly: true)
@@ -605,7 +586,13 @@ struct StandaloneWake {
         // Preserve the established non-direct wake/End rules. Found by Claude Opus 5.5.
         // Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
         let boundary = directAudioBoundaries.last(where: { $0 <= start }) ?? 0
-        let left = context[max(boundary, sentenceStart)..<start]
+        var left = context[max(boundary, sentenceStart)..<start]
+        if let clipped = left.last, clipped.count >= 2, clipped != context[start], context[start].hasPrefix(clipped),
+           Self.hasMarkedRestart(sourceText, before: start) {
+            // “Spot- Spotify”: only a recognizer-marked clipped word immediately
+            // repeated as its full word. Keep every earlier word, including negation.
+            left = left.dropLast()
+        }
         let right = context[end..<sentenceEnd].drop(while: { $0 == "please" || $0 == "now" })
         let politeOpeners = DirectCommandSequence.polite
         // A fixed command is complete at its last keyword. Requiring an empty tail made
@@ -677,100 +664,4 @@ struct StandaloneWake {
         return prefix.permitsDirectCommand(in: range, allowEmbedded: allowEmbedded)
     }
 
-    // Ethan said “Switch audio”, paused, then “Computer” (4 December 2026). Nemotron re-primes
-    // after about 2 s of quiet, H Chat reset every detector at that new context, and neither
-    // half matched. Only the configured command's unfinished words at the very end of the
-    // interrupted context continue, on their real spans moved to the shared capture clock.
-    // They must be direct (the family's own quote, negation and mention rules), not yet
-    // evaluated or claimed, and they reach only the next fragment's detector. The phrase's
-    // existing total duration still applies across the pause. Source, device, model, gap,
-    // stale, reply and setting boundaries never carry anything. Found by Codex (model unverified).
-    // Fixed by Claude Opus 5.5. — Claude Opus 5.5; GPT-6.1 Sol
-    struct PauseContinuation {
-        // Words an earlier command already owns in the interrupted context, by index and model time.
-        struct Claim {
-            let words: Range<Int>
-            let audio: Range<Double>?
-        }
-        private(set) var timings: [(word: String, start: Double, end: Double)]
-        let pause: Double
-        let configuration: [PhrasePattern]
-        var words: [String] { timings.map(\.word) }
-
-        // `capturedAt`/`inputAudioTime` are the interrupted context's last processed frame:
-        // the same host mapping SpeechFrameFreshness uses for receipts.
-        init?(interrupting detector: StandaloneWake, commands: [PhrasePattern], claimed: [Claim] = [], pause: Double,
-              capturedAt: Double?, inputAudioTime: Double?, allowEmbedded: Bool = true) {
-            guard pause.isFinite, pause >= 0, let capturedAt, let inputAudioTime, capturedAt.isFinite, inputAudioTime.isFinite,
-                  let tail = detector.unfinishedCommand(commands, allowEmbedded: allowEmbedded),
-                  let first = tail.timings.first, let last = tail.timings.last else { return nil }
-            let audio = first.start..<max(last.end, first.start.nextUp)
-            let spoken = detector.transcriptRange(tail.range) // Claims use the visible transcript's indices.
-            guard !claimed.contains(where: { $0.words.overlaps(spoken) || $0.audio?.overlaps(audio) == true }) else { return nil }
-            let host = capturedAt - inputAudioTime
-            timings = tail.timings.map { (word: $0.word, start: $0.start + host, end: $0.end + host) }
-            self.pause = pause
-            configuration = commands
-        }
-        // The same words on the next context's model clock, from its own current frame.
-        func resumed(capturedAt: Double?, inputAudioTime: Double?) -> Self? {
-            guard let capturedAt, let inputAudioTime, capturedAt.isFinite, inputAudioTime.isFinite else { return nil }
-            var next = self
-            let model = inputAudioTime - capturedAt
-            next.timings = timings.map { (word: $0.word, start: $0.start + model, end: $0.end + model) }
-            return next
-        }
-        // Update handoff must protect only a prefix that can still finish under
-        // the REAL command timing policy. Project the earliest future suffix
-        // on this same clock; an expired prefix must not hold updates forever.
-        // The existing measured pause credit remains unchanged. — Codex
-        func canFinish(at time: Double, commands: [PhrasePattern]) -> Bool {
-            guard time.isFinite, commands == configuration, let last = timings.last else { return false }
-            let earliest = max(time, last.end)
-            for command in commands {
-                let tokens = PhraseMatcher.words(command.text)
-                guard tokens.count > words.count, tokens.starts(with: words) else { continue }
-                let future = tokens.dropFirst(words.count).map { (word: $0, start: earliest, end: earliest) }
-                if PhraseMatcher.closeInTime(start: 0, end: tokens.count, tokens: tokens, timings: timings + future,
-                    pauseJunction: PauseJunction(index: words.count, quietSeconds: pause)) { return true }
-            }
-            return false
-        }
-    }
-
-    // The longest configured command prefix (at least two words) ending this context, if it
-    // is still unfinished, unconsumed and directly addressed. A failed check never falls back
-    // to a shorter tail. Carried words never chain into another boundary. — Claude Opus 5.5
-    fileprivate func unfinishedCommand(_ patterns: [PhrasePattern], allowEmbedded: Bool)
-        -> (range: Range<Int>, timings: [(word: String, start: Double, end: Double)])? {
-        guard !patterns.isEmpty, configuration == patterns, checkedRevision == revision, !waitingForPause,
-              let timings = wordTimings, timings.map(\.word) == context else { return nil }
-        let longest = patterns.map { PhraseMatcher.words($0.text).count - 1 }.max() ?? 0
-        for length in stride(from: min(longest, context.count - carriedWords), through: 2, by: -1) {
-            let range = (context.count - length)..<context.count
-            guard patterns.contains(where: {
-                let expected = PhraseMatcher.words($0.text)
-                return expected.count > length && expected.starts(with: context[range])
-            }) else { continue }
-            let spans = Array(timings[range])
-            guard PhraseMatcher.closeInTime(start: range.lowerBound, end: range.upperBound, tokens: context, timings: timings),
-                  let first = spans.first, let last = spans.last,
-                  !consumedAudioRanges.contains(where: { $0.overlaps(first.start..<max(last.end, first.start.nextUp)) }),
-                  permitsDirectCommandPrefix(in: range, allowEmbedded: allowEmbedded) else { return nil }
-            return (range, spans)
-        }
-        return nil
-    }
-
-    // Installed only into a freshly reset detector, before its first words. — Claude Opus 5.5
-    mutating func continueAfterPause(_ carried: PauseContinuation?) {
-        guard let carried, !carried.timings.isEmpty, context.isEmpty, sourceText.isEmpty else { return }
-        continuation = carried
-    }
-
-    // Dispatch, receipts and repeat counts use this fragment's own words: carried
-    // words lead the detector's indices but not the visible transcript. — Claude Opus 5.5
-    func transcriptRange(_ range: Range<Int>) -> Range<Int> {
-        max(0, range.lowerBound - carriedWords)..<max(0, range.upperBound - carriedWords)
-    }
 }

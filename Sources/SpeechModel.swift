@@ -88,6 +88,19 @@ struct SpeechUpdate {
     var continuousRollover = false
 }
 
+// Keep one final publication until the next physical buffer starts a new
+// generation. EOF can coincide exactly with a scheduled Apple or neural rotation.
+struct DrainedSpeechRollover {
+    let quiet: Double
+    let text: String
+    let update: SpeechUpdate
+
+    static func finish(_ drained: Self?, or decode: () async throws -> String) async rethrows -> String {
+        if let drained { return drained.text }
+        return try await decode()
+    }
+}
+
 protocol SpeechBackend: Actor {
     func prepare(directory: URL) async throws -> Double
     func consume(_ mono: AVAudioPCMBuffer) async throws -> SpeechUpdate

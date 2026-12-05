@@ -12,6 +12,7 @@ import CoreAudio
     var onAudioActivity: ((Double, Double, Double) -> Void)?
     var onFrame: ((Bool) -> Void)?
     var onCompletedCommandUtterance: ((CustomCommandUtterance) -> Void)?
+    var commandRecognitionContext: (() -> CommandRecognitionContext?)?
     var matchesCustomCommandPhrase: ((String) -> Bool)?
     var repeatedCustomCommandAttempt: ((String) -> CustomCommandUtterance?)?
     var onRecordedCommandUtterance: ((CustomCommandUtterance) -> Void)?
@@ -156,6 +157,37 @@ import CoreAudio
         boundaryContinuousRollover = continuousRollover
         defer { boundaryPause = nil; boundaryContinuousRollover = false }
         onSession?()
+        // Recording/SpeechCheck has no GateModel command context to advance
+        // the custom grouping generation. Its provider batches stay independent.
+        if commandRecognitionContext?() == nil { customSpeech = TimedCustomSpeech(); customGroup = nil }
+    }
+    private var customSpeech = TimedCustomSpeech()
+    private var customGroup: UUID?
+    func completedCommandUtterances(_ result: SpeechUpdate, usesTimedGrouping: Bool, matches: (String) -> Bool) -> [CustomCommandUtterance] {
+        let view = commandRecognitionContext?()
+        if view?.customGroup != customGroup {
+            customSpeech = TimedCustomSpeech(); customGroup = view?.customGroup
+        }
+        guard view?.needsFreshWords != true, view?.suppressed != true else { return [] }
+        let repeats = repeatedCustomCommandAttempt ?? { _ in nil }
+        guard usesTimedGrouping else {
+            return result.completedCommandUtterances.compactMap { utterance in
+                guard let view else { return utterance }
+                return view.nativeFinal(utterance) { matches($0) || repeats($0) != nil }
+            }
+        }
+        // These providers finalize their whole hypothesis. Keep its full logical
+        // indices for TimedCustomSpeech's emitted-word and acoustic-range ledger.
+        let completed = result.completedCommandUtterances.map { utterance in
+            guard let view, view.hasPrefix else { return CustomCommandUtterance(CommandRecognitionContext.softLines(utterance.text), wordRange: utterance.wordRange) }
+            return CustomCommandUtterance(view.text, wordRange: 0..<view.spans.count)
+        }
+        if let text = result.text {
+            customSpeech.update(view?.text ?? CommandRecognitionContext.softLines(text),
+                timings: view?.spans ?? result.wordTimings, matches: matches, repeats: repeats)
+        }
+        return customSpeech.completed(through: view?.commandTime(result.audioTime) ?? result.audioTime,
+            quietFinals: completed, matches: matches, repeats: repeats)
     }
     private struct Frame {
         let buffer: AVAudioPCMBuffer
@@ -319,6 +351,7 @@ import CoreAudio
             diagnostics?.record("speech.capture.formats", numbers: capture.formatDiagnostics(), info: ["phase": "after_start"])
         }
         resultAudioSeconds = 0; resultWasFlushed = false; recordingError = nil
+        customSpeech = TimedCustomSpeech(); customGroup = nil
         adoptedSpeech = adoptedChannel
         replyFinalize = { try await worker.finalizeRecognition(through: $0) }
         replyEndFinalize = { try await worker.finalizeNotificationCommand(through: $0) }
@@ -329,7 +362,6 @@ import CoreAudio
             var continuity = SpeechContinuity()
             let freshness = SpeechFrameFreshness(liveSampleRate: capture == nil ? nil : format.sampleRate)
             var timing = SpeechTimingTracker()
-            var customSpeech = TimedCustomSpeech()
             var frames = 0, textUpdates = 0, gaps = 0
             var modelAudioTime = 0.0
             var queueMax = 0.0, processMax = 0.0, processTotal = 0.0, audioTotal = 0.0
@@ -370,7 +402,7 @@ import CoreAudio
                         guard self.session == token else { break }
                         self.recognitionBoundary()
                         timing = SpeechTimingTracker()
-                        customSpeech = TimedCustomSpeech()
+                        self.customSpeech = TimedCustomSpeech(); self.customGroup = nil
                         if gap || self.recoveringStaleAudio { self.onRecovery?(); self.recoveringStaleAudio = false }
                         if gap { self.onReplyInterruption?("recognition-audio-gap") }
                         self.diagnostics?.record(boundaryReset ? "speech.context.discarded" : "speech.recovered", numbers: ["ms": (Diagnostics.now - resetting) * 1000])
@@ -403,7 +435,8 @@ import CoreAudio
                         // Before this frame's clock: onSession maps the interrupted context's words. — Claude Opus 5.5
                         self.recognitionBoundary(continuablePause: result.lostAudio ? nil : result.continuablePause,
                                                  continuousRollover: !result.lostAudio && result.continuousRollover)
-                        timing = SpeechTimingTracker(); customSpeech = TimedCustomSpeech()
+                        timing = SpeechTimingTracker()
+
                     }
                     if result.lostAudio { self.onReplyInterruption?("recognition-audio-gap") }
                     modelAudioTime = result.audioTime
@@ -476,12 +509,8 @@ import CoreAudio
                     self.onFrame?(result.utteranceEnded)
                     let observeCommand = recording == nil ? self.onCompletedCommandUtterance : self.onRecordedCommandUtterance
                     if let observeCommand, let matches = self.matchesCustomCommandPhrase {
-                        var completed = result.completedCommandUtterances
-                        if selectedModel.usesTimedCommandGrouping {
-                            let repeats = self.repeatedCustomCommandAttempt ?? { _ in nil }
-                            if let text = result.text { customSpeech.update(text, timings: result.wordTimings, matches: matches, repeats: repeats) }
-                            completed = customSpeech.completed(through: result.audioTime, quietFinals: completed, matches: matches, repeats: repeats)
-                        }
+                        let completed = self.completedCommandUtterances(result, usesTimedGrouping: selectedModel.usesTimedCommandGrouping,
+                            matches: matches)
                         if !handlingReply, self.session == token,
                            self.contextBoundary.accepts(sequence: frame.sequence, capturedAt: frame.capturedAt) {
                             for utterance in completed { observeCommand(utterance) }

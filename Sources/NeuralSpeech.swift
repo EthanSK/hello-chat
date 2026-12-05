@@ -3,6 +3,60 @@ import CoreML
 import FluidAudio
 import Foundation
 
+// A scheduled decoder rotation retires its current generation only after publishing
+// its real buffered words. The neural SDKs expose two different final-read APIs.
+enum NeuralRolloverDrain {
+    typealias Decode = (text: String, timings: [CommandRecognitionContext.Span])
+    case timedFinish(() async throws -> Decode)
+    case overlapping(chunk: Int, shift: Int, padAndProcess: (Int) async throws -> Void, read: () async -> Decode)
+
+    func finish(realSamples: Int) async throws -> Decode {
+        switch self {
+        case .timedFinish(let finish):
+            return try await finish()
+        case let .overlapping(chunk, shift, pad, read):
+            // Parakeet consumes shift samples from each complete overlapping window.
+            // Its destructive finish clears token clocks. Complete that same last
+            // window through the SDK's non-clearing drain, then read the actual tokens.
+            let windows = realSamples < chunk ? 0 : 1 + (realSamples - chunk) / shift
+            let pending = realSamples - windows * shift
+            if pending > 0, pending < chunk { try await pad(chunk - pending) }
+            return await read()
+        }
+    }
+
+    static func publishIfDue(_ clock: SpeechRollover, current: SpeechUpdate,
+                             realSamples: Int, decoder: () async throws -> Self) async throws -> DrainedSpeechRollover? {
+        guard clock.shouldReset else { return nil }
+        let final = try await decoder().finish(realSamples: realSamples)
+        let inputEnd = Double(realSamples) / 16_000
+        var result = current
+        // Padding is decoder input only. Neither its duration nor a synthetic EOU
+        // may extend the original capture clock, close repeat roots, or create a custom final.
+        result.audioTime = inputEnd; result.inputAudioTime = inputEnd
+        result.recognitionRevision = UInt64(realSamples)
+        if !final.text.isEmpty {
+            // Publish even when the text is identical: the final drain can supply
+            // accurate word spans that an earlier editable hypothesis did not have.
+            result.text = final.text
+            result.wordTimings = final.timings.map { (word: $0.word, start: min(inputEnd, $0.start), end: min(inputEnd, $0.end)) }
+            if result.utteranceEnded { result.completedCommandUtterances = [CustomCommandUtterance(final.text)] }
+        }
+        return DrainedSpeechRollover(quiet: clock.quietSeconds, text: final.text, update: result)
+    }
+}
+
+extension DrainedSpeechRollover {
+    func notificationFinal(through time: Double) throws -> SpeechUpdate? {
+        guard let end = update.inputAudioTime, time.isFinite, time >= 0, time <= end else { return nil }
+        guard let text = update.text, let spans = update.wordTimings, PhraseMatcher.words(text) == spans.map(\.word) else {
+            throw BridgeError.message("Reply recognition couldn't confirm its word times.")
+        }
+        return SpeechUpdate(text: text, audioTime: update.audioTime, utteranceEnded: true,
+            wordTimings: spans, finalizedWordCount: spans.count, inputAudioTime: end)
+    }
+}
+
 // Local recognition only. Files come from the bundle or a verified, user-requested
 // download (SpeechModelStore); listening itself never uses the network.
 // Core ML permits CPU and ANE; it has no public ANE-only execution mode. Refuse
@@ -19,6 +73,7 @@ actor NeuralSpeech: SpeechBackend {
     private let model: SpeechModel
     private let resampler = SpeechResampler()
     private var rollover = SpeechRollover()
+    private var scheduledRollover: DrainedSpeechRollover?
     private var onset = SpeechOnset()
     private var recentAudio: [AVAudioPCMBuffer] = []
     private var recentSeconds = 0.0
@@ -103,8 +158,9 @@ actor NeuralSpeech: SpeechBackend {
             for buffer in leadIn { try await process(buffer) }
             if !reset { continuablePause = min(quietBeforeOnset, SpeechOnset.pauseSeconds) }
             reset = true
-        } else if rollover.shouldReset {
-            let rolloverQuiet = rollover.quietSeconds
+        } else if let rolloverQuiet = scheduledRollover?.quiet {
+            // The preceding real buffer crossed the normal threshold and published
+            // the drained generation. The next real buffer starts the fresh decoder.
             try await resetForDiscontinuity()
             continuousRollover = !reset
             if !reset, rolloverQuiet >= SpeechRollover.pauseSeconds { continuablePause = min(rolloverQuiet, SpeechOnset.pauseSeconds) }
@@ -135,12 +191,41 @@ actor NeuralSpeech: SpeechBackend {
         let changed = !text.isEmpty && text != previousText
         if changed { previousText = text }
         let decodedTime = await currentAudioTime()
-        return SpeechUpdate(text: changed ? text : nil, audioTime: decodedTime, reset: reset, utteranceEnded: ended,
+        let update = SpeechUpdate(text: changed ? text : nil, audioTime: decodedTime, reset: reset, utteranceEnded: ended,
                             wordTimings: changed ? await currentWordTimings() : nil, inputAudioTime: Double(fedSamples) / 16000,
                             recognitionRevision: UInt64(max(0, (decodedTime * 16000).rounded())),
                             completedCommandUtterances: ended ? [CustomCommandUtterance(text)] : [],
                             continuablePause: continuablePause, continuousRollover: continuousRollover)
+        if let drained = try await NeuralRolloverDrain.publishIfDue(rollover, current: update,
+            realSamples: fedSamples, decoder: rolloverDecoder) {
+            scheduledRollover = drained
+            return drained.update
+        }
+        return update
     }
+
+    private func rolloverDecoder() async throws -> NeuralRolloverDrain {
+        if let manager {
+            let size = await manager.chunkSize
+            return .overlapping(chunk: size.chunkSamples, shift: size.shiftSamples,
+                padAndProcess: { samples in
+                    // The SDK truncates seconds * 16000. nextUp retains exactly
+                    // the requested integer sample count after a floating-point round trip.
+                    await manager.injectSilence((Double(samples) / 16_000).nextUp)
+                    try await manager.processBufferedAudio()
+                }, read: { (await manager.getPartialTranscript(), await self.currentWordTimings()) })
+        }
+        if let nemotron { return .timedFinish { Self.wordDecode(try await nemotron.finishWithTokenTimings()) } }
+        if let multilingual { return .timedFinish { Self.wordDecode(try await multilingual.finishWithTokenTimings()) } }
+        throw BridgeError.message("Local speech model isn't available.")
+    }
+
+    private static func wordDecode(_ decode: (text: String, timings: [TokenTiming])) -> NeuralRolloverDrain.Decode {
+        (decode.text, buildWordTimings(from: decode.timings).flatMap { span in
+            PhraseMatcher.words(span.word).map { (word: $0, start: span.startTime, end: span.endTime) }
+        })
+    }
+
     private func currentWordTimings() async -> [(word: String, start: Double, end: Double)] {
         let tokens: [TokenTiming]
         if let nemotron { tokens = await nemotron.getTokenTimings() }
@@ -156,11 +241,15 @@ actor NeuralSpeech: SpeechBackend {
         }
     }
     func finish() async throws -> String {
-        try await prime()
-        if let manager { return try await manager.finish() }
-        if let multilingual { return try await multilingual.finish() }
-        if let nemotron { return try await nemotron.finish() }
-        throw BridgeError.message("Local speech model isn't available.")
+        // EOF can arrive on the just-drained buffer. A second SDK finish would
+        // pad or clear the retired hypothesis again.
+        try await DrainedSpeechRollover.finish(scheduledRollover) {
+            try await self.prime()
+            if let manager = self.manager { return try await manager.finish() }
+            if let multilingual = self.multilingual { return try await multilingual.finish() }
+            if let nemotron = self.nemotron { return try await nemotron.finish() }
+            throw BridgeError.message("Local speech model isn't available.")
+        }
     }
     // Notification command finalization (formerly finalizeNotificationEnd) now also confirms initial Reply.
     // Neither explicit control depends on a whole-room quiet gap.
@@ -168,23 +257,20 @@ actor NeuralSpeech: SpeechBackend {
     // come from the selected SDK's real final decode, never a fabricated EOU.
     func finalizeNotificationCommand(through time: Double) async throws -> SpeechUpdate? {
         guard time.isFinite, time >= 0, time <= Double(fedSamples) / 16000 else { return nil }
+        if let scheduledRollover {
+            let final = try scheduledRollover.notificationFinal(through: time)
+            if final != nil { resetAfterNotificationCommand = true }
+            return final
+        }
         let inputTime = Double(fedSamples) / 16000
         let decodedTime = await currentAudioTime()
         resetAfterNotificationCommand = true
         let text: String
         let timings: [(word: String, start: Double, end: Double)]
         if let nemotron {
-            let result = try await nemotron.finishWithTokenTimings()
-            text = result.text
-            timings = buildWordTimings(from: result.timings).flatMap { span in
-                PhraseMatcher.words(span.word).map { (word: $0, start: span.startTime, end: span.endTime) }
-            }
+            (text, timings) = Self.wordDecode(try await nemotron.finishWithTokenTimings())
         } else if let multilingual {
-            let result = try await multilingual.finishWithTokenTimings()
-            text = result.text
-            timings = buildWordTimings(from: result.timings).flatMap { span in
-                PhraseMatcher.words(span.word).map { (word: $0, start: span.startTime, end: span.endTime) }
-            }
+            (text, timings) = Self.wordDecode(try await multilingual.finishWithTokenTimings())
         } else if let manager {
             // This SDK clears timing buffers on finish. Accept only a final
             // transcript that still aligns with its actual pre-finish timings.
@@ -207,7 +293,7 @@ actor NeuralSpeech: SpeechBackend {
         resetAfterNotificationCommand = false
         if let manager { await manager.setUtteranceEndDebounce(milliseconds: .max) }
         try await prime()
-        rollover = SpeechRollover(); previousText = ""
+        rollover = SpeechRollover(); scheduledRollover = nil; previousText = ""
         onset = SpeechOnset(); recentAudio.removeAll(); recentSeconds = 0; completedUtterance = false; utteranceHasText = false
     }
     func close() async {
@@ -218,7 +304,7 @@ actor NeuralSpeech: SpeechBackend {
         if let nemotron { await nemotron.cleanup() }
         if let multilingual { await multilingual.cleanup() }
         recentAudio.removeAll(); recentSeconds = 0; previousText = ""
-        rollover = SpeechRollover(); onset = SpeechOnset(); completedUtterance = false; utteranceHasText = false
+        rollover = SpeechRollover(); scheduledRollover = nil; onset = SpeechOnset(); completedUtterance = false; utteranceHasText = false
     }
 
     private func process(_ input: AVAudioPCMBuffer) async throws {

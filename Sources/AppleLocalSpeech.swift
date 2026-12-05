@@ -20,6 +20,7 @@ actor AppleLocalSpeech: SpeechBackend {
     private var latestTimings: [(word: String, start: Double, end: Double)] = []
     private var finalizedTimings: [(word: String, start: Double, end: Double)] = []
     private var failure: Error?
+    private var scheduledRollover: DrainedSpeechRollover?
     private var duration = 0.0
     private var processedSeconds = 0.0
     private var recognitionRevision: UInt64 = 0
@@ -83,13 +84,15 @@ actor AppleLocalSpeech: SpeechBackend {
     func consume(_ mono: AVAudioPCMBuffer) async throws -> SpeechUpdate {
         try Task.checkCancellation()
         if let failure { throw failure }
+        let rolloverQuiet = scheduledRollover?.quiet
+        if rolloverQuiet != nil {
+            // The previous consume drained and published this generation. Start
+            // the new decoder with this buffer; a dropped queue still reports loss.
+            try await resetForDiscontinuity()
+        }
         let seconds = Double(mono.frameLength) / mono.format.sampleRate
         duration += seconds
         quiet = SpeechPCM.level(mono) < 0.02 ? quiet + seconds : 0
-        var reset = false
-        if duration >= 120 || (duration >= 45 && quiet >= 0.8) {
-            try await resetForDiscontinuity(); reset = true
-        }
         guard let targetFormat, let continuation else { throw BridgeError.message("Apple local speech isn't ready.") }
         let buffer: AVAudioPCMBuffer
         if mono.format == targetFormat { buffer = mono }
@@ -115,28 +118,42 @@ actor AppleLocalSpeech: SpeechBackend {
             processedSeconds += Double(buffer.frameLength) / buffer.format.sampleRate
         }
         await Task.yield()
-        let changed = latest != emitted && !latest.isEmpty
         let utteranceEnded = finalizedFramePending
-        finalizedFramePending = false
+        let retiresGeneration = duration >= 120 || (duration >= 45 && quiet >= SpeechRollover.pauseSeconds)
+        if retiresGeneration {
+            // Native finish joins the existing producer before its generation is
+            // retired. Publish the real words and native completed ranges, so an
+            // exact saved script whose only final arrived here is evaluated once.
+            // The artificial flush does not close all ambient command owners.
+            _ = try await finish()
+        }
         let completed = completedCommandUtterances
+        let changed = latest != emitted && !latest.isEmpty
+        finalizedFramePending = false
         completedCommandUtterances.removeAll(keepingCapacity: true)
         if changed { emitted = latest }
-        return SpeechUpdate(text: changed ? latest : nil, audioTime: processedSeconds, reset: reset,
+        let update = SpeechUpdate(text: changed ? latest : nil, audioTime: processedSeconds, reset: rolloverQuiet != nil,
                             utteranceEnded: utteranceEnded, wordTimings: changed ? latestTimings : nil,
                             finalizedWordCount: finalizedTimings.count, inputAudioTime: processedSeconds, recognitionRevision: recognitionRevision,
-                            completedCommandUtterances: completed)
+                            completedCommandUtterances: completed,
+                            continuablePause: rolloverQuiet.flatMap { $0 >= SpeechRollover.pauseSeconds ? min($0, SpeechOnset.pauseSeconds) : nil },
+                            continuousRollover: rolloverQuiet != nil)
+        if retiresGeneration { scheduledRollover = DrainedSpeechRollover(quiet: quiet, text: latest, update: update) }
+        return update
     }
     // Finalize the existing analyzer through a candidate control word, without stopping capture or opening another recognizer. — GPT-6.1 Sol
     func finalizeRecognition(through time: Double) async throws {
-        guard let analyzer, time.isFinite, time >= 0, time <= processedSeconds else { return }
+        guard scheduledRollover == nil, let analyzer, time.isFinite, time >= 0, time <= processedSeconds else { return }
         try await analyzer.finalize(through: CMTime(seconds: time, preferredTimescale: 24_000))
     }
     func finish() async throws -> String {
-        continuation?.finish()
-        try await analyzer?.finalizeAndFinishThroughEndOfInput()
-        await results?.value
-        if let failure { throw failure }
-        return latest
+        try await DrainedSpeechRollover.finish(scheduledRollover) {
+            self.continuation?.finish()
+            try await self.analyzer?.finalizeAndFinishThroughEndOfInput()
+            await self.results?.value
+            if let failure = self.failure { throw failure }
+            return self.latest
+        }
     }
     func resetForDiscontinuity() async throws {
         await close()
@@ -149,7 +166,7 @@ actor AppleLocalSpeech: SpeechBackend {
         await analyzer?.cancelAndFinishNow()
         results?.cancel(); await results?.value; results = nil
         analyzer = nil; targetFormat = nil; converter = nil
-        latest = ""; emitted = ""; finalized = ""; failure = nil; duration = 0; quiet = 0
+        latest = ""; emitted = ""; finalized = ""; failure = nil; duration = 0; quiet = 0; scheduledRollover = nil
         finalizedFramePending = false
         customSpeechFinals = CustomSpeechFinals()
         completedCommandUtterances.removeAll()

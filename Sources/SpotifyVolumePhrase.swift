@@ -12,7 +12,6 @@ struct SpokenValuePhrase<Value: Equatable> {
         var count = 1
         var revised = false
         var invalid = false
-        var acrossRollover = false
     }
     private struct Occurrence { let id = UUID(); var prefix: Range<Int>; var audio: Range<Double>?; var value: Value?; var count = 1; var range: Range<Int>?; var finalized = false; var cancelled = false }
     private var detector = StandaloneWake()
@@ -21,33 +20,13 @@ struct SpokenValuePhrase<Value: Equatable> {
     private var checkedText: String?
     private var admitted: [Occurrence] = []
     private var timings: [(word: String, start: Double, end: Double)]?
-    struct Continuation {
-        let timings: [(word: String, start: Double, end: Double)]
-        let prefixes: [PhrasePattern]
-    }
-    private var continuation: Continuation?
-    private var carriedWords = 0
-    private var activePrefixes: [PhrasePattern] = []
 
     private let parse: (String, [String], Int) -> (value: Value, end: Int)?
-    private let unfinishedArguments: [[String]]
-    init(unfinishedArguments: [[String]] = [[]], parse: @escaping (String, [String], Int) -> (value: Value, end: Int)?) {
-        self.parse = parse; self.unfinishedArguments = unfinishedArguments
-    }
-    mutating func reset() { self = Self(unfinishedArguments: unfinishedArguments, parse: parse) }
+    init(parse: @escaping (String, [String], Int) -> (value: Value, end: Int)?) { self.parse = parse }
+    mutating func reset() { self = Self(parse: parse) }
     mutating func audio(level: Double, seconds: Double, at time: Double) { detector.audio(level: level, seconds: seconds, at: time) }
     mutating func update(_ text: String, at time: Double, timings: [(word: String, start: Double, end: Double)]?,
                          commandSequence: DirectCommandSequence? = nil) {
-        var text = text, timings = timings, commandSequence = commandSequence
-        carriedWords = 0
-        if let continuation, let timings, timings.map(\.word) == PhraseMatcher.words(text),
-           !timings.isEmpty, !continuation.prefixes.contains(where: { PhraseMatcher.words(text).starts(with: PhraseMatcher.words($0.text)) }) {
-            carriedWords = continuation.timings.count
-            text = continuation.timings.map(\.word).joined(separator: " ") + " " + text
-            self.timings = continuation.timings + timings
-            commandSequence = nil
-        } else { self.timings = timings; if !PhraseMatcher.words(text).isEmpty { continuation = nil } }
-        timings = self.timings
         let next = PhraseMatcher.words(text)
         let common = zip(words, next).prefix { $0 == $1 }.count
         var suffix = 0
@@ -80,8 +59,6 @@ struct SpokenValuePhrase<Value: Equatable> {
         guard checkedText != text else { return [] }
         let prefixes = recognitionPrefixes(prefixes)
         guard let first = prefixes.first else { return [] }
-        guard continuation == nil || continuation?.prefixes == prefixes else { return [] }
-        activePrefixes = prefixes
         checkedText = text
         let prefixesByPosition = ranges(prefixes)
         for index in admitted.indices where !admitted[index].cancelled {
@@ -115,7 +92,7 @@ struct SpokenValuePhrase<Value: Equatable> {
                 onDecision?(candidates.contains(where: { $0.range.lowerBound == occurrence.prefix.lowerBound }) ? "rejected_context" : "no_valid_value")
                 if let previous = occurrence.value {
                     admitted[index].cancelled = true
-                    result.append(Command(id: occurrence.id, value: previous, range: visibleRange(occurrence.prefix),
+                    result.append(Command(id: occurrence.id, value: previous, range: occurrence.prefix,
                         pattern: PhrasePattern(text: words[occurrence.prefix].joined(separator: " "), similar: false), revised: true, invalid: true))
                 }
                 continue
@@ -125,60 +102,9 @@ struct SpokenValuePhrase<Value: Equatable> {
             let revised = occurrence.value != nil
             occurrence.value = candidate.value; occurrence.count = candidate.count; occurrence.range = candidate.range; admitted[index] = occurrence
             onDecision?("accepted_value")
-            result.append(Command(id: occurrence.id, value: candidate.value, range: visibleRange(candidate.range), pattern: candidate.pattern, count: candidate.count, revised: revised,
-                                  acrossRollover: candidate.range.lowerBound < carriedWords))
+            result.append(Command(id: occurrence.id, value: candidate.value, range: candidate.range, pattern: candidate.pattern, count: candidate.count, revised: revised))
         }
         return result
-    }
-
-    // Ethan's “Spotify” / “volume plus ten” crossed the two-minute model reset.
-    // Preserve only a direct, unclaimed literal prefix, on the real capture clock.
-    // A completed value never carries (especially a relative change); no pause,
-    // missing audio or unbounded history is stitched. Found and fixed by GPT-6.1 Sol.
-    // — GPT-6.1 Sol
-    func captureContinuation(prefixes: [PhrasePattern], claimed: [StandaloneWake.PauseContinuation.Claim],
-                             capturedAt: Double?, inputAudioTime: Double?) -> Continuation? {
-        let prefixes = recognitionPrefixes(prefixes)
-        guard carriedWords == 0, activePrefixes == prefixes, !prefixes.isEmpty,
-              let timings, timings.map(\.word) == words,
-              let capturedAt, let inputAudioTime, capturedAt.isFinite, inputAudioTime.isFinite else { return nil }
-        let source = text as NSString
-        let written = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+")
-            .matches(in: text, range: NSRange(location: 0, length: source.length)).map(\.range)
-        guard written.count == words.count else { return nil }
-        let longest = (prefixes.map { PhraseMatcher.words($0.text).count }.max() ?? 0) + (unfinishedArguments.map(\.count).max() ?? 0)
-        for length in stride(from: min(longest, words.count), through: 1, by: -1) {
-            let range = (words.count - length)..<words.count
-            let tail = Array(words[range])
-            guard prefixes.contains(where: {
-                let prefix = PhraseMatcher.words($0.text)
-                return prefix.starts(with: tail) || (tail.starts(with: prefix) && unfinishedArguments.contains(Array(tail.dropFirst(prefix.count))))
-            }) else { continue }
-            // Do not erase quotation punctuation when carrying just the literal
-            // word suffix. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-            let before = source.substring(to: written[range.lowerBound].location).trimmingCharacters(in: .whitespacesAndNewlines)
-            let after = source.substring(from: NSMaxRange(written[range.upperBound - 1])).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !["\"", "“", "‘"].contains(before.last.map(String.init) ?? ""),
-                  !["\"", "”", "’"].contains(after.first.map(String.init) ?? "") else { return nil }
-            guard !admitted.contains(where: { $0.value != nil && $0.prefix.overlaps(range) }),
-                  detector.permitsDirectCommandPrefix(in: range),
-                  PhraseMatcher.closeInTime(start: range.lowerBound, end: range.upperBound, tokens: words, timings: timings),
-                  timings[range].allSatisfy({ $0.end > $0.start }) else { return nil }
-            let audio = timings[range.lowerBound].start..<timings[range.upperBound - 1].end
-            guard !claimed.contains(where: { $0.words.overlaps(range) || $0.audio?.overlaps(audio) == true }) else { return nil }
-            let offset = capturedAt - inputAudioTime
-            return Continuation(timings: timings[range].map { ($0.word, $0.start + offset, $0.end + offset) }, prefixes: prefixes)
-        }
-        return nil
-    }
-    mutating func continueAfterRollover(_ pending: Continuation?, capturedAt: Double?, inputAudioTime: Double?) {
-        guard words.isEmpty, let pending, let capturedAt, let inputAudioTime,
-              capturedAt.isFinite, inputAudioTime.isFinite else { return }
-        let offset = inputAudioTime - capturedAt
-        continuation = Continuation(timings: pending.timings.map { ($0.word, $0.start + offset, $0.end + offset) }, prefixes: pending.prefixes)
-    }
-    private func visibleRange(_ range: Range<Int>) -> Range<Int> {
-        max(0, range.lowerBound - carriedWords)..<max(0, range.upperBound - carriedWords)
     }
 
     private func ranges(_ prefixes: [PhrasePattern]) -> [Range<Int>] {
@@ -213,10 +139,6 @@ struct SpokenValuePhrase<Value: Equatable> {
         return prefixes.filter { !$0.awaitsCustomArgumentContinuation(words) }.flatMap { $0.matches(in: words, timings: timings) }.compactMap { match in
             guard let parsed = parse(text, words, match.end), parsed.end > match.end, parsed.end <= words.count else { return nil }
             let range = match.start..<parsed.end
-            if carriedWords > 0 {
-                guard range.upperBound > carriedWords,
-                      PhraseMatcher.closeInTime(start: range.lowerBound, end: range.upperBound, tokens: words, timings: timings) else { return nil }
-            }
             guard seen.insert(range).inserted else { return nil }
             let requested: Int
             if case .value(let value, let used) = CommandRepetition.count(in: words, after: parsed.end), words[parsed.end + used - 1] == "times" { requested = value }
@@ -230,7 +152,7 @@ struct SpokenValuePhrase<Value: Equatable> {
     // — GPT-6.1 Sol
     func completeArgumentRanges(in text: String, timings: [(word: String, start: Double, end: Double)]?,
                                 prefixes: [PhrasePattern]) -> [Range<Int>] {
-        var frame = Self(unfinishedArguments: unfinishedArguments, parse: parse)
+        var frame = Self(parse: parse)
         frame.text = text; frame.words = PhraseMatcher.words(text); frame.timings = timings
         return frame.commands(prefixes: frame.recognitionPrefixes(prefixes)).map(\.range)
     }
@@ -245,7 +167,7 @@ extension SpokenValuePhrase.Command where Value == Int {
 extension SpokenValuePhrase where Value == Int {
     // Extraction of the original Spotify numeric/unit/sign validation; existing
     // callers keep SpotifyVolumePhrase() and its volume result. — GPT-6.1 Sol
-    init() { self.init(unfinishedArguments: [[], ["to"]], parse: Self.parseVolume) }
+    init() { self.init(parse: Self.parseVolume) }
     // The grammar now lives in VolumeCommandGrammar; this keeps the legacy absolute-only entry. — Claude Opus 5.5
     fileprivate static func parseVolume(_ text: String, _ words: [String], _ start: Int) -> (value: Int, end: Int)? {
         VolumeCommandGrammar.absolute(text, words, start)
@@ -259,7 +181,7 @@ extension SpokenValuePhrase where Value == Int {
 typealias VolumeCommandPhrase = SpokenValuePhrase<VolumeAdjustment>
 typealias OutputCommandVolumePhrase = VolumeCommandPhrase
 extension SpokenValuePhrase where Value == VolumeAdjustment {
-    init() { self.init(unfinishedArguments: VolumeCommandGrammar.unfinishedArguments, parse: Self.parseAdjustment) }
+    init() { self.init(parse: Self.parseAdjustment) }
     fileprivate static func parseAdjustment(_ text: String, _ words: [String], _ start: Int) -> (value: VolumeAdjustment, end: Int)? {
         VolumeCommandGrammar.parse(text, words, start)
     }
@@ -271,7 +193,7 @@ typealias ChatSpeedPhrase = SpokenValuePhrase<CodexSpeed>
 extension SpokenValuePhrase where Value == CodexSpeed {
     // “Set speed” takes a named choice, never a model change or an implicit default.
     // Revisions share the original command receipt just like Spotify volume. — GPT-6.1 Sol
-    init() { self.init(unfinishedArguments: [[], ["to"], ["ultra"], ["to", "ultra"]]) { _, words, start in
+    init() { self.init { _, words, start in
         var at = start
         if ["to", "two", "too"].contains(words[safe: at] ?? "") { at += 1 }
         let speed: CodexSpeed, end: Int
@@ -297,7 +219,7 @@ enum SpotifyVolumeChoice: Equatable {
 }
 typealias SpotifyCommandVolumePhrase = SpokenValuePhrase<SpotifyVolumeChoice>
 extension SpokenValuePhrase where Value == SpotifyVolumeChoice {
-    init() { self.init(unfinishedArguments: VolumeCommandGrammar.unfinishedArguments) { text, words, start in
+    init() { self.init { text, words, start in
         if let parsed = VolumeCommandGrammar.parse(text, words, start) {
             switch parsed.value {
             case .absolute(let value): return (.percent(value), parsed.end)

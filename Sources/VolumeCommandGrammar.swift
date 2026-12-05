@@ -12,10 +12,6 @@ enum VolumeCommandGrammar {
     static let percentRange = VolumeAdjustment.percentRange
     static let raiseWords: Set<String> = ["plus", "up"]
     static let lowerWords: Set<String> = ["minus", "down"]
-    // Only unfinished operator words can cross a lossless rollover. A number
-    // already accepted must retain its original once-only receipt. — GPT-6.1 Sol
-    static let unfinishedArguments: [[String]] = [[], ["to"], ["plus"], ["minus"], ["up"], ["down"],
-        ["up", "by"], ["down", "by"], ["to", "plus"], ["to", "minus"]]
     // “Up to fifty” or “down to ten” could mean an absolute level or a change, so neither runs.
     // “Up two” stays +2, as “plus two” always has. A bare “up”/“down” has no amount; this grammar
     // never invents a step size.

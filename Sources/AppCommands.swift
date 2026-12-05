@@ -92,6 +92,7 @@ struct AppCommandDetector {
     private var revision = 0
     private var checkedRevision = -1
     private var waiting = false
+    private(set) var pendingNameRange: Range<Int>?
 
     init(usesEditableShortForms: Bool = false) { self.usesEditableShortForms = usesEditableShortForms }
 
@@ -147,7 +148,7 @@ struct AppCommandDetector {
     mutating func consumeAll(switchPrefixes: [PhrasePattern], openPrefixes: [PhrasePattern]) {
         let found = prefixes(switchPrefixes: switchPrefixes, openPrefixes: openPrefixes)
         for (index, prefix) in found.enumerated() { consume(index: index, start: prefix.start, end: prefix.end) }
-        waiting = false; checkedRevision = revision
+        waiting = false; pendingNameRange = nil; checkedRevision = revision
     }
     // A speaker command may start with the generic Switch app prefix. Consume only prefixes
     // inside that accepted command, leaving later app commands in the transcript eligible.
@@ -174,7 +175,7 @@ struct AppCommandDetector {
     mutating func poll(switchPrefixes: [PhrasePattern], openPrefixes: [PhrasePattern], reserved: [PhrasePattern] = [], reservedSwitchPrefixes: [PhrasePattern] = [], immediateSwitchNames: @autoclosure () -> [String] = [], nameLookupPending: @autoclosure () -> Bool = false,
                        onDecision: ((AppCommandKind, String, Evidence) -> Void)? = nil) -> [AppCommandCandidate] {
         guard heardSpeech, checkedRevision != revision || waiting else { return [] }
-        checkedRevision = revision; waiting = false
+        checkedRevision = revision; waiting = false; pendingNameRange = nil
         var result: [AppCommandCandidate] = []
         let alignedTimings = wordTimings.flatMap { $0.map(\.word) == context ? $0 : nil }
         let reservedRanges = reserved.flatMap { $0.matches(in: context, timings: wordTimings, forReservation: true) }.map { $0.start..<$0.end }
@@ -229,14 +230,20 @@ struct AppCommandDetector {
             // A real installed-app lookup may finish after the audio does. Keep its candidate
             // eligible until that required work completes; do not consume it as an unknown name.
             // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-            if nameLookupPending() { waiting = true; continue }
+            if nameLookupPending() {
+                waiting = true
+                if prefix.end < sentenceEnd { pendingNameRange = prefix.start..<sentenceEnd }
+                continue
+            }
             if sentenceEnd < context.count, alignedTimings != nil, elapsed + 1e-9 < Self.finalizationSeconds {
                 consume(index: index, start: prefix.start, end: prefix.end)
                 onDecision?(prefix.kind, "rejected_no_audio_boundary", evidence)
                 continue
             }
             guard elapsed.isFinite, elapsed + 1e-9 >= Self.finalizationSeconds else {
-                waiting = true; break // Still speaking: keep this occurrence pending.
+                waiting = true
+                if prefix.end < sentenceEnd { pendingNameRange = prefix.start..<sentenceEnd }
+                break // Still speaking: keep this occurrence pending.
             }
             // The context starts at the latest pause or sentence start before the prefix. A pause
             // heard after it says nothing about the words before it.
