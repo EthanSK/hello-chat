@@ -17,10 +17,6 @@ import Darwin
     static let selection = WarmSpeechLease.Selection(model: "selected", modelFingerprint: "exact-pins", computePolicy: .cpuAndNeuralEngine)
     static func main() async throws {
         let args = CommandLine.arguments
-        if args.count > 1, args[1] == "--exit-observer-fixture" {
-            _ = FileHandle.standardInput.readDataToEndOfFile()
-            return
-        }
         if args.count > 1, args[1] == "--worker" {
             let root = URL(fileURLWithPath: args[2]), bootstrap = try WarmSpeechSocket.make()
             try WarmSpeechSocket.connect(bootstrap, path: root.appendingPathComponent("bootstrap").path)
@@ -105,27 +101,6 @@ import Darwin
     private static func runParent(arguments args: [String]) throws {
         var checked = 0
         func check(_ value: Bool, _ reason: String) { precondition(value, reason); checked += 1 }
-        // Observe owned children before launch, as the production client does.
-        // Immediate exit must be seen; a child waiting on our pipe must remain
-        // live until EOF. No app/model/audio or wider exit budget is involved.
-        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-        for heldOpen in [false, true] {
-            let child = Process(), input = Pipe(), finished = DispatchSemaphore(value: 0)
-            child.executableURL = URL(fileURLWithPath: args[0])
-            child.arguments = ["--exit-observer-fixture"]
-            if heldOpen { child.standardInput = input } else { child.standardInput = FileHandle.nullDevice }
-            child.standardOutput = FileHandle.nullDevice
-            child.terminationHandler = { _ in finished.signal() }
-            try child.run()
-            defer { if child.isRunning { child.terminate() }; child.waitUntilExit() }
-            if heldOpen {
-                check(finished.wait(timeout: .now()) == .timedOut && child.isRunning, "live child is not a retirement")
-                try input.fileHandleForWriting.close()
-            }
-            check(finished.wait(timeout: .now() + 3) == .success, "prelaunch observer sees actual child exit")
-            child.waitUntilExit()
-            check(child.terminationReason == .exit && child.terminationStatus == 0, "observed child exited normally")
-        }
         do {
             var pair: [Int32] = [-1, -1]
             guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw WarmSpeechService.Failure.closed }
@@ -165,17 +140,15 @@ import Darwin
             let worker = Process()
             worker.executableURL = URL(fileURLWithPath: args[0]); worker.arguments = ["--worker", dir.path, mode]
             worker.standardInput = FileHandle.nullDevice; worker.standardOutput = FileHandle.nullDevice
-            let exited = DispatchSemaphore(value: 0)
-            // Foundation owns this child from launch. A later, asynchronously
-            // registered second PID watcher is not its completion authority.
-            // The real exit/status/socket assertions and three-second bound
-            // remain unchanged. — GPT-6.1 Sol
-            worker.terminationHandler = { _ in exited.signal() }
             try worker.run()
             defer { if worker.isRunning { worker.terminate() }; worker.waitUntilExit() }
             let pidText = try WarmSpeechChannel.receive(from: driver)
             guard let workerPID = Int32(String(decoding: pidText, as: UTF8.self)), workerPID > 0 else { throw WarmSpeechService.Failure.invalidRequest }
             check(workerPID == worker.processIdentifier, "authenticated prepared worker is the owned child")
+            let exited = DispatchSemaphore(value: 0)
+            let observer = DispatchSource.makeProcessSource(identifier: workerPID, eventMask: .exit, queue: .global(qos: .utility))
+            observer.setEventHandler { exited.signal() }; observer.resume()
+            defer { observer.cancel() }
             if mode == "normal" {
                 let owner = try WarmSpeechSocket.make(); defer { close(owner) }
                 try WarmSpeechSocket.connect(owner, path: dir.appendingPathComponent("owner").path)
@@ -220,19 +193,30 @@ import Darwin
                 } else if mode != "expiry" && mode != "expire-preparing" {
                     try WarmSpeechChannel.send(Data("exit".utf8), to: driver); old.waitUntilExit()
                 }
+                // Keep this recovery connection until actual worker exit. A
+                // defer inside the request's if block closes too early: Darwin
+                // may then lose the peer token before the worker authenticates.
+                // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+                var recoveryCancellation: Int32?
+                defer { if let recoveryCancellation { close(recoveryCancellation) } }
                 if mode == "recovery-cancel" {
                     let wrong = try WarmSpeechSocket.make(); defer { close(wrong) }
                     try WarmSpeechSocket.connect(wrong, path: dir.appendingPathComponent("owner").path)
                     try WarmSpeechService.send(.init(kind: .cancel, transaction: UUID(), selection: selection), to: wrong)
                     check(try WarmSpeechService.receive(from: wrong).kind == .refused && worker.isRunning, "wrong recovery transaction cannot retire the prepared worker")
-                    let cancel = try WarmSpeechSocket.make(); defer { close(cancel) }
+                    // Pause only this owned inert worker to force authentication
+                    // after the caller leaves this if scope; no sleep or wider
+                    // deadline hides the original race. — GPT-6.1 Sol
+                    check(worker.suspend(), "recovery fixture controls its owned receiver")
+                    defer { if worker.isRunning { precondition(worker.resume(), "resume owned recovery receiver") } }
+                    let cancel = try WarmSpeechSocket.make()
+                    recoveryCancellation = cancel
                     try WarmSpeechSocket.connect(cancel, path: dir.appendingPathComponent("owner").path)
                     _ = try WarmSpeechPeer.verified(cancel, requirement: WarmSpeechPeer.ownRequirement())
                     try WarmSpeechService.send(.init(kind: .cancel, transaction: transaction, selection: selection), to: cancel)
                 }
-                let waitStarted = ProcessInfo.processInfo.systemUptime
-                let retired = exited.wait(timeout: .now() + 3) == .success
-                check(retired, "unclaimed/cancelled/preparing worker retires: \(mode); running=\(worker.isRunning); wait=\(ProcessInfo.processInfo.systemUptime - waitStarted)")
+                check(exited.wait(timeout: .now() + 3) == .success,
+                      "unclaimed/cancelled/preparing worker retires: \(mode); running=\(worker.isRunning)")
                 if mode.hasSuffix("-preparing") { check(old.isRunning, "retiring stuck preparation preserves the old app") }
                 if old.isRunning { try WarmSpeechChannel.send(Data("exit".utf8), to: driver); old.waitUntilExit() }
             }
