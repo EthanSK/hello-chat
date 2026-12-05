@@ -4,6 +4,61 @@
 // ordinary guarded Quit, filesystem replacement and relaunch. — Codex
 import Foundation
 
+// The update waits for the existing producer's committed-frame event, never a
+// lucky gap between an asynchronous model callback and the next input buffer.
+// Like ForegroundObservation, one request has one expiry and cancellation path;
+// there is no observer/task while ordinary listening has no update request.
+// Found during installed warm acceptance; implemented by Codex.
+@MainActor final class WarmSpeechBoundaryObservation {
+    enum Decision { case waiting, accepted, refused }
+    private let deadline: Double
+    private let evaluate: () -> Decision
+    private var continuation: CheckedContinuation<Bool, Never>?
+    private var timeout: Task<Void, Never>?
+    private var result: Bool?
+    init(deadline: Double, evaluate: @escaping () -> Decision) {
+        self.deadline = deadline; self.evaluate = evaluate
+    }
+    func value() async -> Bool {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if let result { continuation.resume(returning: result); return }
+                guard self.continuation == nil else { continuation.resume(returning: false); return }
+                self.continuation = continuation
+                guard !Task.isCancelled else { finish(false); return }
+                signal()
+                if self.continuation != nil {
+                    // This is the original control request's expiry, not a new
+                    // settling delay. An absent/stopped producer cannot hang Quit.
+                    let remaining = max(0, min(120, deadline - ProcessInfo.processInfo.systemUptime))
+                    timeout = Task { [weak self] in
+                        do { try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
+                        catch { return }
+                        self?.finish(false)
+                    }
+                }
+            }
+        } onCancel: { Task { @MainActor in self.finish(false) } }
+    }
+    func signal() {
+        guard result == nil else { return }
+        guard deadline.isFinite, ProcessInfo.processInfo.systemUptime < deadline else { finish(false); return }
+        switch evaluate() {
+        case .waiting: break
+        case .accepted: finish(true)
+        case .refused: finish(false)
+        }
+    }
+    func cancel() { finish(false) }
+    private func finish(_ value: Bool) {
+        guard result == nil else { return }
+        result = value
+        timeout?.cancel(); timeout = nil
+        let continuation = continuation; self.continuation = nil
+        continuation?.resume(returning: value)
+    }
+}
+
 @MainActor final class WarmSpeechUpdate {
     enum Phase: String, Codable { case idle, preparing, ready, arming, armed, handingOff, cancelling, failed }
     struct Snapshot: Codable {
@@ -87,7 +142,7 @@ import Foundation
     func arm(transaction: UUID, permit: () throws -> Void) async -> Bool {
         if self.transaction == transaction, phase == .armed { return true }
         guard self.transaction == transaction, phase == .ready, let prepared, let model,
-              isCurrent(model), canHandoff() else { return false }
+              isCurrent(model) else { return false }
         let token = generation
         set(.arming)
         var publication: WarmSpeechTicketStore.Stored?
@@ -95,12 +150,12 @@ import Foundation
             try permit()
             let ticket = try await prepared.reserve()
             try permit()
-            guard generation == token, phase == .arming, isCurrent(model), canHandoff() else { throw WarmSpeechService.Failure.closed }
+            guard generation == token, phase == .arming, isCurrent(model) else { throw WarmSpeechService.Failure.closed }
             let store = store
             let actual = try await Task.detached { try store.publish(ticket) }.value
             publication = actual
             try permit()
-            guard generation == token, phase == .arming, isCurrent(model), canHandoff() else { throw WarmSpeechService.Failure.closed }
+            guard generation == token, phase == .arming, isCurrent(model) else { throw WarmSpeechService.Failure.closed }
             stored = actual; set(.armed)
             return true
         } catch {
@@ -120,12 +175,17 @@ import Foundation
         }
     }
 
+    // Reserving never stops capture or grants the worker frames. Only actual
+    // Quit needs a committed quiet boundary, checked at that producer event.
+    func isReadyToQuit(transaction: UUID) -> Bool {
+        guard self.transaction == transaction, phase == .armed, let model,
+              stored?.ticket.isFresh(at: ProcessInfo.processInfo.systemUptime) == true else { return false }
+        return isCurrent(model)
+    }
     // Mark synchronously before any quit cleanup can suspend. The fresh capture,
     // unfinished-phrase and own-operation checks still decide at actual Quit.
     func beginQuit(transaction: UUID) -> Bool {
-        guard self.transaction == transaction, phase == .armed, let model,
-              stored?.ticket.isFresh(at: ProcessInfo.processInfo.systemUptime) == true,
-              isCurrent(model), canHandoff() else { return false }
+        guard isReadyToQuit(transaction: transaction), canHandoff() else { return false }
         set(.handingOff)
         return true
     }

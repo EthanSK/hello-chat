@@ -37,7 +37,7 @@ import SwiftUI
     // only for an explicit local transaction; ordinary starts have no idle worker.
     // Ethan approved overlap only if normal operation stays efficient. — Codex
     private var localSpeechUpdate: WarmSpeechUpdate?
-    private var localUpdateQuit: UUID?
+    private var localUpdateQuit: (transaction: UUID, deadline: Double)?
     var localUpdateSnapshot: WarmSpeechUpdate.Snapshot {
         localSpeechUpdate?.snapshot ?? .init(phase: .idle, transaction: nil, model: nil, version: nil, build: nil, reason: nil)
     }
@@ -93,6 +93,9 @@ import SwiftUI
     }
     func cancelLocalUpdate(transaction: UUID) async -> Bool {
         await localUpdateController().cancel(transaction: transaction)
+    }
+    func canQuitLocalUpdate(transaction: UUID) -> Bool {
+        localSpeechUpdate?.isReadyToQuit(transaction: transaction) == true
     }
     func speechWorkerResources() async -> ResourceUsage.Worker? {
         guard let owner = listener.adoptedSpeech else { return nil }
@@ -3807,7 +3810,13 @@ import SwiftUI
             info: ["request": capture.id.uuidString, "alignment": capture.alignment.rawValue,
                    "opening_words": String(capture.hasOpeningWords)])
     }
-    func quit(localUpdate transaction: UUID? = nil) { localUpdateQuit = transaction; NSApp.terminate(nil) }
+    func quit(localUpdate transaction: UUID? = nil, expiresAt: Double? = nil) {
+        if let transaction {
+            let remaining = expiresAt.map { $0 - Date().timeIntervalSince1970 } ?? 0
+            localUpdateQuit = (transaction, Diagnostics.now + max(0, min(120, remaining.isFinite ? remaining : 0)))
+        } else { localUpdateQuit = nil }
+        NSApp.terminate(nil)
+    }
     func restoreAfterFailedUpdate() async {
         guard quitting else { return }
         // Keep an in-progress dock deadline (or an already-active session).
@@ -3833,21 +3842,47 @@ import SwiftUI
     func prepareToQuit(preservingSpotify: Bool = false) async -> Bool {
         guard !quitting, !runningCustomScript else { return false }
         let handoff = localUpdateQuit; localUpdateQuit = nil
-        if let handoff {
-            guard localSpeechUpdate?.beginQuit(transaction: handoff) == true else {
-                Diagnostics.shared.record("speech.update.quit_refused", info: ["reason": "boundary-changed"])
-                return false
-            }
-            guard listener.pauseCaptureForHandoff() else {
-                localSpeechUpdate?.refuseQuit()
-                Diagnostics.shared.record("speech.update.quit_refused", info: ["reason": "capture-advanced"])
-                return false
-            }
+        func markQuitting() {
+            Diagnostics.shared.record("app.quit.requested")
+            updateListeningDelay = dockDelay
+            if enabled { updateListeningDelay?.resumeActiveSession() }
+            quitting = true
         }
-        Diagnostics.shared.record("app.quit.requested")
-        updateListeningDelay = dockDelay
-        if enabled { updateListeningDelay?.resumeActiveSession() }
-        quitting = true
+        if let handoff {
+            guard canQuitLocalUpdate(transaction: handoff.transaction) else {
+                Diagnostics.shared.record("speech.update.quit_refused", info: ["reason": "reservation-changed"])
+                return false
+            }
+            // The original request owns one bounded wait. Readiness snapshots
+            // can change between input buffers; try only at actual completed
+            // command callbacks, with the SAME quiet/ownership/atomic claim.
+            // No new command, capture, polling loop or settling delay. — Codex
+            let accepted = await listener.atCommittedCaptureBoundary(deadline: handoff.deadline) { [self] in
+                guard canQuitLocalUpdate(transaction: handoff.transaction) else { return .refused }
+                guard canHandoffLocalUpdate else { return .waiting }
+                guard localSpeechUpdate?.beginQuit(transaction: handoff.transaction) == true else { return .refused }
+                guard listener.pauseCaptureForHandoff() else {
+                    localSpeechUpdate?.refuseQuit()
+                    return .waiting
+                }
+                // Commit admission in this same synchronous callback, before
+                // resuming the suspended Quit cleanup on MainActor.
+                markQuitting()
+                return .accepted
+            }
+            guard accepted else {
+                var evidence = listener.handoffEvidence
+                evidence["quiet_seconds"] = standaloneWake.quietSeconds
+                evidence["has_words"] = standaloneWake.hasTranscriptWords ? 1 : 0
+                evidence["last_word_end"] = standaloneWake.latestWordAudioEnd ?? -1
+                evidence["input_audio_time"] = listener.resultInputAudioTime ?? -1
+                evidence["own_busy"] = busy || runningCustomScript || capturingStartupSpeech
+                    || notificationReplies.hasOpenAttempt || switchingSpeakerOutput || repetitions.hasPendingWork ? 1 : 0
+                Diagnostics.shared.record("speech.update.quit_refused", numbers: evidence,
+                    info: ["reason": "committed-boundary-unavailable"])
+                return false
+            }
+        } else { markQuitting() }
         if handoff != nil { await localSpeechUpdate?.relinquishForQuit() }
         else if await localSpeechUpdate?.cancelCurrent() == false {
             // No capture/call cleanup has started yet. Keep the original listener

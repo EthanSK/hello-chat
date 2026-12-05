@@ -31,6 +31,35 @@ import Security
         defer { try? FileManager.default.removeItem(at: root) }
         var count = 0
         func check(_ value: Bool, _ reason: String) { precondition(value, reason); count += 1 }
+        var committed = false, boundaryChecks = 0
+        let boundaryStarted = AsyncStream<Void>.makeStream()
+        let boundary = WarmSpeechBoundaryObservation(deadline: ProcessInfo.processInfo.systemUptime + 10) {
+            boundaryChecks += 1
+            boundaryStarted.continuation.yield(())
+            return committed ? .accepted : .waiting
+        }
+        let boundaryTask = Task { await boundary.value() }
+        var boundaryEvents = boundaryStarted.stream.makeAsyncIterator()
+        _ = await boundaryEvents.next()
+        check(boundaryChecks == 1, "one initial boundary check; no timer polling")
+        committed = true; boundary.signal()
+        check(await boundaryTask.value, "actual producer notification completes the pending boundary")
+        boundary.signal(); boundary.cancel()
+        check(boundaryChecks == 2, "completed boundary cannot run its claim twice")
+        let expired = WarmSpeechBoundaryObservation(deadline: ProcessInfo.processInfo.systemUptime - 1) {
+            preconditionFailure("expired request must not evaluate or capture")
+        }
+        check(!(await expired.value()), "original request expiry refuses before capture")
+        let stopped = WarmSpeechBoundaryObservation(deadline: ProcessInfo.processInfo.systemUptime + 10) { .waiting }
+        let stoppedTask = Task { await stopped.value() }
+        await Task.yield(); stopped.cancel()
+        check(!(await stoppedTask.value), "capture stop immediately releases a pending boundary")
+        let cancelledBoundary = WarmSpeechBoundaryObservation(deadline: ProcessInfo.processInfo.systemUptime + 10) { .waiting }
+        let cancelledBoundaryTask = Task { await cancelledBoundary.value() }
+        await Task.yield(); cancelledBoundaryTask.cancel()
+        check(!(await cancelledBoundaryTask.value), "caller cancellation releases the boundary without capture")
+        let noProducer = WarmSpeechBoundaryObservation(deadline: ProcessInfo.processInfo.systemUptime + 0.01) { .waiting }
+        check(!(await noProducer.value()), "a silent absent producer cannot hang past the original request expiry")
         let before = endpointRoots()
         let bundle = try fixture(root: root, name: "ready", earlyExit: false)
         let transaction = UUID()
@@ -167,11 +196,13 @@ import Security
         check(!controller.begin(stagedApp: bundle, model: "nemotron560", transaction: UUID(), minimumBuild: 0), "different update cannot race the active preparation")
         let controlledReady = await controller.waitForPreparation(transaction: controlled)
         check(controlledReady.phase == .ready && !controllerStore.hasTicket, "preparation publishes readiness without reserving or stopping old work")
-        let deniedArm = await controller.arm(transaction: controlled, permit: {})
-        check(!deniedArm && controller.snapshot.phase == .ready, "an unsafe command boundary keeps preparation useful")
-        boundaryReady = true
         let controlledArm = await controller.arm(transaction: controlled, permit: {})
-        check(controlledArm && controllerStore.hasTicket && controller.isArmed, "fresh safe boundary publishes one private receipt")
+        check(controlledArm && controllerStore.hasTicket && controller.isArmed, "reservation does not stop capture or depend on a transient frame snapshot")
+        check(!controller.beginQuit(transaction: controlled) && controller.isArmed,
+              "a reserved worker still cannot begin Quit at an unsafe command boundary")
+        boundaryReady = true
+        check(controller.beginQuit(transaction: controlled), "only a fresh safe boundary can commit Quit")
+        controller.refuseQuit()
         let wrongCancel = await controller.cancel(transaction: UUID())
         check(!wrongCancel && controller.isArmed && controllerStore.hasTicket, "wrong cancellation preserves the active update")
         let cancellations = await withTaskGroup(of: Bool.self) { group in

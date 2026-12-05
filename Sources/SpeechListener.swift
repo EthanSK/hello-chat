@@ -66,6 +66,26 @@ import CoreAudio
     private var contextBoundary = SpeechContextBoundary()
     private var captureCursor = SpeechCaptureCursor()
     private var lastCommittedCaptureAt: Double?
+    private var handoffObservation: WarmSpeechBoundaryObservation?
+    var handoffEvidence: [String: Double] {
+        ["capture_present": capture == nil ? 0 : 1,
+         "recovering_stale": recoveringStaleAudio ? 1 : 0,
+         "captured_uptime": captureCursor.lastCapturedAt ?? -1,
+         "committed_uptime": lastCommittedCaptureAt ?? -1,
+         "result_uptime": resultCapturedAt ?? -1,
+         "frame_deadline": liveFrameDeadline ?? -1,
+         "observed_uptime": Diagnostics.now]
+    }
+    // Installed only for an explicit update Quit. The existing commit callback
+    // drives it; normal frames have only the nil optional check. — Codex
+    func atCommittedCaptureBoundary(deadline: Double,
+        evaluate: @escaping () -> WarmSpeechBoundaryObservation.Decision) async -> Bool {
+        guard capture != nil, handoffObservation == nil else { return false }
+        let observation = WarmSpeechBoundaryObservation(deadline: deadline, evaluate: evaluate)
+        handoffObservation = observation
+        defer { if handoffObservation === observation { handoffObservation = nil } }
+        return await observation.value()
+    }
     var canHandoffCurrentCapture: Bool {
         let now = Diagnostics.now
         guard capture != nil, !recoveringStaleAudio, let processed = lastCommittedCaptureAt,
@@ -466,6 +486,7 @@ import CoreAudio
                     }
                     if self.session == token {
                         self.lastCommittedCaptureAt = frame.capturedAt
+                        self.handoffObservation?.signal()
                     }
                     if Diagnostics.now - summaryAt >= 5 {
                         self.diagnostics?.record("speech.performance", numbers: ["frames": Double(frames), "text_updates": Double(textUpdates), "gaps": Double(gaps), "queue_max_ms": queueMax, "inference_max_ms": processMax, "inference_total_ms": processTotal, "audio_seconds": audioTotal])
@@ -572,6 +593,7 @@ import CoreAudio
         return mono
     }
     func stop() {
+        handoffObservation?.cancel(); handoffObservation = nil
         adoptedSpeech = nil
         onReplyInterruption?("listening-stopped")
         replyFinalizeTask?.cancel(); replyFinalizeTask = nil; replyFinalizeRequested = nil; replyFinalize = nil; replyEndFinalize = nil

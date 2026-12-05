@@ -372,10 +372,9 @@ import Foundation
         operations["app.quit"] = Operation(kind: "action", fields: [:], optionalFields: ["localUpdateTransaction": .uuid]) { [model] request in
             let transaction = (request.arguments["localUpdateTransaction"] as? String).flatMap(UUID.init(uuidString:))
             if let transaction {
-                guard model.localUpdateSnapshot.phase == .armed, model.localUpdateSnapshot.transaction == transaction,
-                      model.canHandoffLocalUpdate else { return .init(.unavailable) }
+                guard model.canQuitLocalUpdate(transaction: transaction) else { return .init(.unavailable) }
             }
-            return .init(.accepted, afterReceipt: { model.quit(localUpdate: transaction) })
+            return .init(.accepted, afterReceipt: { model.quit(localUpdate: transaction, expiresAt: request.expires) })
         }
         addSettings(to: &operations)
         addNotificationReplies(to: &operations)
