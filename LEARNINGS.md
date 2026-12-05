@@ -1,5 +1,7 @@
 # Hello Chat engineering notes
 
+- Notification replies use Agent Bridge for relay creation, native delivery and retention. H Chat's signed process still owns notification-origin validation, the event claim and permission to disclose the exact reply. Match the Bridge request and relay in both the authorization and the delivery receipt. A missing dependency leaves the attempt unavailable. Relay chats remain unpinned in history, independently of private payload cleanup.
+
 ## 5 December 2026 — Qualify warm handoffs at short uptimes and authenticate both fixture peers
 
 - Release run 47532791207 failed three unchanged-source attempts before publication. The native ticket regression reproduced a real short-uptime rounding defect: `created + 600`, then subtracting `created`, can produce `600.0000000000001`. Ticket validation now compares the forward deadline directly, as the existing service does. Exact ten-minute deadlines at short/long uptimes pass; the next representable deadline beyond that limit is still refused. No expiry budget or authentication policy was relaxed. Found and fixed by GPT-6.1 Sol.
