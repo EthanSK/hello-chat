@@ -101,6 +101,7 @@ struct SpeechModelPicker: View {
             } label: { Text("Speech model") }
             .labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
             .disabled(disabled).accessibilityIdentifier("speechModelPicker")
+            .help("Speech model that turns command microphone audio into text on this Mac.")
             if let target { notice(for: target) }
         }
     }
@@ -117,6 +118,7 @@ struct SpeechModelPicker: View {
                     Spacer(minLength: 8)
                     Button("Cancel") { cancel(model) }.controlSize(.small)
                         .accessibilityLabel("Cancel downloading \(model.title)").accessibilityIdentifier("speechModelCancel")
+                        .help("Stop downloading \(model.title).")
                 }
             } else if case .failed(let message) = status.transfer {
                 Label("Couldn't download \(model.title). \(message)", systemImage: "exclamationmark.triangle")
@@ -124,9 +126,9 @@ struct SpeechModelPicker: View {
                 HStack {
                     Text("Still using \(selection.running.title).").font(.caption).foregroundStyle(.secondary)
                     Spacer(minLength: 8)
-                    Button("Try Again") { retry(model) }.controlSize(.small).accessibilityIdentifier("speechModelRetry")
+                    Button("Try Again") { retry(model) }.controlSize(.small).accessibilityIdentifier("speechModelRetry").help("Download \(model.title) again.")
                     if model == selection.pending {
-                        Button("Cancel") { cancel(model) }.controlSize(.small).accessibilityIdentifier("speechModelCancel")
+                        Button("Cancel") { cancel(model) }.controlSize(.small).accessibilityIdentifier("speechModelCancel").help("Stop downloading \(model.title).")
                     }
                 }
             } else if status.usable {
@@ -143,6 +145,7 @@ struct SpeechModelPicker: View {
                     Spacer(minLength: 8)
                     Button("Download…") { askToDownload(model) }.controlSize(.small)
                         .accessibilityLabel("Download \(model.title)").accessibilityIdentifier("speechModelDownload")
+                        .help("Download \(model.title) to this Mac.")
                 }
             }
         }
@@ -223,12 +226,15 @@ struct SpeechModelLibrarySection: View {
         if status.transfer.active {
             Button("Cancel") { cancel(model) }
                 .accessibilityLabel("Cancel downloading \(model.title)").accessibilityIdentifier("speechModelCancel-\(model.rawValue)")
+                .help("Stop downloading \(model.title).")
         } else if case .failed = status.transfer, status.availability == .notDownloaded {
             Button("Try Again") { download(model) }
                 .accessibilityLabel("Try downloading \(model.title) again").accessibilityIdentifier("speechModelRetry-\(model.rawValue)")
+                .help("Download \(model.title) again.")
         } else if status.availability == .notDownloaded {
             Button("Download") { download(model) }
                 .accessibilityLabel("Download \(model.title)").accessibilityIdentifier("speechModelDownload-\(model.rawValue)")
+                .help("Download \(model.title) to this Mac.")
         } else if status.availability == .downloaded {
             let protected = selection.protects(model)
             Button("Remove…") { remove(model) }

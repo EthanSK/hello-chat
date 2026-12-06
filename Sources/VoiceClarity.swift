@@ -7,6 +7,13 @@ import Combine
 import SwiftUI
 
 @MainActor final class VoiceClarity: ObservableObject {
+    // Ethan asked to hide the whole Voice Clarity section and keep it off for now,
+    // including saved On values, while retaining the implementation for a later opt-in.
+    // This is Codex output EQ, separate from Apple's native microphone modes.
+    // — GPT-6.1 Sol
+    nonisolated static let isAvailableInThisBuild = false
+    let isAvailable: Bool
+
     static let enabledKey = "voiceClarity"
     static let duringMusicKey = "voiceClarityDuringMusic"
     // Call presence is pushed by VoiceCallMonitor; this only paces the audio-route and music
@@ -15,6 +22,10 @@ import SwiftUI
 
     @Published var enabled: Bool {
         didSet {
+            guard isAvailable else {
+                if enabled { enabled = false }
+                return
+            }
             guard enabled != oldValue else { return }
             defaults.set(enabled, forKey: Self.enabledKey)
             record("voice_clarity.setting", [:], ["enabled": String(enabled)])
@@ -72,10 +83,12 @@ import SwiftUI
 
     /// Production uses the defaults; checks inject every outside effect. — Claude Opus 5.5
     init(defaults: UserDefaults = .standard, reader: VoiceClarityReader = .live, hardware: VoiceClarityHardware? = nil,
+         isAvailable: Bool = VoiceClarity.isAvailableInThisBuild,
          record: @escaping @Sendable (String, [String: Double], [String: String]) -> Void = { Diagnostics.shared.record($0, numbers: $1, info: $2) }) {
         self.defaults = defaults; self.reader = reader; self.record = record
         self.hardware = hardware ?? .native(record: record)
-        enabled = defaults.bool(forKey: Self.enabledKey)
+        self.isAvailable = isAvailable
+        enabled = isAvailable && defaults.bool(forKey: Self.enabledKey)
         duringMusicOnly = defaults.object(forKey: Self.duringMusicKey) as? Bool ?? true
     }
 
@@ -128,6 +141,7 @@ import SwiftUI
     }
 
     func requestSpotifyAccess() {
+        guard isAvailable else { return }
         let record = self.record
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do { try SpotifyVolumeControl.authorize(ask: true) }
@@ -287,33 +301,39 @@ struct VoiceClaritySettingsSection: View {
     @ObservedObject var clarity: VoiceClarity
 
     var body: some View {
-        Section("Voice Clarity") {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text("Improve Codex Voice clarity")
-                    CommandInfoButton(title: "Improve Codex Voice clarity", detail: Self.explanation)
-                        .accessibilityIdentifier("voiceClarityInfo")
-                    Spacer()
-                    Toggle("Improve Codex Voice clarity", isOn: $clarity.enabled).labelsHidden()
-                        .accessibilityIdentifier("voiceClarity")
+        if clarity.isAvailable {
+            Section("Voice Clarity") {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text("Improve Codex Voice clarity")
+                        CommandInfoButton(title: "Improve Codex Voice clarity", detail: Self.explanation)
+                            .accessibilityIdentifier("voiceClarityInfo")
+                        Spacer()
+                        Toggle("Improve Codex Voice clarity", isOn: $clarity.enabled).labelsHidden()
+                            .accessibilityIdentifier("voiceClarity")
+                            .help("Gently adjust Codex speech frequencies on its current output. Turning this off releases H Chat's audio path.")
+                    }
+                    Text("Gently lifts speech frequencies in Codex Voice audio. Audio stays on this Mac and is never saved.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    DisclosureGroup("Frequency changes") { VoiceClarityResponseView() }
+                        .help("Show the frequencies and levels used by the speech equalizer.")
                 }
-                Text("Gently lifts speech frequencies in Codex Voice audio. Audio stays on this Mac and is never saved.")
-                    .font(.caption).foregroundStyle(.secondary)
-                DisclosureGroup("Frequency changes") { VoiceClarityResponseView() }
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle("Only during music playback", isOn: $clarity.duringMusicOnly)
-                    .disabled(!clarity.enabled).accessibilityIdentifier("voiceClarityDuringMusic")
-                Text("When on, waits for Spotify playback or other audio on the same output as Voice. The audio check doesn't identify music.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if let message = Self.message(clarity.status) {
-                Text(message).foregroundStyle(clarity.status == .failed || clarity.status == .cleanupPending ? Color.red : Color.secondary)
-                    .accessibilityIdentifier("voiceClarityStatus")
-            }
-            if clarity.enabled, Self.needsSpotifyAccess(clarity.status) {
-                Button("Allow Spotify control") { clarity.requestSpotifyAccess() }
-                    .accessibilityIdentifier("voiceClarityAllowSpotify")
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("Only during music playback", isOn: $clarity.duringMusicOnly)
+                        .disabled(!clarity.enabled).accessibilityIdentifier("voiceClarityDuringMusic")
+                    .help("Apply the speech adjustment only while Spotify or other audio is playing on the same output.")
+                    Text("When on, waits for Spotify playback or other audio on the same output as Voice. The audio check doesn't identify music.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let message = Self.message(clarity.status) {
+                    Text(message).foregroundStyle(clarity.status == .failed || clarity.status == .cleanupPending ? Color.red : Color.secondary)
+                        .accessibilityIdentifier("voiceClarityStatus")
+                }
+                if clarity.enabled, Self.needsSpotifyAccess(clarity.status) {
+                    Button("Allow Spotify control") { clarity.requestSpotifyAccess() }
+                        .accessibilityIdentifier("voiceClarityAllowSpotify")
+                        .help("Ask macOS to let H Chat read Spotify playback for the music condition.")
+                }
             }
         }
     }

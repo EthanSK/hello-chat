@@ -12,7 +12,10 @@ struct DirectCommandSequence {
     // serves every direct command and the command-sequence parser. — Claude Opus 5.5
     static let polite: Set<String> = ["please", "can", "could", "would", "will", "you", "kindly", "just",
                                       "okay", "ok", "now", "and", "then"]
+    // Ethan's “Well, zoom in” is a fixed-command opener, never a new
+    // general courtesy word for title, value or Voice controls. — GPT-6.2 Astra
     static let hesitations: Set<String> = ["um", "uh", "erm", "er"]
+    static let fixedHesitations = hesitations.union(["well"])
     static let referenceWords: Set<String> = ["say", "says", "said", "saying", "mention", "mentions", "mentioned",
         "mentioning", "called", "named", "phrase", "word", "words", "spell", "spelling", "spelled", "detect", "detects",
         "detected", "detecting", "recognize", "recognise", "recognizing", "recognising", "match", "matches", "matched",
@@ -20,7 +23,23 @@ struct DirectCommandSequence {
     // Extraction of the existing mention vocabulary; hesitation and sequence roots
     // use the same words rather than maintaining another editable policy. — GPT-6.1 Sol
     static let protectedLead = referenceWords.union(["not", "never", "don", "dont", "t", "stop", "command", "configured", "literal"])
+    // An acoustic gap cannot sever “don't … zoom in” or “I said … please
+    // zoom in”. Preserve immediate governance at both the occurrence and the
+    // chain root, without letting unrelated earlier narration veto a new request.
+    static func hasImmediateGovernor(_ words: [String], in range: Range<Int>, sentences: [Int]) -> Bool {
+        guard !range.isEmpty else { return false }
+        var lead = words[range]
+        while let last = lead.last, polite.contains(last) || fixedHesitations.contains(last) {
+            if ["will", "would", "can", "could"].contains(last),
+               let subject = lead.dropLast().last, ["i", "we", "they", "he", "she", "it"].contains(subject) { return true }
+            lead = lead.dropLast()
+        }
+        if let last = lead.last, protectedLead.contains(last) || last == "example" { return true }
+        return DesktopSpeechBoundaries.introducesQuotation(words: words, before: lead.endIndex, sentences: sentences)
+    }
+
     let croppedProtectedLead: Bool
+    private(set) var repeatBoundaries = Set<Int>()
     private let completedRanges: Set<Range<Int>>
     private let starts: [Int]
     private let ends: [Int]
@@ -69,15 +88,26 @@ struct DirectCommandSequence {
             }
             // An acoustic root cannot turn a quoted/rejected earlier command
             // into authority for the next one. Prefix counts keep this linear.
-            guard !(croppedProtectedLead && written == 0), protectedCounts[written] == protectedCounts[beginning] else { continue }
+            guard !(croppedProtectedLead && written == 0), protectedCounts[written] == protectedCounts[beginning],
+                  !Self.hasImmediateGovernor(words, in: written..<beginning, sentences: sentences) else { continue }
             var cursor = beginning
             while cursor < words.count {
                 guard visited.insert(cursor).inserted else { break }
-                if Self.polite.contains(words[cursor]) || Self.hesitations.contains(words[cursor]) { cursor += 1; continue }
+                if Self.polite.contains(words[cursor]) || Self.fixedHesitations.contains(words[cursor]) { cursor += 1; continue }
                 guard let end = matches[cursor], end > cursor else { break }
                 found.insert(cursor..<end)
                 cursor = end
-                if case .value(_, let used) = CommandRepetition.count(in: words, after: cursor) { cursor += used }
+                // Only an enabled, complete next command may close a bare count
+                // inside prose. Reuse the actual argument and phrase owners above.
+                if case .value(_, let used) = CommandRepetition.count(in: words, after: cursor, followedByCommand: { offset in
+                    var next = offset
+                    while next < words.count && (Self.polite.contains(words[next]) || Self.fixedHesitations.contains(words[next])) { next += 1 }
+                    guard let followingEnd = matches[next] else { return false }
+                    return !StandaloneWake.isQualifiedOrMentioned(words[followingEnd...])
+                }) {
+                    cursor += used
+                    repeatBoundaries.insert(cursor)
+                }
                 // The next request starts after this command's validated repeat
                 // count, not before “two times”. No extra pause. — GPT-6.1 Sol
                 commandEnds.insert(cursor)
@@ -122,6 +152,9 @@ struct CommandPhraseDetectors<Command: CaseIterable & Hashable> {
     mutating func update(_ text: String, at time: Double, timings: [(word: String, start: Double, end: Double)]? = nil,
                          commandSequence: DirectCommandSequence? = nil, occurrenceTimings: SpeechOccurrenceTimings? = nil) {
         for command in Command.allCases { detectors[command, default: StandaloneWake()].update(text, at: time, timings: timings, commandSequence: commandSequence, occurrenceTimings: occurrenceTimings) }
+    }
+    func permitsRepeat(_ command: Command, in range: Range<Int>) -> Bool {
+        detectors[command]?.permitsFixedRepeat(in: range) == true
     }
     // End wins over these commands in the same transcript, as it does over audio commands.
     mutating func cancelPending(patterns: [Command: PhrasePattern], endPattern: PhrasePattern) {
@@ -216,6 +249,10 @@ struct StandaloneWake {
     private var checkedRevision = -1
     private var waitingForPause = false
     private var configuration: [PhrasePattern] = []
+    // Retain the original detector's own policy when ASR revises its count.
+    // A later poll with no new match must not forget that policy. — GPT-6.2 Astra
+    typealias Admission = (pattern: PhrasePattern, direct: Bool, embedded: Bool, ending: Bool)
+    private(set) var admitted: Admission?
     private var rejectsNegated = false
     private var reportedDecisionRevision = -1
     private var reportedDecision: String?
@@ -248,7 +285,7 @@ struct StandaloneWake {
         audioTime = nil
         occurrences.removeAll()
         acceptedRange = nil
-        acceptedPatternIndex = nil
+        acceptedPatternIndex = nil; admitted = nil
     }
     mutating func audio(level: Double, seconds: Double, at time: Double? = nil) {
         audioTime = time
@@ -380,22 +417,10 @@ struct StandaloneWake {
                 }
             }
             let bareSpeakerRestore = pattern?.isBareSpeakerRestore(context[range]) ?? false
-            let bareSpeakerHush = pattern?.isBareSpeakerHush ?? false
-            let bareNavigation = pattern?.isBareNavigation ?? false
-            if bareSpeakerRestore || bareSpeakerHush || bareNavigation || pattern?.needsStandaloneUnsilence(context[range]) == true {
-                let (_, end) = contextBounds(start: match.start, end: match.end, directOnly: true)
-                var trailing = Array(context[match.end..<(bareSpeakerRestore ? context.count : end)])
-                // Shush and Unshush stay immediate, including the existing explicit repeat syntax; unlike
-                // bare restore it never waits for an utterance-end signal. — GPT-6.1 Sol
-                if bareSpeakerHush || bareNavigation, case .value(_, let used) = CommandRepetition.count(in: trailing, after: 0) {
-                    trailing.removeFirst(used)
-                }
-                if !isDirectCommand(start: match.start, end: match.end, allowEmbedded: embeddedCommand,
-                                    allowLeadingHesitation: pattern?.hasLeadingHesitationSupport == true) || !trailing.allSatisfy({ $0 == "please" || $0 == "now" }) {
-                    consumed = index + 1
-                    rememberConsumed(audioRanges[index])
-                    continue
-                }
+            if !permitsStandaloneTail(pattern, in: range, embedded: embeddedCommand) {
+                consumed = index + 1
+                rememberConsumed(audioRanges[index])
+                continue
             }
             if directOnly && !isDirectCommand(start: match.start, end: match.end, allowEmbedded: embeddedCommand,
                                               allowLeadingHesitation: pattern?.hasLeadingHesitationSupport == true) {
@@ -453,6 +478,9 @@ struct StandaloneWake {
         }
         acceptedRange = accepted.map { $0.start..<$0.end }
         acceptedPatternIndex = acceptedRange.flatMap { patternByRange[$0]?.index }
+        if let index = acceptedPatternIndex {
+            admitted = (patterns[index], directOnly, embeddedCommand, ending)
+        }
         let directAddress = accepted != nil
         checkedRevision = revision
         // Monotonic occurrence counts prevent corrections to an old sentence
@@ -539,7 +567,7 @@ struct StandaloneWake {
         let (sentenceStart, sentenceEnd) = contextBounds(start: start, end: end, directOnly: directOnly)
         let boundary = directOnly ? (directAudioBoundaries.last(where: { $0 <= start }) ?? 0) : min(audioBoundary, start)
         let left = Array(context[max(boundary, sentenceStart)..<start].suffix(3))
-        let right = Array(context[end..<sentenceEnd].prefix(3))
+        let right = Array(rightContext(after: end, until: sentenceEnd, direct: directOnly).prefix(3))
         // Mute requests are reversible toggles, so "don't mute chat" is not a
         // command. Leave the already-tuned wake behavior unchanged.
         if rejectNegated, left.contains(where: { ["not", "never", "don", "dont", "don’t", "stop"].contains($0) }) { return true }
@@ -551,12 +579,30 @@ struct StandaloneWake {
         // requests such as "Hello Chat, can you help?" deliberately permissive.
         if let first = right.first, ["is", "was", "does"].contains(first), right.count > 1,
            ["it", "there", "this", "that"].contains(right[1]) { return false }
-        if let first = right.first, ["phrase", "detection", "detector", "trigger", "keyword", "command",
-            "setting", "settings", "button", "feature", "app", "works", "worked", "working", "fails", "failed",
-            "opens", "starts", "closes", "ends", "activates", "triggers", "detects", "hears", "listens", "uses",
-            "is", "isn", "isnt", "was", "wasn", "does", "doesn", "doesnt"].contains(first) { return true }
-        if right.first == "should", right.dropFirst().first == "work" { return true }
-        return false
+        if directOnly, configuration.contains(where: \.isZoom), right.count >= 3, right[0] == "and",
+           ["in", "out"].contains(right[1]), Self.reportWords.contains(right[2]) { return true }
+        return Self.isReport(right[...])
+    }
+
+    private static let reportWords: Set<String> = ["phrase", "detection", "detector", "trigger", "keyword", "command",
+        "setting", "settings", "button", "feature", "app", "works", "worked", "working", "fails", "failed",
+        "opens", "starts", "closes", "ends", "activates", "triggers", "detects", "hears", "listens", "uses",
+        "is", "isn", "isnt", "was", "wasn", "does", "doesn", "doesnt"]
+    private static func isReport(_ words: ArraySlice<String>) -> Bool {
+        words.first.map(reportWords.contains) == true || (words.first == "should" && words.dropFirst().first == "work")
+    }
+    fileprivate static func isQualifiedOrMentioned(_ words: ArraySlice<String>) -> Bool {
+        words.first.map(deferredOrQualified.contains) == true || isReport(words)
+    }
+    private func rightContext(after end: Int, until stop: Int, direct: Bool) -> ArraySlice<String> {
+        var tail = context[end..<stop]
+        // A count does not turn “zoom in three times works” into a request.
+        if direct, !tail.isEmpty, configuration.contains(where: \.hasLeadingHesitationSupport),
+           CommandNumber.read(context, at: end) != nil,
+           case .value(_, let used) = CommandRepetition.count(in: Array(tail), after: 0) {
+            tail = tail.dropFirst(used)
+        }
+        return tail
     }
 
     // Extraction of isDirectCommand's existing deferred wording; relative rewinds
@@ -586,7 +632,7 @@ struct StandaloneWake {
             // repeated as its full word. Keep every earlier word, including negation.
             left = left.dropLast()
         }
-        let right = context[end..<sentenceEnd].drop(while: { $0 == "please" || $0 == "now" })
+        let right = rightContext(after: end, until: sentenceEnd, direct: true).drop(while: { $0 == "please" || $0 == "now" })
         let politeOpeners = DirectCommandSequence.polite
         // A fixed command is complete at its last keyword. Requiring an empty tail made
         // continued playback act like a silence gate. Preserve explicit plans and zoom's
@@ -602,11 +648,12 @@ struct StandaloneWake {
         if allowLeadingHesitation {
             let beginning = max(sentenceStarts.last(where: { $0 <= start }) ?? 0, commandSequence.before(start))
             let prefix = context[beginning..<start]
-            let hesitations = DirectCommandSequence.hesitations
+            let hesitations = DirectCommandSequence.fixedHesitations
+            if DirectCommandSequence.hasImmediateGovernor(context, in: beginning..<start, sentences: sentenceStarts) { return false }
             // Keep the old anti-quotation/negation protection across a hesitation,
             // without letting an unrelated earlier "uh" poison this request.
             // Found by Claude Opus 5.5; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-            if prefix.contains(where: hesitations.contains),
+            if prefix.contains(where: DirectCommandSequence.hesitations.contains),
                (prefix.contains(where: DirectCommandSequence.protectedLead.contains) || beginning == 0 && commandSequence.croppedProtectedLead) { return false }
             if left.allSatisfy({ politeOpeners.contains($0) || hesitations.contains($0) }) { return true }
         }
@@ -635,6 +682,36 @@ struct StandaloneWake {
             if !left.suffix(3).contains(where: governed.contains) { return true }
         }
         return false
+    }
+
+    // Shush, Unshush and navigation allow explicit repeats. A bare speaker
+    // restore must still be the whole utterance. Both initial admission and
+    // count corrections use this same rule. — GPT-6.2 Astra
+    private func permitsStandaloneTail(_ pattern: PhrasePattern?, in range: Range<Int>, embedded: Bool) -> Bool {
+        guard let pattern else { return true }
+        let restore = pattern.isBareSpeakerRestore(context[range])
+        let counted = pattern.isBareSpeakerHush || pattern.isBareNavigation
+        guard restore || counted || pattern.needsStandaloneUnsilence(context[range]) else { return true }
+        let (_, end) = contextBounds(start: range.lowerBound, end: range.upperBound, directOnly: true)
+        var trailing = Array(context[range.upperBound..<(restore ? context.count : end)])
+        if counted, case .value(_, let used) = CommandRepetition.count(in: trailing, after: 0) {
+            trailing.removeFirst(used)
+        }
+        return isDirectCommand(start: range.lowerBound, end: range.upperBound,
+                               allowEmbedded: embedded, allowLeadingHesitation: pattern.hasLeadingHesitationSupport)
+            && trailing.allSatisfy { $0 == "please" || $0 == "now" }
+    }
+
+    // Recheck the same occurrence without consuming it again. Keep the wake
+    // detector's permissive first greeting. A revised negation may never add
+    // more launches, even when that greeting already ran. — GPT-6.2 Astra
+    func permitsFixedRepeat(in range: Range<Int>, original: Admission? = nil) -> Bool {
+        guard let admitted = original ?? admitted, range.lowerBound >= 0, range.upperBound <= context.count, !range.isEmpty,
+              !admitted.ending || !isAttributionEnd(start: range.lowerBound),
+              permitsStandaloneTail(admitted.pattern, in: range, embedded: admitted.embedded) else { return false }
+        if admitted.direct && !isDirectCommand(start: range.lowerBound, end: range.upperBound,
+            allowEmbedded: admitted.embedded, allowLeadingHesitation: admitted.pattern.hasLeadingHesitationSupport) { return false }
+        return !isMention(start: range.lowerBound, end: range.upperBound, rejectNegated: true, directOnly: admitted.direct)
     }
 
     // Value commands retain their prefix's occurrence while ASR completes the

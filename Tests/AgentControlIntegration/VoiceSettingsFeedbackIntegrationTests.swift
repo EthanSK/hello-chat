@@ -121,14 +121,14 @@ import XCTest
     }
 #endif
 
-    func testClarityInfoKeepsSavedSettingAndNeverStartsAudio() async throws {
+    func testAvailableClarityInfoKeepsSavedSettingAndNeverStartsAudio() async throws {
         try isolatedHome()
         let defaults = VoiceClaritySettingsIntegrationTests.MemoryDefaults(suiteName: "ClarityInfoInert")!
         defaults.values[VoiceClarity.enabledKey] = true
         let clarity = VoiceClarity(defaults: defaults, reader: .init(read: { _ in
             XCTFail("Reading info cannot inspect or capture audio")
             return .init(route: .unavailable(.codexNotIdentified), music: nil, readAt: 0)
-        }), record: { _, _, _ in })
+        }), isAvailable: true, record: { _, _, _ in })
         try await host(Form { VoiceClaritySettingsSection(clarity: clarity) }.formStyle(.grouped), name: "clarity-info")
         
         XCTAssertTrue(clarity.enabled)

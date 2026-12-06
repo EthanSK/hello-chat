@@ -80,6 +80,7 @@ private struct MicrophoneMeterReadout: View {
         .accessibilityLabel("Microphone level")
         .accessibilityValue(spokenValue)
         .accessibilityIdentifier("microphoneLevelMeter")
+        .help("Command microphone level. Values near 0 dBFS can clip; lower values are quieter.")
     }
 
     private var value: String {

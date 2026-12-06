@@ -94,6 +94,7 @@ struct MicrophonePriorityList<LastRow: View>: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Add \(input.name)")
         .accessibilityIdentifier("\(identifier)Add\(index + 1)")
+        .help("Add \(input.name) to the end of the list.")
     }
 }
 

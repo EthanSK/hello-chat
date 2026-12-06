@@ -219,7 +219,7 @@ struct CommandRecognitionContext {
         let ranges = token.matches(in: text, range: NSRange(location: 0, length: source.length))
         return ranges.indices.contains(index) ? source.substring(from: ranges[index].range.location) : ""
     }
-    private static func prefix(_ text: String, wordCount: Int) -> String {
+    static func prefix(_ text: String, wordCount: Int) -> String {
         let source = text as NSString
         let ranges = token.matches(in: text, range: NSRange(location: 0, length: source.length))
         guard ranges.indices.contains(wordCount) else { return text }

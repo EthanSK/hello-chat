@@ -4,6 +4,9 @@
 // created here, so this feature cannot choose a microphone or playback route.
 // Native format/latency setup follows the separately qualified offline prototype.
 // — GPT-6.1 Sol
+// Retained for a later explicit opt-in; no hidden microphone processing. — GPT-6.1 Sol
+enum InputNoiseReductionAvailability { static let isAvailable = false }
+
 import AudioToolbox
 import AVFoundation
 import Foundation

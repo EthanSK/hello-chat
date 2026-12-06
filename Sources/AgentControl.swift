@@ -278,14 +278,11 @@ import Foundation
             return .init(.confirmed, try await model.spotifyVolume.setPreset(preset, beforeWrite: request.checkExpiry))
         }
         add("output.switch", "action", ["output": .text]) { [model] request in
-            guard !model.switchingSpeakerOutput else { throw HControlFailure.unavailable("A speaker change is already running.") }
-            return try await Task.detached {
-                let name = request.string("output")
-                guard SpeakerOutput.available().contains(name) else { throw HControlFailure.unavailable("Unknown speaker output.") }
-                try request.checkExpiry()
-                let result = SpeakerOutput.switchTo(name)
-                return .init(result.verified ? .confirmed : (result.phase == .failedBeforeDispatch ? .unavailable : .unknown), message: result.message)
-            }.value
+            let name = request.string("output")
+            try request.checkExpiry()
+            let remaining = request.expires - Date().timeIntervalSince1970
+            let result = await model.selectSpeakerOutputFromControl(name, dispatchBefore: ProcessInfo.processInfo.systemUptime + remaining)
+            return .init(result.verified ? .confirmed : (result.phase == .submitted ? .sent : (result.phase == .failedBeforeDispatch ? .unavailable : .unknown)), message: result.message)
         }
         add("sound.preview", "action", ["cue": .oneOf(FeedbackSounds.Cue.allCases.map(\.rawValue))]) { [model] request in
             guard let cue = FeedbackSounds.Cue(rawValue: request.string("cue")) else { throw HControlFailure.invalid("Unknown sound.") }
@@ -443,8 +440,13 @@ enum HControlField {
         case .number(let range): return ["type":"number", "minimum":range.lowerBound, "maximum":range.upperBound]
         case .oneOf(let options): return ["type":"string", "enum": options]
         case .speakerSettings:
+            let command: [String: Any] = ["type": "object", "additionalProperties": false, "required": ["executable", "arguments"],
+                "properties": ["executable": ["type": "string", "maxLength": 4096],
+                    "arguments": ["type": "array", "maxItems": 64, "items": ["type": "string", "maxLength": 4096]] as [String: Any],
+                    "workingDirectory": ["type": "string", "maxLength": 4096], "expectedState": ["type": "string", "maxLength": 128],
+                    "thenSelectOutput": ["type": "boolean"], "enabled": ["type": "boolean"]]]
             let destination: [String: Any] = ["type": "object", "additionalProperties": false, "required": ["id", "names", "output"],
-                "properties": ["id": ["type": "string", "format": "uuid"], "names": ["type": "string"], "output": ["type": "string"]]]
+                "properties": ["id": ["type": "string", "format": "uuid"], "names": ["type": "string"], "output": ["type": "string"], "command": command]]
             return ["type":"object", "additionalProperties": false, "required": ["prefixes", "destinations"], "properties": [
                 "prefixes": ["type": "string"], "destinations": ["type": "array", "items": destination] as [String: Any],
                 "prefixSpellings": ["type": "object", "additionalProperties": ["type": "array", "items": ["type": "string"]]] as [String: Any]] as [String: Any]]
@@ -460,7 +462,13 @@ enum HControlField {
         case .oneOf(let options): return (value as? String).map(options.contains) == true
         case .speakerSettings:
             guard let object = value as? [String: Any], Set(object.keys).isSubset(of: ["prefixes","destinations","prefixSpellings"]),
-                  let rows = object["destinations"] as? [[String: Any]], rows.allSatisfy({ Set($0.keys) == ["id","names","output"] }) else { return false }
+                  let rows = object["destinations"] as? [[String: Any]], rows.allSatisfy({ row in
+                      guard Set(row.keys).isSubset(of: ["id","names","output","command"]), Set(["id","names","output"]).isSubset(of: Set(row.keys)) else { return false }
+                      guard let raw = row["command"] else { return true }
+                      guard let command = raw as? [String: Any], Set(command.keys).isSubset(of: ["executable","arguments","workingDirectory","expectedState","thenSelectOutput","enabled"]),
+                            let data = try? JSONSerialization.data(withJSONObject: command), let decoded = try? JSONDecoder().decode(SpeakerDestinationCommand.self, from: data) else { return false }
+                      return decoded.issue == nil
+                  }) else { return false }
             return true
         case .namedMicrophones:
             guard let rows = value as? [[String: Any]], rows.count <= Self.namedMicrophoneLimit else { return false }

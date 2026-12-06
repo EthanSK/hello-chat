@@ -15,7 +15,7 @@ import XCTest
         let old = keys.map { UserDefaults.standard.object(forKey: $0) }
         defer { for (key, value) in zip(keys, old) { UserDefaults.standard.set(value, forKey: key) } }
         keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
-        XCTAssertFalse(VoiceChatReuseSettings().enabled)
+        XCTAssertTrue(VoiceChatReuseSettings().enabled)
         XCTAssertTrue(VoiceChatReuseSettings().pinnedOnly)
         let model = GateModel(enableSpotifyControl: false)
         let control = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
@@ -27,10 +27,10 @@ import XCTest
         }
         let fresh = try await snapshot()
         let values = try XCTUnwrap(fresh["settings"] as? [String: Any])
-        XCTAssertEqual(values["reuseLastCreatedVoiceChat"] as? Bool, false)
+        XCTAssertEqual(values["reuseLastCreatedVoiceChat"] as? Bool, true)
         XCTAssertEqual(values["reuseVoiceChatOnlyIfPinned"] as? Bool, true)
         _ = NSApplication.shared
-        for (enabled, pinned, name) in [(false, true, "fresh"), (true, true, "pinned"), (true, false, "unpinned")] {
+        for (enabled, pinned, name) in [(false, true, "explicit-off"), (true, true, "pinned"), (true, false, "unpinned")] {
             UserDefaults.standard.set(enabled, forKey: keys[0]); UserDefaults.standard.set(pinned, forKey: keys[1])
             let root = Form { Section("Voice chats") { VoiceChatReuseSettingsRows(enabled: .constant(enabled), pinnedOnly: .constant(pinned)) } }
                 .formStyle(.grouped).environment(\.colorScheme, .dark)
@@ -50,7 +50,7 @@ import XCTest
             let current = try await snapshot(), settings = try XCTUnwrap(current["settings"] as? [String: Any])
             XCTAssertEqual(settings["reuseLastCreatedVoiceChat"] as? Bool, enabled)
             XCTAssertEqual(settings["reuseVoiceChatOnlyIfPinned"] as? Bool, pinned)
-            if enabled { XCTAssertNotEqual(current["revision"] as? String, fresh["revision"] as? String) }
+            if !enabled || !pinned { XCTAssertNotEqual(current["revision"] as? String, fresh["revision"] as? String) }
         }
         XCTAssertFalse(model.enabled)
         await model.notificationReplies.shutdown()

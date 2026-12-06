@@ -149,6 +149,64 @@ import Foundation
                   "Genuine \(label) input after Start still cancels before navigation")
         }
         check(CodexChatSpeed.includingOwnKeyDown([UInt32.max, 0, 0, 0]) == [0, 0, 0, 0], "Counter wrap never traps")
+        // Regression, 6 Dec 2026 (16:16 call stayed Standard). NativeVoice now hands
+        // over the actual unchanged reading when its own Start keyDown was never
+        // counted. Once the speed step is admitted, every comparison stays strict:
+        // a single new increment is input whether or not it might be a late own key.
+        // Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+        let noCountHandoff = preShortcut
+        let noCount = Fixture(); noCount.input = noCountHandoff
+        let noCountResult = await ModelBarVoiceSpeed.perform(call: noCount.call, modelPolicy: .latestSupportedSol,
+            expectedInput: noCountHandoff, environment: noCount.environment)
+        check(noCountResult.succeeded && noCountResult.speed == .ultrafast
+              && noCount.requests.contains { $0.phase == .apply && $0.speed == CodexChatSpeed.Speed.ultrafast.relayValue },
+              "Startup with an uncounted own keyDown still requests and verifies Ultrafast")
+        let keyDuringInspect = Fixture(); keyDuringInspect.input = noCountHandoff
+        keyDuringInspect.onRequest = { r in if r.phase == .inspect { keyDuringInspect.input = CodexChatSpeed.includingOwnKeyDown(noCountHandoff) } }
+        check(!(await ModelBarVoiceSpeed.perform(call: keyDuringInspect.call, modelPolicy: .latestSupportedSol,
+            expectedInput: noCountHandoff, environment: keyDuringInspect.environment)).succeeded
+              && keyDuringInspect.mutations == 0 && keyDuringInspect.opens <= 1
+              && !keyDuringInspect.requests.contains { $0.phase == .apply },
+              "A genuine single key during inspect never applies (navigation precedes inspect), even after an uncounted own keyDown")
+        let clickDuringInspect = Fixture(); clickDuringInspect.input = noCountHandoff
+        clickDuringInspect.onRequest = { r in if r.phase == .inspect { clickDuringInspect.input = [1, 3, 3, 4] } }
+        check(!(await ModelBarVoiceSpeed.perform(call: clickDuringInspect.call, expectedInput: noCountHandoff,
+            environment: clickDuringInspect.environment)).succeeded && clickDuringInspect.mutations == 0,
+              "A click during inspect after an uncounted own keyDown never applies")
+        // Reviewer's exact transition against the first private patch: a +1 baseline,
+        // a first read one key short, then one genuine key during inspect. Counter
+        // shape must not turn that key into a "late own key" and apply.
+        let reviewerCase = Fixture(); reviewerCase.input = noCountHandoff
+        reviewerCase.onRequest = { r in if r.phase == .inspect { reviewerCase.input = CodexChatSpeed.includingOwnKeyDown(noCountHandoff) } }
+        check(!(await ModelBarVoiceSpeed.perform(call: reviewerCase.call, modelPolicy: .latestSupportedSol,
+            expectedInput: CodexChatSpeed.includingOwnKeyDown(noCountHandoff), environment: reviewerCase.environment)).succeeded
+              && reviewerCase.mutations == 0 && !reviewerCase.requests.contains { $0.phase == .apply },
+              "A one-short first read then a genuine key during inspect never applies")
+        // Counted/expected baselines admit no shortfall: strict equality only.
+        let shortfall = Fixture(); shortfall.input = noCountHandoff
+        check(!(await ModelBarVoiceSpeed.perform(call: shortfall.call, expectedInput: CodexChatSpeed.includingOwnKeyDown(noCountHandoff),
+            environment: shortfall.environment)).succeeded && shortfall.opens == 0 && shortfall.requests.isEmpty,
+              "A shortfall against a counted baseline is not forgiven by counter shape")
+        // Reused-chat route: the raw pre-press baseline has no synthetic allowance.
+        let reused = Fixture(); reused.input = [0, 2, 3, 4]
+        check(!(await ModelBarVoiceSpeed.perform(call: reused.call, expectedInput: preShortcut,
+            environment: reused.environment)).succeeded && reused.requests.isEmpty, "Reused-chat baseline stays strict (no one-key tolerance)")
+        let reusedKey = Fixture(); reusedKey.onRequest = { r in if r.phase == .inspect { reusedKey.input[0] += 1 } }
+        check(!(await ModelBarVoiceSpeed.perform(call: reusedKey.call, expectedInput: reusedKey.input,
+            environment: reusedKey.environment)).succeeded && reusedKey.mutations == 0, "Reused-chat key during inspect never applies")
+        // Manual/explicit route (no handoff baseline): its own first reading, strict.
+        let manualKey = Fixture(); manualKey.onRequest = { r in if r.phase == .inspect { manualKey.input[0] += 1 } }
+        check(!(await ModelBarVoiceSpeed.perform(call: manualKey.call, speed: .fast,
+            environment: manualKey.environment)).succeeded && manualKey.mutations == 0, "Explicit speed route stays strict on a key during inspect")
+        // Approved genuine-input flow: after the settle rebaseline, strict again.
+        let settledClick = Fixture(); settledClick.input = [2, 3, 3, 4]
+        settledClick.onRequest = { r in if r.phase == .inspect { settledClick.input[0] += 1 } }
+        check(!(await ModelBarVoiceSpeed.perform(call: settledClick.call, modelPolicy: .latestSupportedSol, expectedInput: [2, 3, 3, 4],
+            keepManualSpeed: true, environment: settledClick.environment)).succeeded && settledClick.mutations == 0,
+              "After a settled click, a further key during inspect still cancels")
+        let settledShort = Fixture(); settledShort.input = [1, 3, 3, 4]
+        check(!(await ModelBarVoiceSpeed.perform(call: settledShort.call, expectedInput: [2, 3, 3, 4], keepManualSpeed: true,
+            environment: settledShort.environment)).succeeded && settledShort.requests.isEmpty, "Post-settle baseline admits no shortfall")
         check(CodexChatSpeed.changedInputs(from: [2, 2, 3, 4], to: [2, 3, 3, 5]) == "left_mouse,other_mouse"
               && CodexChatSpeed.changedInputs(from: [1], to: [1]) == "none", "Diagnostics name only fixed counter kinds")
         for phase in [ModelBarVoiceSpeed.Phase.inspect, .apply] {

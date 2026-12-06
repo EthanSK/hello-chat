@@ -42,6 +42,7 @@ struct CustomCommandsSection: View {
                     Label("Add", systemImage: "plus")
                 }
                 .accessibilityIdentifier("addCustomCommand")
+                .help("Add a phrase that runs a script.")
                 if !model.customScriptStatus.isEmpty { problem(model.customScriptStatus) }
             } else {
                 // An unreadable file is never rewritten. Adding stays unavailable until it loads again.
@@ -51,8 +52,10 @@ struct CustomCommandsSection: View {
                 HStack {
                     Button("Open CustomPhrases.json") { model.openCustomScriptPhrases() }
                         .accessibilityIdentifier("openCustomCommandsFile")
+                        .help("Open CustomPhrases.json to fix it.")
                     Button("Reload") { model.loadCustomScriptPhrases() }
                         .accessibilityIdentifier("reloadCustomCommands")
+                        .help("Read CustomPhrases.json again.")
                 }
             }
         } header: {
@@ -176,6 +179,7 @@ struct CustomCommandEditor: View {
                         .accessibilityIdentifier("customCommandCancel")
                     Button("Done", action: finish).keyboardShortcut(.defaultAction)
                         .disabled(blocked).accessibilityIdentifier("customCommandSave")
+                        .help("Save this command.")
                 }
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
@@ -198,6 +202,7 @@ struct CustomCommandEditor: View {
                         TextField("Name", text: $draft.name, prompt: Text(draft.mainPhrase.isEmpty ? "Shown on Home" : draft.mainPhrase))
                             .labelsHidden().textFieldStyle(.roundedBorder)
                             .accessibilityIdentifier("customCommandName")
+                            .help("Name shown on Home. Leave empty to use the main phrase.")
                     }
                 } footer: {
                     Text("Shown on Home. Leave empty to use the main phrase.").font(.caption).foregroundStyle(.secondary)
@@ -209,8 +214,10 @@ struct CustomCommandEditor: View {
                         TextField("Working folder", text: $draft.workingDirectory, prompt: Text("Optional"))
                             .labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced())
                             .accessibilityIdentifier("customCommandFolder")
+                            .help("Folder the script starts in. Optional.")
                         Button("Choose…") { importTarget = .folder; importing = true }
                             .accessibilityIdentifier("customCommandChooseFolder")
+                            .help("Choose the working folder.")
                     }
                     if let folderProblem { problem(folderProblem, identifier: "customCommandFolderStatus") }
                 } header: {
@@ -222,6 +229,7 @@ struct CustomCommandEditor: View {
                     Section {
                         Button("Remove command…", role: .destructive) { confirmingRemove = true }
                             .accessibilityIdentifier("customCommandRemove")
+                            .help("Remove this command. The script file stays on your Mac.")
                     }
                 }
             }
@@ -257,6 +265,7 @@ struct CustomCommandEditor: View {
                                   prompt: Text(index == 0 ? "Main phrase" : "Another phrase"))
                             .labelsHidden().textFieldStyle(.roundedBorder)
                             .accessibilityIdentifier("customCommandPhrase\(index + 1)")
+                            .help(index == 0 ? "Main spoken phrase that runs the script." : "Another phrase that runs the script.")
                         if draft.phrases.count > 1 { removeButton(\.phrases, index, label: "phrase") }
                     }
                     switch issues[index] {
@@ -284,8 +293,10 @@ struct CustomCommandEditor: View {
                 TextField("Script", text: $draft.executable, prompt: Text("/full/path/to/script"))
                     .labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced())
                     .accessibilityIdentifier("customCommandScript")
+                    .help("Full path to the script H Chat runs.")
                 Button("Choose…") { importTarget = .script; importing = true }
                     .accessibilityIdentifier("customCommandChooseScript")
+                    .help("Choose the script file.")
             }
             if let check = scriptCheck, !Self.trimmed(draft.executable).isEmpty {
                 if let message = check.problem {
@@ -313,10 +324,11 @@ struct CustomCommandEditor: View {
                     TextField("Argument \(index + 1)", text: row(\.arguments, index), prompt: Text("Value"))
                         .labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced())
                         .accessibilityIdentifier("customCommandArgument\(index + 1)")
+                        .help("One value given to the script exactly as typed.")
                     removeButton(\.arguments, index, label: "argument")
                 }
             }
-            Button("Add argument") { draft.arguments.append("") }.accessibilityIdentifier("customCommandAddArgument")
+            Button("Add argument") { draft.arguments.append("") }.accessibilityIdentifier("customCommandAddArgument").help("Add a value given to the script.")
         } header: {
             Text("Arguments")
         } footer: {

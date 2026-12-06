@@ -1,10 +1,8 @@
 // Actual listener + Apple effect with generated file input and an inert decoder.
 // No microphone, model loading, audio output, native app or Voice controls.
 // — GPT-6.1 Sol
-import AppKit
 import AVFoundation
 import Foundation
-import SwiftUI
 import XCTest
 @testable import HelloChat
 
@@ -19,18 +17,19 @@ import XCTest
         return URL(fileURLWithPath: expected)
     }
 
-    func testDefaultOffSettingsRevisionPersistenceAndDeferredApplyWithoutCapture() async throws {
+    func testUnavailableSettingCannotLeaveHiddenProcessingEnabled() async throws {
         _ = try requireIsolatedHome()
         let saved = UserDefaults.standard.object(forKey: "inputNoiseReductionEnabled")
         defer { UserDefaults.standard.set(saved, forKey: "inputNoiseReductionEnabled") }
-        UserDefaults.standard.removeObject(forKey: "inputNoiseReductionEnabled")
+        UserDefaults.standard.set(true, forKey: "inputNoiseReductionEnabled")
         let model = GateModel(enableSpotifyControl: false)
-        defer { model.inputNoiseReductionEnabled = false }
         XCTAssertFalse(model.inputNoiseReductionEnabled)
         XCTAssertFalse(model.inputNoiseReductionFixtureApplied)
         XCTAssertEqual(model.inputNoiseReductionState, .off)
+        model.inputNoiseReductionEnabled = true
+        XCTAssertFalse(model.inputNoiseReductionEnabled, "Unavailable processing refuses programmatic enable")
         let control = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
-        XCTAssertNotNil(control.operations["settings.inputNoiseReductionEnabled"])
+        XCTAssertNil(control.operations["settings.inputNoiseReductionEnabled"])
         func invoke(_ operation: String, _ arguments: [String: Any] = [:]) async throws -> HControlOutcome {
             try await control.handle(HControlRequest(JSONSerialization.data(withJSONObject: [
                 "version": 1, "id": UUID().uuidString, "expiresAt": Date().timeIntervalSince1970 + 20,
@@ -45,26 +44,20 @@ import XCTest
                 to: directory.appendingPathComponent("input-isolation-capabilities.json"))
         }
         let original = try XCTUnwrap((before.result as? [String: Any])?["revision"] as? String)
-        XCTAssertTrue(model.inputNoiseReductionFixtureBusy(true))
-        let updated = try await invoke("settings.inputNoiseReductionEnabled", ["value": true, "revision": original])
-        XCTAssertEqual(updated.state, .confirmed)
-        XCTAssertTrue(model.inputNoiseReductionEnabled)
-        XCTAssertTrue(model.inputNoiseReductionWaiting)
-        XCTAssertFalse(model.inputNoiseReductionFixtureApplied, "Never change samples inside another owned action")
-        XCTAssertEqual(UserDefaults.standard.object(forKey: "inputNoiseReductionEnabled") as? Bool, true)
         do {
-            _ = try await invoke("settings.inputNoiseReductionEnabled", ["value": false, "revision": original])
-            XCTFail("A stale agent revision changed the setting")
-        } catch HControlFailure.conflict { }
-        XCTAssertTrue(model.inputNoiseReductionFixtureBusy(false))
-        for _ in 0..<20 { await Task.yield() }
+            _ = try await invoke("settings.inputNoiseReductionEnabled", ["value": true, "revision": original])
+            XCTFail("An unavailable control re-enabled hidden processing")
+        } catch HControlFailure.unavailable { }
         XCTAssertFalse(model.inputNoiseReductionWaiting)
-        XCTAssertTrue(model.inputNoiseReductionFixtureApplied)
-        XCTAssertFalse(model.enabled, "Applying a saved effect must not start listening")
-        XCTAssertEqual(model.inputNoiseReductionState, .off, "No active effect may be claimed without processed samples")
+        XCTAssertFalse(model.inputNoiseReductionFixtureApplied)
+        XCTAssertFalse(model.enabled, "Hiding a setting must not start listening")
+        XCTAssertEqual(UserDefaults.standard.object(forKey: "inputNoiseReductionEnabled") as? Bool, true,
+                       "Hiding the control must not erase the stored legacy preference")
+        let snapshot = try XCTUnwrap((before.result as? [String: Any])?["settings"] as? [String: Any])
+        XCTAssertEqual(snapshot["inputNoiseReductionEnabled"] as? Bool, false)
         let restarted = GateModel(enableSpotifyControl: false)
-        XCTAssertTrue(restarted.inputNoiseReductionEnabled)
-        XCTAssertTrue(restarted.inputNoiseReductionFixtureApplied)
+        XCTAssertFalse(restarted.inputNoiseReductionEnabled)
+        XCTAssertFalse(restarted.inputNoiseReductionFixtureApplied)
         await model.notificationReplies.shutdown()
         await restarted.notificationReplies.shutdown()
     }
@@ -168,55 +161,6 @@ import XCTest
             return XCTFail("A new capture must retry the still-enabled effect")
         }
         XCTAssertNil(listener.recordingError)
-    }
-
-    func testControlAndFailureLayoutsRenderWithoutAudioOrPreferenceWrites() async throws {
-        _ = NSApplication.shared
-        // First SwiftUI drawing registers volatile AppKit defaults (line breaks,
-        // hyphenation and Metal wrapper). Those aren't saved app preferences.
-        // Preserve the actual process/app persistent domains instead.
-        // Found and fixed by GPT-6.1 Sol.
-        let domains = Set([Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName, "com.ethansk.HeyChat"])
-        func savedPreferences() -> NSDictionary {
-            NSDictionary(dictionary: Dictionary(uniqueKeysWithValues: domains.map {
-                ($0, UserDefaults.standard.persistentDomain(forName: $0) ?? [:])
-            }))
-        }
-        let before = savedPreferences()
-        for (enabled, state, waiting, name) in [
-            (false, InputNoiseReductionState.off, false, "off"),
-            (true, .active(latency: 0.058), false, "on"),
-            (true, .waiting, true, "pending-on"),
-            (false, .active(latency: 0.058), true, "pending-off"),
-            (true, .unavailable, false, "failed"),
-            (true, .unsupported, false, "unsupported")
-        ] {
-            for (width, scheme, suffix) in [(CGFloat(500), ColorScheme.dark, "dark"), (CGFloat(380), .light, "compact-light")] {
-                let root = Form {
-                    Section("Settings") {
-                        Text("Microphone level")
-                        InputNoiseReductionSettings(enabled: .constant(enabled), state: state, waiting: waiting)
-                        Text("Speech model")
-                    }
-                }.formStyle(.grouped).environment(\.colorScheme, scheme)
-                let view = NSHostingView(rootView: root)
-                let window = NSWindow(contentRect: .init(x: -20000, y: -20000, width: width, height: 420),
-                    styleMask: [.borderless], backing: .buffered, defer: false)
-                window.isReleasedWhenClosed = false; window.contentView = view
-                defer { window.close() }
-                for _ in 0..<8 { view.layoutSubtreeIfNeeded(); await Task.yield() }
-                let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-                view.cacheDisplay(in: view.bounds, to: bitmap)
-                if let path = ProcessInfo.processInfo.environment["HCHAT_COMMAND_SETTINGS_CAPTURE_DIR"] {
-                    let directory = URL(fileURLWithPath: path)
-                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(
-                        to: directory.appendingPathComponent("input-isolation-" + name + "-" + suffix + ".png"))
-                }
-                XCTAssertFalse(window.isVisible)
-            }
-        }
-        XCTAssertEqual(savedPreferences(), before)
     }
 
     private func makeRecording(in home: URL) throws -> URL {

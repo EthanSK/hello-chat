@@ -967,6 +967,7 @@ struct PhrasePattern: Equatable {
             // Found and fixed by GPT-6.1 Sol.
             || (slot?.action == .unsilenceSpeakers && PhraseList.key(text) == "speakagain")
     }
+    var isZoom: Bool { slot == .zoomInPhrase || slot == .zoomOutPhrase }
     var isBareNavigation: Bool { slot == .backPhrase || slot == .forwardPhrase }
     // A leading hesitation is still a direct fixed request: the 4 December archived
     // “Uh, play music” matched but was rejected before dispatch. Reuse navigation's

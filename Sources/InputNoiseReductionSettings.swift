@@ -14,6 +14,7 @@ struct InputNoiseReductionSettings: View {
     static let explanation = "Applies before H Chat recognizes commands, including Check speech recognition. It isn't echo cancellation and doesn't identify who's speaking, so singing and other voices may still be heard. Microphone level shows the audio before this applies."
 
     var body: some View {
+        if InputNoiseReductionAvailability.isAvailable {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(Self.title)
@@ -22,6 +23,7 @@ struct InputNoiseReductionSettings: View {
                 Spacer()
                 Toggle(Self.title, isOn: $enabled).labelsHidden()
                     .accessibilityIdentifier("inputNoiseReduction")
+                    .help("Reduce background noise before H Chat recognizes commands. Other apps and the raw microphone meter are unchanged.")
             }
             Text(Self.caption).font(.caption).foregroundStyle(.secondary)
             if waiting {
@@ -37,6 +39,7 @@ struct InputNoiseReductionSettings: View {
                     .font(.caption).foregroundStyle(.red)
                     .accessibilityIdentifier("inputNoiseReductionFailure")
             }
+        }
         }
     }
 }

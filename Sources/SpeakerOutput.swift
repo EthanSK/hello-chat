@@ -1,10 +1,99 @@
 // Configurable spoken speaker destinations and the existing microphone-preserving routing helper.
 import Foundation
+import Darwin
 
 struct SpeakerDestination: Codable, Identifiable, Equatable {
     var id = UUID()
     var names: String
     var output: String
+    var command: SpeakerDestinationCommand? = nil
+}
+
+// Ethan's per-output custom CLI replaces normal default-output selection. Only
+// saved executable/arguments are used; recognized words never enter a shell.
+// — GPT-6.1 Sol
+struct SpeakerDestinationCommand: Codable, Equatable {
+    var executable: String
+    var arguments: [String] = []
+    var workingDirectory: String? = nil
+    var expectedState: String? = nil
+    var thenSelectOutput: Bool? = nil
+    var enabled: Bool? = nil
+    var isEnabled: Bool { enabled != false }
+
+    var issue: String? {
+        guard isEnabled else { return nil }
+        guard executable.hasPrefix("/"), !executable.contains("\0"), executable.count <= 4096 else {
+            return "Enter a full command path starting with /."
+        }
+        guard arguments.count <= 64, arguments.allSatisfy({ $0.count <= 4096 && !$0.contains("\0") }),
+              workingDirectory.map({ $0.hasPrefix("/") && !$0.contains("\0") && $0.count <= 4096 }) != false,
+              expectedState.map({ !$0.isEmpty && $0.count <= 128 && !$0.contains("\0") }) != false else {
+            return "Check the command arguments, folder and expected state."
+        }
+        return nil
+    }
+
+    // Bounded stdio uses the same native poll/termination pattern as the existing
+    // Codex config client. A failed/uncertain script never falls back to routing.
+    // — GPT-6.1 Sol
+    func run(dispatchBefore: Double? = nil, timeout: TimeInterval = 30) -> SpeakerSwitchOutcome {
+        guard isEnabled, issue == nil, FileManager.default.isExecutableFile(atPath: executable) else {
+            return .failure("The output command isn't an executable file.", beforeDispatch: true)
+        }
+        let process = Process(), pipe = Pipe(), done = DispatchSemaphore(value: 0)
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.currentDirectoryURL = workingDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { _ in done.signal() }
+        let deadline = ProcessInfo.processInfo.systemUptime + max(0.01, min(timeout, 30))
+        defer {
+            if process.isRunning {
+                process.terminate()
+                if done.wait(timeout: .now() + 1) != .success, process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            }
+            try? pipe.fileHandleForReading.close()
+            try? pipe.fileHandleForWriting.close()
+        }
+        do {
+            guard dispatchBefore.map({ ProcessInfo.processInfo.systemUptime <= $0 }) != false else {
+                return .failure("The output command expired.", beforeDispatch: true)
+            }
+            try process.run()
+        } catch { return .failure("Couldn't start the output command.", beforeDispatch: true) }
+        try? pipe.fileHandleForWriting.close()
+        let fd = pipe.fileHandleForReading.fileDescriptor
+        var data = Data(), bytes = [UInt8](repeating: 0, count: 8192)
+        while true {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { return .failure("The output command timed out. Its effect is unconfirmed.") }
+            var item = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&item, 1, Int32(ceil(remaining * 1000)))
+            if ready < 0 && errno == EINTR { continue }
+            guard ready > 0 else { return .failure("The output command timed out. Its effect is unconfirmed.") }
+            let count = Darwin.read(fd, &bytes, bytes.count)
+            if count < 0 && errno == EINTR { continue }
+            guard count >= 0 else { return .failure("Couldn't read the output command result.") }
+            if count == 0 { break }
+            guard data.count + count <= 65536 else { return .failure("The output command returned too much text. Its effect is unconfirmed.") }
+            data.append(contentsOf: bytes.prefix(count))
+        }
+        guard done.wait(timeout: .now() + max(0, deadline - ProcessInfo.processInfo.systemUptime)) == .success,
+              process.terminationReason == .exit, process.terminationStatus == 0 else {
+            return .failure("The output command didn't finish successfully. Its effect is unconfirmed.")
+        }
+        if let expectedState {
+            struct Result: Decodable { let ok: Bool; let state: String }
+            guard let result = try? JSONDecoder().decode(Result.self, from: data), result.ok, result.state == expectedState else {
+                return .failure("The output command didn't confirm the expected state.")
+            }
+        }
+        return .init(phase: expectedState == nil ? .submitted : .confirmed,
+                     message: expectedState.map { "Output command confirmed: \($0)." } ?? "Output command completed. Audio routing wasn't checked.")
+    }
 }
 
 struct SpeakerOutputSettings: Codable, Equatable {
@@ -210,6 +299,13 @@ struct SpeakerOutputSettings: Codable, Equatable {
         for destination in destinations {
             let output = destination.output.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !output.isEmpty, !Self.lines(destination.names).isEmpty else { return "Enter a name and output for each speaker." }
+            if let issue = destination.command?.issue { return issue }
+            if destinations.contains(where: {
+                $0.id != destination.id && $0.output.trimmingCharacters(in: .whitespacesAndNewlines) == output
+                    && ($0.command?.isEnabled == true ? $0.command : nil) != (destination.command?.isEnabled == true ? destination.command : nil)
+            }) {
+                return "Names for the same output must use the same command."
+            }
             for name in Self.lines(destination.names) {
                 let words = PhraseMatcher.words(name)
                 if names.contains(where: { old, device in device != output && (words.starts(with: old) || old.starts(with: words)) }) {
@@ -353,17 +449,18 @@ extension StandaloneWake {
 struct SpeakerOutputQueue {
     struct Request {
         let output: String
+        let command: SpeakerDestinationCommand?
         var receipts: [UUID]
     }
     private(set) var active: Request?
     private var pending: Request?
 
-    mutating func enqueue(_ output: String, receipt: UUID) -> [UUID] {
-        let request = Request(output: output, receipts: [receipt])
+    mutating func enqueue(_ output: String, command: SpeakerDestinationCommand? = nil, receipt: UUID) -> [UUID] {
+        let request = Request(output: output, command: command, receipts: [receipt])
         guard active != nil else { active = request; return [] }
-        if pending?.output == output { pending?.receipts.append(receipt); return [] }
+        if pending?.output == output && pending?.command == command { pending?.receipts.append(receipt); return [] }
         let superseded = pending?.receipts ?? []
-        if active?.output == output {
+        if active?.output == output && active?.command == command {
             pending = nil
             active?.receipts.append(receipt)
         } else {
@@ -397,6 +494,22 @@ struct SpeakerSwitchOutcome {
 }
 
 enum SpeakerOutput {
+    static func select(_ output: String, command: SpeakerDestinationCommand?, dispatchBefore: Double? = nil,
+                       route: (String, Double?) -> SpeakerSwitchOutcome = { switchTo($0, dispatchBefore: $1) }) -> SpeakerSwitchOutcome {
+        if let command, command.isEnabled {
+            let result = command.run(dispatchBefore: dispatchBefore)
+            guard result.phase == .confirmed || result.phase == .submitted else { return result }
+            guard command.thenSelectOutput == true else { return result }
+            // The saved command admitted and began this transaction. Like a
+            // dispatched repeated command, finish its explicit follow-up under
+            // the route's own bound rather than expiring between effects.
+            // Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            let routed = route(output, nil)
+            // The command has already run, even when route admission now fails.
+            return routed.verified ? routed : .failure(routed.message)
+        }
+        return route(output, dispatchBefore)
+    }
     private static var helper: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/skills/live-voice-mode/scripts/switch-output.py")
     }

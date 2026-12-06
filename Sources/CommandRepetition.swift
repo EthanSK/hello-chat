@@ -48,15 +48,35 @@ enum CommandRepetition {
     static let preferencePrefix = "repeatCount."
     static let maximum = 100
     private static let tokenizer = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+|[.!?;\\n]+")
-    static func tokens(_ text: String) -> (words: [String], boundaries: Set<Int>) {
+    static func tokens(_ text: String) -> (words: [String], boundaries: Set<Int>, invalidCounts: Set<Int>) {
         let text = text.lowercased() as NSString
-        var words: [String] = [], boundaries: Set<Int> = []
+        var words: [String] = [], boundaries: Set<Int> = [], invalidCounts: Set<Int> = []
+        var previousEnd = 0
         for match in tokenizer.matches(in: text as String, range: NSRange(location: 0, length: text.length)) {
             let value = text.substring(with: match.range)
-            if value.rangeOfCharacter(from: .alphanumerics) != nil { words.append(value) }
-            else { boundaries.insert(words.count) }
+            if value.rangeOfCharacter(from: .alphanumerics) != nil {
+                // Tokenization otherwise turns “-5” into five repeats and “10.5” into ten.
+                // Keep indices in the original word stream, so a value or title can still
+                // own its own punctuation. Found and fixed by GPT-6.2 Astra.
+                if match.range.location > previousEnd,
+                   match.range.location - previousEnd > 1 || text.character(at: previousEnd) != 32 {
+                    let between = text.substring(with: NSRange(location: previousEnd, length: match.range.location - previousEnd))
+                    if let sign = between.trimmingCharacters(in: .whitespacesAndNewlines).last, "-−+".contains(sign),
+                       value.first?.isNumber == true || CommandNumber.read([value], at: 0) != nil {
+                        invalidCounts.insert(words.count)
+                    }
+                    if (between == "." || between == ","), words.last?.last?.isNumber == true, value.first?.isNumber == true {
+                        // Either side could become a suffix after resolving a
+                        // numeric app or chat name. Keep the literal intact.
+                        invalidCounts.insert(words.count - 1)
+                        invalidCounts.insert(words.count)
+                    }
+                }
+                words.append(value)
+                previousEnd = NSMaxRange(match.range)
+            } else { boundaries.insert(words.count) }
         }
-        return (words, boundaries)
+        return (words, boundaries, invalidCounts)
     }
     enum Count: Equatable { case absent, value(Int, words: Int), invalid }
     static func enabled(_ command: String, defaults: UserDefaults = .standard) -> Bool {
@@ -67,11 +87,11 @@ enum CommandRepetition {
     }
     // Only number words are count aliases: “to” and “for” stay ordinary speech.
     // Existing command arguments are excluded by the caller's accepted range. — GPT-6.1 Sol
-    static func count(in words: [String], after end: Int) -> Count {
+    static func count(in words: [String], after end: Int, followedByCommand: ((Int) -> Bool)? = nil) -> Count {
         guard words.indices.contains(end) else { return .absent }
         let first = words[end]
         if ["zero", "minus", "negative"].contains(first) { return .invalid }
-        guard let number = CommandNumber.read(words, at: end) else { return .absent }
+        guard let number = CommandNumber.read(words, at: end) else { return first.allSatisfy(\.isNumber) ? .invalid : .absent }
         var used = number.words
         let value = number.value
         guard (1...maximum).contains(value) else { return .invalid }
@@ -79,11 +99,16 @@ enum CommandRepetition {
         if explicitTimes { used += 1 }
         if words.indices.contains(end + used) {
             let next = words[end + used]
+            if !explicitTimes, value == maximum {
+                let tail = end + used + (next == "and" ? 1 : 0)
+                if CommandNumber.read(words, at: tail) != nil { return .invalid }
+            }
             if Int(next) != nil || ["hundred", "thousand", "point", "percent", "second", "seconds", "sec", "secs", "minute", "minutes", "min", "mins", "hour", "hours", "day", "days",
                 "later", "tomorrow", "after", "when", "if", "unless"].contains(next) { return .invalid }
             // A bare count ends the command. “Hello Chat, three ideas for dinner” keeps
             // “three ideas” as the opening request; “three times, ...” is explicit repetition.
-            if !explicitTimes && !(next == "please" && end + used + 1 == words.count) { return .absent }
+            if !explicitTimes && !(next == "please" && end + used + 1 == words.count)
+                && followedByCommand?(end + used) != true { return .absent }
         }
         return .value(value, words: used)
     }
@@ -102,6 +127,14 @@ enum CommandRepetition {
     private final class Record {
         let id: UUID
         let command: String?
+        // A shared Home preference can cover several recognizer owners. Preserve
+        // the accepted action as well as the group key used for cancellation.
+        var revisionOwner: String?
+        // Aliases can have different admission rules even within one action.
+        // Retain the original policy if a newer match expires before begin.
+        // Found by Claude Opus 5.5. Fixed by GPT-6.2 Astra.
+        var revisionCheck: ((Range<Int>) -> Bool)?
+        var invalidSuffixes = Set<Int>()
         let serialGroup: String?
         var words: [String]
         var range: Range<Int>
@@ -135,6 +168,7 @@ enum CommandRepetition {
     private var occurrenceClock = SpeechOccurrenceTimings()
     private var timings: [SpeechOccurrenceTimings.Span]? { occurrenceClock.spans.isEmpty ? nil : occurrenceClock.spans }
     private var boundaries: Set<Int> = []
+    private var invalidCounts: Set<Int> = []
     private var contextFinal = false
     var onProgress: (Progress) -> Void = { _ in }
     // Cancellation stops future repeats but may still own an in-flight native
@@ -148,6 +182,7 @@ enum CommandRepetition {
         guard let record = steps[step], record.firstStep == step, record.completed == 0 else { return false }
         let removed = record.range.upperBound - range.upperBound
         guard removed > 0, record.words.count > removed,
+              !record.repeats || !record.invalidSuffixes.contains(range.upperBound),
               case .value(let count, let used) = CommandRepetition.count(in: record.words, after: record.words.count - removed),
               used == removed else { return false }
         // The catalog can finish after ASR resets. Use this receipt's accepted words,
@@ -206,7 +241,7 @@ enum CommandRepetition {
     func endUtterance() { contextFinal = true; records.forEach { $0.acceptsRevisions = false } }
     func boundary() {
         records.forEach { $0.acceptsRevisions = false }
-        words = []; occurrenceClock = .init(); boundaries = []; contextFinal = false
+        words = []; occurrenceClock = .init(); boundaries = []; invalidCounts = []; contextFinal = false
     }
     func cancelPending(command: String? = nil) {
         for record in records where !record.stopped && (command == nil || record.command == command) {
@@ -218,20 +253,36 @@ enum CommandRepetition {
     // Poll after ordinary End priority checks. A partial update must not send an earlier repeat
     // before a new End in that same transcript has had a chance to cancel it. — GPT-6.1 Sol
     func poll() { for record in records where !record.executing && !record.stopped && record.completed < record.requested { advance(record) } }
-    func update(_ words: [String], timings: [(word: String, start: Double, end: Double)]?, boundaries: Set<Int> = [], nativePoints: Set<Int> = []) {
+    func update(_ words: [String], timings: [(word: String, start: Double, end: Double)]?, boundaries: Set<Int> = [], nativePoints: Set<Int> = [],
+                invalidCounts: Set<Int> = [], permitsRevision: (String, Range<Int>) -> Bool = { _, _ in true }) {
         if words != self.words { contextFinal = false }
         self.words = words
         self.boundaries = boundaries
+        self.invalidCounts = invalidCounts
         self.occurrenceClock = SpeechOccurrenceTimings(spans: timings ?? [], nativePoints: nativePoints).aligned(with: words)
         for record in records where !record.stopped && record.repeats && record.acceptsRevisions && !record.valueArgument {
             guard let range = relocated(record) else { continue }
+            // A revision can add “I said” or “don't” around the same timed phrase.
+            // Never undo a sent step, nor turn a new count into extra effects after
+            // the revised occurrence becomes a mention. — GPT-6.2 Astra
+            let permitted = record.revisionCheck?(range) ?? record.revisionOwner.map { permitsRevision($0, range) } ?? true
+            if !permitted {
+                record.acceptsRevisions = false
+                if record.completed < record.requested {
+                    record.stopped = true
+                    record.dispatchPermission.invalidate()
+                    if !record.executing { publish(record, .superseded) }
+                }
+                continue
+            }
             revise(record, after: range.upperBound)
         }
     }
 
     @discardableResult func begin(id: UUID, range: Range<Int>, repeats: Bool, requiresTimes: Bool = false,
                                  valueArgument: Bool = false,
-                                 discard: Bool = false, command: String? = nil, serialGroup: String? = nil, firstDispatchBefore: Double? = nil, run: @escaping (UUID) -> Void) -> UUID? {
+                                 discard: Bool = false, command: String? = nil, revisionOwner: String? = nil,
+                                 revisionCheck: ((Range<Int>) -> Bool)? = nil, sealedArgument: Bool = false, serialGroup: String? = nil, firstDispatchBefore: Double? = nil, run: @escaping (UUID) -> Void) -> UUID? {
         guard !records.contains(where: { $0.id == id }), range.lowerBound >= 0,
               range.upperBound <= words.count, !range.isEmpty else { return nil }
         // Keep all requested actions in spoken order; a later request cannot silently turn
@@ -246,7 +297,12 @@ enum CommandRepetition {
         let record = Record(id: id, command: command, serialGroup: serialGroup, words: Array(words[range]), range: range, audio: audio,
                             repeats: repeats, requiresTimes: requiresTimes, valueArgument: valueArgument, requested: requested, run: run)
         record.dispatchPermission = .init(expires: firstDispatchBefore, clock: clock)
-        record.acceptsRevisions = !contextFinal
+        record.revisionOwner = revisionOwner ?? command
+        record.revisionCheck = revisionCheck
+        // Keep punctuation evidence with the receipt even if a delayed catalog
+        // lookup splits a suffix after a recognizer reset. Literal names win first.
+        record.invalidSuffixes = invalidCounts.filter(range.contains)
+        record.acceptsRevisions = !contextFinal && !sealedArgument
         records.append(record)
         if records.count > 256, let retired = records.firstIndex(where: { !$0.executing && ($0.stopped || $0.completed >= $0.requested) }) {
             let removed = records.remove(at: retired)
@@ -368,17 +424,24 @@ enum CommandRepetition {
         record.run(step)
     }
     private func count(after end: Int, requiresTimes: Bool) -> CommandRepetition.Count {
-        let limit = boundaries.filter { $0 >= end }.min() ?? words.count
-        let count = CommandRepetition.count(in: Array(words.prefix(limit)), after: end)
-        guard case .value(_, let used) = count else { return count }
-        if requiresTimes && words[end + used - 1] != "times" { return .absent }
-        // Use the existing speech-boundary distance, not a new post-keyword timer.
+        // A physical gap ends the preceding count before parsing, just as a written
+        // boundary does. Thus “zoom in three [pause] also…” stays three and an
+        // unrelated later zero cannot veto it. No new wait. Found by Claude Opus 5.5
+        // and GPT-6.2 Astra. Fixed by GPT-6.2 Astra.
+        guard end < words.count else { return .absent }
+        var limit = boundaries.filter { $0 >= end }.min() ?? words.count
         if let timings, end > 0 {
-            for i in end..<(end + used) where (timings[i - 1].end > timings[i - 1].start || occurrenceClock.nativePoints.contains(i - 1))
-                && (timings[i].end > timings[i].start || occurrenceClock.nativePoints.contains(i)) {
-                if timings[i].start - timings[i - 1].end >= 0.35 { return .absent }
+            for i in end..<limit where occurrenceClock.hasMeasuredWords(in: (i - 1)..<(i + 1)) {
+                if timings[i].start - timings[i - 1].end + 1e-9 >= DesktopSpeechBoundaries.commandGapSeconds {
+                    limit = i
+                    break
+                }
             }
         }
+        guard limit > end else { return .absent }
+        guard !invalidCounts.contains(end) else { return .invalid }
+        let count = CommandRepetition.count(in: Array(words.prefix(limit)), after: end)
+        if requiresTimes, case .value(_, let used) = count, words[end + used - 1] != "times" { return .absent }
         return count
     }
     private func publish(_ record: Record, _ outcome: Outcome?) {

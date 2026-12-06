@@ -593,10 +593,11 @@ struct VoiceBridge {
             down.timestamp = eventTimestamp(); down.post(tap: .cghidEventTap)
             up.timestamp = eventTimestamp(); up.post(tap: .cghidEventTap)
         } else {
-            // Keep the established PID sender unchanged for End and microphone
-            // actions while diagnosing their live acceptance independently.
-            down.timestamp = mach_absolute_time(); down.postToPid(pid)
-            up.timestamp = mach_absolute_time(); up.postToPid(pid)
+            // Preserve process-targeted delivery and modifiers. Both CGEvent routes
+            // use nanoseconds; raw CPU ticks dated these events in the past.
+            // Found and fixed by GPT-6.1 Sol.
+            down.timestamp = eventTimestamp(); down.postToPid(pid)
+            up.timestamp = eventTimestamp(); up.postToPid(pid)
         }
     }
 

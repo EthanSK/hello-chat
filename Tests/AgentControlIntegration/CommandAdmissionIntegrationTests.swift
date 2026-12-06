@@ -22,10 +22,13 @@ import XCTest
         var mediaPairs = 0
         var voiceCommands: [String] = []
         var allowTarget = true
+        var zoomTargets: [pid_t] = []
+        var zoomPID: pid_t = 117
+        var switchAfterZoom = false
         var homeShows = 0
         var events: [String] = []
     }
-    private func model(_ effects: Effects, allowAudio: Bool = false) throws -> GateModel {
+    private func model(_ effects: Effects, allowAudio: Bool = false, repetitions: RepeatedCommands? = nil) throws -> GateModel {
         guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
               home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
@@ -47,7 +50,7 @@ import XCTest
             activate: { _ in XCTFail("No activation"); throw CancellationError() },
             requestEnd: { XCTFail("No real End"); throw CancellationError() },
             startSession: { .interactive }, audioTargetPID: { allowAudio ? 123 : nil }, physicalInput: { [0] }))
-        let model = GateModel(enableSpotifyControl: false, voice: native, feedback: feedback)
+        let model = GateModel(enableSpotifyControl: false, voice: native, feedback: feedback, repetitions: repetitions)
         model.openHome = { effects.homeShows += 1; effects.events.append("Home") }
         model.bringHomeForward = false
         let pid = try XCTUnwrap(NSWorkspace.shared.frontmostApplication?.processIdentifier)
@@ -57,6 +60,15 @@ import XCTest
         environment.reveal = { _ in effects.allowTarget }
         environment.activate = { _ in XCTFail("No activation"); return false }
         environment.open = { _ in XCTFail("No launch"); return false }
+        environment.zoom.frontmost = { effects.zoomPID }
+        environment.zoom.session = { .interactive }
+        environment.zoom.accessibilityTrusted = { true }
+        environment.zoom.currentFlags = { [] }
+        environment.zoom.post = { _, _, _ in
+            effects.zoomTargets.append(effects.zoomPID)
+            if effects.switchAfterZoom { effects.zoomPID = 119 }
+            return true
+        }
         environment.mediaNextTrack = MediaPlayPauseShortcut(session: { .interactive }, accessibilityTrusted: { true },
             makeEvents: MediaPlayPauseShortcut.nextTrackEvents, post: { _ in effects.mediaPairs += 1 })
         environment.mediaPlayPause = MediaPlayPauseShortcut(session: { .interactive }, accessibilityTrusted: { true },
@@ -70,6 +82,182 @@ import XCTest
         }
         return model
     }
+    // A partial recognizer result can append a count AND revise the same timed
+    // phrase into a quotation. Exercise real admission, using only the fixture sink.
+    // Found and fixed by GPT-6.2 Astra.
+    func testZoomAndOtherCountOwnersRecheckRevisedMentions() async throws {
+        let rows = [
+            ("Hello Chat", "wakePhrase"), ("Bye Chat", "sleepPhrase"),
+            ("Mute Chat", "muteMicrophone"), ("Unmute Chat", "unmuteMicrophone"),
+            ("Shut up", "silenceSpeakers"), ("Silence Voice", "silenceSpeakers"),
+            ("Speak again", "unsilenceSpeakers"), ("Unsilence Voice", "unsilenceSpeakers"),
+            ("Switch audio computer", "speakerOutput"), ("Switch input Scarlett", "switchInputPhrase"),
+            ("Switch app Fixture", "app"), ("Call Dot", "callDotPhrase"), ("Hang up", "hangUpDotPhrase"),
+            ("Rewind video five seconds", "rewindFivePhrase"), ("Rewind video ten seconds", "rewindTenPhrase"),
+            ("Rewind video seven seconds", "rewindVideoPhrase"),
+            ("Zoom in", "zoomInPhrase"), ("Zoom out", "zoomOutPhrase"),
+            ("Play video", "playVideoPhrase"), ("Pause video", "pauseVideoPhrase"),
+            ("Play music", "playMusicPhrase"), ("Pause music", "pauseMusicPhrase"), ("Next track", "nextTrackPhrase"),
+            ("Go back", "backPhrase"), ("Go forward", "forwardPhrase"),
+            ("Show voice", "showVoicePhrase"), ("Show live transcription", "showTranscriptionPhrase")
+        ]
+        for (phrase, action) in rows {
+            for lead in ["I said ", "Don’t ", ""] {
+                let effects = Effects(), engine = RepeatedCommands()
+                let model = try model(effects, repetitions: engine)
+                var runs: [String] = []
+                guard model.recordCommandFixtureDispatch({ key, _, _ in runs.append(key) }) else {
+                    XCTFail("Disposable profile required"); return
+                }
+                if action == "speakerOutput" {
+                    var settings = SpeakerOutputSettings()
+                    settings.destinations = [.init(names: "Computer", output: "Absent fixture output")]
+                    XCTAssertTrue(model.saveSpeakerOutputSettings(settings))
+                }
+                if action == "switchInputPhrase" {
+                    model.switchInputNamedMicrophones = .init(microphones: [.init(names: ["Scarlett"], uid: "missing-fixture", deviceName: "Absent fixture")])
+                }
+                func submit(_ text: String, offset: Int, reset: Bool) {
+                    let spans = PhraseMatcher.words(text).enumerated().map { i, word -> SpeechOccurrenceTimings.Span in
+                        let start = 1 + Double(i - offset) * 0.14
+                        return (word, start, start + 0.11)
+                    }
+                    XCTAssertTrue(model.commandFixtureFrame(text, reset: reset, timings: spans))
+                }
+                submit(phrase, offset: 0, reset: true)
+                XCTAssertEqual(runs, [action], "First step: " + phrase)
+                let revision = lead + phrase + " three times"
+                let quoted = !lead.isEmpty
+                submit(revision, offset: quoted ? 2 : 0, reset: false)
+                submit(revision, offset: quoted ? 2 : 0, reset: false)
+                XCTAssertEqual(runs, Array(repeating: action, count: quoted ? 1 : 3), revision)
+                XCTAssertFalse(engine.hasPendingWork, revision)
+                XCTAssertTrue(effects.voiceCommands.isEmpty && effects.zoomTargets.isEmpty)
+                await model.notificationReplies.shutdown()
+            }
+        }
+    }
+
+    // Protect a title without losing an earlier command. All actions are
+    // injected, including the refusal before any real chat lookup.
+    func testRepeatRevisionBeforeProtectedTitle() async throws {
+        for quoted in [false, true] {
+            let effects = Effects(), engine = RepeatedCommands()
+            let model = try model(effects, repetitions: engine)
+            var preparations = 0
+            model.commandFixtureRefuseChat = { preparations += 1 }
+            let first = "Zoom in three times"
+            func spans(_ text: String, shift: Int) -> [SpeechOccurrenceTimings.Span] {
+                PhraseMatcher.words(text).enumerated().map { i, word in
+                    let start = 1 + Double(i - shift) * 0.14
+                    return (word, start, start + 0.11)
+                }
+            }
+            XCTAssertTrue(model.commandFixtureFrame(first, reset: true, timings: spans(first, shift: 0)))
+            XCTAssertEqual(effects.zoomTargets, [117])
+            XCTAssertTrue(engine.hasPendingWork)
+            let full = (quoted ? "I said " : "") + first + ". Show chat Zoom out"
+            XCTAssertTrue(model.commandFixtureFrame(full, timings: spans(full, shift: quoted ? 2 : 0), finalized: true))
+            for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+            XCTAssertEqual(effects.zoomTargets, quoted ? [117] : [117, 117, 117], full)
+            XCTAssertEqual(preparations, 1, full)
+            XCTAssertFalse(engine.hasPendingWork)
+            await model.notificationReplies.shutdown()
+        }
+    }
+
+    func testRepeatRevisionUsesItsOriginalAlias() async throws {
+        // A newer expired alias passes its detector, but cannot open another
+        // scheduler record. The prior phrase still owns its original policy.
+        for expiredAlias in [false, true] {
+            let effects = Effects(), engine = RepeatedCommands()
+            let model = try model(effects, repetitions: engine)
+            var runs: [String] = []
+            guard model.recordCommandFixtureDispatch({ key, _, _ in runs.append(key) }) else {
+                XCTFail("Disposable profile required"); return
+            }
+            let before = Set(try journalEntries().map(\.id))
+            func submit(_ text: String, shift: Int, reset: Bool = false, expired: Bool = false) {
+                let spans = PhraseMatcher.words(text).enumerated().map { i, word -> SpeechOccurrenceTimings.Span in
+                    let start = 1 + Double(i - shift) * 0.14
+                    return (word, start, start + 0.11)
+                }
+                XCTAssertTrue(model.commandFixtureFrame(text, reset: reset, timings: spans,
+                    capturedAt: Diagnostics.now, liveDeadline: Diagnostics.now + (expired ? -1 : 2)))
+            }
+            submit("Shush", shift: 0, reset: true)
+            XCTAssertEqual(runs, ["silenceSpeakers"])
+            if expiredAlias {
+                submit("Shush. Silence Voice", shift: 0, expired: true)
+                let refused = try journalEntries().filter { !before.contains($0.id) && $0.phase == .failedBeforeDispatch }
+                XCTAssertEqual(refused.count, 1)
+            }
+            submit("Birds Shush three times", shift: 1)
+            XCTAssertEqual(runs, ["silenceSpeakers"], "Expired alias present: \(expiredAlias)")
+            await model.notificationReplies.shutdown()
+        }
+    }
+
+    func testRepeatRevisionKeepsSettledAppPolicyWhenAnotherPrefixWins() {
+        // Bare Open waits for its existing name boundary. A later immediate,
+        // explicit Switch app must not grant it permission inside narration.
+        let open = PhrasePattern(slot: .openAppPhrase, text: "Open app", similar: false, dictionaries: .init())
+        let change = PhrasePattern(slot: .switchAppPhrase, text: "Switch app", similar: false, dictionaries: .init())
+        var detector = AppCommandDetector()
+        func update(_ text: String, shift: Int = 0) {
+            let spans = PhraseMatcher.words(text).enumerated().map { i, word -> SpeechOccurrenceTimings.Span in
+                let start = 1 + Double(i - shift) * 0.14
+                return (word, start, start + 0.11)
+            }
+            detector.update(text, at: 1, timings: spans)
+        }
+        detector.audio(level: 0.2, seconds: 0.1, at: 1)
+        update("Open Fixture")
+        detector.audio(level: 0, seconds: 1, at: 2.6)
+        let first = detector.poll(switchPrefixes: [change], openPrefixes: [open], immediateSwitchNames: ["Fixture"])
+        guard let original = first.first else { XCTFail("Bare Open was not recognized"); return }
+        XCTAssertTrue(original.bare)
+        update("Open Fixture. Switch app Fixture")
+        let newer = detector.poll(switchPrefixes: [change], openPrefixes: [open], immediateSwitchNames: ["Fixture"])
+        XCTAssertEqual(newer.first?.admittedImmediately, true)
+        update("Birds open Fixture three times", shift: 1)
+        XCTAssertFalse(detector.permitsRepeat(in: 1..<3, original: original))
+        update("Open Fixture three times")
+        XCTAssertTrue(detector.permitsRepeat(in: 0..<2, original: original))
+    }
+
+    func testZoomRepeatStaysWithOriginalFrontApp() async throws {
+        let effects = Effects(), engine = RepeatedCommands()
+        let model = try model(effects, repetitions: engine)
+        effects.switchAfterZoom = true
+        XCTAssertTrue(model.commandFixtureFrame("Zoom in three", reset: true))
+        for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+        XCTAssertEqual(effects.zoomTargets, [117])
+        XCTAssertFalse(engine.hasPendingWork)
+        await model.notificationReplies.shutdown()
+    }
+
+    func testZoomQueueCompletesFirstShowChatStep() async throws {
+        let effects = Effects(), engine = RepeatedCommands()
+        let model = try model(effects, repetitions: engine)
+        var preparations = 0
+        model.commandFixtureRefuseChat = { preparations += 1 }
+        let before = Set(try journalEntries().map(\.id))
+        // Keep the earlier repeated operation in flight while a distinct utterance finalizes.
+        XCTAssertTrue(model.commandFixtureFrame("Zoom out three", reset: true, finalized: true))
+        XCTAssertTrue(engine.hasPendingWork)
+        XCTAssertTrue(model.commandFixtureFrame("Show chat Purple Lantern", finalized: true))
+        XCTAssertEqual(preparations, 0)
+        for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+        XCTAssertEqual(effects.zoomTargets, [117, 117, 117])
+        let claims = try journalEntries().filter { !before.contains($0.id) && $0.action == PhraseSlot.showChatPhrase.rawValue }
+        XCTAssertEqual(claims.count, 1)
+        XCTAssertEqual(claims.first?.phase, .failedBeforeDispatch)
+        XCTAssertEqual(preparations, 1)
+        XCTAssertFalse(engine.hasPendingWork)
+        await model.notificationReplies.shutdown()
+    }
+
     private func journalEntries() throws -> [SpokenCommandJournal.Entry] {
         let file = AppPaths.support.appendingPathComponent("CommandReceipts/recent.json")
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }

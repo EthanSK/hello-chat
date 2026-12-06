@@ -71,7 +71,13 @@ import Foundation
         // still differ from the counters when the user really typed or clicked.
         // Counters are injected; no event is posted anywhere.
         // Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
-        for scenario in ["counted", "late", "typed", "clicked", "never-counted"] {
+        // Updated 6 Dec 2026 (16:16 call stayed Standard): when the own keyDown is
+        // never counted within the settle window, the handoff is the actual
+        // unchanged reading, not the hypothetical +1. The seam then compares
+        // strictly, so a later single increment (late own key or genuine key; no
+        // counter can tell them apart) follows the existing interruption/settle
+        // path instead of being forgiven. — Claude Opus 5.5
+        for scenario in ["counted", "late", "typed", "clicked", "never-counted", "never-counted-then-typed", "never-counted-then-clicked"] {
             var counters: [UInt32] = [10, 20, 30, 40], active = false, waits = 0
             var handedBaseline: [UInt32]?
             let context = VoiceStartContext()
@@ -92,14 +98,19 @@ import Foundation
                 }, physicalInput: { counters }), confirmationTimeout: 0.6)
             native.onNewCall = { handedBaseline = $0.dispatchInput }
             _ = try await native.start(context: context)
-            let expected: [UInt32] = [11, 20, 30, 40]
+            let uncounted = scenario.hasPrefix("never-counted")
+            let expected: [UInt32] = uncounted ? [10, 20, 30, 40] : [11, 20, 30, 40]
             precondition(handedBaseline == expected && context.dispatchInput == expected,
-                         "\(scenario): Model Bar receives the pre-send reading plus exactly one own keyDown")
+                         "\(scenario): Model Bar receives the counted own keyDown, or the unchanged reading when none was counted")
+            // Input after the handoff; GateModel's seam and created-chat memory compare strictly.
+            if scenario == "never-counted-then-typed" { counters[0] += 1 }
+            if scenario == "never-counted-then-clicked" { counters[1] += 1 }
             switch scenario {
             case "counted", "late":
                 precondition(handedBaseline == counters, "\(scenario): own keypress alone leaves Model Bar armed")
             case "never-counted":
-                precondition(handedBaseline != counters && waits > 0, "Uncounted shortcut keeps the old safe cancellation after a bounded wait")
+                precondition(handedBaseline == counters && waits > 0,
+                             "Uncounted own keyDown after the bounded wait is not user input: Model Bar stays armed (16:16 regression)")
             default:
                 precondition(handedBaseline != counters, "\(scenario): genuine user input still cancels Model Bar")
             }
@@ -107,7 +118,7 @@ import Foundation
                 precondition(waits == 0, "\(scenario): no settle wait once the counters already moved")
             }
         }
-        print("Native global Start: own HID keypress baseline, late count, genuine typing/click cancellation and bounded uncounted wait passed")
+        print("Native global Start: own HID keypress baseline, late count, genuine typing/click cancellation, uncounted no-input handoff and strict post-handoff input passed")
         var releaseReusePress: CheckedContinuation<Void, Never>?
         var cancelledReusePresses = 0, cancelledReuseHandoffs = 0
         let cancelledReuseContext = VoiceStartContext()

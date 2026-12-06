@@ -73,6 +73,7 @@ struct SwitchInputSettingsView: View {
             }
             Button("Add microphone") { addMicrophone() }
                 .accessibilityIdentifier("switchInputAddMicrophone")
+                .help("Add a microphone with its own spoken names.")
         }
     }
 
@@ -93,6 +94,7 @@ struct SwitchInputSettingsView: View {
                     }
                 }
                 .accessibilityIdentifier("switchInputMicrophoneDevice")
+                .help("Microphone these names switch to.")
                 fallbacks(entry)
                 Text("Names").font(.caption).foregroundStyle(.secondary)
                 ForEach(Array(entry.names.indices), id: \.self) { index in
@@ -102,6 +104,7 @@ struct SwitchInputSettingsView: View {
                             .textFieldStyle(.roundedBorder)
                             .focused($focusedName, equals: NameField(microphone: entry.id, index: index))
                             .accessibilityIdentifier("switchInputMicrophoneName")
+                            .help(index == 0 ? "Name said after the phrase to choose this microphone, such as “Headset”." : "Another name or spelling for this microphone.")
                         Button { removeName(entry.id, at: index) } label: { Image(systemName: "minus.circle") }
                             .buttonStyle(.borderless)
                             .help("Remove name")
@@ -112,9 +115,11 @@ struct SwitchInputSettingsView: View {
                 HStack {
                     Button("Add name") { addName(to: entry.id) }
                         .accessibilityIdentifier("switchInputAddMicrophoneName")
+                        .help("Add another name or spelling for this microphone.")
                     Spacer()
                     Button("Remove microphone", role: .destructive) { removeMicrophone(entry.id) }
                         .accessibilityIdentifier("switchInputRemoveMicrophone")
+                        .help("Remove this microphone and its names.")
                 }
             }
             .padding(4)
@@ -133,6 +138,7 @@ struct SwitchInputSettingsView: View {
             Button(names.isEmpty ? "Add fallbacks…" : "Edit fallbacks…") { editingFallbacks = FallbackSheet(id: entry.id) }
                 .disabled(entry.uid == nil)
                 .accessibilityIdentifier("switchInputMicrophoneFallbacks")
+                .help("Microphones to try, in order, when this one isn’t connected.")
             Text(names.isEmpty ? "If it isn’t connected, this name doesn’t switch."
                  : "If it isn’t connected: " + names.joined(separator: ", then ") + ". If none is, it doesn’t switch.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -149,6 +155,7 @@ struct SwitchInputSettingsView: View {
             Text("Without a name").font(.headline).accessibilityAddTraits(.isHeader)
             Toggle("Use command microphone", isOn: $model.switchInputUseCommandMicrophone)
                 .accessibilityIdentifier("switchInputUseCommandMicrophone")
+                .help("On: the phrase on its own uses the microphone chosen on Home.")
             Text("When on, “\(prefix)” on its own uses the microphone chosen on Home. Turn off to choose a different microphone or priority order.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if model.switchInputUseCommandMicrophone {

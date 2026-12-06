@@ -34,8 +34,8 @@ import XCTest
             XCTAssertEqual(model.meter.display, display)
         }
         // + settings.commandPlurals and settings.namedMicrophones (plurals and agent control, 4 December 2026). — Claude Opus 5.5
-        XCTAssertEqual(control.operations.count, 108, "The existing107 operations plus the one revision-guarded input-isolation setting")
-        XCTAssertNotNil(control.operations["settings.inputNoiseReductionEnabled"])
+        XCTAssertEqual(control.operations.count, 107, "Retiring Voice isolation removes only its settings writer")
+        XCTAssertNil(control.operations["settings.inputNoiseReductionEnabled"])
         await model.notificationReplies.shutdown()
     }
     private func settle(_ view: NSView) async {

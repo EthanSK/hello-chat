@@ -236,6 +236,7 @@ import SwiftUI
     // accidentally: the callback is required, while the user's per-command toggle defaults on. — GPT-6.1 Sol
     func reserveSpeech(_ action: String, target: String = "", range: Range<Int>?, discard: Bool = false,
                                finalizedArgument: Bool = false, measuredFinalizationWait: Double = 0, revealHome: Bool = true, serialGroup: String? = nil, repeatCounts: Bool? = nil,
+                               revisionCheck: ((Range<Int>) -> Bool)? = nil,
                                onReserved: (UUID) -> Void = { _ in },
                                repeatAction: @escaping (UUID) -> Void) -> UUID? {
         guard let range, commandContext.permitsNewOccurrence(in: range, allowsFreshCount: repeatCounts != false) else { return nil }
@@ -297,7 +298,19 @@ import SwiftUI
                 Diagnostics.shared.record("command.history", numbers: ["spoken_at": spokenAt],
                                           info: ["receipt": id.uuidString, "command": title, "result": "Heard", "summary": action == "customScript" ? "Custom command · Heard" : summary])
                 var reserving = true
-                let step = repetitions.begin(id: id, range: range, repeats: repeatCounts ?? CommandRepetition.enabled(command), requiresTimes: PhraseSlot(rawValue: action)?.isRewind == true || [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue].contains(action), valueArgument: [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue, PhraseSlot.setSpeedPhrase.rawValue].contains(action), discard: discard, command: command, serialGroup: serialGroup, firstDispatchBefore: dispatchBefore) { [weak self] step in
+                var check = revisionCheck
+                if let voice = VoiceAudioAction(rawValue: action) {
+                    // Short Shush and longer Silence Voice have different rules.
+                    // A newer refused alias must never change this receipt's policy.
+                    let accepted = audioPhraseDetectors[voice]?.admitted
+                    check = { [weak self] range in
+                        guard let accepted else { return false }
+                        return self?.audioPhraseDetectors[voice]?.permitsFixedRepeat(in: range, original: accepted) == true
+                    }
+                }
+                let step = repetitions.begin(id: id, range: range, repeats: repeatCounts ?? CommandRepetition.enabled(command), requiresTimes: PhraseSlot(rawValue: action)?.isRewind == true || [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue].contains(action), valueArgument: [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue, PhraseSlot.setSpeedPhrase.rawValue].contains(action), discard: discard, command: command,
+                    revisionOwner: action, revisionCheck: check, sealedArgument: finalizedArgument && (action == PhraseSlot.showChatPhrase.rawValue || action == PhraseSlot.switchInputPhrase.rawValue),
+                    serialGroup: serialGroup, firstDispatchBefore: dispatchBefore) { [weak self] step in
 #if DEBUG
                     if let self, let fixture = self.commandFixtureDispatch {
                         guard self.repetitions.shouldRun(step) else { self.finishCommand(step, .superseded); return }
@@ -618,11 +631,15 @@ import SwiftUI
     @Published private(set) var speechModelSwitchWaiting = false
     private var speechModelSwitchTask: Task<Void, Never>?
     private var speechModelSwitchObservations: [AnyCancellable] = []
-    // Ethan's “voice isolation” is an opt-in command-microphone effect, separate
-    // from Codex Voice clarity. The saved request survives a failed effect.
+    // Keep the optional microphone effect behind a reversible availability flag.
+    // Legacy enabled values cannot run hidden processing while it is unavailable.
     // — GPT-6.1 Sol
-    @Published var inputNoiseReductionEnabled = UserDefaults.standard.bool(forKey: "inputNoiseReductionEnabled") {
+    @Published var inputNoiseReductionEnabled = InputNoiseReductionAvailability.isAvailable && UserDefaults.standard.bool(forKey: "inputNoiseReductionEnabled") {
         didSet {
+            guard InputNoiseReductionAvailability.isAvailable else {
+                if inputNoiseReductionEnabled { inputNoiseReductionEnabled = false }
+                return
+            }
             guard oldValue != inputNoiseReductionEnabled else { return }
             UserDefaults.standard.set(inputNoiseReductionEnabled, forKey: "inputNoiseReductionEnabled")
             applyInputNoiseReduction()
@@ -923,7 +940,7 @@ import SwiftUI
         guard !quitting else { return }
         guard showChatTask == nil else {
             if let id = reserveSpeech(PhraseSlot.showChatPhrase.rawValue, target: request.query, range: request.range, finalizedArgument: true,
-                repeatAction: { _ in }) {
+                repeatAction: { [weak self] step in self?.finishCommand(step, .failedBeforeDispatch) }) {
                 finishCommand(id, .failedBeforeDispatch, detail: "A chat search is already running. Try again when it finishes.")
             }
             return
@@ -935,9 +952,32 @@ import SwiftUI
         // even after recognition has reset its text. — GPT-6.1 Sol
         guard let id = reserveSpeech(PhraseSlot.showChatPhrase.rawValue, target: request.query, range: request.range, finalizedArgument: true,
             repeatAction: { [weak self] step in
-                guard let self, let root = self.repetitions.root(for: step), let target = self.showChatTargets[root] else { return }
-                self.repeatShowChat(target, receipt: step)
+                self?.runShowChat(request, pinnedOnly: pinnedOnly, input: input, token: token, id: step)
             }) else { return }
+        runShowChat(request, pinnedOnly: pinnedOnly, input: input, token: token, id: id)
+    }
+
+    // Behind an earlier multi-step command the first step also enters through
+    // the scheduler callback. Prepare exactly once, retaining the input and
+    // generation from the original request. — GPT-6.2 Astra
+    private func runShowChat(_ request: ShowChatPhrase.Request, pinnedOnly: Bool, input: [UInt32], token: UUID, id: UUID) {
+        guard !quitting, showChatTask == nil, showChatGeneration == token, repetitions.shouldRun(id) else {
+            finishCommand(id, .superseded); return
+        }
+        if !repetitions.isFirst(id) {
+            guard let root = repetitions.root(for: id), let target = showChatTargets[root] else {
+                finishCommand(id, .superseded); return
+            }
+            repeatShowChat(target, receipt: id)
+            return
+        }
+#if DEBUG
+        if hasCommandFixtureHome, let refuse = commandFixtureRefuseChat {
+            refuse()
+            finishCommand(id, .failedBeforeDispatch)
+            return
+        }
+#endif
         let expires = repetitions.dispatchDeadline(for: id)
         showChatTask = Task { [weak self] in
             let preparation = await Task.detached {
@@ -1880,11 +1920,14 @@ import SwiftUI
     }
     func refreshVideoBridge() { if !quitting { videoBridge.refresh() } }
     // One shortcut pair to the frontmost app. Reports dispatch, not whether the app zoomed.
-    private func requestZoom(_ direction: ZoomDirection, range: Range<Int>, receipt: UUID? = nil) {
+    private func requestZoom(_ direction: ZoomDirection, range: Range<Int>, pid: pid_t?, receipt: UUID? = nil) {
         guard !quitting else { finishCommand(receipt, .superseded); return }
         guard let id = receipt ?? reserveSpeech(direction.slot.rawValue, range: range,
-            repeatAction: { [weak self] id in self?.requestZoom(direction, range: range, receipt: id) }) else { return }
-        let result = desktopCommands.zoom(direction) { if repetitions.isFirst(id) { feedback.play(direction.slot.cue) } } // Only once the keys are sent.
+            repeatAction: { [weak self] id in self?.requestZoom(direction, range: range, pid: pid, receipt: id) }) else { return }
+        // Like history navigation, repeats belong to the app that heard the original
+        // command. Never refocus it or redirect later shortcuts. — GPT-6.2 Astra
+        guard let pid, pid > 0 else { finishCommand(id, .superseded); return }
+        let result = desktopCommands.zoom(direction, expectedPID: pid) { if repetitions.isFirst(id) { feedback.play(direction.slot.cue) } } // Only once the keys are sent.
         finishCommand(id, result.diagnostic == "sent" ? .submitted : .failedBeforeDispatch, detail: result.message)
         Diagnostics.shared.record("desktop.zoom", info: ["direction": direction.rawValue, "outcome": result.diagnostic])
         if let message = result.message { desktopCommandStatus = message }
@@ -1893,7 +1936,14 @@ import SwiftUI
         guard !quitting else { finishCommand(receipt, .superseded); return }
         guard let id = receipt ?? reserveSpeech("speakerOutput", target: output.lowercased(), range: range,
             repeatAction: { [weak self] id in self?.requestSpeakerOutput(output, range: range, receipt: id) }) else { return }
-        for superseded in speakerQueue.enqueue(output, receipt: id) { finishCommand(superseded, .superseded) }
+        guard !switchingSpeakerOutput || speakerOutputTask != nil else {
+            finishCommand(id, .failedBeforeDispatch, detail: "Another output command is still running.")
+            return
+        }
+        // Freeze the saved action at admission; a later settings edit cannot turn
+        // queued speech into a different script. — GPT-6.1 Sol
+        let command = speakerOutputSettings.destinations.first { $0.output.trimmingCharacters(in: .whitespacesAndNewlines) == output }?.command
+        for superseded in speakerQueue.enqueue(output, command: command, receipt: id) { finishCommand(superseded, .superseded) }
         guard speakerOutputTask == nil else { return }
         speakerOutputStatus = "Switching speakers…"
         switchingSpeakerOutput = true
@@ -1911,7 +1961,7 @@ import SwiftUI
                 let destination = speakerOutputSettings.destinations.first { $0.output.trimmingCharacters(in: .whitespacesAndNewlines) == request.output }?.id.uuidString ?? "unknown"
                 Diagnostics.shared.record("speaker.output.requested", info: ["receipt": first, "destination": destination])
                 let expires = admitted.compactMap { repetitions.dispatchDeadline(for: $0) }.max()
-                let outcome = await Task.detached { SpeakerOutput.switchTo(request.output, dispatchBefore: expires) }.value
+                let outcome = await Task.detached { SpeakerOutput.select(request.output, command: request.command, dispatchBefore: expires) }.value
                 for receipt in speakerQueue.finished() { finishCommand(receipt, outcome.phase, detail: outcome.message) }
                 Diagnostics.shared.record("speaker.output.completed", numbers: ["elapsed_ms": (Diagnostics.now - started) * 1000],
                                           info: ["verified": String(outcome.verified), "receipt": first, "destination": destination])
@@ -1923,6 +1973,18 @@ import SwiftUI
             speakerOutputTask = nil
             switchingSpeakerOutput = false
         }
+    }
+    // Agent actions and speech share the existing output transaction indicator;
+    // a control script cannot race a spoken route change. — GPT-6.1 Sol
+    func selectSpeakerOutputFromControl(_ output: String, dispatchBefore: Double) async -> SpeakerSwitchOutcome {
+        guard !quitting, !switchingSpeakerOutput else { return .failure("Another output command is still running.", beforeDispatch: true) }
+        let command = speakerOutputSettings.destinations.first { $0.output.trimmingCharacters(in: .whitespacesAndNewlines) == output }?.command
+        switchingSpeakerOutput = true
+        defer { switchingSpeakerOutput = false }
+        return await Task.detached {
+            guard command?.isEnabled == true || SpeakerOutput.available().contains(output) else { return .failure("Unknown speaker output.", beforeDispatch: true) }
+            return SpeakerOutput.select(output, command: command, dispatchBefore: dispatchBefore)
+        }.value
     }
     // Speech, repeats and the ordinary control API share the same pointer-event owner.
     // Yield our own Home after phrase feedback and before the unchanged Mouse HID pair.
@@ -1994,7 +2056,9 @@ import SwiftUI
         for candidate in candidates {
             let target = appNameSpellings.commandTarget(candidate.name)
             guard let id = receipt ?? reserveSpeech("app", target: target, range: candidate.wordRange,
-                measuredFinalizationWait: candidate.measuredNameWait, repeatAction: { [weak self] id in
+                measuredFinalizationWait: candidate.measuredNameWait,
+                revisionCheck: { [weak self] range in self?.appCommandDetector.permitsRepeat(in: range, original: candidate) == true },
+                repeatAction: { [weak self] id in
                     guard let self else { return }
                     let root = self.repetitions.root(for: id) ?? id
                     self.performAppCommands([self.repeatAppTargets[root] ?? candidate], receipt: id)
@@ -2168,6 +2232,7 @@ import SwiftUI
         !busy && !checkingSpeech && !changingModel && !capturingStartupSpeech && !notificationReplies.hasOpenAttempt && !quitting
     }
     private func applyInputNoiseReduction() {
+        guard InputNoiseReductionAvailability.isAvailable else { return }
         guard listener.inputNoiseReductionEnabled != inputNoiseReductionEnabled else {
             if inputNoiseReductionWaiting { inputNoiseReductionWaiting = false }
             return
@@ -3388,26 +3453,32 @@ import SwiftUI
         let commandSequence = DirectCommandSequence(text: text, timings: timings,
             patterns: PhraseSlot.allCases.flatMap { patterns(for: $0) }, completeArguments: completeArguments, croppedProtectedLead: commandContext.croppedProtectedLead)
         commandContext.sequence = commandSequence
-        let occurrenceTimings = commandContext.occurrenceTimings
+        let fullClock = commandContext.occurrenceTimings
         showChatDetector.update(text, at: Diagnostics.now, patterns: showChatPrefixes, timings: timings) { range in
             // A pause in “Open app Show Chat” may make the name sound like a new command.
             // Ask the app parser about that occurrence without consuming or dispatching it.
             if commandContext.claimedByApp(in: range) { return true }
             var preview = appCommandDetector
-            preview.update(text, at: Diagnostics.now, timings: timings, occurrenceTimings: occurrenceTimings)
+            preview.update(text, at: Diagnostics.now, timings: timings, occurrenceTimings: fullClock)
             let candidates = pollAppCommands(&preview)
             return candidates.contains { candidate in
                 guard let app = candidate.wordRange else { return false }
                 return app.lowerBound < range.lowerBound && app.overlaps(range)
             } || preview.holdsPendingAppName(containing: range)
         }
-        let ambientText = showChatDetector.protectsCommands ? "" : text
-        let ambientTimings = showChatDetector.protectsCommands ? [] : timings
+        // Keep only words before Show Chat for the previous command's repeat
+        // check. An empty context cancelled it, and skipping rechecks would
+        // ignore a revised “I said”. The title itself stays protected.
+        // Found by Claude Opus 5.5. Fixed by GPT-6.2 Astra.
+        let protectedStart = showChatDetector.protectedPrefix?.lowerBound
+        let ambientText = protectedStart.map { CommandRecognitionContext.prefix(text, wordCount: $0) } ?? text
+        let ambientTimings = protectedStart.map { Array(timings.prefix($0)) } ?? timings
+        let occurrenceTimings = protectedStart.map { end in SpeechOccurrenceTimings(spans: Array(fullClock.spans.prefix(end)), nativePoints: fullClock.nativePoints.filter { $0 < end }) } ?? fullClock
         // Use the same phrase and mention rules while Agent Flow records. Its
         // microphone ownership must not pause H Chat's existing recognizer.
         standaloneWake.update(ambientText, at: Diagnostics.now, timings: ambientTimings, occurrenceTimings: occurrenceTimings)
         for action in VoiceAudioAction.allCases { audioPhraseDetectors[action, default: StandaloneWake()].update(ambientText, at: Diagnostics.now, timings: ambientTimings, occurrenceTimings: occurrenceTimings) }
-        let ambientSequence = showChatDetector.protectsCommands ? DirectCommandSequence(text: "", patterns: []) : commandSequence
+        let ambientSequence = commandSequence
         videoPhraseDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         zoomPhraseDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         musicPhraseDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
@@ -3426,7 +3497,39 @@ import SwiftUI
         appCommandDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, occurrenceTimings: occurrenceTimings)
         endPhrase.update(ambientText, at: Diagnostics.now, timings: ambientTimings, occurrenceTimings: occurrenceTimings)
         let repetitionText = CommandRepetition.tokens(text)
-        repetitions.update(repetitionText.words, timings: occurrenceTimings.spans, boundaries: repetitionText.boundaries, nativePoints: commandContext.nativePointWords)
+        repetitions.update(repetitionText.words, timings: fullClock.spans,
+                           boundaries: repetitionText.boundaries.union(commandSequence.repeatBoundaries),
+                           nativePoints: commandContext.nativePointWords, invalidCounts: repetitionText.invalidCounts) { key, range in
+            // The same detector owns the original direct command and any revised
+            // count. Never admit a quoted revision as an independent new action.
+            if key == HomeCommand.speakerOutput.id { return speakerOutputDetector.permitsFixedRepeat(in: range) }
+            guard let slot = PhraseSlot(rawValue: key) else { return false }
+            switch slot {
+            case .wakePhrase: return standaloneWake.permitsFixedRepeat(in: range)
+            case .sleepPhrase: return endPhrase.permitsFixedRepeat(in: range)
+            case .zoomInPhrase: return zoomPhraseDetectors.permitsRepeat(.zoomIn, in: range)
+            case .zoomOutPhrase: return zoomPhraseDetectors.permitsRepeat(.zoomOut, in: range)
+            case .backPhrase: return historyDetectors.permitsRepeat(.back, in: range)
+            case .forwardPhrase: return historyDetectors.permitsRepeat(.forward, in: range)
+            case .nextTrackPhrase: return nextTrackDetector.permitsFixedRepeat(in: range)
+            case .playMusicPhrase, .pauseMusicPhrase: return musicPhraseDetector.permitsFixedRepeat(in: range)
+            case .playVideoPhrase, .pauseVideoPhrase, .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase:
+                guard let video = VideoCommand.allCases.first(where: { $0.slot == slot }) else { return false }
+                return videoPhraseDetectors.permitsRepeat(video, in: range)
+            case .showVoicePhrase: return showVoiceDetector.permitsFixedRepeat(in: range)
+            case .showTranscriptionPhrase: return showTranscriptionDetector.permitsFixedRepeat(in: range)
+            case .callDotPhrase: return dotPhraseDetectors.permitsRepeat(.start, in: range)
+            case .hangUpDotPhrase: return dotPhraseDetectors.permitsRepeat(.hangUp, in: range)
+            case .switchInputPhrase: return switchInputNamedDetector.permitsFixedRepeat(in: range)
+            // Voice audio and app requests carry their own admission checks.
+            // Values have a separate revision owner. Bare input and chat titles
+            // are sealed when finalized. Retired commands have no live owner.
+            case .mutePhrase, .unmutePhrase, .silentPhrase, .silencePhrase, .unsilencePhrase,
+                 .switchAppPhrase, .openAppPhrase, .showChatPhrase, .spotifyVolumePhrase,
+                 .outputVolumePhrase, .youtubeVolumePhrase, .setSpeedPhrase, .codexWidePhrase,
+                 .codexWidthHalfPhrase: return false
+            }
+        }
     }
     private func checkStandaloneWake(utteranceEnded: Bool = false, genuineFinals: [CustomCommandUtterance] = []) {
         guard enabled, detectionRunning, !notificationReplies.interceptsSpeech, !commandContext.needsFreshWords || (commandContext.canCompleteFrozen && listener.resultCapturedAt != nil) else { return }
@@ -3759,7 +3862,8 @@ import SwiftUI
             for accepted in zooms {
                 standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: patterns(for: accepted.command.slot))
             }
-            for accepted in zooms { requestZoom(accepted.command, range: accepted.range) }
+            let pid = desktopCommands.zoomTarget
+            for accepted in zooms { requestZoom(accepted.command, range: accepted.range, pid: pid) }
         }
         checkAppCommands()
         let actions = VoiceAudioAction.allCases.compactMap { action -> (action: VoiceAudioAction, position: Int, slot: PhraseSlot)? in
@@ -3847,17 +3951,11 @@ import SwiftUI
     }
 
 #if DEBUG
-    // The isolated settings fixture may hold/release only this model's idle
-    // ownership gate. It cannot start capture, select a device or run a command.
-    // — GPT-6.1 Sol
-    func inputNoiseReductionFixtureBusy(_ value: Bool) -> Bool {
-        guard hasCommandFixtureHome, !enabled, !checkingSpeech, !quitting, !notificationReplies.hasOpenAttempt else { return false }
-        busy = value
-        return true
-    }
     var inputNoiseReductionFixtureApplied: Bool { listener.inputNoiseReductionEnabled }
     // Record reservations and scheduled step counts through the ordinary recognition path.
     // Only a disposable, owned profile can replace the native effect with this sink.
+    // Stop before any real catalogue lookup or navigation in a disposable profile.
+    var commandFixtureRefuseChat: (() -> Void)?
     private var commandFixtureDispatch: ((String, String, UUID) -> Void)?
     func recordCommandFixtureDispatch(_ sink: @escaping (String, String, UUID) -> Void) -> Bool {
         guard hasCommandFixtureHome else { return false }

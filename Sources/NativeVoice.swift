@@ -114,7 +114,11 @@ import Foundation
                     }.value
                  }, startSession: { .current },
                  guardedShortcut: { command, pid, check in
-                    try await Task.detached(priority: .userInitiated) { try VoiceBridge.post(command: command, pid: pid, beforePost: check) }.value
+                    try await Task.detached(priority: .userInitiated) {
+                        try VoiceBridge.post(command: command, pid: pid, beforePost: check, record: { event, numbers, info in
+                            Diagnostics.shared.record(event, numbers: numbers, info: info)
+                        })
+                    }.value
                  }, audioTargetPID: { VoiceBridge.currentApplication()?.processIdentifier },
                  prepareReuse: { pid in try await CodexChatSpeed.prepareVoiceReuse(pid: pid) },
                  currentCall: { await Task.detached { VoicePeerControl.localStatus() }.value })
@@ -570,9 +574,16 @@ import Foundation
     //  - "extra_input": something beyond our own keypress was counted (the user
     //    typed or clicked). The adjusted baseline still differs from the current
     //    counters, so Model Bar correctly cancels for genuine interaction.
-    //  - "not_counted": nothing moved within the settle window. If the event is
-    //    counted later, the baseline already matches it; if it never is, the
-    //    baseline differs and Model Bar cancels, which is the old safe behaviour.
+    //  - "not_counted": nothing moved within the settle window. The handoff is
+    //    then the actual unchanged reading, not the hypothetical +1.
+    //    BUG FIX (6 Dec 2026, Ethan's 16:16 H Chat-started call stayed on
+    //    Standard): the own keyDown was never counted, the +1 baseline sat one
+    //    key above the counters, Model Bar read that gap as typing and, with
+    //    Codex not in front after a global-hotkey start, cancelled Ultrafast.
+    //    Every later comparison stays strict. If the own key is counted after
+    //    this window, that single increment cannot be told apart from a genuine
+    //    key, so it takes the existing interruption/quiet-foreground path; it is
+    //    never forgiven by counter shape. Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
     // Never throws: the call has already been started, so cancellation here must
     // not drop the Model Bar handoff for it.
     // Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
@@ -588,7 +599,9 @@ import Foundation
         let outcome = current == expected ? "counted" : current == before ? "not_counted" : "extra_input"
         diagnostics?.record("voice.shortcut.input_baseline", info: ["outcome": outcome,
             "changed": CodexChatSpeed.changedInputs(from: expected, to: current)])
-        return expected
+        // Only the timed-out, nothing-counted case hands over the real reading;
+        // "counted" and "extra_input" keep the own-keypress baseline as before.
+        return outcome == "not_counted" ? current : expected
     }
 
     // Ethan's 2 Nov Refresh button: one fresh read so HelloChat's on/off state

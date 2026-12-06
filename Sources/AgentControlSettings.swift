@@ -19,13 +19,13 @@ extension HAgentControl {
                 return .init(.confirmed, ["revision": revision ?? NSNull()])
             }
         }
-        let bools: [String: ReferenceWritableKeyPath<GateModel, Bool>] = [
+        var bools: [String: ReferenceWritableKeyPath<GateModel, Bool>] = [
             "soundEffects": \.soundEffects, "lowerSpotifyDuringChat": \.lowerSpotifyDuringChat, "saveTranscripts": \.saveTranscripts,
             "automaticListening": \.automaticListening, "similarPhrases": \.similarPhrases, "bringHomeForward": \.bringHomeForward,
             "showChatPinnedOnly": \.showChatPinnedOnly, "restoreVideoMusicState": \.restoreVideoMusicState,
-            "switchInputUseCommandMicrophone": \.switchInputUseCommandMicrophone,
-            "inputNoiseReductionEnabled": \.inputNoiseReductionEnabled
+            "switchInputUseCommandMicrophone": \.switchInputUseCommandMicrophone
         ]
+        if InputNoiseReductionAvailability.isAvailable { bools["inputNoiseReductionEnabled"] = \.inputNoiseReductionEnabled }
         for (name, key) in bools {
             write("settings." + name, ["value": .bool]) { [model] request in
                 if let value = request.arguments["value"] as? Bool, model[keyPath: key] != value { model[keyPath: key] = value }

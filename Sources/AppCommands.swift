@@ -26,6 +26,9 @@ struct AppCommandCandidate: Equatable {
     var wordRange: Range<Int>? = nil
     var measuredNameWait = 0.0
     let alternateName: String?  // "Open app store" can also mean the App Store.
+    // Eligibility for later count revisions belongs to this occurrence.
+    // Found by Claude Opus 5.5. Fixed by GPT-6.2 Astra.
+    var admittedImmediately = false
 
     // Exact installed names and saved aliases win: “Live 12” remains an app name.
     // Only a whole valid suffix after a confidently known app can become a repeat count. — GPT-6.1 Sol
@@ -72,6 +75,20 @@ struct AppCommandDetector {
     private static let bareLeftWords: Set<String> = ["please", "ok", "okay", "now"]
     private var context: [String] = []
     private var directContext = StandaloneWake()
+
+    // Keep the exact app owner's original distinction between a known, listed
+    // app interrupting narration and a settled short form. — GPT-6.2 Astra
+    func permitsRepeat(in range: Range<Int>, original: AppCommandCandidate) -> Bool {
+        guard range.lowerBound >= 0, !range.isEmpty, range.upperBound <= context.count else { return false }
+        if original.admittedImmediately { return directContext.permitsDirectCommand(in: range, allowEmbedded: true) }
+        return settledLead(before: range.lowerBound, bare: original.bare).permitted
+    }
+    private func settledLead(before start: Int, bare: Bool) -> (count: Int, permitted: Bool) {
+        let sentence = (sentenceStarts + leftBoundaries).filter { $0 <= start }.max() ?? 0
+        let left = context[max(audioBoundaries.last(where: { $0 <= start }) ?? 0, sentence)..<start]
+        return (left.count, left.allSatisfy((bare ? Self.bareLeftWords : Self.prefixLeftWords).contains)
+            && !DesktopSpeechBoundaries.introducesQuotation(words: context, before: start, sentences: sentenceStarts))
+    }
     private var sentenceStarts: [Int] = []
     private var leftBoundaries: [Int] = []
     private var endBoundaries: [Int] = []
@@ -269,7 +286,7 @@ struct AppCommandDetector {
                         let reserved = reservedAppPrefix || reservedRanges.contains { $0.overlaps(range) } || reservedSwitchRanges.contains { $0.overlaps(prefix.start..<prefix.end) }
                         if !prefix.bare && !reserved && directContext.permitsDirectCommand(in: range, allowEmbedded: true) {
                             consume(index: index, start: prefix.start, end: end)
-                            result.append(.init(kind: prefix.kind, name: name.joined(separator: " "), bare: false, wordRange: range, alternateName: nil))
+                            result.append(.init(kind: prefix.kind, name: name.joined(separator: " "), bare: false, wordRange: range, alternateName: nil, admittedImmediately: true))
                             onDecision?(prefix.kind, "accepted_known_app_without_pause", Self.evidence(prefix: prefix.start, end: end, timings: alignedTimings))
                             continue
                         }
@@ -299,7 +316,6 @@ struct AppCommandDetector {
                     measuredNameWait = CommandPhraseTiming.maximumPhraseWordGap - Self.finalizationSeconds
                 }
             }
-            let sentenceStart = (sentenceStarts + leftBoundaries).filter { $0 <= prefix.start }.max() ?? 0
             let sentenceEnd = min(writtenEnd, endBoundaries.first(where: { $0 >= nameFloor }) ?? context.count)
             let elapsed: Double
             if let alignedTimings, sentenceEnd < context.count {
@@ -360,16 +376,13 @@ struct AppCommandDetector {
             }
             func fallback() -> (name: [String], leftWords: Int, permitsContext: Bool, permitsName: Bool) {
                 // Only context before the app opener governs it. A pause in its name cannot reset that evidence.
-                let leftStart = max(audioBoundaries.last(where: { $0 <= prefix.start }) ?? 0, sentenceStart)
-                let left = context[leftStart..<prefix.start]
+                let left = settledLead(before: prefix.start, bare: prefix.bare)
                 let name = Self.trimmed(Array(context[prefix.end..<sentenceEnd]), kind: prefix.kind, show: show)
-                let permitsContext = left.allSatisfy((prefix.bare ? Self.bareLeftWords : Self.prefixLeftWords).contains)
-                    && !DesktopSpeechBoundaries.introducesQuotation(words: context, before: prefix.start, sentences: sentenceStarts)
                 let hasCount = name.indices.dropFirst().prefix(Self.maximumNameWords).contains { end in
                     if case .value(_, let used) = CommandRepetition.count(in: name, after: end) { return end + used == name.count }
                     return false
                 }
-                return (name, left.count, permitsContext,
+                return (name, left.count, left.permitted,
                         ((1...Self.maximumNameWords).contains(name.count) || hasCount) && !Self.isDiscussion(name))
             }
             guard elapsed.isFinite, elapsed + 1e-9 >= Self.finalizationSeconds else {

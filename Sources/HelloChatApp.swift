@@ -558,6 +558,8 @@ struct HelloChatApp: App {
         _updater = StateObject(wrappedValue: updater)
         agentControl = HAgentControl(model, zoom: zoom, updater: updater)
         agentControl.start()
+        // Tooltips stay visible while Ethan reads H Chat beside another active app. — Claude Opus 5.5
+        InactiveWindowToolTips.install()
         HChatShortcutActions.handler = { [weak model] action in
             guard let model else { throw HChatShortcutError.unavailable }
             return try await model.performShortcut(action)
@@ -723,6 +725,7 @@ struct MainView: View {
                         Text("Update ready.")
                         Button("Restart to update") { updater.resumeIfIdle() }
                             .disabled(model.busy || model.checkingSpeech)
+                            .help("Restart H Chat to install the downloaded update.")
                     }
                 }
                 if let notice = model.shortcutNotice {
@@ -747,6 +750,7 @@ struct MainView: View {
                         }
                     }.disabled(model.busy && !preparing && !model.enabled)
                         .accessibilityIdentifier("listeningToggle")
+                        .help("Listen for the phrases below with the command microphone.")
                     // Preserve Ethan's removal of redundant always-visible status/instruction rows.
                     // Explain only preparation, dock waiting or interrupted capture on Home.
                     if preparing || model.status.hasPrefix("Waiting") || model.status == "Needs attention"
@@ -762,8 +766,10 @@ struct MainView: View {
                         if model.micPermissionDenied {
                             Link("Microphone settings…", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
                                 .accessibilityIdentifier("microphoneSettingsLink")
+                                .help("Open System Settings to allow microphone access.")
                         } else {
                             Button("Allow Microphone") { model.requestAudioPermissions() }
+                                .help("Ask macOS for microphone access so H Chat can hear phrases.")
                         }
                     }
                     if !model.accessibilityAllowed {
@@ -778,8 +784,14 @@ struct MainView: View {
                     }
                     NativeMeter(meter: model.meter, active: model.detectionRunning,
                                 renderingAllowed: homeRenderingVisible).equatable()
-                    InputNoiseReductionSettings(enabled: $model.inputNoiseReductionEnabled,
-                        state: model.inputNoiseReductionState, waiting: model.inputNoiseReductionWaiting)
+                    if InputNoiseReductionAvailability.isAvailable {
+                InputNoiseReductionSettings(enabled: $model.inputNoiseReductionEnabled, state: model.inputNoiseReductionState, waiting: model.inputNoiseReductionWaiting)
+            }
+            if let setupURL = MicrophoneSettings.recommendedSetupURL {
+                        Link("Recommended microphone setup", destination: setupURL)
+                            .accessibilityIdentifier("recommendedMicrophoneSetupLink")
+                            .help("Open Ethan’s Setup to see the recommended microphone and how it’s mounted.")
+                    }
                     // The only speech model selector. Its gear opens Settings → Speech Models.
                     SpeechModelPicker(library: model.speechModels, selection: model.speechSelection,
                                       switchWaiting: model.speechModelSwitchWaiting,
@@ -848,6 +860,7 @@ struct MainView: View {
         .toolbar {
             ToolbarItemGroup {
                 Button { openWindow(id: "settings") } label: { Label("Settings", systemImage: "gearshape") }
+                    .help("Open Settings")
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -1155,14 +1168,19 @@ struct SpeakerOutputEditor: View {
                                 Text(loadingDevices ? destination.output : destination.output + " (not available)").tag(destination.output)
                             }
                         }.accessibilityLabel("Output device")
+                            .help(destination.command?.isEnabled == true && destination.command?.thenSelectOutput != true
+                                  ? "Identifies this destination. Its custom command handles playback without changing the Mac's default output."
+                                  : "Mac output this speaker switches to.")
                         SpeakerPhraseRows(text: $destination.names, field: "Speaker name", add: "Add name") { _ in
                             EmptyView()
                         }
+                        SpeakerDestinationCommandFields(command: $destination.command)
                     } header: {
                         HStack {
                             Text(SpeakerOutputSettings.lines(destination.names).first ?? "New speaker")
                             Spacer()
                             Button("Remove speaker") { draft.destinations.removeAll { $0.id == destination.id } }
+                                .help("Remove this speaker and its names.")
                         }.textCase(nil)
                     }
                 }
@@ -1172,6 +1190,7 @@ struct SpeakerOutputEditor: View {
                     }
                     Button("Add speaker") { draft.destinations.append(SpeakerDestination(names: "", output: "")) }
                         .accessibilityIdentifier("speakerOutputAdd")
+                        .help("Add another output with its own spoken names.")
                 } footer: {
                     Text(hasReconnectHelper ? "Lists connected outputs and saved Bluetooth speakers. Choosing one here doesn't switch to it." : "Lists connected Mac outputs. Connect a Bluetooth speaker in macOS Sound settings first. Choosing one here doesn't switch to it.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -1234,6 +1253,53 @@ struct SpeakerOutputEditor: View {
 
 // The speaker editor keeps its saved newline format. A trailing blank can stay
 // in the editor while the user adds a row; only nonempty phrases are recognized.
+// A destination may own a replacement script. The device remains its recognition
+// identity; enabling this never switches devices or runs the script in the editor.
+// — GPT-6.1 Sol
+struct SpeakerDestinationCommandFields: View {
+    @Binding var command: SpeakerDestinationCommand?
+    var body: some View {
+        Toggle("Run a custom command instead", isOn: Binding(get: { command?.isEnabled == true }, set: { enabled in
+            if enabled && command == nil { command = .init(executable: "") }
+            else { command?.enabled = enabled }
+        }))
+            .help("Run the saved command instead of changing the Mac's default output. Turning this off keeps its saved details.")
+            .accessibilityIdentifier("speakerDestinationCustomCommand")
+        if command?.isEnabled == true {
+            TextField("Command path", text: Binding(get: { command?.executable ?? "" }, set: { command?.executable = $0 }))
+                .help("Full path to an executable file. H Chat runs it directly without a shell.")
+                .accessibilityIdentifier("speakerDestinationCommandPath")
+            ForEach(command?.arguments.indices ?? 0..<0, id: \.self) { index in
+                HStack {
+                    TextField("Argument", text: Binding(get: {
+                        guard let command, command.arguments.indices.contains(index) else { return "" }
+                        return command.arguments[index]
+                    }, set: {
+                        guard command?.arguments.indices.contains(index) == true else { return }
+                        command?.arguments[index] = $0
+                    }))
+                        .help("One saved argument passed exactly as entered. Spoken words are never added.")
+                    Button("Remove argument") {
+                        guard command?.arguments.indices.contains(index) == true else { return }
+                        command?.arguments.remove(at: index)
+                    }
+                        .help("Remove this argument from the saved command.")
+                }
+            }
+            Button("Add argument") { command?.arguments.append("") }
+                .help("Add one argument to the command.")
+            TextField("Working folder (optional)", text: Binding(get: { command?.workingDirectory ?? "" }, set: { command?.workingDirectory = $0.isEmpty ? nil : $0 }))
+                .help("Full path to the folder the command runs in. Leave blank to use H Chat's working folder.")
+            TextField("Expected state (optional)", text: Binding(get: { command?.expectedState ?? "" }, set: { command?.expectedState = $0.isEmpty ? nil : $0 }))
+                .help("Require a successful JSON result with ok true and this exact state. Without it, only a successful exit is confirmed.")
+            Toggle("Then select this output", isOn: Binding(get: { command?.thenSelectOutput == true }, set: { command?.thenSelectOutput = $0 }))
+                .help("After the command succeeds, select the saved output. Leave off when the command handles routing itself.")
+            Text("This replaces output selection. H Chat won't switch devices if the command fails.")
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
 private struct SpeakerPhraseRows<Accessory: View>: View {
     @Binding var text: String
     let field: String
@@ -1259,6 +1325,7 @@ private struct SpeakerPhraseRows<Accessory: View>: View {
                             .labelsHidden().textFieldStyle(.roundedBorder)
                             .accessibilityLabel(field)
                             .focused($focusedRow, equals: index)
+                            .help(field == "Speaker name" ? "Name said after the phrase to choose this output, such as “Kitchen”." : "Words said before a speaker name, such as “Switch audio”.")
                         Button {
                             var lines = text.components(separatedBy: .newlines)
                             guard lines.indices.contains(index) else { return }
@@ -1394,6 +1461,7 @@ struct CommandSoundPicker: View {
                 ForEach(PhraseSlot.allCases) { slot in Text(slot.soundTitle).tag(slot.cue.rawValue) }
                 Text("Microphone command heard").tag(FeedbackSounds.Cue.microphoneDetected.rawValue)
             }.accessibilityIdentifier(control + "SoundPicker")
+                .help("Sound used for this command's feedback. A highlighted phrase alone doesn't confirm its action.")
             Button {
                 if let selected { preview?(selected) }
             } label: { Image(systemName: "play.fill") }
@@ -1477,14 +1545,17 @@ struct SpotifyVolumeSettings: View {
             let limit = $model.spotifyVolumeLimit.changes(in: 0...100)
             Toggle("Set volume during Voice", isOn: $model.lowerSpotifyDuringChat)
                 .accessibilityIdentifier("lowerSpotifyDuringChat")
+                .help("Lower Spotify to the maximum below during a Codex Voice call.")
             HStack {
                 Text("Maximum volume")
                 Spacer()
                 TextField("Percent", value: limit, format: .number)
                     .labelsHidden().multilineTextAlignment(.trailing).frame(width: 48)
                     .accessibilityLabel("Maximum Spotify volume during Voice, percent").accessibilityIdentifier("spotifyVolumeLimit")
+                    .help("Highest Spotify volume during Voice, from 0 to 100.")
                 Text("%")
                 Stepper("Maximum Spotify volume during Voice", value: limit, in: 0...100).labelsHidden()
+                    .help("Highest Spotify volume during Voice, from 0 to 100.")
             }
             Text("This is the maximum Spotify volume during Voice. A louder starting volume is lowered to this number; a quieter starting volume stays lower.")
                 .foregroundStyle(.secondary).accessibilityIdentifier("spotifyVoiceVolumeExplanation")
@@ -1541,9 +1612,11 @@ struct CommandPhrasesView: View {
                 if slots.contains(.switchAppPhrase) {
                     Button("App spellings…") { showingAppSpellings = true }
                         .accessibilityIdentifier("appSpellingsButton")
+                        .help("Edit other names H Chat accepts for each app.")
                 }
                 Button("Sound…") { showingSound = true }
                     .accessibilityIdentifier("configureCommandSound")
+                    .help("Choose the sound H Chat plays for this command.")
                     .popover(isPresented: $showingSound) {
                         VStack(alignment: .leading, spacing: 10) {
                             ForEach(listedSlots) { slot in
@@ -1575,12 +1648,14 @@ struct CommandPhrasesView: View {
             if slots.contains(.playVideoPhrase) {
                 Toggle("Use previous Spotify state", isOn: $model.restoreVideoMusicState)
                     .accessibilityIdentifier(VideoMusicResumeContext.preferenceKey)
+                    .help("Pause Spotify only if it was paused while watching this video.")
                 Text("Pause Spotify only if it was paused while watching this video. Leave music that played alongside it alone. Missing history leaves Spotify unchanged.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if slots.contains(.showChatPhrase) {
                 Toggle("Search pinned chats only", isOn: $model.showChatPinnedOnly)
                     .accessibilityIdentifier(ShowChatSettings.pinnedOnlyKey)
+                    .help("On: searches pinned chats in the Codex sidebar. Off: includes other local Codex chats.")
                 Text("On: searches the current Codex sidebar’s pinned chats. Off: includes other local Codex chats. Similar names need a clear best match. This opens the chat without starting Voice.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -1713,7 +1788,9 @@ private struct RewindAmountField: View {
                     .labelsHidden().textFieldStyle(.roundedBorder)
                     .multilineTextAlignment(.trailing).frame(width: 64)
                     .accessibilityLabel("Rewind seconds without a number").accessibilityIdentifier("rewindVideoSeconds")
+                    .help("Seconds to rewind when the phrase has no number.")
                 Stepper("Rewind seconds without a number", value: value, in: range).labelsHidden()
+                    .help("Seconds to rewind when the phrase has no number.")
                 Text(seconds == 1 ? "second" : "seconds")
             }
         }
@@ -1765,9 +1842,11 @@ private struct AppSpellingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     TextField("Find an app", text: $search).textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier("appSpellingSearch")
+                        .help("Filter apps by name.")
                     List(filtered, id: \.id, selection: $selectedID) { app in
                         Text(app.displayName).tag(app.id)
                     }.accessibilityIdentifier("appSpellingApps")
+                        .help("Choose the app whose spoken names you want to edit.")
                 }.frame(width: 180).disabled(editing)
                 if let selected {
                     spellingDetail(selected)
@@ -1795,6 +1874,7 @@ private struct AppSpellingsView: View {
                 Text("One per line. Leave empty to use app names only.").font(.caption).foregroundStyle(.secondary)
                 TextEditor(text: $draft).font(.body.monospaced()).border(.separator)
                     .accessibilityLabel("App spellings").accessibilityIdentifier("appSpellingEditor")
+                    .help("Other names for this app, one per line.")
                     .focused($editorFocused)
                 if let validation { Text(validation).font(.caption).foregroundStyle(.red).accessibilityIdentifier("appSpellingError") }
                 // An edit inside the sheet uses Save; Done closes the sheet.
@@ -1806,6 +1886,7 @@ private struct AppSpellingsView: View {
                         model.appNameSpellings.overrides[app.id] = values
                         editing = false
                     }.disabled(validation != nil).accessibilityIdentifier("appSpellingSave")
+                        .help("Save these spellings for this app.")
                 }
             } else {
                 let values = names.spellings(for: app.id)
@@ -1823,6 +1904,7 @@ private struct AppSpellingsView: View {
                     if names.overrides[app.id] != nil {
                         Button("Restore built-in spellings") { model.appNameSpellings.overrides[app.id] = nil }
                             .accessibilityIdentifier("appSpellingRestore")
+                            .help("Discard edits and use built-in spellings for this app.")
                     }
                 }
             }
@@ -1984,6 +2066,7 @@ private struct TriggerPhraseEditor: View, Equatable {
                 TextField("Phrase", text: $text).textFieldStyle(.roundedBorder)
                     .accessibilityLabel("\(slot.label) \(number)").accessibilityIdentifier(identifier)
                     .modifier(commit)
+                    .help("A phrase that runs this command. Capitalization and punctuation don’t matter.")
                 if let id {
                     Button("Remove") { model.removePhraseRow(slot, id: id) }
                         .accessibilityIdentifier(identifier + "Remove")
@@ -2033,7 +2116,7 @@ struct PhraseDictionaryEditor: View {
                 }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Done") { finish() }.accessibilityIdentifier("phraseDictionarySave")
+                Button("Done") { finish() }.accessibilityIdentifier("phraseDictionarySave").help("Save these spellings.")
             }
             Text("One per line. Leave empty to use only the phrase.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -2043,14 +2126,16 @@ struct PhraseDictionaryEditor: View {
             }
             TextEditor(text: $draft).font(.body.monospaced()).border(.separator)
                 .accessibilityLabel("Alternate spellings").accessibilityIdentifier("phraseDictionaryEditor")
+                .help("Other ways speech recognition may write this phrase, one per line.")
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red).font(.caption).textSelection(.enabled)
             }
             HStack {
-                Button("Import text file…") { importing = true }.accessibilityIdentifier("phraseDictionaryImport")
+                Button("Import text file…") { importing = true }.accessibilityIdentifier("phraseDictionaryImport").help("Add spellings from a text file, one per line.")
                 if dictionary != nil && !builtIn.isEmpty {
                     Button("Restore built-in spellings") { dictionary = nil; dismiss() }
                         .accessibilityIdentifier("phraseDictionaryRestore")
+                        .help("Discard edits and use built-in spellings for this phrase.")
                 }
                 Spacer()
             }
@@ -2088,7 +2173,7 @@ struct PhraseDictionaryEditor: View {
 
 struct SettingsView: View {
     @AppStorage(CodexVoiceSpeed.preferenceKey) private var ultrafastForNewVoiceChats = true
-    @AppStorage(VoiceChatReuseSettings.enabledKey) private var reuseVoiceChat = false
+    @AppStorage(VoiceChatReuseSettings.enabledKey) private var reuseVoiceChat = true
     @AppStorage(VoiceChatReuseSettings.pinnedOnlyKey) private var reuseVoiceChatOnlyIfPinned = true
     @ObservedObject var model: GateModel
     @ObservedObject var zoom: InterfaceZoom
@@ -2135,12 +2220,14 @@ struct SettingsView: View {
                 VoiceChatReuseSettingsRows(enabled: $reuseVoiceChat, pinnedOnly: $reuseVoiceChatOnlyIfPinned)
                 Button(settingUltrafast ? "Setting Ultrafast…" : "Set Voice to Ultrafast") { setUltrafast() }
                     .disabled(model.busy || settingUltrafast).accessibilityIdentifier("setVoiceUltrafast")
+                    .help("Set the current Codex Voice chat to Ultrafast.")
                 if let ultrafastResult {
                     Text(ultrafastResult.message).foregroundStyle(ultrafastResult.failed ? Color.red : Color.secondary)
                         .textSelection(.enabled).accessibilityIdentifier("setVoiceUltrafastResult")
                 }
                 Toggle("Set new Voice chats to Ultrafast", isOn: $ultrafastForNewVoiceChats)
                     .accessibilityIdentifier("ultrafastForNewVoiceChats")
+                    .help("Set each new Voice chat H Chat starts to Ultrafast.")
                 VoiceSpeedExplanation()
             }
             NotificationReplySettingsSection(settings: model.notificationReplies.settings,
@@ -2158,6 +2245,7 @@ struct SettingsView: View {
             Section("Automatic Listening") {
                 Toggle("Listen automatically when docked", isOn: $model.automaticListening)
                     .accessibilityIdentifier("automaticListening")
+                    .help("Start listening 2 minutes after power and an external display connect.")
                 Text("Starts listening 2 minutes after connecting power and an external display. Unplug either to stop automatic listening. You can turn listening on yourself at any time.")
                     .foregroundStyle(.secondary)
                 DockStatus(dock: model.dock)
@@ -2167,6 +2255,7 @@ struct SettingsView: View {
             Section("Recognition") {
                 Toggle("Recognize alternate spellings", isOn: $model.similarPhrases)
                     .accessibilityIdentifier("similarPhrases")
+                    .help("Also match each phrase’s alternate spellings. Off: phrases must match exactly.")
                 Text(model.similarPhrases ? "Also matches each phrase’s alternate spellings." : "Phrases must match exactly. Capitalization, spaces and punctuation can differ.")
                     .foregroundStyle(.secondary)
                 if (model.commandAvailability.isEnabled(.wakePhrase) && !model.hasPhrase(.wakePhrase))
@@ -2177,6 +2266,7 @@ struct SettingsView: View {
                     Text(RepeatCountToggle.settingsHelp).foregroundStyle(.secondary)
                     Button { showRepeatHelp = true } label: { Image(systemName: "info.circle") }
                         .buttonStyle(.borderless).accessibilityLabel("About Repeat count")
+                        .help("About Repeat count")
                         .popover(isPresented: $showRepeatHelp) {
                             VStack(alignment: .leading, spacing: 12) {
                                 Text("Repeat count").font(.headline)
@@ -2189,6 +2279,7 @@ struct SettingsView: View {
                 Button(model.checkingSpeech ? "Checking speech…" : "Check speech recognition") { model.checkSpeech() }
                     .disabled(model.speechCheckUnavailableReason != nil)
                     .accessibilityIdentifier("speechCheck")
+                    .help("Check speech recognition with bundled recordings. Pauses listening during the check.")
                 Text(model.speechCheckUnavailableReason ?? "Checks bundled recordings locally. Pauses H Chat listening during the check.")
                     .font(.caption).foregroundStyle(.secondary)
                 if !model.speechCheckText.isEmpty {
@@ -2211,11 +2302,12 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             Section("Sounds") {
-                Toggle("Sound effects", isOn: $model.soundEffects).accessibilityIdentifier("soundEffects")
+                Toggle("Sound effects", isOn: $model.soundEffects).accessibilityIdentifier("soundEffects").help("Play the sounds configured for commands. Highlighting alone doesn't mean an action completed.")
                 LabeledContent("Volume") {
                     HStack {
                         Slider(value: $model.soundEffectsVolume, in: 0...1)
                             .accessibilityLabel("Sound effects volume").accessibilityIdentifier("soundEffectsVolume")
+                            .help("Volume of H Chat’s sound effects.")
                         Text("\(Int((model.soundEffectsVolume * 100).rounded()))%").monospacedDigit().frame(minWidth: 38)
                     }
                 }.disabled(!model.soundEffects)
@@ -2223,7 +2315,7 @@ struct SettingsView: View {
             }
             Section("Spotify") { SpotifyVolumeSettings(model: model) }
             Section("Transcript Archive") {
-                Toggle("Save transcripts", isOn: $model.saveTranscripts).accessibilityIdentifier("saveTranscripts")
+                Toggle("Save transcripts", isOn: $model.saveTranscripts).accessibilityIdentifier("saveTranscripts").help("Save what H Chat hears as local JSON files. Audio isn’t saved.")
                 Text("Saves local recognition as JSON with rough phrase timestamps. May include background speech. Audio isn't saved.").foregroundStyle(.secondary)
                 Text(TranscriptArchive.directory.path).textSelection(.enabled).accessibilityIdentifier("transcriptArchivePath")
                 Text(TranscriptBackupConfiguration.message).foregroundStyle(.secondary)
@@ -2237,22 +2329,25 @@ struct SettingsView: View {
                 Toggle("Check for updates automatically", isOn: Binding(
                     get: { updater.automaticChecks }, set: { updater.automaticChecks = $0 }))
                     .disabled(!updater.configured)
+                    .help("Check for new versions in the background.")
                 Toggle("Download updates automatically", isOn: Binding(
                     get: { updater.automaticDownloads }, set: { updater.automaticDownloads = $0 }))
                     .disabled(!updater.configured || !updater.automaticChecks)
+                    .help("Download new versions in the background.")
             }
             Section("Diagnostics") { DiagnosticsView() }
             Section("Appearance") {
                 WindowDisplaySettings()
                 Toggle("Bring Home forward when a phrase is heard", isOn: $model.bringHomeForward)
                     .accessibilityIdentifier("bringHomeForward")
+                    .help("Show Home in front when H Chat hears a phrase.")
                 LabeledContent("Zoom") {
                     HStack {
-                        Button("−") { zoom.decrease() }.disabled(!zoom.canDecrease).accessibilityLabel("Zoom Out")
+                        Button("−") { zoom.decrease() }.disabled(!zoom.canDecrease).accessibilityLabel("Zoom Out").help("Zoom Out")
                         Text("\(Int((zoom.scale * 100).rounded()))%").monospacedDigit()
                             .accessibilityIdentifier("zoomValue")
-                        Button("+") { zoom.increase() }.disabled(!zoom.canIncrease).accessibilityLabel("Zoom In")
-                        Button("Actual Size") { zoom.reset() }
+                        Button("+") { zoom.increase() }.disabled(!zoom.canIncrease).accessibilityLabel("Zoom In").help("Zoom In")
+                        Button("Actual Size") { zoom.reset() }.help("Reset text size to 100%.")
                     }
                 }
             }
@@ -2363,6 +2458,7 @@ struct SpotifyPermissionButton: View {
         if volume.permissionRequired {
             Button("Allow Spotify control") { volume.requestPermission() }
                 .accessibilityIdentifier(identifier)
+                .help("Ask macOS to let H Chat change Spotify’s volume.")
         }
     }
 }
@@ -2375,6 +2471,7 @@ struct DiagnosticsView: View {
         Button("Show logs in Finder") {
             NSWorkspace.shared.activateFileViewerSelecting([Diagnostics.shared.directory.appendingPathComponent("events.jsonl")])
         }.accessibilityIdentifier("showDiagnosticLogs")
+            .help("Show H Chat’s timing and error logs in Finder.")
         DisclosureGroup("Recent events", isExpanded: $showingRecent) {
             DiagnosticEventHistory(events: Diagnostics.recentEvents(in: recent))
         }
@@ -2458,12 +2555,16 @@ struct MicrophoneSettings: View {
                 }
                 .labelsHidden()
                 .accessibilityIdentifier("microphonePicker")
+                .help("Microphone H Chat uses to hear phrases. System default follows macOS.")
             }
             CommandSettingsButton(title: title, open: editPriority)
                 .disabled(editingDisabled)
                 .accessibilityIdentifier("commandMicrophoneSettings")
         }
     }
+    // The setup site owns the explanation and dialogue route. Keep this optional
+    // guide out of the reusable microphone editor itself. — GPT-6.1 Sol
+    static let recommendedSetupURL = URL(string: "https://ethansk.github.io/ethan-setup/#microphone")
 }
 
 // Ethan's “priority order” editor, translated from Agent Flow's Audio Input Priority Order list:
@@ -2489,6 +2590,7 @@ struct MicrophonePriorityEditor: View {
                 Toggle("Priority order", isOn: Binding(get: { inputs.priority.enabled }, set: { inputs.setPriorityEnabled($0) }))
                     .toggleStyle(.checkbox)
                     .accessibilityIdentifier("microphonePriorityEnabled")
+                    .help("Use the first connected microphone in this list.")
                 Text("When on, H Chat uses the first connected microphone below.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2557,11 +2659,12 @@ struct MenuView: View {
             .disabled(model.busy && !model.enabled)
         Button(model.chatActionTitle) { model.toggleChat() }
         .disabled(model.busy && model.status != "Connecting")
-        Button("Refresh chat status") { model.refreshVoice() }
+        .help(model.status == "Connecting" ? "Stop starting Codex Voice." : "Same as saying “\(model.chatActionTitle)”.")
+        Button("Refresh chat status") { model.refreshVoice() }.help("Check Codex Voice again.")
             .disabled(model.busy)
         Divider()
         // The history opens in the default text editor, so H Chat doesn't take focus back.
-        Button("Show Command History") { model.openCommandHistory() }
+        Button("Show Command History") { model.openCommandHistory() }.help("Recent commands and what happened to each.")
         Button("Settings…") { openWindow(id: "settings"); NSApp.activate(ignoringOtherApps: true) }
         Button("Quit H Chat") { model.quit() }
     }

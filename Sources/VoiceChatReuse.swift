@@ -18,7 +18,9 @@ struct VoiceChatReuseSettings: Equatable {
     let rememberedThread: UUID?
 
     init(defaults: UserDefaults = .standard) {
-        enabled = defaults.object(forKey: Self.enabledKey) as? Bool ?? false
+        // Ethan wants reuse on by default. An explicit saved off choice still wins.
+        // — GPT-6.1 Sol
+        enabled = defaults.object(forKey: Self.enabledKey) as? Bool ?? true
         pinnedOnly = defaults.object(forKey: Self.pinnedOnlyKey) as? Bool ?? true
         rememberedThread = defaults.string(forKey: Self.rememberedKey).flatMap(UUID.init(uuidString:))
     }

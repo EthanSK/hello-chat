@@ -123,9 +123,10 @@ import Foundation
 
     @MainActor static func main() async throws {
         messages()
+        try await unavailableByDefault()
         let defaults = MemoryDefaults(suiteName: "VoiceClaritySettingsTests.inert")!
         let fake = Fake()
-        let clarity = VoiceClarity(defaults: defaults, reader: fake.reader, hardware: fake.hardware, record: { _, _, _ in })
+        let clarity = VoiceClarity(defaults: defaults, reader: fake.reader, hardware: fake.hardware, isAvailable: true, record: { _, _, _ in })
         check(!clarity.enabled && clarity.duringMusicOnly, "Off by default; music playback on by default")
 
         clarity.start()
@@ -218,7 +219,7 @@ import Foundation
         let saved = MemoryDefaults(suiteName: "VoiceClaritySettingsTests.saved")!
         saved.values[VoiceClarity.enabledKey] = true
         let relaunch = Fake()
-        let relaunched = VoiceClarity(defaults: saved, reader: relaunch.reader, hardware: relaunch.hardware, record: { _, _, _ in })
+        let relaunched = VoiceClarity(defaults: saved, reader: relaunch.reader, hardware: relaunch.hardware, isAvailable: true, record: { _, _, _ in })
         relaunched.start()
         try await settle()
         check(relaunch.log.isEmpty, "A saved setting alone starts no native capture")
@@ -230,6 +231,26 @@ import Foundation
         print("VoiceClaritySettingsTests: \(checks) checks passed")
     }
 
+    @MainActor static func unavailableByDefault() async throws {
+        let defaults = MemoryDefaults(suiteName: "VoiceClaritySettingsTests.unavailable")!
+        defaults.values[VoiceClarity.enabledKey] = true
+        let fake = Fake()
+        let clarity = VoiceClarity(defaults: defaults, reader: fake.reader, hardware: fake.hardware, record: { _, _, _ in })
+        check(!VoiceClarity.isAvailableInThisBuild && !clarity.isAvailable, "Production availability is off")
+        check(!clarity.enabled, "Unavailable: a saved true value cannot turn processing on")
+        check(defaults.values[VoiceClarity.enabledKey] as? Bool == true, "Unavailable: the previous saved preference is retained")
+        clarity.start()
+        clarity.observe(.init(presence: .active, callIdentifier: "unavailable-call", verifiedCallIdentifier: "unavailable-call"))
+        try await settle()
+        check(fake.log.isEmpty && clarity.status == .off, "Unavailable: an active call starts no reads, taps, or audio work")
+        clarity.enabled = true
+        try await settle()
+        check(!clarity.enabled && fake.log.isEmpty, "Unavailable: programmatic enable is refused")
+        check(defaults.values[VoiceClarity.enabledKey] as? Bool == true, "Unavailable: refused enable does not erase the user's prior value")
+        await clarity.shutdown()
+        check(fake.ownedCount == 0, "Unavailable: shutdown owns no native objects")
+    }
+
     @MainActor static func broaderPlayback() async throws {
         let defaults = MemoryDefaults(suiteName: "VoiceClaritySettingsTests.other-audio")!
         defaults.values[VoiceClarity.enabledKey] = true
@@ -238,7 +259,7 @@ import Foundation
         let own = VoiceClarityDiscovery.AudioProcess(object: 9, pid: 900, parent: 1, executable: "/fixture/HChat",
             arguments: nil, runningOutput: false, outputDevices: [])
         fake.otherAudioRoute = VoiceClarityDiscovery.otherAudioRoute(fake.route, observerPID: 900, processes: [own])
-        let clarity = VoiceClarity(defaults: defaults, reader: fake.reader, hardware: fake.hardware, record: { _, _, _ in })
+        let clarity = VoiceClarity(defaults: defaults, reader: fake.reader, hardware: fake.hardware, isAvailable: true, record: { _, _, _ in })
         clarity.start()
         try await settle()
         check(fake.log.isEmpty, "A saved setting alone never starts the broad audio check")

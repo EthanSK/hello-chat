@@ -21,9 +21,11 @@ import SQLite3
         }
         let active = VoicePeerReceipt(status: .active, call: call, startedAtMilliseconds: 100_200)
         var settings = VoiceChatReuseSettings(defaults: defaults)
-        check(!settings.enabled && settings.pinnedOnly && settings.rememberedThread == nil,
-              "Fresh profile keeps new-chat behavior and defaults pinned-only on")
-        check(settings.eligibility(metadata: metadata(), pinned: true) == .disabled, "An optional feature is not implicitly enabled")
+        check(settings.enabled && settings.pinnedOnly && settings.rememberedThread == nil,
+              "Fresh profiles default reuse and pinned-only on without inventing a remembered chat")
+        check(settings.eligibility(metadata: metadata(), pinned: true) == .noRememberedChat, "Missing remembered identity still uses the normal new-chat path")
+        defaults.set(false, forKey: VoiceChatReuseSettings.enabledKey)
+        check(!VoiceChatReuseSettings(defaults: defaults).enabled, "An existing explicit off choice survives the new default")
         defaults.set(true, forKey: VoiceChatReuseSettings.enabledKey)
         settings = .init(defaults: defaults)
         check(settings.eligibility(metadata: metadata(), pinned: true) == .noRememberedChat, "No remembered chat uses the normal new-chat path")

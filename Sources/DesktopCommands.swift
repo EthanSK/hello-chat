@@ -7,6 +7,7 @@ enum ZoomShortcutError: Error, Equatable {
     case desktopUnavailable(DesktopSessionState)
     case accessibilityPermissionMissing
     case eventCreationFailed
+    case targetChanged
 }
 
 // The same native action as Agentic Mouse's ApplicationZoomActionExecutor: Command-Shift and the
@@ -17,6 +18,7 @@ struct ZoomShortcut {
     typealias EventPoster = (_ keyCode: CGKeyCode, _ flags: CGEventFlags, _ originalFlags: CGEventFlags) -> Bool
     static let equalsKeyCode: CGKeyCode = 24
     static let minusKeyCode: CGKeyCode = 27
+    var frontmost: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
     var post: EventPoster = ZoomShortcut.postSystemEvent
     var accessibilityTrusted: () -> Bool = { AXIsProcessTrusted() }
     var session: () -> DesktopSessionState = { .current }
@@ -26,14 +28,16 @@ struct ZoomShortcut {
         direction == .zoomIn ? (equalsKeyCode, [.maskCommand, .maskShift]) : (minusKeyCode, [.maskCommand])
     }
 
-    func perform(_ direction: ZoomDirection) -> Result<Void, ZoomShortcutError> {
+    func perform(_ direction: ZoomDirection, expectedPID: pid_t? = nil) -> Result<Void, ZoomShortcutError> {
         let state = session()
         guard state == .interactive else { return .failure(.desktopUnavailable(state)) }
         guard accessibilityTrusted() else { return .failure(.accessibilityPermissionMissing) }
         let key = Self.key(for: direction)
         // H Chat's established key-up rule (VoiceBridge): restore the modifiers held before sending,
         // so a synthetic Command/Shift can't linger and a modifier Ethan holds isn't released.
-        guard post(key.keyCode, key.flags, currentFlags()) else { return .failure(.eventCreationFailed) }
+        let flags = currentFlags()
+        if let expectedPID, frontmost() != expectedPID { return .failure(.targetChanged) }
+        guard post(key.keyCode, key.flags, flags) else { return .failure(.eventCreationFailed) }
         return .success(())
     }
 
@@ -179,15 +183,17 @@ struct DesktopCommandResult: Equatable {
         return apps.filter { seen.insert($0.id).inserted }.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
     }
 
-    func zoom(_ direction: ZoomDirection, dispatched: () -> Void = {}) -> DesktopCommandResult {
+    var zoomTarget: pid_t? { environment.zoom.frontmost() }
+    func zoom(_ direction: ZoomDirection, expectedPID: pid_t? = nil, dispatched: () -> Void = {}) -> DesktopCommandResult {
         let target = environment.frontmostName() ?? "the front app"
-        switch environment.zoom.perform(direction) {
+        switch environment.zoom.perform(direction, expectedPID: expectedPID) {
         case .success:
             dispatched()
             return DesktopCommandResult(message: "Sent \(direction.title) to \(target)", diagnostic: "sent")
         case .failure(.desktopUnavailable(let state)): return DesktopCommandResult(message: state.message, diagnostic: "session-\(state.rawValue)")
         case .failure(.accessibilityPermissionMissing):
             return DesktopCommandResult(message: "Allow Accessibility for Hello Chat, then try again.", diagnostic: "accessibility")
+        case .failure(.targetChanged): return DesktopCommandResult(message: "Couldn't send \(direction.title).", diagnostic: "target-changed")
         case .failure(.eventCreationFailed): return DesktopCommandResult(message: "Couldn't send \(direction.title).", diagnostic: "event-failed")
         }
     }

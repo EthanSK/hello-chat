@@ -247,6 +247,70 @@ import Foundation
         precondition(!failure.verified && failure.message == "Output unavailable")
         try! "import json\nprint(json.dumps({'status':'failed','errors':[]}))\n".write(to: fake, atomically: true, encoding: .utf8)
         precondition(SpeakerOutput.run("Example device", helper: fake).message == "Couldn't switch audio.")
-        print("Speaker output configuration, recognition and helper results passed")
+        // Destination actions use harmless child processes and an injected route,
+        // never the live output helper or CoreAudio. — GPT-6.1 Sol
+        let oldJSON = Data("{\"id\":\"00000000-0000-0000-0000-000000000001\",\"names\":\"Headset\",\"output\":\"Fixture\"}".utf8)
+        precondition(try! JSONDecoder().decode(SpeakerDestination.self, from: oldJSON).command == nil)
+        let start = SpeakerDestinationCommand(executable: "/usr/bin/printf", arguments: ["%s", "{\"ok\":true,\"state\":\"running\"}"], expectedState: "running")
+        let stop = SpeakerDestinationCommand(executable: "/usr/bin/printf", arguments: ["%s", "{\"ok\":true,\"state\":\"stopped\"}"], expectedState: "stopped", thenSelectOutput: true)
+        var routeCalls = 0
+        func route(_ output: String, _ deadline: Double?) -> SpeakerSwitchOutcome { routeCalls += 1; return .init(phase: .confirmed, message: "Fixture route confirmed") }
+        precondition(SpeakerOutput.select("Fixture", command: start, route: route).verified && routeCalls == 0,
+                     "A replacement command never changes the native output")
+        precondition(SpeakerOutput.select("Fixture", command: stop, route: route).verified && routeCalls == 1,
+                     "An explicit stop-before-selection runs the configured native route once")
+        var rejected = stop; rejected.expectedState = "running"
+        precondition(!SpeakerOutput.select("Fixture", command: rejected, route: route).verified && routeCalls == 1,
+                     "State mismatch never routes or retries")
+        rejected = stop; rejected.executable = "/usr/bin/false"
+        precondition(!SpeakerOutput.select("Fixture", command: rejected, route: route).verified && routeCalls == 1,
+                     "Nonzero exit never routes")
+        rejected = stop; rejected.arguments = ["%s", "{\"ok\":false,\"state\":\"stopped\"}"]
+        precondition(!SpeakerOutput.select("Fixture", command: rejected, route: route).verified && routeCalls == 1)
+        rejected.arguments = ["%s", "not JSON"]
+        precondition(!SpeakerOutput.select("Fixture", command: rejected, route: route).verified && routeCalls == 1)
+        precondition(start.run(dispatchBefore: 0).phase == .failedBeforeDispatch, "Expired action never launches")
+        precondition(SpeakerDestinationCommand(executable: "/bin/sleep", arguments: ["2"]).run(timeout: 0.03).phase == .unknown,
+                     "A stuck child is bounded without claiming a known effect")
+        let literal = "$(false); not a shell"
+        let exact = SpeakerDestinationCommand(executable: "/usr/bin/printf", arguments: ["%s", literal])
+        precondition(exact.run().phase == .submitted, "Shell-looking arguments remain literal; exit-only success does not claim routing")
+        var disabled = start; disabled.enabled = false
+        precondition(SpeakerOutput.select("Fixture", command: disabled, route: route).verified && routeCalls == 2,
+                     "A disabled action keeps its definition but uses ordinary routing")
+        precondition(disabled.arguments == start.arguments && disabled.run().phase == .failedBeforeDispatch)
+        var exitThenRoute = exact; exitThenRoute.thenSelectOutput = true
+        precondition(SpeakerOutput.select("Fixture", command: exitThenRoute, route: route).verified && routeCalls == 3,
+                     "Exit-only preparation can precede an independently verified route")
+        let delayedPreparation = SpeakerDestinationCommand(executable: "/bin/sleep", arguments: ["0.6"], thenSelectOutput: true)
+        let initialDeadline = ProcessInfo.processInfo.systemUptime + 0.5
+        var continuationRoutes = 0
+        let completed = SpeakerOutput.select("Fixture", command: delayedPreparation, dispatchBefore: initialDeadline) { _, deadline in
+            continuationRoutes += 1
+            precondition(ProcessInfo.processInfo.systemUptime > initialDeadline, "Fixture preparation outlasts the initial admission deadline")
+            if let deadline, ProcessInfo.processInfo.systemUptime > deadline {
+                return .failure("The speaker request expired.", beforeDispatch: true)
+            }
+            return .init(phase: .confirmed, message: "Fixture continuation confirmed")
+        }
+        precondition(completed.verified && continuationRoutes == 1,
+                     "An admitted command finishes its explicit route after the initial speech deadline")
+        precondition(SpeakerOutput.select("Fixture", command: delayedPreparation, dispatchBefore: 0) { _, _ in
+            preconditionFailure("An initially expired request must not reach its route")
+        }.phase == .failedBeforeDispatch, "The first effect still requires fresh admission")
+        var scripted = SpeakerOutputSettings(destinations: [.init(names: "Headset", output: "Fixture", command: start)])
+        precondition(scripted.issue == nil)
+        let roundTrip = try! JSONDecoder().decode(SpeakerOutputSettings.self, from: JSONEncoder().encode(scripted))
+        precondition(roundTrip == scripted, "Configured executable and exact args survive persistence")
+        scripted.destinations.append(.init(names: "Other name", output: "Fixture", command: stop))
+        precondition(scripted.issue != nil, "Aliases of one output cannot select conflicting actions")
+        var scriptedQueue = SpeakerOutputQueue()
+        let first = UUID(), second = UUID(), third = UUID()
+        _ = scriptedQueue.enqueue("Fixture", command: start, receipt: first)
+        _ = scriptedQueue.enqueue("Fixture", command: start, receipt: second)
+        _ = scriptedQueue.enqueue("Fixture", command: stop, receipt: third)
+        precondition(scriptedQueue.active?.command == start && scriptedQueue.finished() == [first, second])
+        precondition(scriptedQueue.active?.command == stop && scriptedQueue.finished() == [third], "Different saved action is not coalesced into an earlier script")
+        print("Speaker output configuration, recognition, helper results and replacement command checks passed")
     }
 }

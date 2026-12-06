@@ -100,6 +100,7 @@ struct NotificationReplySettingsSection: View {
                     CommandInfoButton(title: "Notification Replies", detail: "When on, you can answer a Codex notification by speaking or typing in its Reply panel. Spoken replies use the command microphone and are recognized on this Mac.")
                 }
             }.accessibilityIdentifier("notificationRepliesEnabled")
+                .help("Answer Codex notifications by speaking or typing in their Reply panel.")
             ForEach(NotificationReplyControl.allCases) { row($0) }
             Text(readiness().replyAvailability(typing: typingReadiness?())).foregroundStyle(.secondary).accessibilityIdentifier("notificationReplyReadiness")
         }
@@ -665,6 +666,7 @@ private struct NotificationReplyEditor: NSViewRepresentable {
         let view = NotificationReplyEditorView(frame: .zero)
         view.textView.delegate = context.coordinator
         view.textView.string = text
+        view.textView.toolTip = "Edit your reply, then use Submit reply to send it to the notification's chat."
         update(view, context: context)
         return view
     }
@@ -884,6 +886,7 @@ struct NotificationReplyHUDContent: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(presentation.phase == .preparing || presentation.phase == .announcing || presentation.phase == .waiting || presentation.phase == .composing || (presentation.phase == .releasing && !presentation.deliveryCommitted) ? "Cancel reply" : "Close")
                         .accessibilityIdentifier("dismissNotificationReply")
+                        .help((presentation.phase == .preparing || presentation.phase == .announcing || presentation.phase == .waiting || presentation.phase == .composing || (presentation.phase == .releasing && !presentation.deliveryCommitted) ? "Cancel reply. Nothing is sent." : "Close"))
                 }
             }
             if !detail.isEmpty { Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
@@ -921,6 +924,7 @@ struct NotificationReplyHUDContent: View {
                         .padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
                         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
                 }.buttonStyle(.plain).accessibilityIdentifier("notificationReplyTypeReply")
+                    .help("Type the reply instead of saying it.")
             }
             if let error = NotificationReplyHUD.typingError(presentation) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -946,14 +950,17 @@ struct NotificationReplyHUDContent: View {
                     if offersOpenChat {
                         Button("Open chat") { openChat?() }
                             .accessibilityIdentifier("notificationReplyOpenChat")
+                            .help("Open this notification’s Codex chat.")
                     }
                     Spacer(minLength: 0)
                     if editing {
                         Button("Cancel") { dismiss?() }.disabled(dismiss == nil)
                             .accessibilityIdentifier("notificationReplyTypedCancel")
+                            .help("Cancel reply. Nothing is sent.")
                         Button("Submit reply") { submitTyped?() }.buttonStyle(.borderedProminent)
                             .disabled(!presentation.canSubmitTypedReply)
                             .accessibilityIdentifier("notificationReplyTypedSubmit")
+                            .help("Send this reply to the notification’s Codex chat.")
                     }
                 }
             }

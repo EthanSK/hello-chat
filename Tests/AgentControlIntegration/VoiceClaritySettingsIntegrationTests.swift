@@ -15,18 +15,25 @@ import XCTest
 
     func testFreshAndSavedClaritySettingsRenderWithoutAudioOrDeviceWork() async throws {
         _ = NSApplication.shared
-        for (enabled, duringMusic, name) in [(false, true, "fresh"), (true, true, "other-audio"), (true, false, "all-call")] {
+        for (available, enabled, duringMusic, name) in [
+            (false, true, true, "unavailable-saved-on"),
+            (true, false, true, "fresh"), (true, true, true, "other-audio"), (true, true, false, "all-call")
+        ] {
             let defaults = MemoryDefaults(suiteName: "VoiceClaritySettingsIntegrationTests." + name)!
             if enabled { defaults.values[VoiceClarity.enabledKey] = true }
             if !duringMusic { defaults.values[VoiceClarity.duringMusicKey] = false }
             let clarity = VoiceClarity(defaults: defaults, reader: .init(read: { _ in
                 XCTFail("Settings without a verified call must not read hardware or Spotify")
                 return .init(route: .unavailable(.codexNotIdentified), music: nil, readAt: 0)
-            }), record: { _, _, _ in })
-            XCTAssertEqual(clarity.enabled, enabled)
+            }), isAvailable: available, record: { _, _, _ in })
+            XCTAssertEqual(clarity.isAvailable, available)
+            XCTAssertEqual(clarity.enabled, available && enabled)
+            if !available {
+                XCTAssertEqual(defaults.values[VoiceClarity.enabledKey] as? Bool, true)
+            }
             XCTAssertEqual(clarity.duringMusicOnly, duringMusic)
             clarity.start()
-            XCTAssertEqual(clarity.status, enabled ? .waitingForCall : .off)
+            XCTAssertEqual(clarity.status, available && enabled ? .waitingForCall : .off)
             for (width, scheme, suffix) in [(CGFloat(500), ColorScheme.dark, "dark"), (CGFloat(380), ColorScheme.light, "compact-light")] {
                 let root = Form { VoiceClaritySettingsSection(clarity: clarity) }
                     .formStyle(.grouped).environment(\.colorScheme, scheme)

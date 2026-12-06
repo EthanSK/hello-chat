@@ -38,6 +38,8 @@ swiftc -swift-version 5 -parse-as-library Sources/CommandPhraseTiming.swift Sour
 "$build_dir/CommandRepetitionTests"
 swiftc -swift-version 5 -parse-as-library Sources/SavedWindowFrame.swift Tests/SavedWindowFrameTests.swift -o "$build_dir/SavedWindowFrameTests" -framework AppKit
 "$build_dir/SavedWindowFrameTests"
+swiftc -swift-version 5 -parse-as-library Sources/InactiveWindowToolTips.swift Tests/InactiveWindowToolTipsTests.swift -o "$build_dir/InactiveWindowToolTipsTests" -framework AppKit
+"$build_dir/InactiveWindowToolTipsTests"
 swiftc -swift-version 5 -parse-as-library Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Tests/CommandAvailabilityTests.swift -o "$build_dir/CommandAvailabilityTests"
 "$build_dir/CommandAvailabilityTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/SpokenCommandJournal.swift Tests/SpokenCommandJournalTests.swift -o "$build_dir/SpokenCommandJournalTests"
@@ -235,6 +237,8 @@ swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources
 
 swiftc -swift-version 5 -parse-as-library Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Tests/ShowTranscriptionPhraseTests.swift -o "$build_dir/ShowTranscriptionPhraseTests"
 "$build_dir/ShowTranscriptionPhraseTests"
+swiftc -swift-version 5 -parse-as-library Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Tests/ZoomRepeatTests.swift -o "$build_dir/ZoomRepeatTests"
+"$build_dir/ZoomRepeatTests"
 swiftc -swift-version 5 -parse-as-library Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Tests/PoliteCommandOpenerTests.swift -o "$build_dir/PoliteCommandOpenerTests"
 "$build_dir/PoliteCommandOpenerTests"
 swiftc -swift-version 5 -parse-as-library Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Tests/EndAttributionTests.swift -o "$build_dir/EndAttributionTests"

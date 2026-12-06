@@ -35,6 +35,7 @@ struct WindowDisplaySettings: View {
             }
         }
         .accessibilityIdentifier("preferredDisplay")
+        .help("Display where Home and Settings open.")
         Text("Home and Settings open on this display. If it’s disconnected, H Chat uses an available display.")
             .foregroundStyle(.secondary)
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
