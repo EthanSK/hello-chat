@@ -171,6 +171,33 @@ import SwiftUI
         XCTAssertEqual(submits.count, 2, "Nothing asks to send while sending")
     }
 
+    func testReturnSubmitsTypedReplyAndShiftReturnKeepsNewlines() throws {
+        let editor = NotificationReplyTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 80))
+        editor.string = "Keep the column"
+        editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+        var submits = 0
+        editor.onSubmit = { submits += 1 }
+        func key(_ code: UInt16 = 36, flags: NSEvent.ModifierFlags = [], repeatKey: Bool = false) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                isARepeat: repeatKey, keyCode: code))
+        }
+        editor.keyDown(with: try key())
+        XCTAssertEqual(submits, 1)
+        XCTAssertEqual(editor.string, "Keep the column", "Submit must not insert a newline")
+        editor.keyDown(with: try key(repeatKey: true))
+        XCTAssertEqual(submits, 1, "Holding Return must not submit again")
+        editor.keyDown(with: try key(76, flags: .numericPad))
+        XCTAssertEqual(submits, 2, "Keypad Enter submits too")
+        editor.keyDown(with: try key(flags: .shift))
+        XCTAssertEqual(submits, 2)
+        XCTAssertEqual(editor.string, "Keep the column\n", "Shift-Return preserves multiline replies")
+        editor.setMarkedText("draft", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(editor.hasMarkedText())
+        editor.keyDown(with: try key())
+        XCTAssertEqual(submits, 2, "Return confirming input-method text must not send")
+    }
+
     // Cancel and the x both route to onDismiss for the whole attempt.
     func testCancelRoutesToDismiss() throws {
         let (hud, defaults, suite) = try makeHUD("cancel"); defer { hud.clear(); defaults.removePersistentDomain(forName: suite) }

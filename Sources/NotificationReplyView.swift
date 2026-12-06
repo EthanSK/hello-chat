@@ -557,13 +557,26 @@ final class NotificationReplyTextView: NSTextView {
         guard super.resignFirstResponder() else { return false }
         isFocused = false; focusChanged?(); return true
     }
+    // Ethan's typed notification reply sends on Return, with Shift-Return for a new line.
+    // Keep input-method confirmation in AppKit and use the same guarded submit as the button.
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
+        if (event.keyCode == 36 || event.keyCode == 76), flags.isEmpty, !hasMarkedText() {
+            if !event.isARepeat { onSubmit?() }
+            return
+        }
+        super.keyDown(with: event)
+    }
     // H Chat isn't the active app while Ethan types here, so its Edit menu may not see these keys.
-    // Command-Return asks to send through the same check as the Reply button.
+    // Keep Command-Return as an additional way to use Submit reply.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.type == .keyDown, window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
-        if flags == .command, event.keyCode == 36 || event.keyCode == 76 { onSubmit?(); return true }
+        if flags == .command, event.keyCode == 36 || event.keyCode == 76, !hasMarkedText() {
+            if !event.isARepeat { onSubmit?() }
+            return true
+        }
         if flags == .command {
             switch key {
             case "x": cut(nil); return true
@@ -938,7 +951,7 @@ struct NotificationReplyHUDContent: View {
                     if editing {
                         Button("Cancel") { dismiss?() }.disabled(dismiss == nil)
                             .accessibilityIdentifier("notificationReplyTypedCancel")
-                        Button("Reply") { submitTyped?() }.buttonStyle(.borderedProminent)
+                        Button("Submit reply") { submitTyped?() }.buttonStyle(.borderedProminent)
                             .disabled(!presentation.canSubmitTypedReply)
                             .accessibilityIdentifier("notificationReplyTypedSubmit")
                     }
