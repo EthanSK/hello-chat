@@ -298,6 +298,12 @@ import Foundation
         precondition(SpeakerOutput.select("Fixture", command: delayedPreparation, dispatchBefore: 0) { _, _ in
             preconditionFailure("An initially expired request must not reach its route")
         }.phase == .failedBeforeDispatch, "The first effect still requires fresh admission")
+        let permissionRefusal = SpeakerDestinationCommand(executable: "/usr/bin/python3", arguments: ["-c", "import sys; print('{\"ok\":false,\"state\":\"permission_required\",\"message\":\"Input access needed.\"}'); sys.exit(1)"], expectedState: "running", thenSelectOutput: true)
+        let permissionOutcome = SpeakerOutput.select("Fixture", command: permissionRefusal) { _, _ in
+            preconditionFailure("A permission refusal never selects a device")
+        }
+        precondition(permissionOutcome.phase == .unknown && permissionOutcome.message == "Output command: Input access needed.",
+                     "A bounded permission explanation remains a failed, once-only command")
         var scripted = SpeakerOutputSettings(destinations: [.init(names: "Headset", output: "Fixture", command: start)])
         precondition(scripted.issue == nil)
         let roundTrip = try! JSONDecoder().decode(SpeakerOutputSettings.self, from: JSONEncoder().encode(scripted))

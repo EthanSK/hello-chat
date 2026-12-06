@@ -119,6 +119,8 @@ Run `scripts/test.sh` for injected action, mailbox, archive and MCP tests. The M
 
 The command replaces native default-output selection. H Chat launches the saved executable directly, without a shell or spoken arguments. A nonzero exit, missing executable, timeout, malformed required JSON, or wrong state never falls through to ordinary routing. With `expectedState`, success requires exit zero and JSON `{"ok":true,"state":"<exact saved state>"}`. Without it, a successful process exit is reported as sent; audio routing is not claimed as verified. A command is bounded to 30 seconds and 64 KiB of standard output.
 
+On a nonzero exit, JSON with `ok: false` and a `message` can explain a permission refusal or another failure. H Chat shows at most 240 characters as plain text and keeps the outcome unconfirmed; it does not retry or select a device afterward.
+
 Set `thenSelectOutput: true` only when the command is preparation or cleanup for a normal route selection. H Chat selects the saved output after a successful command; failure stops the sequence. This supports a configured relay Stop before returning to physical speakers. Relay Start should leave this off when the relay deliberately keeps the system output unchanged. Each destination owns its own explicit action; H Chat does not infer global relay cleanup.
 
 Speech and `output.switch` use these same configured actions and exclude overlapping output transactions. Spoken destination names identify a saved output; they never form executable text. Queued speech retains the command definition from admission, and equivalent in-flight requests share one result. Saved aliases for one output must use the same action.

@@ -82,12 +82,25 @@ struct SpeakerDestinationCommand: Codable, Equatable {
             data.append(contentsOf: bytes.prefix(count))
         }
         guard done.wait(timeout: .now() + max(0, deadline - ProcessInfo.processInfo.systemUptime)) == .success,
-              process.terminationReason == .exit, process.terminationStatus == 0 else {
+              process.terminationReason == .exit else {
+            return .failure("The output command didn't finish successfully. Its effect is unconfirmed.")
+        }
+        struct Result: Decodable { let ok: Bool; let state: String?; let message: String? }
+        let result = try? JSONDecoder().decode(Result.self, from: data)
+        if process.terminationStatus != 0 {
+            // A configured relay can explain a permission refusal in its JSON.
+            // Keep that bounded display text separate from confirmation; never retry.
+            // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            if result?.ok == false, let message = result?.message {
+                let readable = message.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
+                    .unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+                let detail = String(String.UnicodeScalarView(readable)).prefix(240)
+                if !detail.isEmpty { return .failure("Output command: \(detail)") }
+            }
             return .failure("The output command didn't finish successfully. Its effect is unconfirmed.")
         }
         if let expectedState {
-            struct Result: Decodable { let ok: Bool; let state: String }
-            guard let result = try? JSONDecoder().decode(Result.self, from: data), result.ok, result.state == expectedState else {
+            guard let result, result.ok, result.state == expectedState else {
                 return .failure("The output command didn't confirm the expected state.")
             }
         }
