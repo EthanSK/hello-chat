@@ -20,7 +20,8 @@ struct ShowChatPhrase {
         detector.audio(level: level, seconds: seconds, at: time)
     }
     mutating func update(_ text: String, at time: Double,
-                         patterns: [PhrasePattern], timings: [(word: String, start: Double, end: Double)]? = nil) {
+                         patterns: [PhrasePattern], timings: [(word: String, start: Double, end: Double)]? = nil,
+                         isAppName: (Range<Int>) -> Bool = { _ in false }) {
         detector.update(text, at: time, timings: timings)
         pending = nil; protectedPrefix = nil
         let words = PhraseMatcher.words(text)
@@ -28,7 +29,12 @@ struct ShowChatPhrase {
         var prefixes: [(start: Int, end: Int)] = []
         for pattern in patterns { prefixes.append(contentsOf: pattern.matches(in: words, timings: timings)) }
         prefixes.sort { left, right in left.start == right.start ? left.end > right.end : left.start < right.start }
-        guard let prefix = prefixes.first(where: { detector.permitsDirectCommandPrefix(in: $0.start..<$0.end) }) else { return }
+        guard let prefix = prefixes.first(where: { prefix in
+            detector.permitsDirectCommandPrefix(in: prefix.start..<prefix.end)
+                && (prefix.end == words.count || (!detector.sentenceStarts.contains(prefix.end)
+                    && PhraseMatcher.closeInTime(start: prefix.start, end: prefix.end + 1, tokens: words, timings: timings)))
+                && (prefix.start == 0 || !isAppName(prefix.start..<prefix.end))
+        }) else { return }
         protectedPrefix = prefix.start..<prefix.end
         guard prefix.end < words.count, words.count - prefix.end <= Self.maximumTitleWords,
               detector.permitsDirectCommand(in: prefix.start..<words.count) else { return }

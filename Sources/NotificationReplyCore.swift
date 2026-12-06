@@ -388,14 +388,14 @@ struct NotificationReplyCore {
         }
         if phase == .waiting, let ended = opportunityAt {
             if let candidate = startCandidate {
-                guard let current = currentTimedSpan(candidate, in: all), current.contiguous,
+                guard let current = currentTimedSpan(candidate, in: all), isContiguous(current),
                       sameTimedWords(startCandidatePrefix, startPrefix(through: current, in: all, since: ended - 0.05)) else {
                     cancel("reply-command-unconfirmed"); return
                 }
                 startCandidate = current
                 for length in commands.endWordCounts where length <= all.count {
                     let cancelling = CommandSpan(tokens: Array(all.suffix(length)))
-                    if cancelling.first.word.start > candidate.last.word.end, cancelling.contiguous,
+                    if cancelling.first.word.start > candidate.last.word.end, isContiguous(cancelling),
                        commands.matchesCancel(cancelling.tokens.map({ $0.word.text })), cancelling.tokens.allSatisfy(\.stable),
                        finishContextAllowed(cancelling, in: all) {
                         cancelReplyCommand(); return
@@ -439,7 +439,7 @@ struct NotificationReplyCore {
             // an alias must remain at the end of current recognition. — GPT-6.1 Sol
             let stillEnds = candidate.canonicalControl || candidate.last.position == content.last?.position
             if prefixMatches && stillEnds,
-               let current = currentSpan(candidate, in: content), current.contiguous {
+               let current = currentSpan(candidate, in: content), isContiguous(current) {
                 if current.tokens.allSatisfy(\.stable), let through = finalizeThrough,
                    current.last.word.end <= through {
                     if cancelCandidate { cancelReplyCommand() }
@@ -456,7 +456,7 @@ struct NotificationReplyCore {
             let first = span.first
             let words = span.tokens.map { $0.word.text }
             let cancelling = commands.matchesCancel(words)
-            guard cancelling || commands.matchesEnd(words), span.contiguous,
+            guard cancelling || commands.matchesEnd(words), isContiguous(span),
                   manualFinish || first.word.start <= accepted + limits.replySeconds else { continue }
             guard finishContextAllowed(span, in: content) else { continue }
             if span.tokens.allSatisfy(\.stable) {
@@ -481,7 +481,7 @@ struct NotificationReplyCore {
         guard stopSpeaking, let started = announcementStartedAt else { return }
         if let candidate = stopSpeakingCandidate {
             let canonical = candidate.tokens.map { $0.word.text } == Commands.canonicalStopSpeakingForm
-            guard let current = currentTimedSpan(candidate, in: all), current.contiguous,
+            guard let current = currentTimedSpan(candidate, in: all), isContiguous(current),
                   current.first.word.start >= started - 0.05, current.last.word.end <= now + 0.05,
                   sameTimedWords(stopSpeakingPrefix, startPrefix(through: current, in: all, since: started - 0.05)),
                   stopSpeakingContextAllowed(current, in: all),
@@ -498,7 +498,7 @@ struct NotificationReplyCore {
             let words = span.tokens.map { $0.word.text }
             guard span.first.word.start >= started - 0.05, span.last.word.end <= now + 0.05,
                   rejectedStopSpeakingThrough.map({ span.first.word.start > $0 + 0.05 }) ?? true,
-                  span.contiguous, zip(span.tokens, span.tokens.dropFirst()).allSatisfy({ $1.word.start >= $0.word.start }),
+                  isContiguous(span), zip(span.tokens, span.tokens.dropFirst()).allSatisfy({ $1.word.start >= $0.word.start }),
                   commands.matchesStopSpeaking(words), !echoStopSpeakingForms.contains(words),
                   stopSpeakingContextAllowed(span, in: all) else { continue }
             if span.tokens.allSatisfy(\.stable) { stopSpeakingCommand(); return }
@@ -542,7 +542,7 @@ struct NotificationReplyCore {
     private func replySpan(in all: [TimedToken], at index: Int) -> CommandSpan? {
         for length in commands.replyWordCounts where index + length <= all.count {
             let span = CommandSpan(tokens: Array(all[index..<(index + length)]))
-            if commands.matchesReply(span.tokens.map { $0.word.text }) && span.contiguous { return span }
+            if commands.matchesReply(span.tokens.map { $0.word.text }) && isContiguous(span) { return span }
         }
         return nil
     }
@@ -627,7 +627,12 @@ struct NotificationReplyCore {
             let words = tokens.map { $0.word.text }
             return words == Commands.canonicalEndForm || words == Commands.canonicalCancelForm
         }
-        var contiguous: Bool { zip(tokens, tokens.dropFirst()).allSatisfy { $1.word.start - $0.word.end <= 0.6 } }
+    }
+    private func isContiguous(_ span: CommandSpan) -> Bool {
+        zip(span.tokens, span.tokens.dropFirst()).allSatisfy { previous, current in
+            CommandPhraseTiming.acceptsContinuationGap(current.word.start - previous.word.end)
+                && !hasWrittenSentenceBreak(after: previous.position, before: current.position)
+        }
     }
     private func beginsSentence(_ position: Position) -> Bool {
         guard let batch = batches.first(where: { $0.batch == position.batch }) else { return false }
@@ -642,9 +647,8 @@ struct NotificationReplyCore {
     // beginsSentence; a display newline alone is still not a sentence ending.
     // Found by GPT-6.2 Astra; fixed by GPT-6.1 Sol.
     private func hasWrittenSentenceBreak(after previous: Position, before current: Position) -> Bool {
-        guard previous.batch != current.batch,
-              let first = batches.firstIndex(where: { $0.batch == previous.batch }),
-              let last = batches.firstIndex(where: { $0.batch == current.batch }), first < last else { return false }
+        guard let first = batches.firstIndex(where: { $0.batch == previous.batch }),
+              let last = batches.firstIndex(where: { $0.batch == current.batch }), first <= last, first < last || previous.index < current.index else { return false }
         for index in first...last {
             let text = batches[index].text
             let words = Self.tokens(text)

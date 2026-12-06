@@ -44,6 +44,7 @@ struct SpeechCheckResult {
         var fixtureWordSpans: [[String: Any]] = []
         var fixtureHighlights: [String] = []
         if let customPhrases {
+            listener.customCommandPhrases = { customPhrases }
             listener.matchesCustomCommandPhrase = { customPhrases.command(for: $0) != nil }
             listener.repeatedCustomCommandAttempt = { customPhrases.repeatedAttempt(in: $0) }
             listener.onRecordedCommandUtterance = { utterance in

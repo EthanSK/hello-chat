@@ -9,6 +9,565 @@ import FluidAudio
 
 #if DEBUG
 @MainActor final class PauseContinuationIntegrationTests: XCTestCase {
+    // Ethan wants one or two seconds between required parts of a phrase. Exercise
+    // actual quiet callbacks as well as aligned words; a coalesced text-only test
+    // would hide early completion or an incorrectly joined second occurrence.
+    func testNaturalOneAndTwoSecondPausesInRequiredCommandParts() async throws {
+        try await withModel { model in
+            var runs: [(String, String, UUID)] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { runs.append(($0, $1, $2)) })
+            var desktop = DesktopCommands.Environment()
+            desktop.session = { .interactive }
+            desktop.running = { [AppCandidate(id: "fixture.editor", names: ["Fixture Editor", "Safari"], url: nil, pid: 123)] }
+            desktop.installed = { [] }
+            desktop.activate = { _ in XCTFail("No activation"); return false }
+            desktop.open = { _ in XCTFail("No launch"); return false }
+            model.desktopCommands = DesktopCommands(environment: desktop)
+            let cases: [(String, String, String)] = [
+                ("Show", "voice", PhraseSlot.showVoicePhrase.rawValue),
+                ("Next", "track", PhraseSlot.nextTrackPhrase.rawValue),
+                ("Spotify", "volume plus ten", PhraseSlot.spotifyVolumePhrase.rawValue),
+                ("Spotify volume", "plus ten", PhraseSlot.spotifyVolumePhrase.rawValue),
+                ("Spotify volume plus", "ten", PhraseSlot.spotifyVolumePhrase.rawValue),
+                ("Open", "Safari", "app"),
+                ("Open app", "Fixture Editor", "app"),
+                ("Open app Fixture", "Editor", "app"),
+                ("Switch audio", "Computer", "speakerOutput"),
+                ("Switch input to", "Scarlett", PhraseSlot.switchInputPhrase.rawValue),
+                ("Show chat", "fixture notes", PhraseSlot.showChatPhrase.rawValue)
+            ]
+            for (left, right, action) in cases {
+                for gap in [1.0, 1.5, 2.0] {
+                    for mode in ["same", "rollover", "pause"] {
+                        runs.removeAll()
+                        self.naturalPause(model, left, right, gap: gap, mode: mode)
+                        let ready = Diagnostics.now + 2
+                        while model.busy, Diagnostics.now < ready { await Task.yield() }
+                        XCTAssertEqual(runs.map(\.0), [action], "\(left) | \(right), gap=\(gap), mode=\(mode)")
+                        XCTAssertEqual(Set(runs.map(\.2)).count, 1)
+                        if action == PhraseSlot.spotifyVolumePhrase.rawValue {
+                            XCTAssertEqual(runs.first?.1, "relative:10", "Keep the requested amount")
+                        } else if action == "app" {
+                            XCTAssertEqual(runs.first?.1, PhraseList.key(left == "Open" ? "safari" : "fixture editor"), "Keep the complete app name key")
+                        } else if action == PhraseSlot.showChatPhrase.rawValue {
+                            XCTAssertEqual(runs.first?.1, "fixture notes", "Keep the complete chat title")
+                        } else if action == PhraseSlot.switchInputPhrase.rawValue {
+                            XCTAssertEqual(runs.first?.1.lowercased(), model.switchInputNamedMicrophones.microphones.first?.id.uuidString.lowercased(), "Do not fall back to the bare input action")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testNaturalPauseStillRejectsSeparateQuotedAndNegatedSpeech() async throws {
+        try await withModel { model in
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            for mode in ["same", "rollover", "pause"] {
+                for (left, right, gap) in [("Show", "voice", 4.1), ("Show.", "voice", 1.5),
+                                          ("Do not show", "voice", 2.0), ("I said show", "voice", 2.0),
+                                          ("Show", "something else voice", 2.0),
+                                          ("Spotify volume plus", "ten", 4.1)] {
+                    // A period in an unfinalized, editable hypothesis is not
+                    // a native utterance end. The reset case retains its real
+                    // sentence-boundary guard; do not invent a stricter rule.
+                    if left == "Show.", mode == "same" { continue }
+                    runs.removeAll()
+                    self.naturalPause(model, left, right, gap: gap, mode: mode)
+                    if right == "something else voice" {
+                        // This is still a valid bare app request. It must never
+                        // be misread as the shorter, unrelated Show Voice action.
+                        XCTAssertFalse(runs.contains(PhraseSlot.showVoicePhrase.rawValue))
+                    } else {
+                        XCTAssertTrue(runs.isEmpty, "\(left) | \(right), gap=\(gap), mode=\(mode)")
+                    }
+                }
+            }
+            runs.removeAll()
+            self.frames(model, ["Next track", "three times"], gap: 2, quiet: 2)
+            XCTAssertEqual(runs, [PhraseSlot.nextTrackPhrase.rawValue], "A delayed count must not replay the completed action")
+        }
+    }
+
+    func testNativeUtteranceEndInsideNaturalPauseKeepsRequiredPrefix() async throws {
+        try await withModel { model in
+            var runs: [(String, String)] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, target, _ in runs.append((action, target)) })
+            var desktop = DesktopCommands.Environment()
+            desktop.session = { .interactive }
+            desktop.running = { [AppCandidate(id: "fixture.editor", names: ["Fixture Editor", "Safari"], url: nil, pid: 123)] }
+            desktop.installed = { [] }
+            desktop.activate = { _ in XCTFail("No activation"); return false }
+            desktop.open = { _ in XCTFail("No launch"); return false }
+            model.desktopCommands = DesktopCommands(environment: desktop)
+            for backend in [SpeechModel.nemotron560, .parakeet320, .appleLocal] {
+                model.commandFixtureRunningModel(backend)
+                for mode in ["same", "rollover", "pause"] {
+                    for gap in [1.0, 1.5, 2.0] {
+                        for (left, right, action) in [("Show", "voice", "showVoicePhrase"),
+                                                      ("Spotify volume plus", "ten", "spotifyVolumePhrase"),
+                                                      ("Set volume plus", "ten", "outputVolumePhrase"),
+                                                      ("YouTube volume plus", "ten", "youtubeVolumePhrase"),
+                                                      ("Set speed", "fast", "setSpeedPhrase"),
+                                                      ("Open", "Safari", "app"),
+                                                      ("Open app Fixture", "Editor", "app")] {
+                            runs.removeAll()
+                            self.naturalPause(model, left, right, gap: gap, mode: mode, endedBeforeSuffix: true)
+                            XCTAssertEqual(runs.map(\.0), [action], "Native EOU before \(right), gap\(gap), \(mode), \(backend.rawValue)")
+                            if action.hasSuffix("VolumePhrase") { XCTAssertEqual(runs.first?.1, "relative:10") }
+                            if action == "setSpeedPhrase" { XCTAssertEqual(runs.first?.1, "fast") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testNaturalPausesKeepConfiguredCustomPhraseFinality() async throws {
+        try await withModel { model in
+            let original = try XCTUnwrap(model.customCommands)
+            let command = CustomScriptPhrases.Command(name: "Fixture canvas pause", phrases: ["Fixture green canvas"],
+                executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+            try model.saveCustomCommand(command, at: nil, replacing: original)
+            defer { if let current = model.customCommands, let index = current.firstIndex(of: command) {
+                try? model.removeCustomCommand(at: index, replacing: current)
+            } }
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            for mode in ["same", "rollover", "pause"] {
+                for gap in [1.0, 1.5, 2.0] {
+                    for left in ["Fixture", "Green. Fixture"] {
+                        runs.removeAll()
+                        self.naturalPause(model, left, "green canvas", gap: gap, mode: mode, customGrouping: true)
+                        XCTAssertEqual(runs, ["customScript"], "\(left), \(gap), \(mode)")
+                    }
+                    runs.removeAll()
+                    self.naturalPause(model, "I said Fixture", "green canvas", gap: gap, mode: mode, customGrouping: true)
+                    XCTAssertTrue(runs.isEmpty, "A quoted custom phrase remains protected")
+                }
+            }
+        }
+    }
+
+    func testPendingCatalogNameUsesProductionAdmissionDeadlines() async throws {
+        try await withModel { model in
+            var runs: [String] = []
+            var requestedActions: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, target, _ in runs.append(target); requestedActions.append(action) })
+            var desktop = DesktopCommands.Environment()
+            desktop.session = { .interactive }
+            desktop.running = { [AppCandidate(id: "fixture.editor", names: ["Fixture Editor X", "Show Chat", "Safari"], url: nil, pid: 123)] }
+            desktop.installed = { [] }
+            desktop.activate = { _ in XCTFail("No activation"); return false }
+            desktop.open = { _ in XCTFail("No launch"); return false }
+            for rate in [48_000.0, 96_000.0] {
+                let horizon = try XCTUnwrap(SpeechFrameFreshness(liveSampleRate: rate).maximumAge)
+                for condition in ["fresh", "stale frame", "stale words"] {
+                    model.desktopCommands = DesktopCommands(environment: desktop)
+                    runs.removeAll()
+                    let now = Diagnostics.now
+                    let finish = condition == "stale frame" ? now - horizon - 0.1 : now
+                    let wait = condition == "stale words" ? 5.0 : 2.2
+                    let spoken = finish - wait, words = self.prefixSpans("Open app Fixture Editor")
+                    _ = model.commandFixtureFrame("Open app Fixture Editor", reset: true, timings: words,
+                        capturedAt: spoken, inputAudioTime: words.last!.end, liveDeadline: spoken + horizon)
+                    XCTAssertTrue(runs.isEmpty, "A catalog continuation still has its existing wait")
+                    let loaded = Diagnostics.now + 1
+                    while model.desktopCommands.nameLookupPending, Diagnostics.now < loaded { await Task.yield() }
+                    XCTAssertFalse(model.desktopCommands.nameLookupPending, "The injected catalog completes normally")
+                    model.commandFixtureQuiet(seconds: wait, capturedAt: finish,
+                        inputTime: words.last!.end + wait, deadline: finish + horizon, nativeCustomGrouping: false)
+                    XCTAssertEqual(runs, condition == "fresh" ? ["fixtureeditor"] : [], "\(condition), \(rate)")
+                }
+            }
+            runs.removeAll()
+            model.desktopCommands = DesktopCommands(environment: desktop)
+            self.naturalPause(model, "Open app", "Show Chat", gap: 1.5, mode: "same")
+            XCTAssertEqual(runs, ["showchat"], "A chat phrase inside an explicit app name remains app-name data")
+            let warmed = Diagnostics.now + 1
+            while model.desktopCommands.nameLookupPending, Diagnostics.now < warmed { await Task.yield() }
+            XCTAssertFalse(model.desktopCommands.nameLookupPending)
+            runs.removeAll(); requestedActions.removeAll()
+            self.naturalPause(model, "Open", "Show Chat", gap: 1.5, mode: "same")
+            XCTAssertEqual(runs, ["showchat"], "A warm-catalog bare app name may settle without another text frame")
+            runs.removeAll(); requestedActions.removeAll()
+            self.naturalPause(model, "Open app Safari.", "Show chat fixture", gap: 1, mode: "same")
+            XCTAssertEqual(requestedActions, ["app", PhraseSlot.showChatPhrase.rawValue], "A completed app request must not swallow separate chat navigation")
+            let saved = model.showChatPhrase
+            defer { model.showChatPhrase = saved }
+            model.showChatPhrase = "App Store"
+            desktop.running = { [AppCandidate(id: "fixture.store", names: ["App Store"], url: nil, pid: 123)] }
+            model.desktopCommands = DesktopCommands(environment: desktop)
+            runs.removeAll(); requestedActions.removeAll()
+            self.naturalPause(model, "Open app", "store", gap: 1.5, mode: "same")
+            let selected = Diagnostics.now + 1
+            while (requestedActions.isEmpty || model.desktopCommands.nameLookupPending), Diagnostics.now < selected { await Task.yield() }
+            XCTAssertEqual(requestedActions, ["app"], "An edited chat phrase inside an app opener cannot claim that app request")
+        }
+    }
+
+    func testExpiredChatTitlePrefixReleasesLaterCommands() async throws {
+        try await withModel { model in
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            for gap in [0.1, 1.0, 1.5, 2.0, 2.1, 3.0] {
+                runs.removeAll()
+                self.naturalPause(model, "Show chat.", "Next track", gap: gap, mode: "same", endedBeforeSuffix: true)
+                XCTAssertEqual(runs, [PhraseSlot.nextTrackPhrase.rawValue], "Expired title cannot swallow a separate command")
+            }
+            for left in ["Show chat", "Show chat\n"] {
+                runs.removeAll()
+                self.naturalPause(model, left, "Next track", gap: 1.5, mode: "same")
+                XCTAssertEqual(runs, [PhraseSlot.showChatPhrase.rawValue], "A genuine title may contain another command's words")
+            }
+            let command = try XCTUnwrap(HomeCommand.containing(.showChatPhrase))
+            model.setCommandEnabled(false, command: command)
+            defer { model.setCommandEnabled(true, command: command) }
+            for gap in [1.0, 3.0] {
+                runs.removeAll()
+                self.naturalPause(model, "Show chat.", "Next track", gap: gap, mode: "same", endedBeforeSuffix: true)
+                XCTAssertEqual(runs, [PhraseSlot.nextTrackPhrase.rawValue], "Disabling chat navigation must not enable an accidental app request")
+            }
+        }
+    }
+
+    func testAnAppClaimCannotSeedANewChatPrefix() async throws {
+        try await withModel { model in
+            var actions: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in actions.append(action) })
+            var desktop = DesktopCommands.Environment()
+            desktop.session = { .interactive }
+            desktop.running = { [AppCandidate(id: "fixture.show", names: ["Show"], url: nil, pid: 123)] }
+            desktop.installed = { [] }
+            desktop.activate = { _ in XCTFail("No activation"); return false }
+            desktop.open = { _ in XCTFail("No launch"); return false }
+            model.desktopCommands = DesktopCommands(environment: desktop)
+            let now = Diagnostics.now
+            let initial: [CommandRecognitionContext.Span] = [("open", 1, 1.2), ("app", 1.3, 1.5), ("show", 3, 3.2)]
+            _ = model.commandFixtureFrame("Open app Show", reset: true, timings: initial,
+                capturedAt: now - 0.7, inputAudioTime: 3.2, liveDeadline: now + 5)
+            XCTAssertEqual(actions, ["app"])
+            let later = initial + [("chat", 3.3, 3.5), ("fixture", 3.6, 3.9)]
+            _ = model.commandFixtureFrame("Open app Show Chat fixture", timings: later, finalized: true,
+                capturedAt: now, inputAudioTime: 3.9, liveDeadline: now + 5)
+            _ = model.commandFixtureFrame("Open app Show Chat fixture.", timings: later, finalized: true,
+                capturedAt: now, inputAudioTime: 3.9, liveDeadline: now + 5)
+            XCTAssertEqual(actions, ["app"], "A prior app's spoken name cannot become a new chat command")
+        }
+    }
+
+    func testCatalogPrimaryPrecedenceSurvivesAlternateNameWait() async throws {
+        for hasPrimary in [false, true] {
+            try await withModel { model in
+                var selected: [String] = []
+                var completion: CheckedContinuation<[AppCandidate], Never>?
+                defer { completion?.resume(returning: []) }
+                let alternate = AppCandidate(id: "fixture.app-store", names: ["App Store"], url: nil, pid: 123)
+                let primary = AppCandidate(id: "fixture.store", names: ["Store"], url: URL(fileURLWithPath: "/absent/Store.app"), pid: nil)
+                var desktop = DesktopCommands.Environment()
+                desktop.session = { .interactive }
+                desktop.running = { [alternate] }
+                desktop.installed = { await withCheckedContinuation { completion = $0 } }
+                desktop.activate = { app in selected.append(app.id); return true }
+                desktop.open = { app in selected.append(app.id); return true }
+                desktop.verify = { _ in true }
+                desktop.isFrontmost = { selected.last == $0.id }
+                desktop.reveal = { _ in true }
+                desktop.sleep = { _ in }
+                model.desktopCommands = DesktopCommands(environment: desktop)
+                self.naturalPause(model, "Open app", "store", gap: 1.5, mode: "same")
+                let started = Diagnostics.now + 1
+                while completion == nil, Diagnostics.now < started { await Task.yield() }
+                let reply = try XCTUnwrap(completion)
+                XCTAssertTrue(selected.isEmpty, "A running alternate cannot outrun a still-unknown primary")
+                completion = nil
+                reply.resume(returning: hasPrimary ? [primary] : [])
+                let settled = Diagnostics.now + 2
+                while (selected.isEmpty || model.busy), Diagnostics.now < settled { await Task.yield() }
+                XCTAssertEqual(selected, [hasPrimary ? primary.id : alternate.id], "Catalog timing must not change primary-name precedence")
+            }
+        }
+    }
+
+    func testColdCatalogDefersNestedTitleUntilAppNameIsKnown() async throws {
+        try await withModel { model in
+            var actions: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in actions.append(action) })
+            let cases: [(String, Bool, Double?)] = [("Open app", true, nil), ("Open", true, nil), ("Open", false, nil),
+                ("Open app", true, 1.2), ("Open", true, 1.2), ("Open", false, 1.2)]
+            for (opener, matchesApp, gapInsideName) in cases {
+                actions.removeAll()
+                var completion: CheckedContinuation<[AppCandidate], Never>?
+                defer { completion?.resume(returning: []) }
+                var desktop = DesktopCommands.Environment()
+                desktop.session = { .interactive }
+                desktop.running = { [] }
+                desktop.installed = { await withCheckedContinuation { completion = $0 } }
+                desktop.activate = { _ in XCTFail("No activation"); return false }
+                desktop.open = { _ in XCTFail("No launch"); return false }
+                model.desktopCommands = DesktopCommands(environment: desktop)
+                self.naturalPause(model, opener, "Show Chat Recipes", gap: gapInsideName == nil ? 1.5 : 1,
+                    mode: "same", rightInternalGap: gapInsideName)
+                XCTAssertFalse(actions.contains(PhraseSlot.showChatPhrase.rawValue), "No title may run while its possible app name is unresolved")
+                XCTAssertTrue(actions.isEmpty, "A conflicting app and title wait for the existing catalog lookup")
+                let started = Diagnostics.now + 1
+                while completion == nil, Diagnostics.now < started { await Task.yield() }
+                let reply = try XCTUnwrap(completion)
+                completion = nil
+                reply.resume(returning: matchesApp ? [AppCandidate(id: "fixture.recipes", names: ["Show Chat Recipes"],
+                    url: URL(fileURLWithPath: "/absent/Fixture.app"), pid: nil)] : [])
+                let settled = Diagnostics.now + 2
+                while (actions.isEmpty || model.desktopCommands.nameLookupPending), Diagnostics.now < settled { await Task.yield() }
+                XCTAssertEqual(actions, [matchesApp ? "app" : PhraseSlot.showChatPhrase.rawValue],
+                    "The same genuine final selects one resolved owner")
+            }
+        }
+    }
+
+    func testExplicitUnknownAppNameDoesNotBecomeChatNavigationAtEarlyFinal() async throws {
+        for backend in [SpeechModel.nemotron560, .parakeet320, .appleLocal] {
+            for earlyFinal in [false, true] {
+                try await withModel { model in
+                    model.commandFixtureRunningModel(backend)
+                    var actions: [String] = []
+                    XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in actions.append(action) })
+                    var desktop = DesktopCommands.Environment()
+                    desktop.session = { .interactive }
+                    desktop.running = { [] }
+                    desktop.installed = { [] }
+                    desktop.activate = { _ in XCTFail("No activation"); return false }
+                    desktop.open = { _ in XCTFail("No launch"); return false }
+                    model.desktopCommands = DesktopCommands(environment: desktop)
+                    _ = model.desktopCommands.commandNames(spellings: .init()) {}
+                    let loaded = Diagnostics.now + 1
+                    while model.desktopCommands.nameLookupPending, Diagnostics.now < loaded { await Task.yield() }
+                    XCTAssertFalse(model.desktopCommands.nameLookupPending)
+                    let now = Diagnostics.now, left = self.prefixSpans("Open app")
+                    let right = self.prefixSpans("Show Chat Recipes")
+                    let offset = left.last!.end + 1.5 - right.first!.start
+                    let spans = left + right.map { (word: $0.word, start: $0.start + offset, end: $0.end + offset) }
+                    let text = "Open app Show Chat Recipes"
+                    _ = model.commandFixtureFrame(text, reset: true, timings: spans,
+                        capturedAt: now - 0.6, inputAudioTime: spans.last!.end, liveDeadline: now + 5)
+                    model.commandFixtureQuiet(seconds: 0.6, capturedAt: now,
+                        inputTime: spans.last!.end + 0.6, deadline: now + 5, nativeCustomGrouping: false)
+                    if earlyFinal {
+                        _ = model.commandFixtureFrame(text, timings: spans, finalized: true,
+                            capturedAt: now, inputAudioTime: spans.last!.end + 0.6, liveDeadline: now + 5)
+                    }
+                    XCTAssertTrue(actions.isEmpty, "An explicit app name keeps its words before settling: \(backend.rawValue)")
+                    model.commandFixtureQuiet(seconds: 0.3, capturedAt: now + 0.3,
+                        inputTime: spans.last!.end + 0.9, deadline: now + 5, nativeCustomGrouping: false)
+                    _ = model.commandFixtureFrame(text, timings: spans, finalized: true,
+                        capturedAt: now + 0.3, inputAudioTime: spans.last!.end + 0.9, liveDeadline: now + 5)
+                    XCTAssertEqual(actions, ["app"], "Only the explicit app request may be submitted: \(backend.rawValue)")
+                }
+            }
+        }
+    }
+
+    func testAppleNativeFinalSegmentsKeepOneUnfinishedCustomPhrase() async throws {
+        guard #available(macOS 26.0, *) else { throw XCTSkip("Apple SpeechAnalyzer requires macOS 26") }
+        try await withModel { model in
+            model.commandFixtureRunningModel(.appleLocal)
+            let original = try XCTUnwrap(model.customCommands)
+            let command = CustomScriptPhrases.Command(name: "Apple multipart final", phrases: ["Fixture green canvas"],
+                executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+            try model.saveCustomCommand(command, at: nil, replacing: original)
+            defer { if let current = model.customCommands, let index = current.firstIndex(of: command) {
+                try? model.removeCustomCommand(at: index, replacing: current)
+            } }
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true))
+            for gap in [1.0, 1.5, 2.0, 2.1, 3.0] {
+                runs.removeAll()
+                let provider = AppleLocalSpeech()
+                await provider.commandFixtureInput(format: format, processed: 0.1) {}
+                let firstBuffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1600))
+                firstBuffer.frameLength = 1600
+                firstBuffer.int16ChannelData![0].update(repeating: 0, count: 1600)
+                await provider.commandFixtureResult("Fixture", timings: [("fixture", 0.1, 0.2)], final: true)
+                let first = try await provider.consume(firstBuffer)
+                let count = AVAudioFrameCount(((gap + 0.24) * 16_000).rounded())
+                let nextBuffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count))
+                nextBuffer.frameLength = count
+                nextBuffer.int16ChannelData![0].update(repeating: 0, count: Int(count))
+                await provider.commandFixtureResult("green canvas", timings: [("green", 0.2 + gap, 0.3 + gap),
+                    ("canvas", 0.34 + gap, 0.44 + gap)], final: true)
+                let next = try await provider.consume(nextBuffer)
+                await provider.close()
+                XCTAssertEqual(next.text, "Fixture green canvas")
+                XCTAssertEqual(next.completedCommandUtterances.map(\.wordRange), [1..<3])
+                let now = Diagnostics.now
+                try self.publishApple(first, model, reset: true, host: now - gap - 0.24)
+                XCTAssertTrue(runs.isEmpty)
+                try self.publishApple(next, model, host: now)
+                XCTAssertEqual(runs, gap <= 2 ? ["customScript"] : [], "Native Apple final gap \(gap)")
+                try self.publishApple(next, model, host: now)
+                XCTAssertEqual(runs, gap <= 2 ? ["customScript"] : [], "A repeated native final must not replay")
+            }
+            let alias = CustomScriptPhrases.Command(name: "Apple completed alias", phrases: ["Fixture"],
+                executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+            try model.saveCustomCommand(alias, at: nil, replacing: try XCTUnwrap(model.customCommands))
+            defer { if let current = model.customCommands, let index = current.firstIndex(of: alias) {
+                try? model.removeCustomCommand(at: index, replacing: current)
+            } }
+            let provider = AppleLocalSpeech()
+            await provider.commandFixtureInput(format: format, processed: 1.44) {}
+            await provider.commandFixtureResult("Fixture", timings: [("fixture", 0.1, 0.2)], final: true)
+            await provider.commandFixtureResult("green canvas", timings: [("green", 1.2, 1.3), ("canvas", 1.34, 1.44)], final: true)
+            let empty = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1))
+            empty.frameLength = 0
+            let batch = try await provider.consume(empty)
+            await provider.close()
+            XCTAssertEqual(batch.completedCommandUtterances.map(\.wordRange), [0..<1, 1..<3])
+            runs.removeAll()
+            try self.publishApple(batch, model, reset: true, host: Diagnostics.now)
+            XCTAssertEqual(runs, ["customScript"], "A complete earlier alias in the same native batch must not also become a longer command")
+        }
+    }
+
+    func testFinalizedValuePauseCannotReopenOldOrCompletedActions() async throws {
+        try await withModel { model in
+            var runs: [(String, String)] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, target, _ in runs.append((action, target)) })
+            for mode in ["same", "rollover", "pause"] {
+                for gap in [2.1, 3.0] {
+                    runs.removeAll()
+                    self.naturalPause(model, "Spotify volume plus", "ten", gap: gap, mode: mode, endedBeforeSuffix: true)
+                    XCTAssertTrue(runs.isEmpty, "Finalized unanswered value expires after real two-second gap: \(gap), \(mode)")
+                }
+                runs.removeAll()
+                self.naturalPause(model, "Spotify volume plus ten", "twenty", gap: 1, mode: mode, endedBeforeSuffix: true)
+                XCTAssertEqual(runs.map(\.0), ["spotifyVolumePhrase"], "A completed relative action stays once-only")
+                XCTAssertEqual(runs.map(\.1), ["relative:10"], "Later words cannot revise a completed relative action")
+            }
+        }
+    }
+
+    func testAppleSuffixAliasDoesNotReplaceWholeCustomRequest() async throws {
+        guard #available(macOS 26.0, *) else { throw XCTSkip("Apple SpeechAnalyzer requires macOS 26") }
+        try await withModel { model in
+            model.commandFixtureRunningModel(.appleLocal)
+            let whole = CustomScriptPhrases.Command(name: "Apple whole request", phrases: ["Fixture green canvas"],
+                executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+            let suffix = CustomScriptPhrases.Command(name: "Apple independent suffix", phrases: ["green canvas"],
+                executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+            for command in [whole, suffix] {
+                try model.saveCustomCommand(command, at: nil, replacing: try XCTUnwrap(model.customCommands))
+            }
+            defer { for command in [whole, suffix] {
+                if let current = model.customCommands, let index = current.firstIndex(of: command) {
+                    try? model.removeCustomCommand(at: index, replacing: current)
+                }
+            } }
+            var targets: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, target, _ in
+                XCTAssertEqual(action, "customScript"); targets.append(target)
+            })
+            let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true))
+            for coalesced in [false, true] {
+                targets.removeAll()
+                let provider = AppleLocalSpeech()
+                await provider.commandFixtureInput(format: format, processed: 0.1) {}
+                await provider.commandFixtureResult("Fixture", timings: [("fixture", 0.1, 0.2)], final: true)
+                let now = Diagnostics.now
+                if !coalesced {
+                    let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1600))
+                    buffer.frameLength = 1600; buffer.int16ChannelData![0].update(repeating: 0, count: 1600)
+                    try self.publishApple(try await provider.consume(buffer), model, reset: true, host: now - 1.24)
+                    XCTAssertTrue(targets.isEmpty)
+                }
+                await provider.commandFixtureResult("green canvas", timings: [("green", 1.2, 1.3), ("canvas", 1.34, 1.44)], final: true)
+                let count = AVAudioFrameCount((coalesced ? 1.34 : 1.24) * 16_000)
+                let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count))
+                buffer.frameLength = count; buffer.int16ChannelData![0].update(repeating: 0, count: Int(count))
+                let completed = try await provider.consume(buffer)
+                await provider.close()
+                try self.publishApple(completed, model, reset: coalesced, host: now)
+                XCTAssertEqual(targets, [try whole.soundIdentity.key()], "One whole request wins over its suffix alias, coalesced=\(coalesced)")
+            }
+        }
+    }
+
+    func testMixedCustomPhraseKeepsItsInternalNaturalPause() async throws {
+        try await withModel { model in
+            let original = try XCTUnwrap(model.customCommands)
+            let command = CustomScriptPhrases.Command(name: "Fixture mixed pause", phrases: ["Fixture green canvas"],
+                executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+            try model.saveCustomCommand(command, at: nil, replacing: original)
+            defer { if let current = model.customCommands, let index = current.firstIndex(of: command) {
+                try? model.removeCustomCommand(at: index, replacing: current)
+            } }
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            for gap in [1.0, 1.5, 2.0] {
+                runs.removeAll()
+                let now = Diagnostics.now
+                let words = ["ordinary", "fixture", "green", "canvas", "talk"]
+                let starts = [0.1, 1.1, 1.2 + gap, 1.4 + gap, 2.4 + gap]
+                let spans = zip(words, starts).map { (word: $0.0, start: $0.1, end: $0.1 + 0.1) }
+                _ = model.commandFixtureFrame(words.joined(separator: " "), reset: true, timings: spans,
+                    capturedAt: now - 0.8, inputAudioTime: spans.last!.end, liveDeadline: now + 5,
+                    nativeCustomGrouping: true)
+                model.commandFixtureQuiet(seconds: 0.8, capturedAt: now, inputTime: spans.last!.end + 0.8,
+                    deadline: now + 5, nativeCustomGrouping: true)
+                XCTAssertTrue(runs.isEmpty, "The existing two-second finality delay still applies")
+                model.commandFixtureQuiet(seconds: 0.3, capturedAt: now + 0.3, inputTime: spans.last!.end + 1.1,
+                    deadline: now + 5, nativeCustomGrouping: true)
+                XCTAssertEqual(runs, ["customScript"], "Mixed custom literal, gap=\(gap)")
+                model.commandFixtureQuiet(seconds: 0.1, capturedAt: now + 0.4, inputTime: spans.last!.end + 1.2,
+                    deadline: now + 5, nativeCustomGrouping: true)
+                XCTAssertEqual(runs.count, 1, "Repeated quiet cannot execute it twice")
+            }
+        }
+    }
+
+    private func naturalPause(_ model: GateModel, _ left: String, _ right: String, gap: Double, mode: String,
+                              customGrouping: Bool? = nil, endedBeforeSuffix: Bool = false, rightInternalGap: Double? = nil) {
+        _ = model.commandFixtureFrame("", reset: true)
+        let now = Diagnostics.now - 0.9, old = prefixSpans(left)
+        var fresh = prefixSpans(right)
+        if let rightInternalGap, fresh.count > 1 {
+            let shift = rightInternalGap - (fresh[1].start - fresh[0].end)
+            for index in 1..<fresh.count { fresh[index].start += shift; fresh[index].end += shift }
+        }
+        let duration = fresh.last!.end - fresh.first!.start
+        let firstCapture = now - gap - duration
+        _ = model.commandFixtureFrame(left, timings: old, capturedAt: firstCapture,
+            inputAudioTime: old.last!.end, liveDeadline: now + 5, nativeCustomGrouping: customGrouping)
+        model.commandFixtureQuiet(seconds: gap, capturedAt: now - duration,
+            inputTime: old.last!.end + gap, deadline: now + 5, nativeCustomGrouping: customGrouping ?? false)
+        if endedBeforeSuffix {
+            let nativeFinal = model.runningSpeechModel == .appleLocal
+            _ = model.commandFixtureFrame(left, timings: old, finalized: true,
+                capturedAt: now - duration, inputAudioTime: old.last!.end + gap, liveDeadline: now + 5,
+                completedCustom: nativeFinal ? [.init(left)] : [], genuineFinalCount: nativeFinal ? 1 : nil,
+                finalizedWordCount: nativeFinal ? old.count : nil)
+        }
+        if mode != "same" {
+            _ = model.commandFixtureBoundary(pause: mode == "pause" ? min(gap, 2) : nil,
+                capturedAt: now - duration, inputAudioTime: old.last!.end + gap,
+                continuousRollover: mode == "rollover")
+        }
+        let text = mode == "same" ? left + " " + right : right
+        let spans = mode == "same" ? old + fresh.map { (word: $0.word,
+            start: old.last!.end + gap + $0.start - fresh.first!.start,
+            end: old.last!.end + gap + $0.end - fresh.first!.start) } : fresh
+        _ = model.commandFixtureFrame(text, timings: spans, finalized: true,
+            capturedAt: now, inputAudioTime: spans.last!.end, liveDeadline: now + 5,
+            completedCustom: customGrouping == nil ? [] : [.init(text)], nativeCustomGrouping: customGrouping)
+        _ = model.commandFixtureFrame(text + ".", timings: spans, finalized: true,
+            capturedAt: now, inputAudioTime: spans.last!.end, liveDeadline: now + 5, nativeCustomGrouping: customGrouping)
+        // Bare app names retain their original post-name settling policy. This
+        // advances only the inert audio clock; it adds no real sleep or latency.
+        model.commandFixtureQuiet(seconds: 0.9, capturedAt: now + 0.9,
+            inputTime: spans.last!.end + 0.9, deadline: now + 5,
+            nativeCustomGrouping: customGrouping ?? false)
+    }
+
     // Exercise the real listener → GateModel → receipt path with an injected
     // unavailable player, never real Spotify. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
     func testSpotifyPrefixSurvivesOnlyContinuousRolloverOnce() async throws {

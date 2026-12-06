@@ -235,14 +235,14 @@ import SwiftUI
     // Every speech action supplies its normal replay route here. New actions cannot opt out
     // accidentally: the callback is required, while the user's per-command toggle defaults on. — GPT-6.1 Sol
     func reserveSpeech(_ action: String, target: String = "", range: Range<Int>?, discard: Bool = false,
-                               finalizedArgument: Bool = false, revealHome: Bool = true, serialGroup: String? = nil, repeatCounts: Bool? = nil,
+                               finalizedArgument: Bool = false, measuredFinalizationWait: Double = 0, revealHome: Bool = true, serialGroup: String? = nil, repeatCounts: Bool? = nil,
                                onReserved: (UUID) -> Void = { _ in },
                                repeatAction: @escaping (UUID) -> Void) -> UUID? {
         guard let range, commandContext.permitsNewOccurrence(in: range, allowsFreshCount: repeatCounts != false) else { return nil }
         let frozenEnd = range.upperBound <= commandContext.prefixCount ? commandContext.hostEnd(of: range) : nil
         let freshRange = commandContext.currentRange(range)
         guard frozenEnd != nil || !freshRange.isEmpty else { return nil }
-        commandContext.claim(range, isCustom: action == "customScript")
+        commandContext.claim(range, action: action)
         let command = repetitionKey(action)
         guard !commandAvailability.disabledIDs.contains(command) else { return nil }
         // Showing what was heard is independent of dispatch: failed or already-covered
@@ -267,7 +267,8 @@ import SwiftUI
             && runningSpeechModel.usesTimedCommandGrouping
         let waitedAfterRollover = frozenEnd != nil && commandContext.quietCompleted
             && (!finalizedCustomUtterance || runningSpeechModel.usesTimedCommandGrouping || commandContext.hasNativeQuietCompletion)
-        let finalizationPause = waitedForModel || waitedAfterRollover ? SpeechOnset.pauseSeconds : 0
+        let finalizationPause = waitedForModel || waitedAfterRollover ? SpeechOnset.pauseSeconds
+            : min(max(0, measuredFinalizationWait), SpeechOnset.pauseSeconds)
         let dispatchBefore = SpeechFrameFreshness.commandDeadline(frameDeadline: listener.liveFrameDeadline,
             modelAge: age, finalizationPause: finalizationPause)
         let expired = dispatchBefore.map({ Diagnostics.now <= $0 }) == false
@@ -821,6 +822,9 @@ import SwiftUI
             plurals: similarPhrases && commandPlurals.isEnabled(.switchInputPhrase),
             owners: speakerOutputConflictingPhrases + configuredSpeakerCommands.map(\.pattern), literalPhrases: customLiteralPhrases)
         activeSwitchInputCommands = commandAvailability.isEnabled(.switchInputPhrase) ? configuredSwitchInputCommands : []
+    }
+    private var showChatPrefixes: [PhrasePattern] {
+        (configuredPatterns[.showChatPhrase] ?? []).filter { !customOwnsNewStockPhrase($0, slot: .showChatPhrase) }
     }
     private var showChatDetector = ShowChatPhrase()
     private var showChatTask: Task<Void, Never>?
@@ -1583,6 +1587,7 @@ import SwiftUI
         }
         loadCustomScriptPhrases()
         listener.commandRecognitionContext = { [weak self] in self?.commandContext }
+        listener.customCommandPhrases = { [weak self] in self?.customScriptPhrases }
         listener.matchesCustomCommandPhrase = { [weak self] phrase in
             self?.customScriptPhrases?.command(for: phrase) != nil
         }
@@ -1958,32 +1963,38 @@ import SwiftUI
         if let message = result.message { lastEvent = message; desktopCommandStatus = message }
     }
     // App commands run one after another in spoken order; each heard occurrence acts once.
-    private func checkAppCommands() {
-        let appCommands = appCommandDetector.poll(switchPrefixes: patterns(for: .switchAppPhrase), openPrefixes: patterns(for: .openAppPhrase),
+    private func pollAppCommands(_ detector: inout AppCommandDetector,
+                                 onDecision: ((AppCommandKind, String, AppCommandDetector.Evidence) -> Void)? = nil) -> [AppCommandCandidate] {
+        detector.poll(switchPrefixes: patterns(for: .switchAppPhrase), openPrefixes: patterns(for: .openAppPhrase),
             reserved: patterns(for: .showVoicePhrase) + patterns(for: .showTranscriptionPhrase) + patterns(for: .switchInputPhrase)
                 + activeSwitchInputCommands.map(\.pattern) + activeSpeakerCommands.map(\.pattern),
-            reservedSwitchPrefixes: activeSpeakerPrefixes,
+            reservedAppPrefixes: showChatPrefixes, reservedSwitchPrefixes: activeSpeakerPrefixes,
             immediateSwitchNames: desktopCommands.commandNames(spellings: appNameSpellings) { [weak self] in
                 guard let self, !self.quitting, self.enabled, !self.notificationReplies.interceptsSpeech else { return }
+                let hadChatPrefix = self.showChatDetector.protectsCommands
                 self.appCommandDetector.recheckNames()
-                self.checkStandaloneWake()
+                self.updateCommandOwners()
+                let releasedChat = !hadChatPrefix && self.showChatDetector.protectsCommands
+                self.checkStandaloneWake(utteranceEnded: releasedChat && self.commandContext.finalized)
             },
-            nameLookupPending: desktopCommands.nameLookupPending,
-            onDecision: { command, decision, evidence in
-                // Counts and timing only, never words: separates a missed pause from discussion.
-                var numbers = ["left_words": Double(evidence.leftWords), "name_words": Double(evidence.nameWords)]
-                if let gap = evidence.gapBefore { numbers["gap_before_s"] = gap }
-                if let elapsed = evidence.elapsed { numbers["pause_after_s"] = elapsed }
-                Diagnostics.shared.record("desktop.app.evaluated", numbers: numbers,
-                    info: ["command": command.rawValue, "decision": decision, "timing": evidence.timing])
-            })
+            nameLookupPending: desktopCommands.nameLookupPending, onDecision: onDecision)
+    }
+    private func checkAppCommands() {
+        let appCommands = pollAppCommands(&appCommandDetector) { command, decision, evidence in
+            // Counts and timing only, never words: separates a missed pause from discussion.
+            var numbers = ["left_words": Double(evidence.leftWords), "name_words": Double(evidence.nameWords)]
+            if let gap = evidence.gapBefore { numbers["gap_before_s"] = gap }
+            if let elapsed = evidence.elapsed { numbers["pause_after_s"] = elapsed }
+            Diagnostics.shared.record("desktop.app.evaluated", numbers: numbers,
+                info: ["command": command.rawValue, "decision": decision, "timing": evidence.timing])
+        }
         if !appCommands.isEmpty, !quitting { performAppCommands(appCommands) }
     }
     private func performAppCommands(_ candidates: [AppCommandCandidate], receipt: UUID? = nil) {
         for candidate in candidates {
             let target = appNameSpellings.commandTarget(candidate.name)
             guard let id = receipt ?? reserveSpeech("app", target: target, range: candidate.wordRange,
-                repeatAction: { [weak self] id in
+                measuredFinalizationWait: candidate.measuredNameWait, repeatAction: { [weak self] id in
                     guard let self else { return }
                     let root = self.repetitions.root(for: id) ?? id
                     self.performAppCommands([self.repeatAppTargets[root] ?? candidate], receipt: id)
@@ -3377,9 +3388,19 @@ import SwiftUI
         let commandSequence = DirectCommandSequence(text: text, timings: timings,
             patterns: PhraseSlot.allCases.flatMap { patterns(for: $0) }, completeArguments: completeArguments, croppedProtectedLead: commandContext.croppedProtectedLead)
         commandContext.sequence = commandSequence
-        showChatDetector.update(text, at: Diagnostics.now,
-            patterns: (configuredPatterns[.showChatPhrase] ?? []).filter { !customOwnsNewStockPhrase($0, slot: .showChatPhrase) }, timings: timings)
         let occurrenceTimings = commandContext.occurrenceTimings
+        showChatDetector.update(text, at: Diagnostics.now, patterns: showChatPrefixes, timings: timings) { range in
+            // A pause in “Open app Show Chat” may make the name sound like a new command.
+            // Ask the app parser about that occurrence without consuming or dispatching it.
+            if commandContext.claimedByApp(in: range) { return true }
+            var preview = appCommandDetector
+            preview.update(text, at: Diagnostics.now, timings: timings, occurrenceTimings: occurrenceTimings)
+            let candidates = pollAppCommands(&preview)
+            return candidates.contains { candidate in
+                guard let app = candidate.wordRange else { return false }
+                return app.lowerBound < range.lowerBound && app.overlaps(range)
+            } || preview.holdsPendingAppName(containing: range)
+        }
         let ambientText = showChatDetector.protectsCommands ? "" : text
         let ambientTimings = showChatDetector.protectsCommands ? [] : timings
         // Use the same phrase and mention rules while Agent Flow records. Its

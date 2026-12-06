@@ -19,7 +19,40 @@ import Foundation
         core.audioStarted(); core.audioEnded(at: 10, completed: true, now: 10)
         return core
     }
+    static func naturalMultipartPauses() {
+        for gap in [1.0, 1.5, 2.0] {
+            for split in [false, true] {
+                for (first, expected) in [("End", "end-reply"), ("Cancel", "cancel-reply")] {
+                    var core = waiting()
+                    core.observe(recognition("Reply yes", times: [11, 11.2]), now: 11.5)
+                    let batch = UUID(), last = 21.1 + gap
+                    if split {
+                        core.observe(recognition(first, times: [21], batch: batch), now: 21.1)
+                        check(core.phase == .composing, "A partial notification control must not finish")
+                        core.observe(recognition("reply", times: [last]), now: last + 0.3)
+                    } else {
+                        core.observe(recognition(first + " reply", times: [21, last], batch: batch), now: last + 0.3)
+                    }
+                    check(core.reason == expected, "Notification \(first) pause \(gap), split=\(split)")
+                    check(first != "End" || core.body == "yes", "Internal control words stay out of the reply body")
+                }
+            }
+        }
+        for split in [false, true] {
+            var core = waiting()
+            core.observe(recognition("Reply yes", times: [11, 11.2]), now: 11.5)
+            if split {
+                core.observe(recognition("End.", times: [21]), now: 21.1)
+                core.observe(recognition("reply", times: [22.6]), now: 23)
+            } else {
+                core.observe(recognition("End. reply", times: [21, 22.6]), now: 23)
+            }
+            check(core.phase == .composing && !core.canDispatch, "Written sentences remain separate notification speech")
+        }
+    }
+
     static func main() {
+        naturalMultipartPauses()
         // A complete separate wake may leave an unused notification opportunity.
         // It must never release actual/pending replies or announcement audio.
         // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol

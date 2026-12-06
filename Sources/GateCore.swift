@@ -1051,7 +1051,12 @@ struct PhrasePattern: Equatable {
             let next = tokens[safe: match.end]
             switch slot {
             case .rewindVideoPhrase:
-                return RewindDuration.argument(rewindWords(after: match.end), after: match.end) != .invalid
+                switch RewindDuration.argument(rewindWords(after: match.end), after: match.end) {
+                case .bare: return true
+                case .invalid: return false
+                case .seconds(_, let end, _):
+                    return PhraseMatcher.closeInTime(start: match.start, end: end, tokens: tokens, timings: timings)
+                }
             case .codexWidthHalfPhrase, .codexWidePhrase:
                 // A following validated command closes this fixed preset without a
                 // pause. Ordinary target-taking prose keeps the original guard. — GPT-6.1 Sol
@@ -1486,13 +1491,7 @@ struct PhraseMatcher {
     // Ethan's "hello ... much later ... chat" must not become a command.
     // These are model audio timestamps when exposed, with observed revision
     // times as fallback. StandaloneWake owns the separate post-keyword pause.
-    // `pauseJunction` marks the first word after the recognizer's own between-words
-    // re-prime in CommandRecognitionContext. That reset itself needs measured
-    // quiet, so the 1.5 s word gap can't hold at that one index. Only the measured
-    // quiet is excluded from the phrase's existing total duration; word order and the
-    // remaining duration still apply. Nil keeps every other caller unchanged. — Claude Opus 5.5
-    static let maximumWordGap = 1.5
-    static func maximumDuration(for wordCount: Int) -> Double { max(3, Double(wordCount) * maximumWordGap) }
+    static func maximumDuration(for wordCount: Int) -> Double { max(3, Double(wordCount) * CommandPhraseTiming.maximumWordGap) }
 
     static func closeInTime(start: Int, end: Int, tokens: [String],
                             timings: [(word: String, start: Double, end: Double)]?, pauseJunction: PauseJunction? = nil) -> Bool {
@@ -1502,12 +1501,15 @@ struct PhraseMatcher {
         guard phrase.allSatisfy({ $0.start.isFinite && $0.end.isFinite && $0.end >= $0.start }),
               let first = phrase.first, let last = phrase.last else { return false }
         let junction = pauseJunction.flatMap { $0.index > start && $0.index < end ? $0 : nil }
-        let boundaryQuiet = junction.map { min(max(0, timings[$0.index].start - timings[$0.index - 1].end), $0.quietSeconds) } ?? 0
-        guard last.end - first.start - boundaryQuiet <= maximumDuration(for: end - start) else { return false }
+        var silence = 0.0
         for index in (start + 1)..<end {
+            let gap = timings[index].start - timings[index - 1].end
+            let isJunction = junction?.index == index
             guard timings[index].start >= timings[index - 1].start,
-                  index == junction?.index || timings[index].start - timings[index - 1].end <= maximumWordGap else { return false }
+                  isJunction || CommandPhraseTiming.acceptsContinuationGap(gap) else { return false }
+            silence += CommandPhraseTiming.silenceAllowance(for: gap, quiet: isJunction ? junction?.quietSeconds ?? 0 : 0)
         }
+        guard last.end - first.start - silence <= maximumDuration(for: end - start) + 1e-9 else { return false }
         return true
     }
     // While Ethan dictates into Agent Flow, only a standalone "ByteChat" /

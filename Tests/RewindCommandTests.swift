@@ -122,6 +122,23 @@ import Foundation
         let commands = repeats.poll(at: 1, aliases: all, directOnly: true)
         check(commands.count == 1 && commands[0].range == 0..<4, "Duration is inside the receipt, repeat suffix outside")
         check(CommandRepetition.count(in: PhraseMatcher.words("Rewind video thirty seconds three times"), after: commands[0].range.upperBound) == .value(3, words: 2), "Explicit repeat stays a total, not a duration")
+        let timedRewind = all[.rewind]![0]
+        for phrase in ["rewind video by thirty seconds", "rewind video by twenty five seconds three times"] {
+            let words = PhraseMatcher.words(phrase)
+            for split in 2..<(words.firstIndex(of: "seconds")! + 1) {
+                for gap in [1.0, 1.5, 2.0, 2.1, 3.0] {
+                    var previousEnd = 0.0
+                    let timings: [SpeechOccurrenceTimings.Span] = words.enumerated().map { position, word in
+                        let start = previousEnd + (position == split ? gap : 0.1)
+                        previousEnd = start + 0.1
+                        return (word, start, previousEnd)
+                    }
+                    let range = timedRewind.matches(in: words, timings: timings).first
+                    check(range?.end == (gap <= 2 ? words.firstIndex(of: "seconds")! + 1 : nil),
+                          "The full explicit duration uses the actual gap and excludes the count: \(phrase), split=\(split), gap=\(gap)")
+                }
+            }
+        }
         var ended = initial("Rewind video thirty seconds. Bye Chat.")
         ended.cancelPending(aliases: all, endPatterns: [.init(slot: .sleepPhrase, text: "Bye Chat", similar: true, dictionaries: .init())])
         check(ended.poll(at: 1, aliases: all, directOnly: true, utteranceEnded: true).isEmpty, "End still cancels a pending rewind")

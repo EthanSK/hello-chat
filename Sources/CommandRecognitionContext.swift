@@ -43,7 +43,7 @@ struct CommandRecognitionContext {
     private var boundaryQuiet = 0.0
     private var eligibleForms: [Form]?
     private var restartForms: [Form] = []
-    private struct Claim { let words: Range<Int>; let audio: ClosedRange<Double>?; let isCustom: Bool }
+    private struct Claim { let words: Range<Int>; let audio: ClosedRange<Double>?; let action: String? }
     private var claims: [Claim] = []
     private var pendingQuiet = 0.0
     private(set) var canCompleteFrozen = false
@@ -86,9 +86,20 @@ struct CommandRecognitionContext {
     func claimedByBuiltIn(in range: Range<Int>) -> Bool {
         claimed(range, builtInsOnly: true)
     }
-    mutating func claim(_ range: Range<Int>, isCustom: Bool = false) {
+    func claimedByApp(in range: Range<Int>) -> Bool {
+        let audio = audioRange(range)
+        return claims.contains { claim in
+            guard claim.action == "app" else { return false }
+            switch (claim.audio, audio) {
+            case let (old?, current?): return SpeechOccurrenceTimings.overlaps(old, current)
+            case (nil, nil): return claim.words.overlaps(range)
+            default: return false
+            }
+        }
+    }
+    mutating func claim(_ range: Range<Int>, action: String? = nil) {
         let timing = audioRange(range)
-        claims.append(.init(words: range, audio: timing, isCustom: isCustom))
+        claims.append(.init(words: range, audio: timing, action: action))
     }
     private func audioRange(_ range: Range<Int>) -> ClosedRange<Double>? {
         guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= spans.count,
@@ -103,12 +114,12 @@ struct CommandRecognitionContext {
     private func claimed(_ range: Range<Int>, builtInsOnly: Bool = false) -> Bool {
         let audio = audioRange(range)
         return claims.contains { claim in
-            if builtInsOnly && claim.isCustom { return false }
+            if builtInsOnly && claim.action == "customScript" { return false }
             if let old = claim.audio, let audio { return SpeechOccurrenceTimings.overlaps(old, audio) }
             return claim.words.overlaps(range)
         }
     }
-    private var finalized = false
+    private(set) var finalized = false
     private var genuineUtteranceStart: Int? = 0
     private var previousFinalTrivia = ""
     var beginsUtteranceAtEndpoint: Bool { genuineUtteranceStart == spans.count }
@@ -261,10 +272,15 @@ struct CommandRecognitionContext {
         let earliest = max(time - credit, last.end)
         let quiet = min(max(0, earliest - last.end), max(0, pause))
         let length = spans.count - unfinished.start
+        let gap = earliest - last.end
+        let prefix = spans[unfinished.start...]
+        let silence = zip(prefix, prefix.dropFirst()).reduce(CommandPhraseTiming.silenceAllowance(for: gap, quiet: quiet)) {
+            $0 + CommandPhraseTiming.silenceAllowance(for: $1.1.start - $1.0.end)
+        }
         return unfinished.forms.contains { form in
             let count = max(form.words.count, length + 1)
-            return (form.preservesDevicePause && quiet > 0 || earliest - last.end - quiet <= PhraseMatcher.maximumWordGap)
-                && earliest - spans[unfinished.start].start - quiet <= PhraseMatcher.maximumDuration(for: count)
+            return (form.preservesDevicePause && quiet > 0 || CommandPhraseTiming.acceptsContinuationGap(gap, quiet: quiet))
+                && earliest - spans[unfinished.start].start - silence <= PhraseMatcher.maximumDuration(for: count) + 1e-9
         }
     }
 
@@ -335,11 +351,11 @@ struct CommandRecognitionContext {
                     audioRange(index..<(index + 1)).map { SpeechOccurrenceTimings.overlaps(old, $0) } == true
                 }
                 let words = covered.first.map { ($0 - trim)..<((covered.last ?? $0) + 1 - trim) } ?? 0..<0
-                return .init(words: words, audio: old, isCustom: claim.isCustom)
+                return .init(words: words, audio: old, action: claim.action)
             }
             guard claim.words.overlaps(retainedWords) else { return nil }
             return .init(words: (max(trim, claim.words.lowerBound) - trim)..<(min(retainedEnd, claim.words.upperBound) - trim),
-                         audio: claim.audio, isCustom: claim.isCustom)
+                         audio: claim.audio, action: claim.action)
         }
         frozenNativeWords = stableNativeWords.flatMap { proven in
             let retained = proven.clamped(to: retainedWords)
@@ -373,7 +389,7 @@ struct CommandRecognitionContext {
                 && zip(timings, timings.dropFirst()).allSatisfy { $0.start <= $1.start && $0.end <= $1.end }
             // A provider can first publish the right words without reliable spans.
             // Preserve the pending join for a later timed revision of this fragment.
-            if !aligned, let at = capturedAt, let last = previousLastHost, at - last <= PhraseMatcher.maximumWordGap + boundaryQuiet { needsFreshWords = true; return true }
+            if !aligned, let at = capturedAt, let last = previousLastHost, CommandPhraseTiming.acceptsContinuationGap(at - last, quiet: boundaryQuiet) { needsFreshWords = true; return true }
             let gap = timings.first.flatMap { first in anchor.flatMap { origin in previousLastHost.map { origin + first.start - $0 } } }
             let eligible = eligibleForms.map { forms in
                 let prefix = frozenSpans.dropFirst(eligibleStart).map(\.word), joined = prefix + words
@@ -384,14 +400,17 @@ struct CommandRecognitionContext {
                 }
             } ?? true
             let devicePause = eligibleForms?.contains(where: \.preservesDevicePause) == true && boundaryQuiet > 0
-            let maximumGap = devicePause ? boundaryQuiet + PhraseMatcher.maximumDuration(for: eligibleForms?.map { $0.words.count }.max() ?? frozenSpans.count + 1) : boundaryQuiet + PhraseMatcher.maximumWordGap
+            let gapAllowed = gap.map {
+                devicePause ? $0 <= boundaryQuiet + PhraseMatcher.maximumDuration(for: eligibleForms?.map { $0.words.count }.max() ?? frozenSpans.count + 1)
+                    : CommandPhraseTiming.acceptsContinuationGap($0, quiet: boundaryQuiet)
+            } ?? false
             let restarted = restartForms.contains { $0.relation(words[...]) == .complete }
             let freshCommand = independentFixedForms.contains { $0.relation(words[...]) == .complete }
             let abandonedArgument = freshCommand && eligibleForms?.allSatisfy { form in
                 form.takesArgument && !form.acceptsCommandWordsAsArgument
                     && form.relation(frozenSpans.dropFirst(eligibleStart).map(\.word)[...]) == .complete
             } == true
-            if aligned, eligible, !restarted, !abandonedArgument, let gap, gap >= -0.05, gap <= maximumGap {
+            if aligned, eligible, !restarted, !abandonedArgument, let gap, gap >= -0.05, gapAllowed {
                 junctionCredit = devicePause ? max(0, gap) : min(max(0, gap), boundaryQuiet)
                 // Only one measured junction is removed from detector clocks. The
                 // real total-duration and ordering policy is checked again on admission.
@@ -457,10 +476,19 @@ struct CommandRecognitionContext {
             timings: real, pauseJunction: .init(index: prefixCount, quietSeconds: boundaryQuiet))
     }
 
-    func nativeFinal(_ utterance: CustomCommandUtterance, matches: (String) -> Bool) -> CustomCommandUtterance? {
+    func nativeFinal(_ utterance: CustomCommandUtterance, registry: CustomScriptPhrases? = nil,
+                     earlierCustoms: [Range<Int>] = [], matches: (String) -> Bool) -> CustomCommandUtterance? {
         guard !needsFreshWords else { return nil }
         let fresh = Self.softLines(utterance.text)
         let range = (prefixCount + utterance.wordRange.lowerBound)..<(prefixCount + utterance.wordRange.upperBound)
+        if utterance.wordRange.lowerBound > 0, let registry, registry.longestKey > 0 {
+            let freshWords = PhraseMatcher.words(fresh)
+            guard range.upperBound <= spans.count, spans[range].map(\.word) == freshWords,
+                  !claimed(range), !earlierCustoms.contains(where: { $0.overlaps(range) }) else { return nil }
+            if let joined = continuedNativeCustom(freshWords.joined(), range: range, registry: registry, earlierCustoms: earlierCustoms) {
+                return joined
+            }
+        }
         guard hasPrefix, utterance.wordRange.lowerBound == 0 else { return .init(fresh, wordRange: range) }
         var detector = StandaloneWake()
         detector.update(text, at: 0, timings: spans)
@@ -473,5 +501,37 @@ struct CommandRecognitionContext {
         }
         guard detector.permitsDirectCommand(in: range) else { return nil }
         return .init(fresh, wordRange: range)
+    }
+
+    // Apple may finalize a required word before the rest of a saved literal.
+    // Prefer the eligible whole request, even if the latest segment is an alias
+    // on its own. An earlier completed occurrence keeps its original recording.
+    private func continuedNativeCustom(_ suffix: String, range: Range<Int>, registry: CustomScriptPhrases,
+                                       earlierCustoms: [Range<Int>]) -> CustomCommandUtterance? {
+        guard !suffix.isEmpty, suffix.count < registry.longestKey else { return nil }
+        let words = spans.map(\.word), physical = occurrenceTimings
+        var prefix = "", length = suffix.count
+        var whole: CustomCommandUtterance?
+        var detector = StandaloneWake()
+        detector.update(text, at: 0, timings: spans)
+        for start in stride(from: range.lowerBound - 1, through: 0, by: -1) {
+            length += words[start].count
+            if length > registry.longestKey || detector.sentenceStarts.contains(start + 1) { break }
+            prefix = words[start] + prefix
+            let full = start..<range.upperBound
+            guard registry.containsCompactKey(prefix + suffix), !claimed(full),
+                  !earlierCustoms.contains(where: { $0.overlaps(full) }),
+                  physical.hasMeasuredWords(in: full), detector.permitsDirectCommand(in: full),
+                  !detector.sentenceStarts.contains(where: { $0 > start && $0 < range.upperBound }),
+                  PhraseMatcher.closeInTime(start: start, end: range.upperBound, tokens: words, timings: physical.spans) else { continue }
+            let raw = Self.suffix(Self.prefix(text, wordCount: range.upperBound), startingAt: start)
+            let quotes = "\"“”‘’'"
+            guard Self.prefix(text, wordCount: start).last.map(quotes.contains) != true,
+                  Self.prefix(text, wordCount: range.lowerBound).last.map(quotes.contains) != true,
+                  raw.last.map(quotes.contains) != true,
+                  !raw.contains(where: { "\"“”‘".contains($0) }) else { continue }
+            whole = .init(words[full].joined(separator: " "), wordRange: full)
+        }
+        return whole
     }
 }

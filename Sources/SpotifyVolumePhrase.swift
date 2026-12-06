@@ -14,7 +14,7 @@ struct SpokenValuePhrase<Value: Equatable> {
         var invalid = false
         var countWords = 0
     }
-    private struct Occurrence { let id = UUID(); var prefix: Range<Int>; var audio: ClosedRange<Double>?; var value: Value?; var count = 1; var range: Range<Int>?; var finalized = false; var cancelled = false }
+    private struct Occurrence { let id = UUID(); var prefix: Range<Int>; var audio: ClosedRange<Double>?; var value: Value?; var count = 1; var range: Range<Int>?; var finalized = false; var incompleteFinalEnd: Double?; var cancelled = false }
     private var occurrenceClock = SpeechOccurrenceTimings()
     private var detector = StandaloneWake()
     private var text = ""
@@ -51,7 +51,15 @@ struct SpokenValuePhrase<Value: Equatable> {
         self.text = text; words = next; self.timings = timings
         detector.update(text, at: time, timings: timings, commandSequence: commandSequence, occurrenceTimings: occurrenceTimings)
     }
-    mutating func endUtterance() { for index in admitted.indices { admitted[index].finalized = true } }
+    mutating func endUtterance() {
+        let last = words.count - 1
+        let measuredEnd = last >= 0 && !detector.sentenceStarts.contains(words.count)
+            && occurrenceClock.hasMeasuredWords(in: last..<(last + 1)) ? occurrenceClock.spans[last].end : nil
+        for index in admitted.indices {
+            admitted[index].finalized = true
+            admitted[index].incompleteFinalEnd = admitted[index].value == nil ? measuredEnd : nil
+        }
+    }
     mutating func cancelPending(prefixes: [PhrasePattern], endPatterns: [PhrasePattern]) {
         let prefixes = recognitionPrefixes(prefixes)
         detector.cancelPending(patterns: prefixes, endPatterns: endPatterns)
@@ -89,7 +97,7 @@ struct SpokenValuePhrase<Value: Equatable> {
         var result: [Command] = []
         for index in admitted.indices {
             var occurrence = admitted[index]
-            guard !occurrence.cancelled, !occurrence.finalized else { continue }
+            guard !occurrence.cancelled, !occurrence.finalized || occurrence.incompleteFinalEnd != nil else { continue }
             guard let candidate = candidates.first(where: { $0.range.lowerBound == occurrence.prefix.lowerBound }),
                   detector.permitsDirectCommand(in: candidate.range) else {
                 onDecision?(candidates.contains(where: { $0.range.lowerBound == occurrence.prefix.lowerBound }) ? "rejected_context" : "no_valid_value")
@@ -99,6 +107,20 @@ struct SpokenValuePhrase<Value: Equatable> {
                         pattern: PhrasePattern(text: words[occurrence.prefix].joined(separator: " "), similar: false), revised: true, invalid: true))
                 }
                 continue
+            }
+            if let end = occurrence.incompleteFinalEnd {
+                // A model end can fall inside a natural pause. Only a formerly
+                // unanswered prefix and an actual word after that exact recording
+                // endpoint can complete it. Measure the full request on real audio.
+                let physical = occurrenceClock.spans
+                guard occurrenceClock.hasMeasuredWords(in: candidate.range),
+                      let oldLast = candidate.range.last(where: { abs(physical[$0].end - end) <= 1e-9 }),
+                      oldLast + 1 < candidate.range.upperBound, physical[oldLast + 1].start >= end,
+                      !detector.sentenceStarts.contains(oldLast + 1),
+                      PhraseMatcher.closeInTime(start: candidate.range.lowerBound, end: candidate.range.upperBound,
+                                                tokens: words, timings: physical) else { continue }
+                occurrence.finalized = false
+                occurrence.incompleteFinalEnd = nil
             }
             guard
                   occurrence.value != candidate.value || occurrence.count != candidate.count || occurrence.range != candidate.range else { continue }
@@ -145,7 +167,8 @@ struct SpokenValuePhrase<Value: Equatable> {
         return prefixes.filter { !$0.awaitsCustomArgumentContinuation(words) }.flatMap { $0.matches(in: words, timings: timings) }.compactMap { match in
             guard let parsed = parse(text, words, match.end), parsed.end > match.end, parsed.end <= words.count else { return nil }
             let range = match.start..<parsed.end
-            guard seen.insert(range).inserted else { return nil }
+            guard PhraseMatcher.closeInTime(start: range.lowerBound, end: range.upperBound, tokens: words, timings: timings),
+                  seen.insert(range).inserted else { return nil }
             let requested: Int, countWords: Int
             if case .value(let value, let used) = CommandRepetition.count(in: words, after: parsed.end), words[parsed.end + used - 1] == "times" { requested = value; countWords = used }
             else { requested = 1; countWords = 0 }

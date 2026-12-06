@@ -55,6 +55,32 @@ import Foundation
         let result = try String(contentsOf: directory.appendingPathComponent("result.txt"), encoding: .utf8)
         precondition(result == "one literal; argument\n", "Exactly one script invocation with literal arguments")
         precondition(finals.accept(start: 2.5, end: 3.0), "A new utterance may run the command again")
+        // Internal silence must not turn a saved multipart phrase into separate
+        // groups. Existing quiet finality and first-complete ownership still apply.
+        let multipart = try CustomScriptPhrases(entries: [.init(name: "Mixed pause fixture",
+            phrases: ["Fixture green canvas"], executable: "/usr/bin/true", arguments: nil, workingDirectory: nil)])
+        let matchesMultipart = { multipart.command(for: $0) != nil }
+        for gap in [1.0, 1.5, 2.0, 2.1, 3.0] {
+            var speech = TimedCustomSpeech()
+            let words = ["ordinary", "fixture", "green", "canvas", "talk"]
+            let starts = [0.1, 1.1, 1.2 + gap, 1.4 + gap, 2.4 + gap]
+            let spans = zip(words, starts).map { (word: $0.0, start: $0.1, end: $0.1 + 0.1) }
+            speech.update(words.joined(separator: " "), timings: spans, matches: matchesMultipart, registry: multipart)
+            precondition(speech.completed(through: spans[3].end + 1.9, quietFinals: [], matches: matchesMultipart).isEmpty,
+                "Internal matching does not bypass quiet finality")
+            let emitted = speech.completed(through: spans.last!.end + 1.1, quietFinals: [], matches: matchesMultipart)
+            precondition(emitted.map(\.text) == (gap <= 2 ? ["fixture green canvas"] : []), "Mixed literal gap \(gap)")
+            precondition(speech.completed(through: 10, quietFinals: [], matches: matchesMultipart).isEmpty, "No repeated mixed command")
+        }
+        let separate = try CustomScriptPhrases(entries: [.init(name: "Complete aliases fixture",
+            phrases: ["red", "green", "red green"], executable: "/usr/bin/true", arguments: nil, workingDirectory: nil)])
+        var distinct = TimedCustomSpeech()
+        let distinctWords = ["ordinary", "red", "green", "talk"]
+        let distinctTimes = zip(distinctWords, [0.1, 1.1, 2.1, 3.1]).map { (word: $0.0, start: $0.1, end: $0.1 + 0.1) }
+        let matchesSeparate = { separate.command(for: $0) != nil }
+        distinct.update(distinctWords.joined(separator: " "), timings: distinctTimes, matches: matchesSeparate, registry: separate)
+        precondition(distinct.completed(through: 8, quietFinals: [], matches: matchesSeparate).map(\.text) == ["red", "green"],
+            "Complete commands remain separate even when their combination is another saved phrase")
         var timed = TimedCustomSpeech()
         let first = [("fingerbot", 0.5, 1.1)]
         timed.update("Fingerbot", timings: first)

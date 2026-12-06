@@ -13,10 +13,13 @@ import Foundation
             (.cancel, commands.cancelReplyForms), (.stop, commands.stopSpeakingForms)]
 
         func feed(_ text: String, at start: Double, adapter: inout NotificationReplySpeech,
-                  core: inout NotificationReplyCore, stable: Bool = true) {
+                  core: inout NotificationReplyCore, stable: Bool = true, pauseAt: Int? = nil, gap: Double = 0.1) {
             let words = text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
-            let spans = words.enumerated().map { (word: $0.element, start: 1 + Double($0.offset) * 0.2, end: 1.1 + Double($0.offset) * 0.2) }
-            let duration = Double(words.count) * 0.2
+            let spans = words.enumerated().map { index, word in
+                let shift = pauseAt.map { index >= $0 ? gap - 0.1 : 0 } ?? 0
+                return (word: word, start: 1 + Double(index) * 0.2 + shift, end: 1.1 + Double(index) * 0.2 + shift)
+            }
+            let duration = spans.last!.end - 1 + 0.1
             let result = adapter.observe(text: text, timings: spans, inputTime: 1 + duration, capturedAt: start + duration,
                 finalWords: stable ? words.count : nil, ended: stable, revision: 1)
             if let result { core.observe(result, now: start + duration) }
@@ -48,6 +51,37 @@ import Foundation
                     adapter.boundary()
                     feed(words[split...].joined(separator: " "), at: 12 + Double(split) * 0.2, adapter: &adapter, core: &core)
                     check(core.acceptedControls.contains(control), "\(control.rawValue): reset split \(split)")
+                    for gap in [1.0, 1.5, 2.0, 2.1] {
+                        for resets in [false, true] {
+                            var (paused, pausedAdapter) = prepared(control)
+                            if resets {
+                                feed(words[..<split].joined(separator: " "), at: 12, adapter: &pausedAdapter, core: &paused)
+                                check(!paused.acceptedControls.contains(control), "A partial control never acts")
+                                pausedAdapter.boundary()
+                                feed(words[split...].joined(separator: " "), at: 12 + Double(split) * 0.2 - 0.1 + gap,
+                                     adapter: &pausedAdapter, core: &paused)
+                            } else {
+                                feed(words.joined(separator: " "), at: 12, adapter: &pausedAdapter, core: &paused,
+                                     pauseAt: split, gap: gap)
+                            }
+                            check(paused.acceptedControls.contains(control) == (gap <= 2),
+                                  "\(control.rawValue): gap\(gap), reset\(resets), split\(split)")
+                        }
+                    }
+                    for resets in [false, true] {
+                        var (punctuated, punctuatedAdapter) = prepared(control)
+                        if resets {
+                            feed(words[..<split].joined(separator: " ") + ".", at: 12,
+                                 adapter: &punctuatedAdapter, core: &punctuated)
+                            punctuatedAdapter.boundary()
+                            feed(words[split...].joined(separator: " "), at: 12 + Double(split) * 0.2 + 1.4,
+                                 adapter: &punctuatedAdapter, core: &punctuated)
+                        } else {
+                            feed(words[..<split].joined(separator: " ") + ". " + words[split...].joined(separator: " "),
+                                 at: 12, adapter: &punctuatedAdapter, core: &punctuated, pauseAt: split, gap: 1.5)
+                        }
+                        check(!punctuated.acceptedControls.contains(control), "Internal written stop remains separate: \(control), reset\(resets)")
+                    }
                 }
             }
         }

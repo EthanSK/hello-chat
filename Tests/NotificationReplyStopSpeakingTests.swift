@@ -60,7 +60,9 @@ import Foundation
         core.observe(recognition("End reply", [14, 14.2]), now: 14.5)
         check(core.canDispatch && core.body == "shut up is what I said", "Existing native End preserves spoken body words")
 
-        for times in [[9, 9.2], [9.9, 10.1], [11, 12], [12, 11], [15, 15.2]] {
+        // The requested natural pause is now valid through 2s. Keep this
+        // rejection strictly beyond it, with both words still in the past.
+        for times in [[9, 9.2], [9.9, 10.1], [10.1, 12.3], [12, 11], [15, 15.2]] {
             core = announcing(); core.observe(recognition("Shut up", times), now: 12.5)
             assertNoStop(core, "Pre-audio, discontinuous, reversed or future words cannot stop: \(times)")
         }

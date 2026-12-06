@@ -14,6 +14,7 @@ import CoreAudio
     var onCompletedCommandUtterance: ((CustomCommandUtterance) -> Void)?
     var commandRecognitionContext: (() -> CommandRecognitionContext?)?
     var matchesCustomCommandPhrase: ((String) -> Bool)?
+    var customCommandPhrases: (() -> CustomScriptPhrases?)?
     var repeatedCustomCommandAttempt: ((String) -> CustomCommandUtterance?)?
     var onRecordedCommandUtterance: ((CustomCommandUtterance) -> Void)?
     var onUtteranceEnd: (() -> Void)?
@@ -219,9 +220,16 @@ import CoreAudio
             // Apple's scheduled flush may retire a native segment before the
             // speaker has finished. Only pre-flush finals have immediate authority.
             let count = result.genuineFinalCount ?? (usesNativeSegments ? 0 : result.completedCommandUtterances.count)
+            var earlierCustoms: [Range<Int>] = []
             return result.completedCommandUtterances.prefix(max(0, count)).compactMap { utterance in
                 guard let view else { return utterance }
-                return view.nativeFinal(utterance) { matches($0) || repeats($0) != nil }
+                let command = view.nativeFinal(utterance, registry: customCommandPhrases?(), earlierCustoms: earlierCustoms) {
+                    matches($0) || repeats($0) != nil
+                }
+                // The caller dispatches after this mapping. Keep earlier complete
+                // genuine segments in this callback separate, too.
+                if count > 1, let command, matches(command.text) || repeats(command.text) != nil { earlierCustoms.append(command.wordRange) }
+                return command
             }
         }
         // These providers finalize their whole hypothesis. Keep its full logical
@@ -232,7 +240,8 @@ import CoreAudio
         }
         if let text = result.text ?? (changedGroup ? view?.text : nil) {
             customSpeech.update(view?.text ?? CommandRecognitionContext.softLines(text),
-                timings: view?.spans ?? result.wordTimings, matches: matches, repeats: repeats)
+                timings: view?.spans ?? result.wordTimings, matches: matches, repeats: repeats,
+                registry: customCommandPhrases?())
         }
         return customSpeech.completed(through: view?.commandTime(result.audioTime) ?? result.audioTime,
             quietFinals: completed, matches: matches, repeats: repeats)

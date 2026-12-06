@@ -172,6 +172,45 @@ private final class Probe {
                 check(detector.poll(switchPrefixes: combined, openPrefixes: [openPrefix], immediateSwitchNames: [name]).isEmpty, "All-app completion remains once-only")
             }
         }
+        for opener in ["Open", "Switch app"] {
+            for gap in [1.0, 2.0] {
+                for nativePoint in [true, false] {
+                    let words = PhraseMatcher.words(opener)
+                    let filler = opener == "Open" ? "the" : "to"
+                    let base: [SpeechOccurrenceTimings.Span] = words.enumerated().map { i,w in
+                        let start = 1 + Double(i) * 0.2
+                        return (w, start, start + (nativePoint ? 0 : 0.1))
+                    }
+                    let start = base.last!.end + gap
+                    let middle = base + [(filler, start, start + (nativePoint ? 0 : 0.1))]
+                    let full = middle + [("safari", start + 0.25, start + 0.25 + (nativePoint ? 0 : 0.1))]
+                    var detector = AppCommandDetector(usesEditableShortForms: true)
+                    let p = PhrasePattern(text: opener, similar: false)
+                    var actual: [String] = []
+                    for (parts, clock) in [(base, base.last!.end), (base, base.last!.end + gap),
+                                          (middle, middle.last!.end), (full, full.last!.end), (full, full.last!.end + 0.9)] {
+                        detector.audio(level: parts.count == base.count && clock == base.last!.end ? 0.2 : 0, seconds: 0.9, at: clock)
+                        detector.update(parts.map(\.word).joined(separator: " "), at: clock, timings: parts)
+                        actual += detector.poll(switchPrefixes: opener == "Open" ? [] : [p], openPrefixes: opener == "Open" ? [p] : [], immediateSwitchNames: ["Safari"]).map(\.name)
+                    }
+                    check(actual == ["safari"], "An optional filler still needs the app name: \(opener), gap=\(gap), point=\(nativePoint)")
+                }
+            }
+        }
+        for point in [true, false] {
+            for gap in [1.0, 2.0, 2.1, 3.0] {
+                var detector = AppCommandDetector(usesEditableShortForms: true)
+                let firstEnd = point ? 1 : 1.1, lastStart = firstEnd + gap, lastEnd = lastStart + (point ? 0 : 0.1)
+                let spans: [SpeechOccurrenceTimings.Span] = [("open", 1, firstEnd), ("safari", lastStart, lastEnd)]
+                detector.audio(level: 0.2, seconds: 0.1, at: lastEnd)
+                detector.update("Open Safari", at: lastEnd, timings: spans,
+                    occurrenceTimings: .init(spans: spans, nativePoints: point ? Set(spans.indices) : []))
+                detector.audio(level: 0, seconds: 0.9, at: lastEnd + 0.9)
+                let results = detector.poll(switchPrefixes: [], openPrefixes: [.init(text: "Open", similar: false)],
+                    immediateSwitchNames: ["Safari"], nameLookupPending: true)
+                check(results.map(\.name) == (gap <= 2 ? ["safari"] : []), "A settled bare name respects real word times while the catalog refreshes: gap=\(gap), point=\(point)")
+            }
+        }
         var catalogArrival = AppCommandDetector(usesEditableShortForms: true)
         catalogArrival.audio(level: 0.2, seconds: 0.1, at: 1)
         catalogArrival.update("Switch app My New App", at: 1)
@@ -283,6 +322,14 @@ private final class Probe {
         check(heard("Can you open app Safari") == [command(.openApp, "safari", alternate: "app safari")], "Polite full open")
         check(heard("Open the App Store") == [command(.openApp, "app store", bare: true)], "Open the App Store")
         check(heard("Open app store") == [command(.openApp, "store", alternate: "app store")], "Open app store keeps the App Store reading")
+        var editedChat = AppCommandDetector()
+        editedChat.audio(level: 0.2, seconds: 0.1)
+        editedChat.update("Open app store", at: 1)
+        editedChat.audio(level: 0, seconds: 1)
+        let editedChatResult = editedChat.poll(switchPrefixes: [], openPrefixes: [openPrefix],
+            reservedAppPrefixes: [PhrasePattern(text: "App Store", similar: false, slot: .showChatPhrase)])
+        check(editedChatResult == [command(.openApp, "store", alternate: "app store")],
+              "An edited chat phrase beginning inside Open app keeps the App Store target")
         check(heard("Open Visual Studio Code") == [command(.openApp, "visual studio code", bare: true)], "Multi-word names")
         check(heard("Switch app Chrome. Open Safari.") == [command(.switchApp, "chrome"), command(.openApp, "safari", bare: true)],
               "Two commands keep spoken order")

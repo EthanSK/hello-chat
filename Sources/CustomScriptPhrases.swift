@@ -12,7 +12,7 @@ struct CustomScriptPhrases {
 
     static let file = AppPaths.support.appendingPathComponent("CustomPhrases.json")
     private let commands: [String: Command]
-    private let longestKey: Int
+    let longestKey: Int
     let entries: [Command]
     var count: Int { entries.count }
 
@@ -37,6 +37,7 @@ struct CustomScriptPhrases {
         self.entries = entries
     }
 
+    func containsCompactKey(_ key: String) -> Bool { commands[key] != nil }
     func command(for utterance: String) -> Command? {
         commands[PhraseList.key(utterance)]
     }
@@ -353,7 +354,7 @@ struct TimedCustomSpeech {
     // microphone from going quiet. Keep the same standalone pause and require real spans. — GPT-6.2 Sol
     mutating func update(_ text: String, timings: [(word: String, start: Double, end: Double)]?,
                          matches: (String) -> Bool = { _ in false },
-                         repeats: (String) -> CustomCommandUtterance? = { _ in nil }) {
+                         repeats: (String) -> CustomCommandUtterance? = { _ in nil }, registry: CustomScriptPhrases? = nil) {
         let words = PhraseMatcher.words(text)
         let range = words.indices
         guard let timings, timings.map(\.word) == words,
@@ -371,12 +372,42 @@ struct TimedCustomSpeech {
         }
         var context = StandaloneWake()
         context.update(text, at: 0, timings: timings)
-        // A pause is useful for separating a command from nearby speech. It
-        // must not split the words of a hypothesis that is already one exact
-        // standalone command. Written sentence boundaries still apply.
+        // Preserve the existing short pause between separate commands. Inside
+        // one exact saved phrase the speaker can pause between required words.
         let audioBoundaries = matches(text) ? [] : DesktopSpeechBoundaries.indices(words: words, timings: timings, gap: Self.groupGap)
-        let boundaries = Set([0, words.count] + audioBoundaries + context.sentenceStarts).sorted()
-        pending = zip(boundaries, boundaries.dropFirst()).map { start, end in
+        let separate = audioBoundaries.filter { !CommandPhraseTiming.acceptsContinuationGap(timings[$0].start - timings[$0 - 1].end) }
+        let hard = Set(context.sentenceStarts + separate)
+        let boundaries = Set([0, words.count] + audioBoundaries + hard).sorted()
+        var segmentEnds = [0], index = 0
+        while index + 1 < boundaries.count {
+            let start = boundaries[index]
+            var chosen = index + 1
+            // Only join complete acoustic groups that actually spell one saved
+            // literal. Its compact key bounds the search even in a long transcript.
+            if !audioBoundaries.isEmpty, start >= emittedWords, let registry, registry.longestKey > 0 {
+                var key = words[start..<boundaries[chosen]].joined()
+                var length = key.count
+                if length < registry.longestKey, !registry.containsCompactKey(key) {
+                    search: for next in (index + 2)..<boundaries.count {
+                        let last = boundaries[next - 1], end = boundaries[next]
+                        if hard.contains(last) { break }
+                        for word in words[last..<end] {
+                            length += word.count
+                            if length > registry.longestKey { break search }
+                            key += word
+                        }
+                        if registry.containsCompactKey(key),
+                           PhraseMatcher.closeInTime(start: start, end: end, tokens: words, timings: timings) {
+                            chosen = next
+                            break
+                        }
+                    }
+                }
+            }
+            index = chosen
+            segmentEnds.append(boundaries[index])
+        }
+        pending = zip(segmentEnds, segmentEnds.dropFirst()).map { start, end in
             let spans = timings[start..<end]
             let lead = words.prefix(start)
             let negated = lead.last.map(["no", "not", "never", "dont"].contains) == true

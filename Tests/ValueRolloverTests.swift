@@ -54,6 +54,49 @@ import Foundation
         check(split("Spotify", "volume plus ten").isEmpty, "Original resets lose the reported split")
         print("Original-source reproduction confirmed")
         #else
+        func afterModelEnd(_ initial: String, suffix: String, gap: Double, hasTiming: Bool = true) -> [SpotifyVolumeChoice] {
+            var detector = SpotifyCommandVolumePhrase()
+            let before = spans(initial, start: 1)
+            let after = spans(suffix, start: before.last!.end + gap)
+            let times = before + after
+            detector.audio(level: 0.2, seconds: 0.1, at: 1)
+            detector.update(initial, at: before.last!.end, timings: hasTiming ? before : nil)
+            _ = detector.poll(at: before.last!.end, prefixes: [prefix])
+            detector.endUtterance()
+            let text = initial + " " + suffix
+            detector.update(text, at: times.last!.end, timings: hasTiming ? times : nil)
+            let result = detector.poll(at: times.last!.end, prefixes: [prefix], freshWordsFrom: before.count)
+            detector.endUtterance()
+            detector.update(text + ".", at: times.last!.end, timings: hasTiming ? times : nil)
+            check(detector.poll(at: times.last!.end, prefixes: [prefix]).isEmpty, "The final punctuation never replays an amount")
+            return result.map(\.value)
+        }
+        for gap in [1.0, 1.5, 2.0, 2.1, 3.0] {
+            check(afterModelEnd("Spotify volume plus", suffix: "ten", gap: gap) == (gap <= 2 ? [.relative(10)] : []),
+                  "A genuine model end in an unfinished relative amount follows the measured gap: \(gap)")
+        }
+        for gap in [1.0, 1.5, 2.0, 2.1, 3.0] {
+            var view = CommandRecognitionContext()
+            var detector = SpotifyCommandVolumePhrase()
+            let before = spans("Spotify volume plus", start: 1), fresh = spans("ten", start: 0.2)
+            let form = CommandRecognitionContext.Form(words: ["spotify", "volume"], takesArgument: true)
+            _ = view.update("Spotify volume plus", timings: before, capturedAt: 10, inputTime: before.last!.end)
+            detector.audio(level: 0.2, seconds: 0.1, at: 10)
+            detector.update(view.text, at: 10, timings: view.spans, occurrenceTimings: view.occurrenceTimings)
+            _ = detector.poll(at: 10, prefixes: [prefix])
+            view.endUtterance()
+            detector.endUtterance()
+            check(view.boundary(rollover: false, quiet: min(gap, 2), forms: [form]), "Keep the unclaimed unfinished value")
+            let capturedAt = 10 + gap + fresh[0].end - fresh[0].start
+            _ = view.update("ten", timings: fresh, capturedAt: capturedAt, inputTime: fresh[0].end)
+            detector.update(view.text, at: capturedAt, timings: view.spans, occurrenceTimings: view.occurrenceTimings)
+            check(detector.poll(at: capturedAt, prefixes: [prefix], freshWordsFrom: view.prefixCount).map(\.value)
+                    == (gap <= 2 ? [.relative(10)] : []),
+                  "A final prefix uses the physical gap across a measured-pause reset, including its quiet credit: \(gap)")
+        }
+        check(afterModelEnd("Spotify volume plus.", suffix: "ten", gap: 1).isEmpty, "A finalized sentence remains separate")
+        check(afterModelEnd("Spotify volume plus", suffix: "ten", gap: 1, hasTiming: false).isEmpty, "Missing word timing cannot revive an ended value prefix")
+        check(afterModelEnd("Spotify volume plus ten", suffix: "three times", gap: 1).isEmpty, "A finalized relative amount cannot reopen")
         let command = split("Spotify", "volume plus ten")
         check(command.map(\.value) == [.relative(10)], "Reported Spotify split yields one relative change")
         check(command.first?.range == 0..<3, "Receipt belongs to new fragment words only")

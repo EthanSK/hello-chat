@@ -50,6 +50,47 @@ import Foundation
         #else
         precondition(missing == 0, "Missing \(missing) of \(checked) configured fixed-prefix witnesses")
         print("Common recognition context preserved all \(checked) split fixed-prefix witnesses.")
+        checkNaturalPauses()
         #endif
     }
+
+    #if !ORIGINAL_SOURCE
+    static func checkNaturalPauses() {
+        var checked = 0
+        for slot in PhraseSlot.allCases where !slot.isRetiredWindowPreset {
+            let words = PhraseMatcher.words(slot.defaultText)
+            guard words.count > 1 else { continue }
+            for split in 1..<words.count {
+                for gap in [1.0, 1.5, 2.0, 4.1] {
+                    for mode in ["same", "rollover", "pause"] {
+                        let left = words[..<split].enumerated().map { (word: $0.element, start: 1 + Double($0.offset) * 0.3, end: 1.2 + Double($0.offset) * 0.3) }
+                        let right = words[split...].enumerated().map { (word: $0.element, start: 1 + Double($0.offset) * 0.3, end: 1.2 + Double($0.offset) * 0.3) }
+                        var view = CommandRecognitionContext()
+                        let form = CommandRecognitionContext.Form(words: words, takesArgument: false)
+                        _ = view.update(left.map(\.word).joined(separator: " "), timings: left, capturedAt: 10, inputTime: left.last!.end)
+                        if mode == "same" {
+                            let shifted = right.map { (word: $0.word, start: left.last!.end + gap + $0.start - 1, end: left.last!.end + gap + $0.end - 1) }
+                            let all = left + shifted
+                            _ = view.update(words.joined(separator: " "), timings: all, capturedAt: 10 + all.last!.end - left.last!.end, inputTime: all.last!.end)
+                        } else {
+                            _ = view.boundary(rollover: mode == "rollover", quiet: mode == "pause" ? 2 : nil, forms: [form])
+                            _ = view.update(right.map(\.word).joined(separator: " "), timings: right,
+                                capturedAt: 10 + gap + right.last!.end - right.first!.start, inputTime: right.last!.end)
+                        }
+                        let matched = PhraseMatcher.matches(in: PhraseMatcher.words(view.text), phrase: slot.defaultText,
+                            similar: false, timings: view.spans).contains { $0.start == 0 && $0.end == words.count }
+                            && view.permitsNewOccurrence(in: 0..<words.count)
+                        precondition(matched == (gap <= 2), "Natural pause: \(slot.rawValue), split\(split), gap\(gap), \(mode)")
+                        checked += 1
+                    }
+                }
+            }
+        }
+        // Long articulation remains invalid; the change only credits the
+        // requested silence inside an otherwise timely command.
+        let slow = [(word: "show", start: 0.0, end: 2.0), (word: "voice", start: 4.0, end: 6.0)]
+        precondition(!PhraseMatcher.closeInTime(start: 0, end: 2, tokens: slow.map(\.word), timings: slow))
+        print("Natural one/two-second pauses and long-gap controls: \(checked) passed.")
+    }
+    #endif
 }
