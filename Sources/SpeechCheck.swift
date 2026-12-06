@@ -19,11 +19,13 @@ struct SpeechCheckResult {
     var startupBoundary = ""
     var fixtureWordSpans: [[String: Any]] = []
     var fixtureHighlights: [String] = []
+    var inputNoiseReductionState: InputNoiseReductionState = .off
 }
 @MainActor final class SpeechCheck {
-    func run(url: URL, channels: Int = 20, similar: Bool = true, recoverBeforeAudio: Bool = false, model: SpeechModel = .defaultModel, standalone: Bool = false, captureStartup: Bool = false, customPhrases: CustomScriptPhrases? = nil, runFixture: Bool = false) async -> SpeechCheckResult {
+    func run(url: URL, channels: Int = 20, similar: Bool = true, recoverBeforeAudio: Bool = false, model: SpeechModel = .defaultModel, standalone: Bool = false, captureStartup: Bool = false, customPhrases: CustomScriptPhrases? = nil, runFixture: Bool = false, inputNoiseReductionEnabled: Bool = false) async -> SpeechCheckResult {
         let listener = SpeechListener(diagnostics: nil)
         listener.model = model
+        listener.inputNoiseReductionEnabled = inputNoiseReductionEnabled
         var matcher = PhraseMatcher()
         var standaloneWake = StandaloneWake()
         var standaloneEnd = StandaloneWake()
@@ -132,12 +134,14 @@ struct SpeechCheckResult {
             started = Diagnostics.now
             await listener.waitForRecording()
             let failure = listener.recordingError
+            let noiseReduction = listener.inputNoiseReductionState
             listener.stop(); listener.onText = nil; listener.onSession = nil
             await listener.waitUntilStopped()
             return .init(text: failure ?? text, commands: failure == nil ? commands : [], neuralShare: share,
                          cpuSeconds: Self.cpuTime() - cpuStart, audioSeconds: audioSeconds, detections: detections, segments: segments + [text], gaps: gaps, resets: max(0, sessions - 1), utteranceEnds: utteranceEnds,
                          startupSpeech: startup?.text ?? "", startupReady: startupReady, startupAtVoiceOpen: startupAtVoiceOpen,
-                         startupBoundary: startupBoundary, fixtureWordSpans: fixtureWordSpans, fixtureHighlights: fixtureHighlights)
+                         startupBoundary: startupBoundary, fixtureWordSpans: fixtureWordSpans, fixtureHighlights: fixtureHighlights,
+                         inputNoiseReductionState: noiseReduction)
         } catch {
             listener.stop(); listener.onText = nil; listener.onSession = nil
             await listener.waitUntilStopped()

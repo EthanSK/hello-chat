@@ -617,6 +617,19 @@ import SwiftUI
     @Published private(set) var speechModelSwitchWaiting = false
     private var speechModelSwitchTask: Task<Void, Never>?
     private var speechModelSwitchObservations: [AnyCancellable] = []
+    // Ethan's “voice isolation” is an opt-in command-microphone effect, separate
+    // from Codex Voice clarity. The saved request survives a failed effect.
+    // — GPT-6.1 Sol
+    @Published var inputNoiseReductionEnabled = UserDefaults.standard.bool(forKey: "inputNoiseReductionEnabled") {
+        didSet {
+            guard oldValue != inputNoiseReductionEnabled else { return }
+            UserDefaults.standard.set(inputNoiseReductionEnabled, forKey: "inputNoiseReductionEnabled")
+            applyInputNoiseReduction()
+        }
+    }
+    @Published private(set) var inputNoiseReductionState: InputNoiseReductionState = .off
+    @Published private(set) var inputNoiseReductionWaiting = false
+    private var inputNoiseReductionTask: Task<Void, Never>?
     @Published private(set) var changingModel = false
     @Published var wakePhrase = PhraseSlot.wakePhrase.savedValue() {
         didSet { UserDefaults.standard.set(wakePhrase, forKey: "wakePhrase"); updatePhrases() }
@@ -1535,6 +1548,7 @@ import SwiftUI
             if complete { self.finishStartupSpeech(preserveRequested: true, boundary: .utterance) }
         }
         listener.onWaiting = { [weak self] in self?.localSpeechUpdate?.cancelForListeningStop(); self?.repetitions.cancelPending(); self?.archive.boundary(); self?.standaloneWake.reset(); self?.resetAudioPhrases(); self?.detectionRunning = false; self?.meter.reset() }
+        listener.onInputNoiseReductionState = { [weak self] in self?.inputNoiseReductionState = $0 }
         listener.onAudioActivity = { [weak self] level, seconds, audioTime in
             self?.latestAudioTime = audioTime
             self?.commandContext.anchorClock(capturedAt: self?.listener.resultCapturedAt, inputTime: self?.listener.resultInputAudioTime)
@@ -1703,10 +1717,10 @@ import SwiftUI
         speechModels.onInstalled = { [weak self] in self?.speechModelInstalled($0) }
         speechModelSwitchObservations = [
             objectWillChange.sink { [weak self] _ in
-                self?.schedulePendingSpeechModelSwitch(); self?.schedulePermissionRecovery()
+                self?.schedulePendingSpeechModelSwitch(); self?.schedulePermissionRecovery(); self?.scheduleInputNoiseReduction()
             },
             notificationReplies.objectWillChange.sink { [weak self] _ in
-                self?.schedulePendingSpeechModelSwitch(); self?.schedulePermissionRecovery()
+                self?.schedulePendingSpeechModelSwitch(); self?.schedulePermissionRecovery(); self?.scheduleInputNoiseReduction()
             }
         ]
         if speechModel != runningSpeechModel {
@@ -1714,6 +1728,7 @@ import SwiftUI
             Diagnostics.shared.record("speech.model.saved_unavailable", info: ["saved": speechModel.rawValue, "running": runningSpeechModel.rawValue])
         }
         listener.model = runningSpeechModel
+        listener.inputNoiseReductionEnabled = inputNoiseReductionEnabled
         updateComputeLabel()
         appCommandDetector.usesEditableShortForms = UserDefaults.standard.bool(forKey: PhraseList.editableShortFormsKey)
         updatePhrases()
@@ -2140,6 +2155,32 @@ import SwiftUI
     // or a speech check. Recognition keeps its current model until that finishes.
     private var speechModelSwitchAllowed: Bool {
         !busy && !checkingSpeech && !changingModel && !capturingStartupSpeech && !notificationReplies.hasOpenAttempt && !quitting
+    }
+    private func applyInputNoiseReduction() {
+        guard listener.inputNoiseReductionEnabled != inputNoiseReductionEnabled else {
+            if inputNoiseReductionWaiting { inputNoiseReductionWaiting = false }
+            return
+        }
+        guard speechModelSwitchAllowed, !runningCustomScript, !switchingSpeakerOutput,
+              !repetitions.hasPendingWork, inputTask == nil, desktopTask == nil else {
+            if !inputNoiseReductionWaiting { inputNoiseReductionWaiting = true }
+            return
+        }
+        inputNoiseReductionWaiting = false
+        listener.inputNoiseReductionEnabled = inputNoiseReductionEnabled
+        // No capture/model restart. The existing context boundary discards any
+        // in-flight result before differently processed samples are consumed.
+        // — GPT-6.1 Sol
+        Diagnostics.shared.record("speech.input_noise_reduction.requested", info: ["enabled": String(inputNoiseReductionEnabled)])
+    }
+    private func scheduleInputNoiseReduction() {
+        guard inputNoiseReductionWaiting, inputNoiseReductionTask == nil else { return }
+        inputNoiseReductionTask = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard !Task.isCancelled, let self else { return }
+            self.inputNoiseReductionTask = nil
+            self.applyInputNoiseReduction()
+        }
     }
     private func applyRunningSpeechModel(immediately: Bool) {
         guard SpeechModelSelection.runnable(speechModel, speechModels.canRun) != runningSpeechModel else {
@@ -2592,6 +2633,7 @@ import SwiftUI
     func checkSpeech() {
         guard speechCheckUnavailableReason == nil else { return }
         let requestedGeneration = generation
+        let noiseReduction = listener.inputNoiseReductionEnabled
         busy = true; checkingSpeech = true; speechCheckText = "Checking Voice status…"
         Task {
             _ = await voice.refresh() // An ended call must not leave this diagnostic disabled by a stale cached state.
@@ -2612,12 +2654,18 @@ import SwiftUI
                       let negativeURL = Bundle.main.url(forResource: "SpeechNegative", withExtension: "wav") else {
                     throw BridgeError.message("The speech sample is missing. Reinstall Hello Chat.")
                 }
-                let normalized = await SpeechCheck().run(url: url, channels: 20, similar: similarPhrases, model: runningSpeechModel)
-                let negative = await SpeechCheck().run(url: negativeURL, channels: 20, similar: similarPhrases, model: runningSpeechModel)
+                let normalized = await SpeechCheck().run(url: url, channels: 20, similar: similarPhrases, model: runningSpeechModel, inputNoiseReductionEnabled: noiseReduction)
+                let negative = await SpeechCheck().run(url: negativeURL, channels: 20, similar: similarPhrases, model: runningSpeechModel, inputNoiseReductionEnabled: noiseReduction)
                 let wake = normalized.commands.contains(.wake), mute = normalized.commands.contains(.sleep)
                 let ignored = negative.commands.isEmpty && PhraseMatcher.words(negative.text).contains("weather")
                 let placement = runningSpeechModel.neuralPlacementKnown ? "Encoder plan: \(Int((normalized.neuralShare * 100).rounded()))% Neural Engine; CPU also used" : "Apple manages processor placement; Neural Engine use isn't verified."
                 speechCheckText = "Sample: \(normalized.text)\nRecorded wake phrase: \(wake ? "detected" : "not detected")\nRecorded end phrase: \(mute ? "detected" : "not detected")\nOther speech: \(negative.text)\nFalse activation: \(ignored ? "none" : "check failed")\n\(placement)"
+                if noiseReduction {
+                    let applied: Bool
+                    if case .active = normalized.inputNoiseReductionState, case .active = negative.inputNoiseReductionState { applied = true }
+                    else { applied = false }
+                    speechCheckText += applied ? "\nVoice isolation: applied to both samples." : "\nVoice isolation: couldn't finish both samples."
+                }
             } catch { speechCheckText = error.localizedDescription }
             checkingSpeech = false
             guard generation == checkGeneration, !quitting else { return }
@@ -3778,6 +3826,15 @@ import SwiftUI
     }
 
 #if DEBUG
+    // The isolated settings fixture may hold/release only this model's idle
+    // ownership gate. It cannot start capture, select a device or run a command.
+    // — GPT-6.1 Sol
+    func inputNoiseReductionFixtureBusy(_ value: Bool) -> Bool {
+        guard hasCommandFixtureHome, !enabled, !checkingSpeech, !quitting, !notificationReplies.hasOpenAttempt else { return false }
+        busy = value
+        return true
+    }
+    var inputNoiseReductionFixtureApplied: Bool { listener.inputNoiseReductionEnabled }
     // Record reservations and scheduled step counts through the ordinary recognition path.
     // Only a disposable, owned profile can replace the native effect with this sink.
     private var commandFixtureDispatch: ((String, String, UUID) -> Void)?

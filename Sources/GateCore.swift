@@ -588,6 +588,11 @@ enum PhraseList {
             // An editable alias of the existing video-volume action; deletion stays effective. — Claude Opus 5.5
             ("videoVolumePhrase20261129", [(.youtubeVolumePhrase, ["Video volume"])]),
             ("speakerNoShutUpPhrase20261202", [(.unsilencePhrase, ["No shut up"])]),
+            // Ethan's “speak again” is one more editable phrase for the same
+            // Voice-output action. Keep the existing un-shut-up spellings,
+            // custom primaries, deletions and microphone command separate.
+            // — GPT-6.1 Sol
+            ("speakerSpeakAgainPhrase20261206", [(.unsilencePhrase, ["Speak again"])]),
             ("switchInputPhrases20261203", [(.switchInputPhrase, ["Switch input"])])
         ]
         for batch in batches where !defaults.bool(forKey: batch.key) {
@@ -951,12 +956,16 @@ struct PhrasePattern: Equatable {
         slot == .unsilencePhrase && words.elementsEqual(["unsilenced", "shot"])
             && !words.elementsEqual(PhraseMatcher.words(text))
     }
-    // The short “shush” family addresses Voice directly; quoted examples and unrelated
+    // The short hush/restore family addresses Voice directly; quoted examples and unrelated
     // words must not silence it. Existing longer speaker phrases keep their policy. — GPT-6.1 Sol
     // Formerly isBareSpeakerSilence; both directions share the direct-only guard. — GPT-6.1 Sol
     var isBareSpeakerHush: Bool {
         (slot?.action == .silenceSpeakers && PhraseList.key(text) == "shush")
             || (slot?.action == .unsilenceSpeakers && PhraseList.key(text) == "unshush")
+            // “They speak again” is ordinary prose. Ethan's new alias reuses
+            // the established direct-only, repeat-aware Unshush guard.
+            // Found and fixed by GPT-6.1 Sol.
+            || (slot?.action == .unsilenceSpeakers && PhraseList.key(text) == "speakagain")
     }
     var isBareNavigation: Bool { slot == .backPhrase || slot == .forwardPhrase }
     // A leading hesitation is still a direct fixed request: the 4 December archived

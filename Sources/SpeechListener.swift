@@ -22,6 +22,24 @@ import CoreAudio
     var onReplyProgress: ((Double) -> Void)?
     var needsReplyRecognition: (() -> Bool)?
     var onComputePlan: ((Double) -> Void)?
+    var onInputNoiseReductionState: ((InputNoiseReductionState) -> Void)?
+    // Ethan's optional “voice isolation” applies only to this listener's samples.
+    // A change uses the existing fresh-context boundary, never a device restart.
+    // — GPT-6.1 Sol
+    var inputNoiseReductionEnabled = false {
+        didSet {
+            guard oldValue != inputNoiseReductionEnabled else { return }
+            inputNoiseReductionRevision &+= 1
+            discardPendingRecognition()
+        }
+    }
+    private var inputNoiseReductionRevision: UInt64 = 0
+    private(set) var inputNoiseReductionState: InputNoiseReductionState = .off
+    private func reportInputNoiseReduction(_ state: InputNoiseReductionState) {
+        guard inputNoiseReductionState != state else { return }
+        inputNoiseReductionState = state
+        onInputNoiseReductionState?(state)
+    }
     var model: SpeechModel = .defaultModel
     var contextualPhrases = ["Hello Chat", "Bye Chat"]
     var recognitionWordHints: [String] = [] {
@@ -44,6 +62,10 @@ import CoreAudio
     private(set) var recordingError: String?
     init(diagnostics: Diagnostics? = .shared) { self.diagnostics = diagnostics }
 #if DEBUG
+    // Recorded-only fixture ports exercise the real serial listener without a
+    // speech model or microphone. Neither port exists in release. — GPT-6.1 Sol
+    var recordedBackendFixture: (any SpeechBackend)?
+    var inputNoiseReductionFailureFixture: InputNoiseReductionFailure?
     // The existing isolated GateModel callback fixture supplies a real admission
     // clock without opening capture. Release has no test clock or control route. — GPT-6.1 Sol
     func commandFixtureClock(capturedAt: Double?, deadline: Double?, inputAudioTime: Double? = nil,
@@ -67,13 +89,18 @@ import CoreAudio
     private var contextBoundary = SpeechContextBoundary()
     private var captureCursor = SpeechCaptureCursor()
     private var lastCommittedCaptureAt: Double?
+    // Source callback identity remains raw for update handoff. Command/reply host
+    // clocks instead describe the signal after the effect's measured delay.
+    // — GPT-6.1 Sol
+    private var resultSourceCapturedAt: Double?
     private var handoffObservation: WarmSpeechBoundaryObservation?
     var handoffEvidence: [String: Double] {
         ["capture_present": capture == nil ? 0 : 1,
          "recovering_stale": recoveringStaleAudio ? 1 : 0,
          "captured_uptime": captureCursor.lastCapturedAt ?? -1,
          "committed_uptime": lastCommittedCaptureAt ?? -1,
-         "result_uptime": resultCapturedAt ?? -1,
+         "result_uptime": resultSourceCapturedAt ?? -1,
+         "signal_uptime": resultCapturedAt ?? -1,
          "frame_deadline": liveFrameDeadline ?? -1,
          "observed_uptime": Diagnostics.now]
     }
@@ -90,7 +117,7 @@ import CoreAudio
     var canHandoffCurrentCapture: Bool {
         let now = Diagnostics.now
         guard capture != nil, !recoveringStaleAudio, let processed = lastCommittedCaptureAt,
-              resultCapturedAt == processed,
+              resultSourceCapturedAt == processed,
               let captured = captureCursor.lastCapturedAt, let deadline = liveFrameDeadline,
               captured <= processed, now >= captured, now <= deadline else { return false }
         return contextBoundary.accepts(capturedAt: processed)
@@ -254,6 +281,7 @@ import CoreAudio
         let captureCursor = SpeechCaptureCursor()
         self.captureCursor = captureCursor
         lastCommittedCaptureAt = nil
+        resultSourceCapturedAt = nil
         contextBoundary = SpeechContextBoundary()
         // Recorded checks may use the same checksum-qualified installed models without
         // copying them into the test host. Live capture uses the bundled default or a
@@ -266,7 +294,13 @@ import CoreAudio
         guard let directory = selectedDirectory else { throw BridgeError.message(selectedModel.missingFilesMessage) }
         let worker: any SpeechBackend
         var adoptedChannel: WarmSpeechRPC?
-        if selectedModel == .appleLocal {
+#if DEBUG
+        let fixtureWorker = recording == nil ? nil : recordedBackendFixture
+#else
+        let fixtureWorker: (any SpeechBackend)? = nil
+#endif
+        if let fixtureWorker { worker = fixtureWorker }
+        else if selectedModel == .appleLocal {
             if #available(macOS 26.0, *) { worker = AppleLocalSpeech(phrases: contextualPhrases) }
             else { throw BridgeError.message("Apple local speech needs macOS 26 or later.") }
         } else if let adopted = warmed {
@@ -380,6 +414,10 @@ import CoreAudio
         diagnostics?.record("speech.capture.started", numbers: ["sample_rate": format.sampleRate, "channels": Double(format.channelCount)])
         if let capture { diagnostics?.record("speech.capture.route", numbers: ["current_device": Double(capture.currentDevice ?? 0)], info: ["engine_running": String(capture.isRunning)]) }
         processing = Task(priority: capture == nil ? .utility : .userInitiated) { [weak self] in
+            var noiseProcessor: InputNoiseReductionProcessor?
+            var noiseRevision = self?.inputNoiseReductionRevision ?? 0
+            var noiseFailed = false
+            var noiseTotalMS = 0.0, noiseMaxMS = 0.0
             var continuity = SpeechContinuity()
             let freshness = SpeechFrameFreshness(liveSampleRate: capture == nil ? nil : format.sampleRate)
             var timing = SpeechTimingTracker()
@@ -398,6 +436,15 @@ import CoreAudio
                         continue
                     }
                     let gap = admission.audioGap, boundaryReset = admission.contextReset
+                    let noiseChanged = noiseRevision != self.inputNoiseReductionRevision
+                    if noiseChanged {
+                        noiseRevision = self.inputNoiseReductionRevision
+                        if let noiseProcessor { await noiseProcessor.reset() }
+                        guard self.session == token else { break }
+                        noiseProcessor = nil; noiseFailed = false
+                        self.reportInputNoiseReduction(self.inputNoiseReductionEnabled ? .waiting : .off)
+                    }
+                    if boundaryReset || gap, let noiseProcessor { await noiseProcessor.reset() }
                     if selectedModel.supportsWordHints, appliedWordHintsRevision != self.wordHintsRevision {
                         let phrases = self.recognitionWordHints, revision = self.wordHintsRevision
                         await worker.setWordHints(phrases)
@@ -438,14 +485,57 @@ import CoreAudio
                     }
                     let consuming = Diagnostics.now
                     let queuedMS = (consuming - frame.capturedAt) * 1000
-                    let result = try await worker.consume(frame.buffer)
+                    var inferenceStarted = consuming
+                    var input = frame.buffer, signalCapturedAt = frame.capturedAt
+                    if self.inputNoiseReductionEnabled, !noiseFailed {
+                        if noiseProcessor == nil { noiseProcessor = InputNoiseReductionProcessor() }
+                        let processingNoise = Diagnostics.now
+                        do {
+#if DEBUG
+                            if let failure = self.inputNoiseReductionFailureFixture { throw failure }
+#endif
+                            let output = try await noiseProcessor!.process(input)
+                            guard self.session == token else { break }
+                            guard noiseRevision == self.inputNoiseReductionRevision,
+                                  self.contextBoundary.accepts(sequence: frame.sequence, capturedAt: frame.capturedAt) else { continue }
+                            input = output.buffer
+                            signalCapturedAt -= output.latency
+                            let elapsed = (Diagnostics.now - processingNoise) * 1000
+                            noiseTotalMS += elapsed; noiseMaxMS = max(noiseMaxMS, elapsed)
+                            self.reportInputNoiseReduction(.active(latency: output.latency))
+                            guard freshness.accepts(capturedAt: signalCapturedAt, now: Diagnostics.now) else {
+                                self.discardStaleRecognition(capturedAt: frame.capturedAt, stage: "after-input-processing")
+                                continue
+                            }
+                            inferenceStarted = Diagnostics.now
+                        } catch {
+                            guard self.session == token else { break }
+                            guard noiseRevision == self.inputNoiseReductionRevision else { continue }
+                            if let noiseProcessor { await noiseProcessor.reset() }
+                            guard self.session == token else { break }
+                            guard noiseRevision == self.inputNoiseReductionRevision else { continue }
+                            // Never mix a delayed tail and raw speech in one recognizer
+                            // context. Retry on the next capture or explicit off/on,
+                            // not on every frame. Listening itself remains available.
+                            // — GPT-6.1 Sol
+                            noiseProcessor = nil; noiseFailed = true
+                            let unsupported = (error as? InputNoiseReductionFailure).map { if case .unsupported = $0 { return true }; return false } ?? false
+                            self.reportInputNoiseReduction(unsupported ? .unsupported : .unavailable)
+                            self.diagnostics?.failure("speech.input_noise_reduction.failed", error)
+                            self.discardPendingRecognition()
+                            self.onWaiting?()
+                            self.onReplyInterruption?("recognition-configuration-changed")
+                            continue
+                        }
+                    }
+                    let result = try await worker.consume(input)
                     guard self.session == token else { break }
                     guard self.contextBoundary.accepts(sequence: frame.sequence, capturedAt: frame.capturedAt) else { continue }
-                    guard freshness.accepts(capturedAt: frame.capturedAt, now: Diagnostics.now) else {
+                    guard freshness.accepts(capturedAt: signalCapturedAt, now: Diagnostics.now) else {
                         self.discardStaleRecognition(capturedAt: frame.capturedAt, stage: "after-consume")
                         continue
                     }
-                    let processMS = (Diagnostics.now - consuming) * 1000
+                    let processMS = (Diagnostics.now - inferenceStarted) * 1000
                     frames += 1; queueMax = max(queueMax, queuedMS); processMax = max(processMax, processMS); processTotal += processMS
                     audioTotal += Double(frame.buffer.frameLength) / frame.buffer.format.sampleRate
                     self.resultAudioSeconds = frame.audioEnd ?? audioTotal
@@ -460,14 +550,15 @@ import CoreAudio
                     if result.lostAudio { self.onReplyInterruption?("recognition-audio-gap") }
                     modelAudioTime = result.audioTime
                     var publishedNativeFinal = false
-                    self.resultCapturedAt = frame.capturedAt
+                    self.resultSourceCapturedAt = frame.capturedAt
+                    self.resultCapturedAt = signalCapturedAt
                     self.resultInputAudioTime = result.inputAudioTime
-                    self.liveFrameDeadline = freshness.maximumAge.map { frame.capturedAt + $0 }
-                    self.onAudioActivity?(SpeechPCM.level(frame.buffer), Double(frame.buffer.frameLength) / frame.buffer.format.sampleRate, modelAudioTime)
+                    self.liveFrameDeadline = freshness.maximumAge.map { signalCapturedAt + $0 }
+                    self.onAudioActivity?(SpeechPCM.level(input), Double(input.frameLength) / input.format.sampleRate, modelAudioTime)
                     let handlingReply = self.needsReplyRecognition?() == true
                     if handlingReply {
                         let recognition = self.replySpeech.observe(text: result.text, timings: result.wordTimings,
-                            inputTime: result.inputAudioTime, capturedAt: frame.capturedAt, finalWords: result.finalizedWordCount, ended: result.utteranceEnded, revision: result.recognitionRevision)
+                            inputTime: result.inputAudioTime, capturedAt: signalCapturedAt, finalWords: result.finalizedWordCount, ended: result.utteranceEnded, revision: result.recognitionRevision)
                         if let through = self.replySpeech.hostTime(forDecodedTime: result.audioTime) { self.onReplyProgress?(through) }
                         if let recognition { self.onReplyRecognition?(recognition) }
                         self.flushReplyFinalization()
@@ -481,7 +572,7 @@ import CoreAudio
                                 let final = try await finalize(modelTime)
                                 guard self.session == token else { break }
                                 guard self.contextBoundary.accepts(sequence: frame.sequence, capturedAt: frame.capturedAt) else { continue }
-                                guard freshness.accepts(capturedAt: frame.capturedAt, now: Diagnostics.now) else {
+                                guard freshness.accepts(capturedAt: signalCapturedAt, now: Diagnostics.now) else {
                                     self.discardStaleRecognition(capturedAt: frame.capturedAt, stage: "after-finalize")
                                     continue
                                 }
@@ -495,7 +586,7 @@ import CoreAudio
                                         publishedNativeFinal = true
                                     }
                                     if let recognition = self.replySpeech.observe(text: final.text, timings: final.wordTimings,
-                                        inputTime: final.inputAudioTime, capturedAt: frame.capturedAt,
+                                        inputTime: final.inputAudioTime, capturedAt: signalCapturedAt,
                                         finalWords: final.finalizedWordCount, ended: final.utteranceEnded) {
                                         self.onReplyRecognition?(recognition)
                                     }
@@ -512,7 +603,7 @@ import CoreAudio
                     }
                     guard self.session == token else { break }
                     guard self.contextBoundary.accepts(sequence: frame.sequence, capturedAt: frame.capturedAt) else { continue }
-                    guard freshness.accepts(capturedAt: frame.capturedAt, now: Diagnostics.now) else {
+                    guard freshness.accepts(capturedAt: signalCapturedAt, now: Diagnostics.now) else {
                         self.discardStaleRecognition(capturedAt: frame.capturedAt, stage: "before-callbacks")
                         continue
                     }
@@ -540,7 +631,13 @@ import CoreAudio
                         self.handoffObservation?.signal()
                     }
                     if Diagnostics.now - summaryAt >= 5 {
-                        self.diagnostics?.record("speech.performance", numbers: ["frames": Double(frames), "text_updates": Double(textUpdates), "gaps": Double(gaps), "queue_max_ms": queueMax, "inference_max_ms": processMax, "inference_total_ms": processTotal, "audio_seconds": audioTotal])
+                        var numbers = ["frames": Double(frames), "text_updates": Double(textUpdates), "gaps": Double(gaps), "queue_max_ms": queueMax, "inference_max_ms": processMax, "inference_total_ms": processTotal, "audio_seconds": audioTotal]
+                        if self.inputNoiseReductionEnabled {
+                            numbers["input_noise_reduction_total_ms"] = noiseTotalMS
+                            numbers["input_noise_reduction_max_ms"] = noiseMaxMS
+                        }
+                        self.diagnostics?.record("speech.performance", numbers: numbers)
+                        noiseTotalMS = 0; noiseMaxMS = 0
                         summaryAt = Diagnostics.now; frames = 0; textUpdates = 0; gaps = 0; queueMax = 0; processMax = 0; processTotal = 0; audioTotal = 0
                     }
                 }
@@ -558,9 +655,14 @@ import CoreAudio
                 }
             }
             if let self, self.session == token { self.recordingProducer?.cancel() }
+            // The MainActor owns the stream task, not native-effect disposal.
+            // Complete retirement on its existing processor before final release.
+            // Found and fixed by GPT-6.1 Sol.
+            if let noiseProcessor { await noiseProcessor.reset() }
             await worker.close()
         }
         recognitionBoundary()
+        reportInputNoiseReduction(inputNoiseReductionEnabled ? .waiting : .off)
         if capture != nil {
             progress = AudioProgressWatchdog(now: Diagnostics.now)
             watchdog = Task { [weak self] in
@@ -656,6 +758,8 @@ import CoreAudio
         return mono
     }
     func stop() {
+        reportInputNoiseReduction(inputNoiseReductionEnabled ? .waiting : .off)
+        resultSourceCapturedAt = nil
         handoffObservation?.cancel(); handoffObservation = nil
         adoptedSpeech = nil
         onReplyInterruption?("listening-stopped")

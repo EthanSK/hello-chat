@@ -76,6 +76,8 @@ import Foundation
             .init(.confirmed, ["version": AppVersion.display, "status": model.status, "busy": model.busy, "listening": model.enabled,
                 "notificationReplyActive": model.notificationReplies.hasOpenAttempt,
                 "recognitionRunning": model.detectionRunning, "dockedDisplays": model.dock.externalDisplays, "onPower": model.dock.onPower,
+                "inputNoiseReduction": model.inputNoiseReductionState.diagnostics.merging([
+                    "requested": model.inputNoiseReductionEnabled, "waitingForAction": model.inputNoiseReductionWaiting]) { _, new in new },
                 "cachedVoice": model.voiceText, "archiveError": model.archiveError as Any? ?? NSNull(),
                 "lastCommand": model.lastCommandMessage as Any? ?? NSNull(), "lastCommandDetail": model.lastCommandDetail as Any? ?? NSNull(), "lastEvent": model.lastEvent,
                 "speechCheck": model.speechCheckText, "speechCheckRunning": model.checkingSpeech, "localModel": model.computeText,

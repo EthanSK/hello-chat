@@ -778,6 +778,8 @@ struct MainView: View {
                     }
                     NativeMeter(meter: model.meter, active: model.detectionRunning,
                                 renderingAllowed: homeRenderingVisible).equatable()
+                    InputNoiseReductionSettings(enabled: $model.inputNoiseReductionEnabled,
+                        state: model.inputNoiseReductionState, waiting: model.inputNoiseReductionWaiting)
                     // The only speech model selector. Its gear opens Settings → Speech Models.
                     SpeechModelPicker(library: model.speechModels, selection: model.speechSelection,
                                       switchWaiting: model.speechModelSwitchWaiting,

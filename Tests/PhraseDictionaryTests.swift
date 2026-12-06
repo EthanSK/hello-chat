@@ -123,6 +123,23 @@ import Foundation
                       "A complete timed restore retains spelling mode \(similar): " + phrase)
             }
         }
+        let speakSuite = "HChatSpeakAgain-" + UUID().uuidString
+        let speakDefaults = UserDefaults(suiteName: speakSuite)!
+        defer { speakDefaults.removePersistentDomain(forName: speakSuite) }
+        PhraseList.seedDefaults(in: speakDefaults)
+        var speakRows = PhraseList.decode(speakDefaults.object(forKey: PhraseList.defaultsKey))
+        check(speakRows[.unsilencePhrase, default: []].filter { PhraseList.key($0) == "speakagain" }.count == 1,
+              "Speak again is one editable row under the existing Voice-output action")
+        speakRows[.unsilencePhrase]?.removeAll { PhraseList.key($0) == "speakagain" }
+        speakDefaults.set(PhraseList.encode(speakRows, preserving: speakDefaults.object(forKey: PhraseList.defaultsKey)), forKey: PhraseList.defaultsKey)
+        PhraseList.seedDefaults(in: speakDefaults)
+        check(!PhraseList.decode(speakDefaults.object(forKey: PhraseList.defaultsKey))[.unsilencePhrase, default: []].contains("Speak again"),
+              "Deleting Speak again remains effective after another startup")
+        speakDefaults.removePersistentDomain(forName: speakSuite)
+        speakDefaults.set("Personal restore phrase", forKey: PhraseSlot.unsilencePhrase.rawValue)
+        PhraseList.seedDefaults(in: speakDefaults)
+        check(!PhraseList.decode(speakDefaults.object(forKey: PhraseList.defaultsKey))[.unsilencePhrase, default: []].contains("Speak again"),
+              "A customized primary keeps its explicit phrase set")
         for phrase in ["Don't unmute speaker", "I said unmute speaker", "The phrase unmute speaker",
                        "Unmute my microphone", "Unmute the TV"] {
             check(detectedAudio(phrase, finalized: true, timed: true).isEmpty,
@@ -132,6 +149,24 @@ import Foundation
             check(detectedAudio(phrase, finalized: false).isEmpty, "A partial short form can still grow")
             check(detectedAudio(phrase, finalized: true) == [.unsilenceSpeakers],
                   "A completed standalone short form restores speaker audio: " + phrase)
+        }
+        // Ethan asked for one more phrase of the existing Voice-output action,
+        // not a new command or a microphone control. — GPT-6.1 Sol
+        for similar in [false, true] {
+            for timed in [false, true] {
+                for phrase in ["Speak again", "Please speak again", "Could you speak again?", "Speak again two times"] {
+                    check(detectedAudio(phrase, finalized: false, timed: timed, similar: similar) == [.unsilenceSpeakers],
+                          "Speak again shares the existing speaker action: " + phrase)
+                }
+                for phrase in ["Don't speak again", "I said speak again", "The phrase speak again", "They speak again"] {
+                    check(detectedAudio(phrase, finalized: true, timed: timed, similar: similar).isEmpty,
+                          "Speak again keeps discussion and negation protection: " + phrase)
+                }
+            }
+        }
+        for phrase in ["Un-shut up", "Un shut up", "U N shut up"] {
+            check(detectedAudio(phrase, finalized: false, timed: true, similar: true) == [.unsilenceSpeakers],
+                  "Existing un-shut-up spellings still win over the embedded mute phrase: " + phrase)
         }
         check(detectedAudio("Unmute Chat", finalized: true) == [.unmuteMicrophone], "Unmute Chat stays on the microphone")
         check(detectedAudio("Unmute. Chat", finalized: true) == [.unmuteMicrophone], "Punctuation does not redirect microphone restore")

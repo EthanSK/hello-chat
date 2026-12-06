@@ -5,6 +5,8 @@ cd "${0:A:h:h}"
 speed_sources=(Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/VoiceBridge.swift Sources/SpotifyVolumeSession.swift Sources/VoiceCallMonitor.swift Sources/VoiceObserverRegistration.swift Sources/Diagnostics.swift Sources/VoicePeerPriority.swift Sources/VoicePeerMailbox.swift Sources/VoiceChatReuse.swift Sources/CodexChatSpeed.swift Sources/ModelBarVoiceSpeed.swift Sources/CodexConfigClient.swift Sources/CodexVoiceSpeed.swift Sources/CodexVoiceDraft.swift Tests/CodexChatSpeedTests.swift)
 build_dir="${HELLOCHAT_BUILD_DIR:-$PWD/.build.noindex}"
 mkdir -p "$build_dir"
+swiftc -swift-version 5 -parse-as-library Sources/InputNoiseReduction.swift Tests/InputNoiseReductionTests.swift -o "$build_dir/InputNoiseReductionTests" -framework AVFoundation -framework AudioToolbox
+"$build_dir/InputNoiseReductionTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/SpeechPreparationGate.swift Sources/CustomScriptPhrases.swift Tests/CustomScriptPhraseTests.swift -o "$build_dir/CustomScriptPhraseTests"
 "$build_dir/CustomScriptPhraseTests"
 swiftc -swift-version 5 -parse-as-library Sources/NotificationReplyCore.swift Tests/NotificationReplyCoreTests.swift -o "$build_dir/NotificationReplyCoreTests"

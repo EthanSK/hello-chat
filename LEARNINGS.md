@@ -1,5 +1,11 @@
 # Hello Chat engineering notes
 
+## 5 December 2026 — Keep optional input isolation inside the pinned capture path
+
+Ethan's “voice isolation” toggle uses Apple's input-only AUSoundIsolation Standard effect on the existing serial speech-processing path. AUHAL still owns the one selected capture. Do not replace it with VoiceProcessingIO or AVAudioEngine: the former couples output processing/ducking, and the latter previously followed default-input changes. Default off creates no effect, task, capture, timer or model. Explicit device and channel identity stay with the existing capture owner; the raw microphone meter remains raw.
+
+The native effect preserves sample count but delays its signal. Account for its actual reported latency in command/reply host clocks and freshness deadlines; preserve the raw callback identity separately for committed-capture handoff. Reset its state on real gaps and explicit configuration/ownership boundaries, not a continuous recognizer rollover. An effect failure must retire the old recognition context before raw fallback, retain the saved request and avoid frame-by-frame retries. The isolated listener fixtures use generated files and an inert decoder, never a microphone or live command. These checks do not qualify human microphone quality, echo cancellation or talker identification. — GPT-6.1 Sol
+
 - Notification replies use Agent Bridge for relay creation, native delivery and retention. H Chat's signed process still owns notification-origin validation, the event claim and permission to disclose the exact reply. Match the Bridge request and relay in both the authorization and the delivery receipt. A missing dependency leaves the attempt unavailable. Relay chats remain unpinned in history, independently of private payload cleanup.
 
 ## 5 December 2026 — Qualify warm handoffs at short uptimes and authenticate both fixture peers

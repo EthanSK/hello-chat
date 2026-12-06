@@ -23,7 +23,8 @@ extension HAgentControl {
             "soundEffects": \.soundEffects, "lowerSpotifyDuringChat": \.lowerSpotifyDuringChat, "saveTranscripts": \.saveTranscripts,
             "automaticListening": \.automaticListening, "similarPhrases": \.similarPhrases, "bringHomeForward": \.bringHomeForward,
             "showChatPinnedOnly": \.showChatPinnedOnly, "restoreVideoMusicState": \.restoreVideoMusicState,
-            "switchInputUseCommandMicrophone": \.switchInputUseCommandMicrophone
+            "switchInputUseCommandMicrophone": \.switchInputUseCommandMicrophone,
+            "inputNoiseReductionEnabled": \.inputNoiseReductionEnabled
         ]
         for (name, key) in bools {
             write("settings." + name, ["value": .bool]) { [model] request in
@@ -266,6 +267,7 @@ extension HAgentControl {
             "reuseVoiceChatOnlyIfPinned": VoiceChatReuseSettings().pinnedOnly,
             "lastHChatCreatedVoiceChat": VoiceChatReuseSettings().rememberedThread?.uuidString.lowercased() ?? "",
             "speechModel": model.speechModel.rawValue, "microphone": model.inputs.selectedUID,
+            "inputNoiseReductionEnabled": model.inputNoiseReductionEnabled,
             // Include the same owner state in the revision so a newer priority edit cannot be
             // overwritten by a stale agent request. Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
             "microphonePriority": model.inputs.priority.saved,
