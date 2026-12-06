@@ -198,9 +198,19 @@ struct StandaloneWake {
     static let commandPauseSeconds = 0.0
     private let requiredPause: TimeInterval
     private let speakerRoute: Bool
-    init(requiredPause: TimeInterval = Self.commandPauseSeconds, speakerRoute: Bool = false) {
+    // Ethan's policy for Pause/Play music (6 December 2026): a configured phrase counts wherever
+    // the recognizer hears it, phrase by phrase, in a chain or in conversation. Punctuation,
+    // acoustic sentence splits, opener lists and surrounding words never decide it. Configured
+    // spans, word timing within the phrase, occurrence and revision identity, and counts still
+    // apply. As a result, a configured phrase inside a quotation, a negative sentence, ordinary
+    // conversation or captured playback sends the same key. Only the shared music detector uses
+    // .literal; every other owner keeps .contextual until it is reviewed separately. — Claude Opus 5.5
+    enum MatchPolicy { case contextual, literal }
+    private let matchPolicy: MatchPolicy
+    init(requiredPause: TimeInterval = Self.commandPauseSeconds, speakerRoute: Bool = false, matchPolicy: MatchPolicy = .contextual) {
         self.requiredPause = requiredPause
         self.speakerRoute = speakerRoute
+        self.matchPolicy = matchPolicy
     }
     // Keep the model's existing utterance boundary independent of command gating.
     static let endSilenceSeconds = 0.6
@@ -272,7 +282,7 @@ struct StandaloneWake {
     private(set) var acceptedRange: Range<Int>?
     private(set) var acceptedPatternIndex: Int?
 
-    mutating func reset() { self = StandaloneWake(requiredPause: requiredPause, speakerRoute: speakerRoute) }
+    mutating func reset() { self = StandaloneWake(requiredPause: requiredPause, speakerRoute: speakerRoute, matchPolicy: matchPolicy) }
     mutating func resetContext() {
         context = []; sourceText = ""; sentenceStarts = []; desktopBoundaries = []; audioBoundary = 0
         directAudioBoundaries = []
@@ -377,6 +387,7 @@ struct StandaloneWake {
         var accepted: (start: Int, end: Int)?
         var evaluatedFreshOccurrence = false
         var rejection = "rejected_context"
+        let contextual = matchPolicy == .contextual // A literal owner skips the surrounding-word rules below.
         for (index, match) in candidates.enumerated() {
             let range = match.start..<match.end
             let pattern = patternByRange[range].map { patterns[$0.index] }
@@ -417,12 +428,12 @@ struct StandaloneWake {
                 }
             }
             let bareSpeakerRestore = pattern?.isBareSpeakerRestore(context[range]) ?? false
-            if !permitsStandaloneTail(pattern, in: range, embedded: embeddedCommand) {
+            if contextual, !permitsStandaloneTail(pattern, in: range, embedded: embeddedCommand) {
                 consumed = index + 1
                 rememberConsumed(audioRanges[index])
                 continue
             }
-            if directOnly && !isDirectCommand(start: match.start, end: match.end, allowEmbedded: embeddedCommand,
+            if contextual, directOnly && !isDirectCommand(start: match.start, end: match.end, allowEmbedded: embeddedCommand,
                                               allowLeadingHesitation: pattern?.hasLeadingHesitationSupport == true) {
                 rejection = "rejected_context"
                 consumed = index + 1
@@ -441,7 +452,7 @@ struct StandaloneWake {
             // Keep standalone End spellings and other commands unchanged.
             // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
             let attributionEnd = ending && isAttributionEnd(start: match.start)
-            if attributionEnd || isMention(start: match.start, end: match.end, rejectNegated: rejectNegated, directOnly: directOnly) || weakSplit {
+            if contextual, attributionEnd || isMention(start: match.start, end: match.end, rejectNegated: rejectNegated, directOnly: directOnly) || weakSplit {
                 rejection = "rejected_mention"
                 consumed = index + 1
                 rememberConsumed(audioRanges[index])
@@ -706,8 +717,11 @@ struct StandaloneWake {
     // detector's permissive first greeting. A revised negation may never add
     // more launches, even when that greeting already ran. — GPT-6.2 Astra
     func permitsFixedRepeat(in range: Range<Int>, original: Admission? = nil) -> Bool {
-        guard let admitted = original ?? admitted, range.lowerBound >= 0, range.upperBound <= context.count, !range.isEmpty,
-              !admitted.ending || !isAttributionEnd(start: range.lowerBound),
+        guard let admitted = original ?? admitted, range.lowerBound >= 0, range.upperBound <= context.count, !range.isEmpty else { return false }
+        // A literal owner rechecks a revised count by the rule that admitted it: the scheduler
+        // has already relocated these same words. — Claude Opus 5.5
+        if matchPolicy == .literal { return true }
+        guard !admitted.ending || !isAttributionEnd(start: range.lowerBound),
               permitsStandaloneTail(admitted.pattern, in: range, embedded: admitted.embedded) else { return false }
         if admitted.direct && !isDirectCommand(start: range.lowerBound, end: range.upperBound,
             allowEmbedded: admitted.embedded, allowLeadingHesitation: admitted.pattern.hasLeadingHesitationSupport) { return false }

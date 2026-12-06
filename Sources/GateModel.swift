@@ -1190,7 +1190,8 @@ import SwiftUI
     private var zoomPhraseDetectors = CommandPhraseDetectors<ZoomDirection>()
     // Both music phrases are one hardware action. Sharing the detector prevents a revised
     // "Play music" -> "Pause music" hypothesis from sending the same toggle twice.
-    private var musicPhraseDetector = StandaloneWake()
+    // Ethan's literal-stream policy applies to this owner only (StandaloneWake.MatchPolicy). — Claude Opus 5.5
+    private var musicPhraseDetector = StandaloneWake(matchPolicy: .literal)
     private var nextTrackDetector = StandaloneWake()
     private var historyDetectors = CommandPhraseDetectors<HistoryNavigation.Direction>()
     private var historyPatterns: [HistoryNavigation.Direction: [PhrasePattern]] {
@@ -3638,7 +3639,7 @@ import SwiftUI
         let music = musicPatterns
         if let first = music.first,
            musicPhraseDetector.poll(at: Diagnostics.now, phrase: first.pattern.text, similar: first.pattern.similar,
-                rejectNegated: true, patterns: music.map(\.pattern), directOnly: true, collectOccurrences: true,
+                patterns: music.map(\.pattern), collectOccurrences: true,
                 onDecision: { decision, _, _ in Diagnostics.shared.record("music.phrase.evaluated", info: ["decision": decision]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: music.map(\.pattern))
             for occurrence in musicPhraseDetector.occurrences {

@@ -922,3 +922,9 @@ Unavailable audio features require an effective owner gate as well as a hidden v
 A global Start key can remain uncounted by the input-event counter. In that specific no-change case, hand off the actual reading instead of an assumed extra key. Keep all subsequent input comparisons strict: forgiving a one-key shortfall can admit real typing during speed inspection. A genuinely late own key is still indistinguishable from new user input and follows the existing interruption path.
 
 Background tooltip visibility uses NSWindow.allowsToolTipsWhenApplicationIsInactive on H Chat's own windows. A finite invisible-window check proves the native flag and preserves focus, not a real hover or the historical cause of missing help. Keep ordinary settings controls' help coverage separate from rendered and installed interaction acceptance.
+
+## 2026-12-06 — Literal music phrase matching, first local batch
+
+Ethan explicitly rejected sentence, opener and surrounding-word inference for matching commands. The first local batch applies that literal policy only to the shared Play/Pause Music detector. An immutable StandaloneWake policy survives resets and count revisions; other command owners remain unchanged for the broader repair. Configured phrases in quotation, negation, ordinary discussion or captured playback can therefore issue the same single hardware media action. Do not silently retain old music mention/negation expectations as safety requirements.
+
+Keep configured matching, real timing within a phrase, original occurrence identity, duplicate recognition revisions, title/Reply ownership, complete counts and unknown-delivery refusal separate from sentence inference. Tests/PoliteCommandOpenerTests.swift drives the actual combined ordered music matcher and inert scheduler. The same compiled fixture reproduces the former behavior with ORIGINAL_SOURCE; no real key, microphone, route, app or Voice operation is a test prerequisite.
