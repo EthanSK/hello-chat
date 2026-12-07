@@ -534,6 +534,17 @@ struct AppNameSpellings: Equatable, Sendable {
         ("appNameSpellingDefaults20261204", [
             "com.bambulab.bambu-studio": ["Bambu Studio", "Bamboo Studio"],
         ]),
+        // Ethan, 7 December 2026: “switch app ... v-sync ... that needs to open my VE sync
+        // app ... that needs to be recognized vocabulary for H Chat”, then “And V Sync without
+        // the hyphen as well”. Recognition wrote it as “v-sync” and “vsync”. App keys drop case,
+        // spaces and punctuation (AppResolver.key), so this one “V-sync” spelling also covers
+        // “V Sync”, “vsync” and “V-Sync”; “VeSync”/“Ve Sync” already match the native name.
+        // The bundle ID keeps it on the real VeSync app; VeSyncAppSpellingTests owns the
+        // coverage. A fresh install gets both from `defaults`; an existing saved VeSync list
+        // gets only missing spellings once. — Claude Opus 5.5
+        ("appNameSpellingDefaults20261207", [
+            "com.etekcity.vesyncPlatform": ["VeSync", "V-sync"],
+        ]),
     ]
     var overrides: [String: [String]] = [:]
 
@@ -892,11 +903,24 @@ struct InstalledAppCatalog {
 
     // Native bundle metadata plus the Finder's localized name. Reads Info.plist only.
     static func readBundle(_ url: URL) -> BundleInfo? {
-        guard let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) as? [String: Any],
+        guard let info = (NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist"))
+                          ?? wrappedInfo(url)) as? [String: Any],
               let id = info["CFBundleIdentifier"] as? String else { return nil }
         let localized = FileManager.default.displayName(atPath: url.path)
         let names = [localized.hasSuffix(".app") ? String(localized.dropLast(4)) : localized,
                      info["CFBundleDisplayName"] as? String, info["CFBundleName"] as? String].compactMap { $0 }
         return BundleInfo(id: id, packageType: info["CFBundlePackageType"] as? String, names: names)
+    }
+    // iPhone and iPad apps installed on a Mac (Ethan's VeSync, 7 December 2026) have no
+    // Contents/Info.plist. Their outer .app holds `WrappedBundle`, a link to Wrapper/<Name>.app
+    // whose Info.plist sits at its top level. Without this, a closed VeSync was missing from the
+    // installed catalog, so “Switch app VeSync” could only reach it while it was already running.
+    // Read-only: the link must stay inside the outer bundle, and Open still launches the outer
+    // .app through NSWorkspace like any other app. — Claude Opus 5.5
+    static func wrappedInfo(_ url: URL) -> NSDictionary? {
+        let outer = url.resolvingSymlinksInPath().path + "/"
+        let inner = url.appendingPathComponent("WrappedBundle").resolvingSymlinksInPath()
+        guard inner.path.hasPrefix(outer), inner.pathExtension.lowercased() == "app" else { return nil }
+        return NSDictionary(contentsOf: inner.appendingPathComponent("Info.plist"))
     }
 }

@@ -63,6 +63,100 @@ import CoreAudio
         revised.update("Set volume plus twenty",at:3,timings:nil);let next=revised.poll(at:3,prefixes:[output])
         check(next.first?.id==first.first?.id && next.first?.revised==true && next.first?.value == .relative(20),"Changed amount stays on same occurrence for controller retirement")
 
+        // The short row is a new name for the existing system command, not another volume
+        // controller. Exercise actual seeded rows, typed ownership and both spelling modes.
+        func withDefaults(_ body: (UserDefaults) -> Void) {
+            let suite = "HelloChat-ShortOutputVolume-\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            body(defaults)
+        }
+        withDefaults { defaults in
+            defaults.set(["outputVolumePhrase": ["Loudness"], "futurePhrase": ["Keep"]], forKey: PhraseList.defaultsKey)
+            PhraseList.seedDefaults(in: defaults)
+            let aliases = PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))
+            check(aliases[.outputVolumePhrase] == ["Loudness", "Volume"], "Existing aliases retain order; short volume is added once")
+            check((defaults.dictionary(forKey: PhraseList.defaultsKey)?["futurePhrase"] as? [String]) == ["Keep"], "Unknown settings survive")
+            let rows = PhraseConfiguration(rows: Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.map {
+                ($0, [$0.savedValue(in: defaults)] + (aliases[$0] ?? []))
+            }))
+            for similar in [false, true] {
+                let dictionaries = PhraseDictionaries(savedByTrigger: [:], active: rows)
+                let slots: [PhraseSlot] = [.outputVolumePhrase, .spotifyVolumePhrase, .youtubeVolumePhrase]
+                let patterns = slots.flatMap { slot in rows.phrases(for: slot).map {
+                    PhrasePattern(slot: slot, text: $0, similar: similar, dictionaries: dictionaries)
+                } }
+                for ordered in [patterns, Array(patterns.reversed())] {
+                    @MainActor func frame(_ text: String) -> [String] {
+                        let sequence = DirectCommandSequence(text: text, patterns: ordered,
+                            arguments: ValueArgumentEvidence.arguments(in: text, patterns: ordered))
+                        var output = OutputCommandVolumePhrase(), spotify = SpotifyCommandVolumePhrase(), video = VolumeCommandPhrase()
+                        output.audio(level: 0.2, seconds: 0.1, at: 0); spotify.audio(level: 0.2, seconds: 0.1, at: 0); video.audio(level: 0.2, seconds: 0.1, at: 0)
+                        output.update(text, at: 1, timings: nil, commandSequence: sequence)
+                        spotify.update(text, at: 1, timings: nil, commandSequence: sequence)
+                        video.update(text, at: 1, timings: nil, commandSequence: sequence)
+                        func owned(_ slot: PhraseSlot) -> [PhrasePattern] { ordered.filter { $0.registeredSlot == slot } }
+                        let result = output.poll(at: 1, prefixes: owned(.outputVolumePhrase)).map { "output:" + $0.value.receiptTarget }
+                            + spotify.poll(at: 1, prefixes: owned(.spotifyVolumePhrase)).map { "spotify:" + $0.value.receiptTarget }
+                            + video.poll(at: 1, prefixes: owned(.youtubeVolumePhrase)).map { "video:" + $0.value.receiptTarget }
+                        check(output.poll(at: 2, prefixes: owned(.outputVolumePhrase)).isEmpty
+                            && spotify.poll(at: 2, prefixes: owned(.spotifyVolumePhrase)).isEmpty
+                            && video.poll(at: 2, prefixes: owned(.youtubeVolumePhrase)).isEmpty, "Unchanged short-prefix recognition never replays")
+                        return result
+                    }
+                    for (text, target) in [("Volume ten", "10"), ("Volume plus ten", "relative:10"), ("Volume minus ten", "relative:-10"),
+                        ("Volume +10", "relative:10"), ("Volume − 10", "relative:-10"), ("Volume fifty percent", "50"),
+                        ("Volume zero", "0"), ("Volume one hundred", "100"), ("Set volume ten", "10")] {
+                        check(frame(text) == ["output:" + target], "One existing system owner accepts " + text)
+                    }
+                    for (text, target) in [("Spotify volume ten", "spotify:10"), ("Set Spotify volume plus ten", "spotify:relative:10"),
+                        ("YouTube volume minus ten", "video:relative:-10"), ("Video volume fifty", "video:50")] {
+                        check(frame(text) == [target], "Longer explicit target owns its embedded Volume in either pattern order")
+                    }
+                    if similar {
+                        for (text, target) in [("Spot a five volume plus ten", "spotify:relative:10"),
+                            ("Support five volume minus ten", "spotify:relative:-10"), ("You tube volume fifty", "video:50")] {
+                            check(frame(text) == [target], "A longer explicit target spelling still owns the exact short Volume row")
+                        }
+                    }
+                    for text in ["Volume", "Volume plus", "Volume 101", "Volume --10", "Volume plus -10", "Volume ten decibels", "Volume thirty point five",
+                        "Spotify volume plus", "YouTube volume 101", "Video volume --10"] {
+                        check(frame(text).isEmpty, "Incomplete or malformed short argument never dispatches")
+                    }
+                    let text = "Volume plus ten"
+                    let arguments = OutputCommandVolumePhrase().presentedArguments(in: text, prefixes: ordered.filter { $0.registeredSlot == .outputVolumePhrase })
+                    check(arguments.count == 1 && arguments.first?.argument == 1..<3, "The existing argument owner presents the full plus-ten span")
+                    let signed = OutputCommandVolumePhrase().presentedArguments(in: "Volume − 10", prefixes: ordered.filter { $0.registeredSlot == .outputVolumePhrase })
+                    check(signed.count == 1 && signed.first?.argument == 1..<2 && signed.first?.signUTF16 == 7, "Written-minus highlighting retains the validated sign")
+                }
+            }
+            defaults.set(["outputVolumePhrase": ["Loudness"]], forKey: PhraseList.defaultsKey)
+            PhraseList.seedDefaults(in: defaults)
+            check(PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))[.outputVolumePhrase] == ["Loudness"], "A removed short row stays removed")
+        }
+        for customized in ["Level", ""] {
+            withDefaults { defaults in
+                defaults.set(customized, forKey: PhraseSlot.outputVolumePhrase.rawValue)
+                PhraseList.seedDefaults(in: defaults)
+                check(PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))[.outputVolumePhrase] == nil, "Custom or empty primary is preserved")
+            }
+        }
+        withDefaults { defaults in
+            defaults.set("Volume", forKey: PhraseSlot.spotifyVolumePhrase.rawValue)
+            PhraseList.seedDefaults(in: defaults)
+            check(PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))[.outputVolumePhrase] == nil, "An existing exact target owns Volume")
+        }
+        withDefaults { defaults in
+            PhraseList.seedDefaults(in: defaults, customPhrases: ["Volume"])
+            check(PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))[.outputVolumePhrase] == nil, "A custom script keeps its exact Volume phrase")
+        }
+        withDefaults { defaults in
+            PhraseList.seedDefaults(in: defaults, customPhrases: nil)
+            check(!defaults.bool(forKey: PhraseList.outputVolumeShortPhraseDefaultsKey), "Unreadable custom configuration defers the new batch")
+            PhraseList.seedDefaults(in: defaults, customPhrases: [])
+            check(PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))[.outputVolumePhrase] == ["Volume"], "Recovered configuration can seed the short row once")
+        }
+
         final class Player {
             var level:Int?=40;var saved:SpotifyVolumeLease?;var writes:[Int]=[]
             func session()->SpotifyVolumeSession { .init(access:.init(read:{self.level},write:{value,expected,_ in

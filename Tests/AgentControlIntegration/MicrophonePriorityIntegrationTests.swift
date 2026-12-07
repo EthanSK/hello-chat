@@ -152,12 +152,13 @@ import XCTest
         defer { defaults.removePersistentDomain(forName: suite) }
         hardware.devices = [builtIn, usb]
         let inputs = MicrophoneInputs(defaults: defaults, hardware: .init(devices: { hardware.devices }, systemDefault: { builtIn.id }))
-        func paint<V: View>(_ root: V, name: String, width: CGFloat, height: CGFloat) throws {
+        func paint<V: View>(_ root: V, name: String, width: CGFloat, height: CGFloat, scheme: ColorScheme = .dark) throws {
             let frame = NSRect(x: -20000, y: -20000, width: width, height: height)
             let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             defer { window.close() }
-            let host = NSHostingView(rootView: root.environment(\.colorScheme, .dark).background(Color(nsColor: .windowBackgroundColor)))
+            window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+            let host = NSHostingView(rootView: root.environment(\.colorScheme, scheme).background(Color(nsColor: .windowBackgroundColor)))
             host.frame = NSRect(origin: .zero, size: frame.size)
             window.contentView = host
             host.layoutSubtreeIfNeeded()
@@ -172,6 +173,20 @@ import XCTest
                   name: "home-single-narrow", width: 380, height: 130)
         try paint(Form { MicrophoneSettings(inputs: inputs) { } }.formStyle(.grouped),
                   name: "home-single-normal", width: 480, height: 130)
+        // Ethan, 7 December 2026: the recommended setup link is a star under the gear on Home,
+        // replacing its own full-width row. Paint the real row with Home's URL at the narrow
+        // width, larger text and in light appearance; Mac input passes no URL. — Claude Opus 5.5
+        let setup = MicrophoneSettings.recommendedSetupURL
+        XCTAssertEqual(setup?.absoluteString, "https://ethansk.github.io/ethan-setup/#microphone")
+        try paint(Form { MicrophoneSettings(inputs: inputs, setupURL: setup) { } }.formStyle(.grouped),
+                  name: "home-setup-star-narrow", width: 380, height: 130)
+        try paint(Form { MicrophoneSettings(inputs: inputs, setupURL: setup) { } }.formStyle(.grouped),
+                  name: "home-setup-star-light", width: 480, height: 130, scheme: .light)
+        try paint(Form { MicrophoneSettings(inputs: inputs, setupURL: setup) { } }.formStyle(.grouped)
+                    .font(.system(size: 16.9)).controlSize(.large),
+                  name: "home-setup-star-large-text", width: 440, height: 150)
+        try paint(Form { MicrophoneSettings(inputs: inputs, title: "Mac input", showsInfo: false) { } }.formStyle(.grouped),
+                  name: "mac-input-no-star", width: 380, height: 130)
         try paint(MicrophonePriorityEditor(inputs: inputs), name: "priority-empty", width: 440, height: 420)
         inputs.addToPriority(usb)
         inputs.addToPriority(.init(id: 3, uid: "fixture-headset", name: "Travel Headset"))
@@ -181,6 +196,8 @@ import XCTest
                   name: "priority-large-text-narrow", width: 440, height: 480)
         try paint(Form { MicrophoneSettings(inputs: inputs) { } }.formStyle(.grouped),
                   name: "home-priority-narrow", width: 380, height: 130)
+        try paint(Form { MicrophoneSettings(inputs: inputs, setupURL: setup) { } }.formStyle(.grouped),
+                  name: "home-priority-setup-star-narrow", width: 380, height: 130)
         hardware.devices = [builtIn]; inputs.refresh()
         try paint(MicrophonePriorityEditor(inputs: inputs), name: "priority-fallback", width: 520, height: 420)
         XCTAssertEqual(inputs.selected?.uid, builtIn.uid)

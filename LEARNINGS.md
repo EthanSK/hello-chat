@@ -1,5 +1,9 @@
 # Hello Chat engineering notes
 
+## 7 December 2026 — Wrapped iPhone and iPad apps need their inner Info.plist
+
+Ethan's “Switch app … v-sync” showed `Switch app · Couldn't run` while VeSync was already running: it had no spelling for “v-sync”. Checking the fix found a second, latent gap. `/Applications/VeSync.app` is an iPhone/iPad app installed on the Mac: the outer bundle has `WrappedBundle -> Wrapper/VeSync.app` and no `Contents/Info.plist`. `InstalledAppCatalog.readBundle` only read `Contents/Info.plist`, so a closed VeSync was missing from the installed catalog and only a running copy could be matched. The reader now falls back to the wrapped app's top-level Info.plist when that link stays inside the outer bundle; Open still launches the outer `.app`. App-name keys drop case, spaces and punctuation, so one built-in “V-sync” covers “V Sync”, “vsync” and “V-Sync”. `VeSyncAppSpellingTests` covers the forms, prefixes, upgrade, a wrapped fixture and an escaping link. These are fixture and read-only checks, not a spoken or live app launch. — Claude Opus 5.5
+
 ## 7 December 2026 — Command arguments share one transcript role
 
 Ethan asked for every recognized command parameter (“plus ten”, “minus ten”, units, names, titles, counts) to be shown in one distinct light blue, separate from the command words. `PhraseHighlights.Run.argument` is that role and `TranscriptHighlightStyle` its palette. Each range comes from its owning parser or builder: the volume and speed parsers and the Show Chat title (installed by GateModel as `argumentSpans`), the rewind grammar, the destination builders, the app detector's accepted name and the scheduler's repeat-count rule. Never derive one from text in the highlighter.

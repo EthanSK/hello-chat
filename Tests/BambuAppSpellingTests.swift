@@ -35,7 +35,8 @@ import Foundation
             checks += 3
         }
         let saved = [id: ["My printer"], "other": ["Another app"]]
-        let additions = AppNameSpellings.upgrades.last!.additions
+        // Look the batch up by marker: later upgrades (such as VeSync) append after it. — Claude Opus 5.5
+        let additions = AppNameSpellings.upgrades.first { $0.marker == "appNameSpellingDefaults20261204" }!.additions
         let upgraded = AppNameSpellings.upgraded(saved, adding: additions)
         precondition(upgraded[id] == ["My printer", "Bambu Studio", "Bamboo Studio"])
         precondition(upgraded["other"] == saved["other"])

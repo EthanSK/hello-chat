@@ -626,6 +626,7 @@ struct PhraseRow: Identifiable, Equatable {
 enum PhraseList {
     static let defaultsKey = "phraseAliases"
     static let editableShortFormsKey = "appShortFormsAreEditable"
+    static let outputVolumeShortPhraseDefaultsKey = "outputVolumeShortPhrase20261207"
     // Store each batch once. A deleted row stays deleted when a later version adds defaults.
     // Returns the Chat audio split's refused pairs (OI-187) so the caller can log them;
     // existing callers ignore it. — Claude Opus 5.5
@@ -662,6 +663,10 @@ enum PhraseList {
             ("voiceLegacyNames20261128", [(.silentPhrase, ["Silent Chat"]), (.unsilencePhrase, ["Unsilence Chat"])]),
             // An editable alias of the existing video-volume action; deletion stays effective. — Claude Opus 5.5
             ("videoVolumePhrase20261129", [(.youtubeVolumePhrase, ["Video volume"])]),
+            // Ethan's “volume ten” / “volume plus ten” / “volume minus ten” reuse the
+            // existing global system-output command and percentage grammar. An editable row
+            // works with spellings off; this one-time batch preserves later removal. — GPT-6.1 Sol
+            (outputVolumeShortPhraseDefaultsKey, [(.outputVolumePhrase, ["Volume"])]),
             ("speakerNoShutUpPhrase20261202", [(.unsilencePhrase, ["No shut up"])]),
             // Ethan's “speak again” is one more editable phrase for the same
             // Voice-output action. Keep the existing un-shut-up spellings,
@@ -678,6 +683,12 @@ enum PhraseList {
                 let phrases = [slot.savedValue(in: defaults)] + (rows[slot] ?? [])
                 return phrases + phrases.flatMap { dictionaries[slot.spellingKey(for: $0)] ?? [] }
             }.map(key))
+            if batch.key == outputVolumeShortPhraseDefaultsKey {
+                // An existing custom script keeps its exact phrase. Unknown custom-file state
+                // defers this batch until the normal loader can establish those owners.
+                guard let customPhrases else { continue }
+                seen.formUnion(customPhrases.map(key))
+            }
             for (slot, phrases) in batch.additions where slot.isDefault(slot.savedValue(in: defaults)) {
                 // The two speaker trigger families share a panel. Respect a customized primary in either.
                 if slot.action == .silenceSpeakers && !slot.action.slots.allSatisfy({ $0.isDefault($0.savedValue(in: defaults)) }) { continue }

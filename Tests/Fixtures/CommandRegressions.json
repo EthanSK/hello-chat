@@ -37,7 +37,10 @@
     "VOL-N5",
     "SPKR-01",
     "SPKR-02",
-    "SPKR-N1"
+    "SPKR-N1",
+    "OVOL-SHORT-01",
+    "OVOL-SHORT-OWN1",
+    "OVOL-SHORT-OWN2"
   ],
   "valueSlots": {
     "rewindVideoPhrase": [
@@ -3833,6 +3836,262 @@
         "progress": 2.1
       },
       "note": "F2: the short speaker phrase waits while the configured microphone target could follow. A real measured hold uses the actual VoiceAudioAction reservation key and fresh 16kHz2.048s frame horizon; no shortcut leaves the scheduler sink."
+    },
+    {
+      "id": "OVOL-SHORT-01",
+      "slot": "outputVolumePhrase",
+      "polarity": "positive",
+      "text": "Volume ten",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "value"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "outputVolumePhrase:10"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-SHORT-02",
+      "slot": "outputVolumePhrase",
+      "polarity": "positive",
+      "text": "Volume plus ten",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "value"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "outputVolumePhrase:relative:10"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-SHORT-03",
+      "slot": "outputVolumePhrase",
+      "polarity": "positive",
+      "text": "Volume minus ten",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "value"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "outputVolumePhrase:relative:-10"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-SHORT-04",
+      "slot": "outputVolumePhrase",
+      "polarity": "positive",
+      "text": "Volume +10",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "value"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "outputVolumePhrase:relative:10"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-SHORT-05",
+      "slot": "outputVolumePhrase",
+      "polarity": "positive",
+      "text": "Volume − 10",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "value"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "outputVolumePhrase:relative:-10"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-SHORT-06",
+      "slot": "outputVolumePhrase",
+      "polarity": "positive",
+      "text": "Volume plus ten two times",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "value"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "outputVolumePhrase:relative:10",
+          "outputVolumePhrase:relative:10"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-SHORT-N1",
+      "slot": "outputVolumePhrase",
+      "polarity": "negative",
+      "text": "Volume plus",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "value"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "a direction needs a complete amount"
+      }
+    },
+    {
+      "id": "OVOL-SHORT-N2",
+      "slot": "outputVolumePhrase",
+      "polarity": "negative",
+      "text": "Volume 101",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "value"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "above 100 percent"
+      }
+    },
+    {
+      "id": "OVOL-SHORT-N3",
+      "slot": "outputVolumePhrase",
+      "polarity": "negative",
+      "text": "Volume --10",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "value"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "a doubled sign never becomes an absolute amount"
+      }
+    },
+    {
+      "id": "OVOL-SHORT-OWN1",
+      "slot": "spotifyVolumePhrase",
+      "polarity": "positive",
+      "text": "Spotify volume plus ten",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "ownership"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "spotifyVolumePhrase:relative:10"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-SHORT-OWN2",
+      "slot": "youtubeVolumePhrase",
+      "polarity": "positive",
+      "text": "YouTube volume minus ten",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "ownership"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "youtubeVolumePhrase:relative:-10"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-SHORT-OWN3",
+      "slot": "youtubeVolumePhrase",
+      "polarity": "positive",
+      "text": "Video volume fifty",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "ownership"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "youtubeVolumePhrase:50"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-SHORT-OWN4",
+      "slot": "spotifyVolumePhrase",
+      "polarity": "positive",
+      "text": "Spot a five volume plus ten",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "ownership",
+        "dictionary"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "spotifyVolumePhrase:relative:10"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-SHORT-OWN5",
+      "slot": "spotifyVolumePhrase",
+      "polarity": "positive",
+      "text": "Support five volume minus ten",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "ownership",
+        "dictionary"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "spotifyVolumePhrase:relative:-10"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-SHORT-OWN6",
+      "slot": "youtubeVolumePhrase",
+      "polarity": "positive",
+      "text": "You tube volume fifty",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "ownership",
+        "dictionary"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "youtubeVolumePhrase:50"
+        ]
+      }
     }
   ]
 }

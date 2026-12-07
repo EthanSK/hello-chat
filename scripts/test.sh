@@ -187,6 +187,8 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/Command
 "$build_dir/AppSpellingTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/DesktopSession.swift Sources/AppCommands.swift Sources/AppActivation.swift Sources/DesktopCommands.swift Sources/Diagnostics.swift Tests/BambuAppSpellingTests.swift -o "$build_dir/BambuAppSpellingTests" -framework AppKit -framework ApplicationServices
 "$build_dir/BambuAppSpellingTests"
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/DesktopSession.swift Sources/AppCommands.swift Sources/AppActivation.swift Sources/DesktopCommands.swift Sources/Diagnostics.swift Tests/VeSyncAppSpellingTests.swift -o "$build_dir/VeSyncAppSpellingTests" -framework AppKit -framework ApplicationServices
+"$build_dir/VeSyncAppSpellingTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/ShowChatPhrase.swift Tests/ShowChatPhraseTests.swift -o "$build_dir/ShowChatPhraseTests"
 "$build_dir/ShowChatPhraseTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/AppCommands.swift Sources/ChatTitleSearch.swift Tests/ChatTitleSearchTests.swift -o "$build_dir/ChatTitleSearchTests"

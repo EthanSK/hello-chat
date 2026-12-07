@@ -804,7 +804,12 @@ struct MainView: View {
                     }
                     // Ethan wants to change the microphone from the home page.
                     // Home owns the only microphone editor; Settings keeps advanced options.
-                    MicrophoneSettings(inputs: model.inputs, editingDisabled: model.commandEditor != nil) {
+                    // Ethan, 7 December 2026: “we shouldn't have a whole row for recommended
+                    // microphone setup. That should just be like a star icon … under the command
+                    // microphone icon”. Home passes the guide link into the row; the separate
+                    // full-width Link row is gone. — Claude Opus 5.5
+                    MicrophoneSettings(inputs: model.inputs, editingDisabled: model.commandEditor != nil,
+                                       setupURL: MicrophoneSettings.recommendedSetupURL) {
                         editingMicrophonePriority = true
                     }
                     NativeMeter(meter: model.meter, active: model.detectionRunning,
@@ -812,11 +817,6 @@ struct MainView: View {
                     if InputNoiseReductionAvailability.isAvailable {
                 InputNoiseReductionSettings(enabled: $model.inputNoiseReductionEnabled, state: model.inputNoiseReductionState, waiting: model.inputNoiseReductionWaiting)
             }
-            if let setupURL = MicrophoneSettings.recommendedSetupURL {
-                        Link("Recommended microphone setup", destination: setupURL)
-                            .accessibilityIdentifier("recommendedMicrophoneSetupLink")
-                            .help("Open Ethan’s Setup to see the recommended microphone and how it’s mounted.")
-                    }
                     // The only speech model selector. Its gear opens Settings → Speech Models.
                     SpeechModelPicker(library: model.speechModels, selection: model.speechSelection,
                                       switchWaiting: model.speechModelSwitchWaiting,
@@ -1000,7 +1000,7 @@ private struct MicrophonePriorityPreviewApp: App {
         Window("Command microphone preview", id: "microphone-preview") {
             Form {
                 Section("Commands") {
-                    MicrophoneSettings(inputs: preview.inputs) { editing = true }
+                    MicrophoneSettings(inputs: preview.inputs, setupURL: MicrophoneSettings.recommendedSetupURL) { editing = true }
                     Button(preview.unplugged ? "Plug in USB microphone" : "Unplug USB microphone") { preview.toggleUSB() }
                         .accessibilityIdentifier("microphonePreviewToggleUSB")
                 }
@@ -2581,6 +2581,9 @@ struct MicrophoneSettings: View {
     var editingDisabled = false
     var title = "Command microphone"
     var showsInfo = true
+    // Optional equipment guide shown as a compact star under the gear. Only Home passes it;
+    // Switch input's Mac input row keeps just its gear. — Claude Opus 5.5
+    var setupURL: URL? = nil
     let editPriority: () -> Void
     var body: some View {
         // The title and gear follow the command rows' layout. With priority order on, the single
@@ -2617,9 +2620,29 @@ struct MicrophoneSettings: View {
                 .accessibilityIdentifier("microphonePicker")
                 .help("Microphone H Chat uses to hear phrases. System default follows macOS.")
             }
-            CommandSettingsButton(title: title, open: editPriority)
-                .disabled(editingDisabled)
-                .accessibilityIdentifier("commandMicrophoneSettings")
+            // The star sits directly under the gear in the same 22-point column, using the row's
+            // spare height instead of a separate full-width row. It stays a real Link with the
+            // old row's spoken name, unchanged tooltip and identifier, so VoiceOver and tests find
+            // “Recommended microphone setup”. It opens the site's #microphone dialogue, which
+            // owns the explanation. It stays enabled while a command editor is open because it
+            // changes no setting. — Claude Opus 5.5
+            VStack(spacing: 0) {
+                CommandSettingsButton(title: title, open: editPriority)
+                    .disabled(editingDisabled)
+                    .accessibilityIdentifier("commandMicrophoneSettings")
+                if let setupURL {
+                    Link(destination: setupURL) {
+                        Image(systemName: "star.fill")
+                            .imageScale(.small)
+                            .frame(width: 22, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Recommended microphone setup")
+                    .accessibilityIdentifier("recommendedMicrophoneSetupLink")
+                    .help("Open Ethan’s Setup to see the recommended microphone and how it’s mounted.")
+                }
+            }
         }
     }
     // The setup site owns the explanation and dialogue route. Keep this optional
