@@ -203,6 +203,8 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/Command
 
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Tests/AppPathsTests.swift -o "$build_dir/AppPathsTests"
 "$build_dir/AppPathsTests"
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/WarmSpeechLease.swift Sources/WarmSpeechChannel.swift Sources/SpeechModelCatalog.swift Sources/WarmSpeechTicket.swift Sources/InstalledBuildRecord.swift Tests/InstalledBuildRecordTests.swift -o "$build_dir/InstalledBuildRecordTests"
+"$build_dir/InstalledBuildRecordTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Tests/CodexDiscoveryTests.swift -o "$build_dir/CodexDiscoveryTests" -framework AppKit -framework ApplicationServices -framework CoreAudio
 "$build_dir/CodexDiscoveryTests" | tee "$build_dir/CodexDiscoveryTests.log"
 grep -Eq '^Passed [1-9][0-9]* passive Chat audio collector fixtures; every AX/app port was injected and no UI write ran$' "$build_dir/CodexDiscoveryTests.log"

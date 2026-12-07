@@ -12,6 +12,25 @@ import Sparkle
     private weak var model: GateModel?
     private var prepareToQuit: (() async -> Bool)?
     private var restoreAfterAbort: (() async -> Void)?
+    // "Last updated": the build Sparkle has committed to installing, so the exit that
+    // hands over to Sparkle can name it (review finding 3, GPT-6.2 Astra). Armed only by
+    // Sparkle's own signals that an install is going ahead or set to install on quit.
+    // Cleared when the user skips that build, dismisses it before it is installing, or
+    // cancels authorization. Other aborts keep it, because Sparkle's automatic driver
+    // aborts after arming an on-quit install that its installer still performs
+    // (SPUAutomaticUpdateDriver 2.10.1, installerDidFinishPreparation). — Claude Opus 5.5
+    private(set) var expectedInstallBuild: String?
+    // An early Install choice can still be cancelled during download. Keep
+    // it separate from any update already scheduled for Quit. — GPT-6.2 Astra
+    private var selectedDownloadBuild: String?
+    private func armInstallTarget(_ item: SUAppcastItem) {
+        expectedInstallBuild = item.versionString
+        if selectedDownloadBuild == item.versionString { selectedDownloadBuild = nil }
+    }
+    private func clearInstallTarget(_ item: SUAppcastItem?) {
+        if item == nil || item?.versionString == selectedDownloadBuild { selectedDownloadBuild = nil }
+        if item == nil || item?.versionString == expectedInstallBuild { expectedInstallBuild = nil }
+    }
     private var observations = Set<AnyCancellable>()
     private lazy var controller = SPUStandardUpdaterController(startingUpdater: false,
         updaterDelegate: self, userDriverDelegate: nil)
@@ -72,6 +91,7 @@ import Sparkle
 
     func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
                  untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
+        armInstallTarget(item)
         installation.offer {
             Diagnostics.shared.record("update.relaunch.ready")
             installHandler()
@@ -79,11 +99,52 @@ import Sparkle
         return true
     }
 
+    // Sparkle calls this when a downloaded update will install the next time H Chat
+    // exits. Returning false is exactly Sparkle's behaviour without this method
+    // (SPUAutomaticUpdateDriver 2.10.1); H Chat only notes the build. — Claude Opus 5.5
+    func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+                 immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+        armInstallTarget(item)
+        return false
+    }
+
+    // Sparkle calls this immediately before it installs an update. — Claude Opus 5.5
+    func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
+        armInstallTarget(item)
+    }
+
+    // Sparkle's documented meanings (SPUUpdaterDelegate.h, 2.10.1): Install goes ahead;
+    // Dismiss while the stage is Installing still installs on termination; Dismiss
+    // earlier keeps a download for a later reminder; Skip cancels the installer.
+    // — Claude Opus 5.5
+    func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice,
+                 forUpdate updateItem: SUAppcastItem, state: SPUUserUpdateState) {
+        switch choice {
+        case .install where state.stage == .installing: armInstallTarget(updateItem)
+        case .install: selectedDownloadBuild = updateItem.versionString
+        case .dismiss where state.stage == .installing: armInstallTarget(updateItem)
+        default: clearInstallTarget(updateItem)
+        }
+    }
+
+    // Sparkle has handed this selected item to its installer. The new
+    // installation must still prove its identity and minute. — GPT-6.2 Astra
+    func updater(_ updater: SPUUpdater, didExtractUpdate item: SUAppcastItem) {
+        if selectedDownloadBuild == item.versionString { armInstallTarget(item) }
+    }
+    func userDidCancelDownload(_ updater: SPUUpdater) { selectedDownloadBuild = nil }
+
     func resumeIfIdle() {
         installation.requestCheck()
     }
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        // The user declined the installer's authorization request: nothing installs.
+        selectedDownloadBuild = nil
+        let failure = error as NSError
+        if failure.domain == SUSparkleErrorDomain, failure.code == Int(SUError.installationCanceledError.rawValue) {
+            clearInstallTarget(nil)
+        }
         Task { await installation.abort() }
         Diagnostics.shared.failure("update.aborted", error)
     }

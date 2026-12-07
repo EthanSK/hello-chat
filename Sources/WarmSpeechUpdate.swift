@@ -100,6 +100,10 @@ import Foundation
         .init(phase: phase, transaction: transaction, model: model, version: prepared?.candidate.version,
               build: prepared?.candidate.build, reason: reason)
     }
+    // "Last updated": the prepared candidate's signed code hash, so the exit note can
+    // name the exact code a local warm install puts in place. Deliberately not part of
+    // Snapshot, so AgentControl responses stay unchanged. — Claude Opus 5.5
+    var preparedCodeHash: Data? { prepared?.candidate.codeHash }
     var isArmed: Bool { phase == .armed }
     var isHandingOff: Bool { phase == .handingOff }
 

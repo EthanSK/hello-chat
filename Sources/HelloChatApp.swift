@@ -553,6 +553,9 @@ struct HelloChatApp: App {
     private let agentControl: HAgentControl
     private let initialHomeFrame: String?
     init() {
+        // "Last updated": confirm any install handover before a window can show it.
+        // One small file read; nothing here waits on the installer. — Claude Opus 5.5
+        _ = InstalledBuildRecord.atLaunch
         initialHomeFrame = UserDefaults.standard.string(forKey: "NSWindow Frame main")
         let model = GateModel()
         let zoom = InterfaceZoom()
@@ -576,6 +579,7 @@ struct HelloChatApp: App {
                 .background(InitialWindowPlacement(savedFrameName: "main", initialSavedFrame: initialHomeFrame, windowFound: model.phraseWindow.attach))
                 .onAppear {
                     delegate.model = model
+                    delegate.updater = updater
                     model.initializeListening()
                     updater.start(model: model, prepareToQuit: { await delegate.prepareForUpdate() },
                                   restoreAfterAbort: { await delegate.restoreAfterFailedUpdate() })
@@ -639,6 +643,7 @@ private struct HControlWindow: ViewModifier {
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: GateModel?
+    weak var updater: AppUpdater?
     private var terminating = false
     private var readyToTerminate = false
     // Sparkle's first termination request must be accepted. Finish the same
@@ -672,6 +677,22 @@ private struct HControlWindow: ViewModifier {
             } else { terminating = false }
         }
         return .terminateCancel
+    }
+    // "Last updated": only an exit that hands over to an installer leaves a note: an
+    // admitted local warm Quit, or a Sparkle install that Sparkle reported as going ahead
+    // or set to install on quit (AppUpdater clears it on skip, early dismiss or a
+    // cancelled authorization). A local warm install wins over a waiting Sparkle build,
+    // because it replaces the app now. If a note turns out wrong, the next launch drops
+    // it unless a new app folder with exactly that newer build arrived within the same
+    // proven minute. — Claude Opus 5.5
+    func applicationWillTerminate(_ notification: Notification) {
+        if model?.quittingForLocalUpdate == true {
+            InstalledBuildRecord.noteHandover(method: .localWarm, expectedBuild: model?.localUpdateTargetBuild,
+                                              expectedVersion: model?.localUpdateTargetVersion,
+                                              expectedCodeHash: model?.localUpdateTargetCodeHash)
+        } else if let build = updater?.expectedInstallBuild {
+            InstalledBuildRecord.noteHandover(method: .sparkle, expectedBuild: build)
+        }
     }
 }
 
@@ -2248,6 +2269,11 @@ struct SettingsView: View {
         Form {
             Section("About") {
                 LabeledContent("Version", value: AppVersion.display).accessibilityIdentifier("appVersion")
+                // Ethan: "after the build number, show a 'Last updated' label followed by the
+                // date and time". The version row above stays byte-identical. — Claude Opus 5.5
+                LabeledContent("Last updated", value: InstalledBuildRecord.atLaunchText)
+                    .accessibilityIdentifier("appLastUpdated")
+                    .help("When this build was installed on this Mac. Unavailable if H Chat could not confirm the minute it was installed.")
             }
             VoiceClaritySettingsSection(clarity: model.voiceClarity)
             Section("Voice chats") {
@@ -2688,6 +2714,8 @@ struct MenuView: View {
         // Menu identity uses the same runtime bundle version as Home and Settings. — GPT-6.1 Sol
         Button("H Chat \(AppVersion.display)", action: showHome)
             .accessibilityIdentifier("menuAppIdentity")
+        Text("Last updated: \(InstalledBuildRecord.atLaunchText)")
+            .accessibilityIdentifier("menuLastUpdated")
         Text(model.status)
         Button(model.listeningToggleOn ? "Stop listening" : "Start listening") { model.toggle() }
             .disabled(model.busy && !model.enabled)

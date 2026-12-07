@@ -1894,6 +1894,15 @@ extension GateModel {
     private var finishedStartupObservation: (id: UUID, at: Double)?
     private var listeningTask: Task<Void, Never>?
     private(set) var quitting = false
+    // "Last updated": set once a local warm update's Quit is admitted, so the exit can
+    // leave a handover note for the next build. The target build, version and signed
+    // code hash come from the prepared candidate, read before the update is
+    // relinquished, so the next launch can reject any other code (review finding 2,
+    // GPT-6.2 Astra). Cleared if the update is abandoned. — Claude Opus 5.5
+    private(set) var quittingForLocalUpdate = false
+    private(set) var localUpdateTargetBuild: String?
+    private(set) var localUpdateTargetVersion: String?
+    private(set) var localUpdateTargetCodeHash: Data?
     private var listeningInitialized = false
     private var policy = ListeningPolicy()
     private var dockDelay = DockListeningDelay()
@@ -5188,6 +5197,8 @@ extension GateModel {
         if let saved = updateListeningDelay { dockDelay = saved }
         updateListeningDelay = nil
         quitting = false; busy = false; voiceTask = nil
+        quittingForLocalUpdate = false; localUpdateTargetBuild = nil; localUpdateTargetVersion = nil
+        localUpdateTargetCodeHash = nil
         outputVolumeCommands.resume()
         spotifyVolume.setEnabled(lowerSpotifyDuringChat)
         spotifyVolume.startVideoMusicObservation(enabled: restoreVideoMusicState) { [weak self] completion in
@@ -5246,7 +5257,13 @@ extension GateModel {
                 return false
             }
         } else { markQuitting() }
-        if handoff != nil { await localSpeechUpdate?.relinquishForQuit() }
+        if handoff != nil {
+            let target = localSpeechUpdate?.snapshot
+            localUpdateTargetBuild = target?.build.map(String.init); localUpdateTargetVersion = target?.version
+            localUpdateTargetCodeHash = localSpeechUpdate?.preparedCodeHash
+            quittingForLocalUpdate = true
+            await localSpeechUpdate?.relinquishForQuit()
+        }
         else if await localSpeechUpdate?.cancelCurrent() == false {
             // No capture/call cleanup has started yet. Keep the original listener
             // useful when its exact prepared worker's retirement is unconfirmed.

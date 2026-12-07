@@ -104,6 +104,8 @@ Copy `HelloChat.app` from the opened build folder into `/Applications`, then ope
 
 Normal builds update through **Check for Updates…** or automatic updates.
 
+**Last updated**, below Version in Settings → About and in the menu-bar menu, shows when this build was installed on this Mac, to the minute. It stays the same across restarts. Local warm updates and the normal updater leave a handover record; the replacement app confirms its identity and installation minute before showing a date. An older install, a manual copy or an update whose minute cannot be confirmed shows **Unavailable**, including the first update from a build without this record.
+
 `scripts/build.sh`:
 
 - resolves FluidAudio 0.18.4, pinned exactly in `Package.swift`;
