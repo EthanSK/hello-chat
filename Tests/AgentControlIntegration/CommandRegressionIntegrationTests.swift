@@ -1606,7 +1606,7 @@ import XCTest
         private var audio = 1.0, first = true
         func say(_ words: String, row: Row, expired: Bool = false, gap: Double = 0.05,
                  nativePoint: Bool = false, measured: Bool = true, hostClock: Bool = true, enabled: Bool = true,
-                 captureAge: Double = 0) {
+                 capturedAt: Double? = nil) {
             if !text.isEmpty { text += " " }
             text += words
             for word in PhraseMatcher.words(words) {
@@ -1614,7 +1614,7 @@ import XCTest
             }
             let now = Diagnostics.now
             XCTAssertTrue(row.model.commandFixtureFrame(text, reset: first, enabled: enabled, timings: measured ? spans : nil, finalized: true,
-                capturedAt: hostClock ? (expired ? now - 30 : now - captureAge) : nil, inputAudioTime: hostClock ? spans.last?.end : nil,
+                capturedAt: hostClock ? (expired ? now - 30 : capturedAt ?? now) : nil, inputAudioTime: hostClock ? spans.last?.end : nil,
                 liveDeadline: expired ? now - 20 : now + 600))
             first = false
         }
@@ -1864,17 +1864,24 @@ import XCTest
         guard let profile = try regressionProfile() else { return }
         Diagnostics.beginCommandFixtureScope()
         defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
-        for tooNew in [false, true] {
+        for (tooNew, deliveryAge) in [(false, 0.0), (true, 1.0), (true, 2.0)] {
             let runs = Runs(), probe = ChatOwnerProbe()
-            if tooNew { probe.started = Int64((Date().timeIntervalSince1970 - 0.5) * 1000) }
-            let row = try makeChatOwner("chat-owner-sdk-points-\(tooNew)", profile: profile, probe: probe, sink: runs)
+            // Freeze the paired host/wall sample before filesystem-backed owner construction.
+            // Slow setup must not turn a newer-call refusal into an older-call success. The
+            // delivery ages exercise that boundary without sleeping or changing production clocks.
+            let capturedAt = probe.time - deliveryAge
+            let spokenWall = Date().timeIntervalSince1970 - deliveryAge
+            if tooNew { probe.started = Int64((spokenWall + 0.5) * 1000) }
+            let row = try makeChatOwner("chat-owner-sdk-points-\(tooNew)-\(deliveryAge)", profile: profile, probe: probe, sink: runs)
             // Supplying actual backend timings sets SpeechListener.hasAlignedNativeWordTimes;
             // the same zero-span arrival estimates with native:nil are the separate negative.
-            ChatOwnerSpeech().say("Mute Chat", row: row, nativePoint: true, captureAge: tooNew ? 1 : 0)
+            ChatOwnerSpeech().say("Mute Chat", row: row, nativePoint: true, capturedAt: capturedAt)
             await drainChatOwner(row)
             let entry = try XCTUnwrap(try chatOwnerRows(row).first)
             let invocation = try XCTUnwrap(row.boundary.chatAudioInvocations.first)
             XCTAssertEqual(invocation.intent.admittedAt.timeIntervalSince1970, entry.at, accuracy: 0.000_001)
+            if tooNew { XCTAssertGreaterThan(Double(probe.started), entry.at * 1000, "This fixture must actually describe a call newer than speech") }
+            else { XCTAssertLessThanOrEqual(Double(probe.started), entry.at * 1000) }
             XCTAssertEqual(probe.posts, tooNew ? [] : [.microphone, .speakers])
             XCTAssertEqual(entry.phase, tooNew ? .failedBeforeDispatch : .confirmed)
             XCTAssertEqual(row.boundary.chatAudioOutcomes.last?.outcome.reason, tooNew ? .tooNew : nil)
