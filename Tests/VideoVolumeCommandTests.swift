@@ -196,7 +196,9 @@ private final class MemoryDefaults: UserDefaults {
         claimed.set(["outputVolumePhrase": ["Video volume"]], forKey: PhraseList.defaultsKey)
         PhraseList.seedDefaults(in: claimed)
         let claimedRows = PhraseList.decode(claimed.object(forKey: PhraseList.defaultsKey))
-        check(claimedRows[.outputVolumePhrase] == ["Video volume"] && claimedRows[.youtubeVolumePhrase] == nil, "An existing exact phrase keeps its owner")
+        // The new editable Volume default may join this output slot; it does not take
+        // the existing Video volume row away or give that exact phrase to YouTube.
+        check(claimedRows[.outputVolumePhrase] == ["Video volume", "Volume"] && claimedRows[.youtubeVolumePhrase] == nil, "An existing exact phrase keeps its owner alongside the new Volume default")
 
         // MARK: Bridge negotiation: relative only with extension, relay and transport support.
         let relative: Set<String> = ["youtubeAbsoluteVolume", "youtubeRelativeVolume", "relayYouTubeRelativeVolume"]

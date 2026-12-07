@@ -364,6 +364,24 @@ import Foundation
         for text in ["I said shut up", "The phrase be quiet", "Please don’t be quiet", "Be quiet about the plan", "She said shut up", "Shut up shop", "do not shush", "don't shush", "never ever shush", "I said shush", "the word shush", "say shush", "she said please shush", "shush money", "shush later", "Shush settings", "I can shush"] {
             check(detectsShush(text), "A complete configured silence spelling counts amid surrounding words: " + text)
         }
+        // REGRESSION 7 December 2026 (Ethan, live Voice): installed build 1241 heard this exact
+        // sentence, matched Silence Voice four times, and refused every one as
+        // "rejected_context" because each phrase ran on from other words with no pause. Voice
+        // kept talking. Commit 83503f9 removed that surrounding-word filter; this pins the
+        // literal recognizer transcript so every complete Shut up / Be quiet is admitted, in
+        // order. Injected text only, no live shortcut. — Claude Opus 5.5
+        do {
+            let heard = "The targeted audience didn't find a secret system changing your okay shut up. Oh, hasn't fixed shut up yet what the fuck be quiet? Well, be quiet please make sure it's fixed"
+            var detector = StandaloneWake()
+            detector.audio(level: 0.2, seconds: 0.1)
+            detector.update(heard, at: 1)
+            let admitted = detector.poll(at: 1, phrase: shush.text, similar: true, rejectNegated: true, patterns: [shush],
+                                         collectOccurrences: true, utteranceEnded: false)
+            let words = StandaloneWake.tokenize(heard).0
+            let spoken = detector.occurrences.map { words[$0.words].joined(separator: " ") }
+            check(admitted && spoken == ["shut up", "shut up", "be quiet", "be quiet"],
+                  "Ethan's 7 December sentence admits every complete silence phrase: \(spoken)")
+        }
         for text in ["shushing", "shushed", "shhhhark", "un shush"] {
             check(!detectsShush(text), "A nonmatching word or inverse never becomes silence: " + text)
         }
