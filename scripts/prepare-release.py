@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Allocate local or public app versions; build.sh and the Release job share this policy. — GPT-6.1 Sol"""
+from __future__ import annotations
+
 import argparse
 import json
 import os

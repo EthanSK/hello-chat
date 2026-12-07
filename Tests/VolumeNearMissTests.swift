@@ -17,7 +17,7 @@ import Foundation
         }
         // The same finalized frame GateModel sees: every configured detector polls first; only
         // then is an unclaimed amount reported, and it never adds a command.
-        func frame(_ text: String, keywords: Set<String> = ["volume"]) -> (commands: Int, miss: Range<Int>?) {
+        func frame(_ text: String, keywords: Set<String> = ["volume"]) -> (commands: Int, miss: Range<Int>?, claimed: [Range<Int>]) {
             var o = OutputCommandVolumePhrase(), s = SpotifyCommandVolumePhrase(), v = VolumeCommandPhrase()
             o.audio(level: 0.2, seconds: 0.1, at: 0); s.audio(level: 0.2, seconds: 0.1, at: 0); v.audio(level: 0.2, seconds: 0.1, at: 0)
             o.update(text, at: 1, timings: nil); s.update(text, at: 1, timings: nil); v.update(text, at: 1, timings: nil)
@@ -25,18 +25,24 @@ import Foundation
             let claimed = o.completeArgumentRanges(in: text, timings: nil, prefixes: output)
                 + s.completeArgumentRanges(in: text, timings: nil, prefixes: spotify)
                 + v.completeArgumentRanges(in: text, timings: nil, prefixes: video)
-            return (commands, VolumeCommandGrammar.unclaimedAmount(text, PhraseMatcher.words(text), keywords: keywords, claimed: claimed))
+            check(o.poll(at: 2, prefixes: output).isEmpty && s.poll(at: 2, prefixes: spotify).isEmpty && v.poll(at: 2, prefixes: video).isEmpty,
+                  "An unchanged claimed command never replays as another command")
+            return (commands, VolumeCommandGrammar.unclaimedAmount(text, PhraseMatcher.words(text), keywords: keywords, claimed: claimed), claimed)
         }
 
         // H Chat's actual saved recognition at 02:17:40–43: no configured prefix, so no command.
         let incident = frame("So yeah, I got volume plus fifteen")
         check(incident.commands == 0, "The missing prefix is never invented")
         check(incident.miss == 4..<7, "The unclaimed amount is reported for feedback")
-        // Codex's own transcript of the same moment. The prefix matched but “I set …” is
-        // subject-led/past-tense speech; the existing rule keeps it closed and claimed.
+        // Codex's transcript contains the complete configured Set volume prefix and amount.
+        // Ethan's literal policy makes that an actual owned command, not prefix-less feedback.
+        // Stale expectations found and fixed by GPT-6.1 Sol. — Claude Opus 5.5; GPT-6.1 Sol
         let frontend = frame("So I can't hear you. I set volume plus fifteen")
-        check(frontend.commands == 0 && frontend.miss == nil, "Past-tense “I set volume” stays closed and owned by its prefix")
-        check(frame("So yeah, I set volume plus fifteen").commands == 0, "Subject-led prefix still rejected")
+        check(frontend.commands == 1 && frontend.miss == nil && frontend.claimed == [7..<11],
+              "The embedded complete Set volume command owns its exact argument range")
+        let reported = frame("So yeah, I set volume plus fifteen")
+        check(reported.commands == 1 && reported.miss == nil && reported.claimed == [3..<7],
+              "Surrounding reported speech does not invent or erase the actual prefix")
 
         for (text, commands) in [("Set volume plus fifteen", 1), ("Set the volume plus fifteen", 1), ("Set volume to fifty", 1),
                                  ("Spotify volume plus fifteen", 1), ("Video volume fifty", 1), ("YouTube volume minus ten", 1)] {

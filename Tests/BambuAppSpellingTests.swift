@@ -25,8 +25,14 @@ import Foundation
             var detector = AppCommandDetector(usesEditableShortForms: true)
             detector.audio(level: 0.2, seconds: 0.1, at: 0); detector.update(mention, at: 0)
             detector.audio(level: 0, seconds: 1, at: 1)
-            precondition(detector.poll(switchPrefixes: [change], openPrefixes: open).isEmpty)
-            checks += 1
+            let commands = detector.poll(switchPrefixes: [change], openPrefixes: open,
+                immediateSwitchNames: installed.names + spellings.spellings(for: id))
+            precondition(commands.count == 1 && commands[0].name == "bamboo studio", "A complete reported or negated Bambu phrase remains literal")
+            precondition(AppCommandPlanner.decide(commands[0], running: [], installed: [installed], spellings: spellings) == .open(installed),
+                         "Literal matching still resolves the exact Bambu bundle rather than guessing a target")
+            precondition(detector.poll(switchPrefixes: [change], openPrefixes: open,
+                immediateSwitchNames: installed.names + spellings.spellings(for: id)).isEmpty, "The same Bambu occurrence cannot replay")
+            checks += 3
         }
         let saved = [id: ["My printer"], "other": ["Another app"]]
         let additions = AppNameSpellings.upgrades.last!.additions

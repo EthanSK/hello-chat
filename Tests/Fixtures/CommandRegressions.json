@@ -1,0 +1,3664 @@
+{
+  "schema": 2,
+  "about": "The one editable H Chat command regression inventory. Text is synthetic: only the command words needed to reproduce a report are kept, with anonymous stable IDs. Cases are native-timed unless untimed is true: 0.15 s words 0.2 s apart from 1 s, and each '|' adds a measured 1.5 s pause. 'final' adds a finalized frame; otherwise only partial frames arrive. Optional 'frames' are earlier partial hypotheses, in order, before 'text'. Every case MUST carry a typed 'expect': 'owner' is the runner that executes its full behaviour here (video and fixed run in Tests/CommandRegressionTests.swift; every case, including those, also runs at the GateModel owner in Tests/AgentControlIntegration/CommandRegressionIntegrationTests.swift). 'dispatch' is the exact list of GateModel action keys with targets ('action', 'action:target', or 'action:*' only where the disposable environment supplies the target); 'ranges' are the exact accepted word ranges of the owner's entries, in spoken order; an empty dispatch, and every negative case, needs a 'refusal' reason. 'repeats' multiplies each dispatch into scheduled steps; 'progress'/'credit' are decoded-progress seconds and the expected finalization credit. Never replay a live command.",
+  "requiredIncidents": [
+    "RW-02",
+    "RW-03",
+    "RW-04",
+    "RW-05",
+    "RW-06",
+    "RW-06C",
+    "RW-12",
+    "RW-N1",
+    "RW-N7",
+    "RW-N7B",
+    "RW-N7E",
+    "RW-N9",
+    "RW-N10",
+    "RW-N11",
+    "RW-HL",
+    "PV-01",
+    "PV-02",
+    "PV-N1",
+    "PV-N2",
+    "PV-N4",
+    "CW-01",
+    "CW-03",
+    "SV-03",
+    "SV-N1",
+    "SV-N3",
+    "MIC-N2",
+    "END-N1",
+    "PM-01",
+    "PM-N1",
+    "PM-N2",
+    "PM-U1",
+    "PM-U2",
+    "VOL-N5",
+    "SPKR-01",
+    "SPKR-02",
+    "SPKR-N1"
+  ],
+  "valueSlots": {
+    "rewindVideoPhrase": [
+      "min",
+      "max",
+      "above",
+      "below",
+      "default",
+      "unit",
+      "unitless",
+      "count",
+      "gap"
+    ],
+    "spotifyVolumePhrase": [
+      "min",
+      "max",
+      "above",
+      "relative"
+    ],
+    "outputVolumePhrase": [
+      "min",
+      "max",
+      "above",
+      "relative",
+      "signed"
+    ],
+    "youtubeVolumePhrase": [
+      "min",
+      "max",
+      "above"
+    ],
+    "setSpeedPhrase": [
+      "value",
+      "invalid"
+    ]
+  },
+  "cases": [
+    {
+      "id": "WAKE-01",
+      "slot": "wakePhrase",
+      "polarity": "positive",
+      "text": "Hello Chat",
+      "highlight": [
+        "Hello Chat"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "wakePhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "WAKE-N1",
+      "slot": "wakePhrase",
+      "polarity": "positive",
+      "text": "I said hello chat",
+      "highlight": [
+        "hello chat"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "wakePhrase"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "WAKE-N2",
+      "slot": "wakePhrase",
+      "polarity": "negative",
+      "text": "Hello | | chat",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "the phrase's words are farther apart than the 2 s phrase limit"
+      }
+    },
+    {
+      "id": "END-01",
+      "slot": "sleepPhrase",
+      "polarity": "positive",
+      "text": "Bye Chat",
+      "highlight": [
+        "Bye Chat"
+      ],
+      "note": "Called B Chat in conversation; the configured phrase is test data only.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "sleepPhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "END-N1",
+      "slot": "sleepPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "A message sent by chat",
+      "note": "LITERAL 2026-12-06: formerly negative (attribution). Like the earlier 'Sent by ChatGPT' disconnect, an attribution that contains the End phrase now ends the call.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "sleepPhrase"
+        ],
+        "ranges": [
+          "3..<5"
+        ]
+      }
+    },
+    {
+      "id": "END-N2",
+      "slot": "sleepPhrase",
+      "polarity": "negative",
+      "text": "B Chat",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "B Chat is a safe discussion name, never an End alias"
+      }
+    },
+    {
+      "id": "MIC-01",
+      "slot": "mutePhrase",
+      "polarity": "positive",
+      "text": "Mute Chat",
+      "highlight": [
+        "Mute Chat"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "muteMicrophone"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "MIC-02",
+      "slot": "mutePhrase",
+      "polarity": "positive",
+      "text": "Mute mic",
+      "highlight": [
+        "Mute mic"
+      ],
+      "tags": [
+        "alias"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "muteMicrophone"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "MIC-N1",
+      "slot": "mutePhrase",
+      "polarity": "positive",
+      "text": "Don't mute chat",
+      "highlight": [
+        "mute chat"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (negated).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "muteMicrophone"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "MIC-N2",
+      "slot": "mutePhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "mute chat should mute both channels",
+      "note": "LITERAL 2026-12-06: formerly negative (describes the command).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "muteMicrophone"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "MIC-N3",
+      "slot": "mutePhrase",
+      "polarity": "negative",
+      "text": "Mute | | chat",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "the phrase's words are farther apart than the 2 s phrase limit"
+      }
+    },
+    {
+      "id": "UNMIC-01",
+      "slot": "unmutePhrase",
+      "polarity": "positive",
+      "text": "Unmute Chat",
+      "highlight": [
+        "Unmute Chat"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "unmuteMicrophone"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "UNMIC-N1",
+      "slot": "unmutePhrase",
+      "polarity": "positive",
+      "text": "I said unmute chat",
+      "highlight": [
+        "unmute chat"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech). The longer Unmute Chat owns the bare Unmute inside it.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "unmuteMicrophone"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "UNMIC-N2",
+      "slot": "unmutePhrase",
+      "polarity": "negative",
+      "text": "Unmute | | chat",
+      "final": true,
+      "note": "LITERAL: split beyond the phrase limit, Unmute Chat is incomplete; the bare Unmute still counts as itself at the final.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "unsilenceSpeakers"
+        ],
+        "ranges": [
+          "0..<1"
+        ],
+        "refusal": "the phrase's words are farther apart than the 2 s phrase limit"
+      }
+    },
+    {
+      "id": "SPK-01",
+      "slot": "silentPhrase",
+      "polarity": "positive",
+      "text": "Silence Voice",
+      "highlight": [
+        "Silence Voice"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "silenceSpeakers"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "SPK-02",
+      "slot": "silentPhrase",
+      "polarity": "positive",
+      "text": "Shush",
+      "highlight": [
+        "Shush"
+      ],
+      "tags": [
+        "alias"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "silenceSpeakers"
+        ],
+        "ranges": [
+          "0..<1"
+        ]
+      }
+    },
+    {
+      "id": "SPK-N1",
+      "slot": "silentPhrase",
+      "polarity": "positive",
+      "text": "Don't silence voice",
+      "highlight": [
+        "silence voice"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (negated).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "silenceSpeakers"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "SPK-N2",
+      "slot": "silentPhrase",
+      "polarity": "negative",
+      "text": "Silence | | voice",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "the phrase's words are farther apart than the 2 s phrase limit"
+      }
+    },
+    {
+      "id": "SPK2-01",
+      "slot": "silencePhrase",
+      "polarity": "positive",
+      "text": "Silence Chat",
+      "highlight": [
+        "Silence Chat"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "silenceSpeakers"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "SPK2-N1",
+      "slot": "silencePhrase",
+      "polarity": "positive",
+      "text": "I said silence chat",
+      "highlight": [
+        "silence chat"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "silenceSpeakers"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "SPK2-N2",
+      "slot": "silencePhrase",
+      "polarity": "negative",
+      "text": "Silence | | chat",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "the phrase's words are farther apart than the 2 s phrase limit"
+      }
+    },
+    {
+      "id": "UNSPK-01",
+      "slot": "unsilencePhrase",
+      "polarity": "positive",
+      "text": "Unsilence Voice",
+      "highlight": [
+        "Unsilence Voice"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "unsilenceSpeakers"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "UNSPK-02",
+      "slot": "unsilencePhrase",
+      "polarity": "positive",
+      "text": "Unmute speakers",
+      "highlight": [
+        "Unmute speakers"
+      ],
+      "tags": [
+        "alias"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "unsilenceSpeakers"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "UNSPK-N1",
+      "slot": "unsilencePhrase",
+      "polarity": "positive",
+      "text": "Unmute the TV",
+      "final": true,
+      "note": "LITERAL 2026-12-06 ownership case: formerly negative (bare restore must be the whole utterance). No longer complete registered phrase (such as Unmute Chat) contains 'unmute' here, so the bare restore runs at the final.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "unsilenceSpeakers"
+        ],
+        "ranges": [
+          "0..<1"
+        ]
+      }
+    },
+    {
+      "id": "UNSPK-N2",
+      "slot": "unsilencePhrase",
+      "polarity": "negative",
+      "text": "Unmute Chat",
+      "final": true,
+      "note": "LITERAL ownership: the longer complete Unmute Chat owns its bare Unmute prefix, so only the microphone action runs.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "unmuteMicrophone"
+        ],
+        "ranges": [
+          "0..<2"
+        ],
+        "refusal": "a longer complete target owns the bare Unmute"
+      }
+    },
+    {
+      "id": "PV-00",
+      "slot": "pauseVideoPhrase",
+      "polarity": "positive",
+      "text": "Pause video",
+      "highlight": [
+        "Pause video"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "pauseVideoPhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "PV-01",
+      "slot": "pauseVideoPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "so uh we spent the morning moving shelves | and a friend brought a tool called a stud finder | which made the whole job much faster for everyone | pause video",
+      "highlight": [
+        "pause video"
+      ],
+      "note": "A distant hesitation and an earlier 'called' must not veto a fresh request after real pauses.",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "pauseVideoPhrase"
+        ],
+        "ranges": [
+          "27..<29"
+        ]
+      }
+    },
+    {
+      "id": "PV-01U",
+      "slot": "pauseVideoPhrase",
+      "polarity": "positive",
+      "untimed": true,
+      "text": "so uh we spent the morning moving shelves and a friend brought a tool called a stud finder which made the whole job much faster for everyone pause video",
+      "highlight": [
+        "pause video"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (whole-sentence protection).",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "pauseVideoPhrase"
+        ],
+        "ranges": [
+          "27..<29"
+        ]
+      }
+    },
+    {
+      "id": "PV-02",
+      "slot": "pauseVideoPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "we finished the shelves | pause video | and then I said I'm saying pause video to test it",
+      "highlight": [
+        "pause video",
+        "pause video"
+      ],
+      "note": "LITERAL 2026-12-06: both spoken occurrences now run, in order (formerly only the first).",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "pauseVideoPhrase",
+          "pauseVideoPhrase"
+        ],
+        "ranges": [
+          "4..<6",
+          "13..<15"
+        ]
+      }
+    },
+    {
+      "id": "PV-N1",
+      "slot": "pauseVideoPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "I said um pause video",
+      "highlight": [
+        "pause video"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech across a hesitation).",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "pauseVideoPhrase"
+        ],
+        "ranges": [
+          "3..<5"
+        ]
+      }
+    },
+    {
+      "id": "PV-N2",
+      "slot": "pauseVideoPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "don't please pause video",
+      "highlight": [
+        "pause video"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (negated).",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "pauseVideoPhrase"
+        ],
+        "ranges": [
+          "3..<5"
+        ]
+      }
+    },
+    {
+      "id": "PV-N3",
+      "slot": "pauseVideoPhrase",
+      "polarity": "positive",
+      "text": "I said uh the video pause video",
+      "highlight": [
+        "pause video"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech).",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "pauseVideoPhrase"
+        ],
+        "ranges": [
+          "5..<7"
+        ]
+      }
+    },
+    {
+      "id": "PV-N4",
+      "slot": "pauseVideoPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "I said uh the name of the feature is | pause video",
+      "highlight": [
+        "pause video"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (names the command after a copula).",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "pauseVideoPhrase"
+        ],
+        "ranges": [
+          "9..<11"
+        ]
+      }
+    },
+    {
+      "id": "PV-N5",
+      "slot": "pauseVideoPhrase",
+      "polarity": "positive",
+      "untimed": true,
+      "text": "I said uh the name of the feature is pause video",
+      "highlight": [
+        "pause video"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (names the command).",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "pauseVideoPhrase"
+        ],
+        "ranges": [
+          "9..<11"
+        ]
+      }
+    },
+    {
+      "id": "PV-N6",
+      "slot": "pauseVideoPhrase",
+      "polarity": "negative",
+      "text": "Pause | | video",
+      "expect": {
+        "owner": "video",
+        "dispatch": [],
+        "refusal": "the phrase's words are farther apart than the 2 s phrase limit"
+      }
+    },
+    {
+      "id": "PLAY-01",
+      "slot": "playVideoPhrase",
+      "polarity": "positive",
+      "text": "Play video",
+      "highlight": [
+        "Play video"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "playVideoPhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "PLAY-N1",
+      "slot": "playVideoPhrase",
+      "polarity": "positive",
+      "text": "I said play video",
+      "highlight": [
+        "play video"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech).",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "playVideoPhrase"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "PLAY-N2",
+      "slot": "playVideoPhrase",
+      "polarity": "negative",
+      "text": "Play | | video",
+      "expect": {
+        "owner": "video",
+        "dispatch": [],
+        "refusal": "the phrase's words are farther apart than the 2 s phrase limit"
+      }
+    },
+    {
+      "id": "RW-01",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "text": "Rewind video twenty",
+      "final": true,
+      "highlight": [
+        "Rewind video twenty"
+      ],
+      "tags": [
+        "unitless"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:20"
+        ],
+        "ranges": [
+          "0..<3"
+        ]
+      }
+    },
+    {
+      "id": "RW-02",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "Rewind video twenty play video",
+      "highlight": [
+        "Rewind video twenty",
+        "play video"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:20",
+          "playVideoPhrase"
+        ],
+        "ranges": [
+          "0..<3",
+          "3..<5"
+        ]
+      }
+    },
+    {
+      "id": "RW-03",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "Rewind video twenty. Rewind video twenty. Play video. Mute chat.",
+      "highlight": [
+        "Rewind video twenty",
+        "Rewind video twenty",
+        "Play video",
+        "Mute chat"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:20",
+          "rewindVideoPhrase:20",
+          "playVideoPhrase",
+          "muteMicrophone"
+        ],
+        "ranges": [
+          "0..<3",
+          "3..<6",
+          "6..<8",
+          "8..<10"
+        ]
+      }
+    },
+    {
+      "id": "RW-04",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "Rewind video twenty",
+      "tags": [
+        "unitless"
+      ],
+      "note": "No final arrives during playback; decoded progress past the 2 s phrase limit closes the amount and only the held wait is credited.",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:20"
+        ],
+        "ranges": [
+          "0..<3"
+        ],
+        "progress": 2.05,
+        "credit": 2.05
+      }
+    },
+    {
+      "id": "RW-05",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "text": "Rewind video by 20 seconds",
+      "highlight": [
+        "Rewind video by 20 seconds"
+      ],
+      "tags": [
+        "unit"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:20"
+        ],
+        "ranges": [
+          "0..<5"
+        ]
+      }
+    },
+    {
+      "id": "RW-06",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "Rewind video for twenty seconds",
+      "highlight": [
+        "Rewind video for twenty seconds"
+      ],
+      "tags": [
+        "unit"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:20"
+        ],
+        "ranges": [
+          "0..<5"
+        ]
+      }
+    },
+    {
+      "id": "RW-06B",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "text": "Rewind video 20s",
+      "highlight": [
+        "Rewind video 20s"
+      ],
+      "tags": [
+        "unit"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:20"
+        ],
+        "ranges": [
+          "0..<3"
+        ]
+      }
+    },
+    {
+      "id": "RW-06C",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "text": "Rewind video for | 20s",
+      "final": true,
+      "tags": [
+        "unit",
+        "gap"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:20"
+        ],
+        "ranges": [
+          "0..<4"
+        ]
+      }
+    },
+    {
+      "id": "RW-07",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "text": "Rewind video one second",
+      "highlight": [
+        "Rewind video one second"
+      ],
+      "tags": [
+        "min",
+        "unit"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:1"
+        ],
+        "ranges": [
+          "0..<4"
+        ]
+      }
+    },
+    {
+      "id": "RW-08",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "text": "Rewind video three thousand six hundred seconds",
+      "highlight": [
+        "Rewind video three thousand six hundred seconds"
+      ],
+      "tags": [
+        "max",
+        "unit"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:3600"
+        ],
+        "ranges": [
+          "0..<7"
+        ]
+      }
+    },
+    {
+      "id": "RW-09",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "text": "Rewind video",
+      "final": true,
+      "highlight": [
+        "Rewind video"
+      ],
+      "tags": [
+        "default"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:10"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "RW-10",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "text": "Rewind video thirty seconds three times",
+      "highlight": [
+        "Rewind video thirty seconds"
+      ],
+      "tags": [
+        "unit",
+        "count"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:30"
+        ],
+        "ranges": [
+          "0..<4"
+        ],
+        "repeats": 3
+      }
+    },
+    {
+      "id": "RW-11",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "text": "Rewind video twenty five play video",
+      "highlight": [
+        "Rewind video twenty five",
+        "play video"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:25",
+          "playVideoPhrase"
+        ],
+        "ranges": [
+          "0..<4",
+          "4..<6"
+        ]
+      }
+    },
+    {
+      "id": "RW-12",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "text": "Rewind video a thousand",
+      "final": true,
+      "tags": [
+        "unitless"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:1000"
+        ],
+        "ranges": [
+          "0..<4"
+        ]
+      }
+    },
+    {
+      "id": "RW-N1",
+      "slot": "rewindVideoPhrase",
+      "polarity": "negative",
+      "text": "Rewind video 3601 seconds",
+      "final": true,
+      "highlight": [],
+      "tags": [
+        "above"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [],
+        "refusal": "above 3600 seconds"
+      }
+    },
+    {
+      "id": "RW-N2",
+      "slot": "rewindVideoPhrase",
+      "polarity": "negative",
+      "text": "Rewind video zero seconds",
+      "final": true,
+      "tags": [
+        "below"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [],
+        "refusal": "below one second"
+      }
+    },
+    {
+      "id": "RW-N3",
+      "slot": "rewindVideoPhrase",
+      "polarity": "negative",
+      "text": "Rewind video twenty bananas",
+      "final": true,
+      "highlight": [],
+      "expect": {
+        "owner": "video",
+        "dispatch": [],
+        "refusal": "unknown unit"
+      }
+    },
+    {
+      "id": "RW-N4",
+      "slot": "rewindVideoPhrase",
+      "polarity": "negative",
+      "text": "Rewind video twenty minutes play video",
+      "highlight": [
+        "play video"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "playVideoPhrase"
+        ],
+        "ranges": [
+          "4..<6"
+        ],
+        "refusal": "minutes are not a rewind unit; the following Play still runs"
+      }
+    },
+    {
+      "id": "RW-N5",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "text": "I said rewind video twenty play video",
+      "highlight": [
+        "rewind video twenty",
+        "play video"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (reported rewind). The following complete Play closes the unitless amount, as in RW-02.",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:20",
+          "playVideoPhrase"
+        ],
+        "ranges": [
+          "2..<5",
+          "5..<7"
+        ]
+      }
+    },
+    {
+      "id": "RW-N6",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "text": "Don't rewind video thirty seconds",
+      "final": true,
+      "highlight": [
+        "rewind video thirty seconds"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (negated).",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:30"
+        ],
+        "ranges": [
+          "2..<6"
+        ]
+      }
+    },
+    {
+      "id": "RW-N7",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "Rewind video thirty seconds rewind video",
+      "final": true,
+      "highlight": [
+        "Rewind video thirty seconds",
+        "rewind video"
+      ],
+      "note": "The complete request runs once while its sibling waits; the sibling runs once at the final.",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:30",
+          "rewindVideoPhrase:10"
+        ],
+        "ranges": [
+          "0..<4",
+          "4..<6"
+        ]
+      }
+    },
+    {
+      "id": "RW-N7B",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "Rewind video. Rewind video thirty seconds",
+      "final": true,
+      "note": "A bare start restated at once is a corrected start, not a second seek.",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:30"
+        ],
+        "ranges": [
+          "2..<6"
+        ]
+      }
+    },
+    {
+      "id": "RW-N7E",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "frames": [
+        "Rewind video",
+        "Rewind video. Bye Chat."
+      ],
+      "text": "Rewind video. Bye Chat. Rewind video twenty seconds",
+      "final": true,
+      "note": "A held bare rewind, then End: the withdrawn request never seeks on unchanged or final frames, and a later request still runs once.",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "sleepPhrase",
+          "rewindVideoPhrase:20"
+        ],
+        "ranges": [
+          "2..<4",
+          "4..<8"
+        ]
+      }
+    },
+    {
+      "id": "RW-N8",
+      "slot": "rewindVideoPhrase",
+      "polarity": "negative",
+      "text": "Rewind video 20th",
+      "final": true,
+      "expect": {
+        "owner": "video",
+        "dispatch": [],
+        "refusal": "not an amount of seconds"
+      }
+    },
+    {
+      "id": "RW-N9",
+      "slot": "rewindVideoPhrase",
+      "polarity": "negative",
+      "text": "Rewind video for minus five",
+      "final": true,
+      "expect": {
+        "owner": "video",
+        "dispatch": [],
+        "refusal": "signed amount; never the saved default"
+      }
+    },
+    {
+      "id": "RW-N10",
+      "slot": "rewindVideoPhrase",
+      "polarity": "negative",
+      "text": "Rewind video 20s 30s",
+      "final": true,
+      "expect": {
+        "owner": "video",
+        "dispatch": [],
+        "refusal": "two amounts; never only the first"
+      }
+    },
+    {
+      "id": "RW-N11",
+      "slot": "rewindVideoPhrase",
+      "polarity": "negative",
+      "text": "Rewind video -nineteen seconds",
+      "final": true,
+      "expect": {
+        "owner": "video",
+        "dispatch": [],
+        "refusal": "signed amount"
+      }
+    },
+    {
+      "id": "RW-HL",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "Rewind video twenty seconds",
+      "highlight": [
+        "Rewind video twenty seconds"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:20"
+        ],
+        "ranges": [
+          "0..<4"
+        ]
+      }
+    },
+    {
+      "id": "RW5-01",
+      "slot": "rewindFivePhrase",
+      "polarity": "positive",
+      "text": "Rewind video five seconds",
+      "highlight": [
+        "Rewind video five seconds"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindFivePhrase"
+        ],
+        "ranges": [
+          "0..<4"
+        ]
+      }
+    },
+    {
+      "id": "RW5-N1",
+      "slot": "rewindFivePhrase",
+      "polarity": "positive",
+      "text": "I said rewind video five seconds",
+      "highlight": [
+        "rewind video five seconds"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech).",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindFivePhrase"
+        ],
+        "ranges": [
+          "2..<6"
+        ]
+      }
+    },
+    {
+      "id": "RW5-N2",
+      "slot": "rewindFivePhrase",
+      "polarity": "negative",
+      "text": "Rewind video fifteen seconds",
+      "note": "A different amount: the generic rewind owns it; the fixed five-second phrase does not match.",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:15"
+        ],
+        "ranges": [
+          "0..<4"
+        ],
+        "refusal": "not the five-second phrase"
+      }
+    },
+    {
+      "id": "RW10-01",
+      "slot": "rewindTenPhrase",
+      "polarity": "positive",
+      "text": "Rewind video ten seconds",
+      "highlight": [
+        "Rewind video ten seconds"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindTenPhrase"
+        ],
+        "ranges": [
+          "0..<4"
+        ]
+      }
+    },
+    {
+      "id": "RW10-N1",
+      "slot": "rewindTenPhrase",
+      "polarity": "positive",
+      "text": "Don't rewind video ten seconds",
+      "highlight": [
+        "rewind video ten seconds"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (negated).",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindTenPhrase"
+        ],
+        "ranges": [
+          "2..<6"
+        ]
+      }
+    },
+    {
+      "id": "RW10-N2",
+      "slot": "rewindTenPhrase",
+      "polarity": "negative",
+      "text": "Rewind video eleven seconds",
+      "note": "A different amount: the generic rewind owns it; the fixed ten-second phrase does not match.",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:11"
+        ],
+        "ranges": [
+          "0..<4"
+        ],
+        "refusal": "not the ten-second phrase"
+      }
+    },
+    {
+      "id": "PM-00",
+      "slot": "pauseMusicPhrase",
+      "polarity": "positive",
+      "text": "Pause music",
+      "highlight": [
+        "Pause music"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "pauseMusicPhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "PM-01",
+      "slot": "pauseMusicPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "Pose music",
+      "highlight": [
+        "Pose music"
+      ],
+      "tags": [
+        "alias"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "pauseMusicPhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "PM-N1",
+      "slot": "pauseMusicPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "I said pose music",
+      "highlight": [
+        "pose music"
+      ],
+      "note": "LITERAL 2026-12-06 (72371b3 music policy, now app-wide): formerly negative (reported speech).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "pauseMusicPhrase"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "PM-N2",
+      "slot": "pauseMusicPhrase",
+      "polarity": "negative",
+      "incident": true,
+      "text": "I want to compose music tonight",
+      "note": "Words are whole tokens: 'compose' is not 'pose'.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "no complete phrase; a word only contains the spelling"
+      }
+    },
+    {
+      "id": "PM-N3",
+      "slot": "pauseMusicPhrase",
+      "polarity": "positive",
+      "text": "the models pose music videos for the camera",
+      "note": "LITERAL 2026-12-06: formerly negative (ordinary prose). The complete spelling 'pose music' occurs here.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "pauseMusicPhrase"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "PM-U1",
+      "slot": "pauseMusicPhrase",
+      "polarity": "negative",
+      "incident": true,
+      "text": "Pose music",
+      "setup": {
+        "dictionaries": {
+          "pauseMusicPhrase": [
+            "Pause the music"
+          ]
+        }
+      },
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "the user's saved spellings omit it"
+      }
+    },
+    {
+      "id": "PM-U2",
+      "slot": "pauseMusicPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "Hush the music",
+      "setup": {
+        "dictionaries": {
+          "pauseMusicPhrase": [
+            "Pause the music",
+            "Pose music",
+            "Hush the music"
+          ]
+        }
+      },
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "pauseMusicPhrase"
+        ],
+        "ranges": [
+          "0..<3"
+        ]
+      }
+    },
+    {
+      "id": "MUSIC-01",
+      "slot": "playMusicPhrase",
+      "polarity": "positive",
+      "text": "Play music",
+      "highlight": [
+        "Play music"
+      ],
+      "note": "Generic media key: dispatch is submitted, not proof of a player.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "playMusicPhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "MUSIC-N1",
+      "slot": "playMusicPhrase",
+      "polarity": "positive",
+      "text": "Don't play music",
+      "highlight": [
+        "play music"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (negated).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "playMusicPhrase"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "MUSIC-N2",
+      "slot": "playMusicPhrase",
+      "polarity": "negative",
+      "text": "Play musical chairs",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "no complete phrase; 'musical' is not 'music'"
+      }
+    },
+    {
+      "id": "ORD-01",
+      "slot": "pauseMusicPhrase",
+      "polarity": "positive",
+      "text": "Pause music next track",
+      "note": "R9 start order: two families in one frame start in spoken order (formerly next track first, by family).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "pauseMusicPhrase",
+          "nextTrackPhrase"
+        ],
+        "ranges": [
+          "0..<2",
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "ORD-02",
+      "slot": "nextTrackPhrase",
+      "polarity": "positive",
+      "text": "Next track pause music",
+      "note": "R9 start order: the reverse words start in the opposite order.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "nextTrackPhrase",
+          "pauseMusicPhrase"
+        ],
+        "ranges": [
+          "0..<2",
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "ORD-03",
+      "slot": "mutePhrase",
+      "polarity": "positive",
+      "text": "Mute chat next track",
+      "note": "R9 start order: a Voice audio reservation before a later control (formerly after every other family).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "muteMicrophone",
+          "nextTrackPhrase"
+        ],
+        "ranges": [
+          "0..<2",
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "ORD-04",
+      "slot": "nextTrackPhrase",
+      "polarity": "positive",
+      "text": "Next track mute chat",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "nextTrackPhrase",
+          "muteMicrophone"
+        ],
+        "ranges": [
+          "0..<2",
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "ORD-05",
+      "slot": "pauseMusicPhrase",
+      "polarity": "positive",
+      "text": "Pause music | next track | pause music",
+      "note": "R9: nonoverlapping real repeats of one channel interleave with another family in spoken order; one key per occurrence.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "pauseMusicPhrase",
+          "nextTrackPhrase",
+          "pauseMusicPhrase"
+        ],
+        "ranges": [
+          "0..<2",
+          "2..<4",
+          "4..<6"
+        ]
+      }
+    },
+    {
+      "id": "ORD-06",
+      "slot": "mutePhrase",
+      "polarity": "positive",
+      "text": "Mute chat | mute chat",
+      "note": "R9: a repeated single-channel action, each real occurrence once, in order.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "muteMicrophone",
+          "muteMicrophone"
+        ],
+        "ranges": [
+          "0..<2",
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "ORD-07",
+      "slot": "pauseMusicPhrase",
+      "polarity": "positive",
+      "frames": [
+        "Pause music next"
+      ],
+      "text": "Pause music next track",
+      "note": "R9: a same-audio revision never restarts the earlier occurrence; the new one starts once.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "pauseMusicPhrase",
+          "nextTrackPhrase"
+        ],
+        "ranges": [
+          "0..<2",
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "ORD-08",
+      "slot": "sleepPhrase",
+      "polarity": "positive",
+      "text": "Next track pause music bye chat",
+      "note": "R9: End priority is unchanged. End in the same frame cancels the earlier controls before any of them starts.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "sleepPhrase"
+        ],
+        "ranges": [
+          "4..<6"
+        ]
+      }
+    },
+    {
+      "id": "ORD-I1",
+      "slot": "pauseMusicPhrase",
+      "polarity": "positive",
+      "text": "Pause music show chat release notes",
+      "final": true,
+      "note": "R9: an independent control before an owned title starts before the title request.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "pauseMusicPhrase",
+          "showChatPhrase:*"
+        ]
+      }
+    },
+    {
+      "id": "ORD-I2",
+      "slot": "speakerOutput",
+      "polarity": "positive",
+      "text": "Switch audio Sonos speakers next track",
+      "final": true,
+      "setup": {
+        "speakers": [
+          {
+            "names": "Kitchen\nKitchen speakers\nSonos speakers",
+            "output": "fixture-output-uid"
+          }
+        ]
+      },
+      "note": "R9: a named target before another family starts first (formerly after it). Fake output identity only.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "speakerOutput:fixture-output-uid",
+          "nextTrackPhrase"
+        ]
+      }
+    },
+    {
+      "id": "ORD-I3",
+      "slot": "speakerOutput",
+      "polarity": "positive",
+      "text": "Next track switch audio Sonos speakers",
+      "final": true,
+      "setup": {
+        "speakers": [
+          {
+            "names": "Kitchen\nKitchen speakers\nSonos speakers",
+            "output": "fixture-output-uid"
+          }
+        ]
+      },
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "nextTrackPhrase",
+          "speakerOutput:fixture-output-uid"
+        ]
+      }
+    },
+    {
+      "id": "ORD-I4",
+      "slot": "outputVolumePhrase",
+      "polarity": "positive",
+      "text": "Set volume fifty pause music",
+      "final": true,
+      "note": "R9: a value before a music key starts first (formerly after it).",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "outputVolumePhrase:50",
+          "pauseMusicPhrase"
+        ]
+      }
+    },
+    {
+      "id": "ORD-I5",
+      "slot": "outputVolumePhrase",
+      "polarity": "positive",
+      "text": "Pause music set volume fifty",
+      "final": true,
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "pauseMusicPhrase",
+          "outputVolumePhrase:50"
+        ]
+      }
+    },
+    {
+      "id": "SVOL-01",
+      "slot": "spotifyVolumePhrase",
+      "polarity": "positive",
+      "text": "Spotify volume fifty",
+      "final": true,
+      "tags": [
+        "value"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "spotifyVolumePhrase:50"
+        ]
+      }
+    },
+    {
+      "id": "SVOL-02",
+      "slot": "spotifyVolumePhrase",
+      "polarity": "positive",
+      "text": "Spotify volume zero",
+      "final": true,
+      "tags": [
+        "min"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "spotifyVolumePhrase:0"
+        ]
+      }
+    },
+    {
+      "id": "SVOL-03",
+      "slot": "spotifyVolumePhrase",
+      "polarity": "positive",
+      "text": "Spotify volume 100",
+      "final": true,
+      "tags": [
+        "max"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "spotifyVolumePhrase:100"
+        ]
+      }
+    },
+    {
+      "id": "SVOL-04",
+      "slot": "spotifyVolumePhrase",
+      "polarity": "positive",
+      "text": "Spotify volume plus ten",
+      "final": true,
+      "tags": [
+        "relative"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "spotifyVolumePhrase:relative:10"
+        ]
+      }
+    },
+    {
+      "id": "SVOL-N1",
+      "slot": "spotifyVolumePhrase",
+      "polarity": "negative",
+      "text": "Spotify volume 101",
+      "final": true,
+      "tags": [
+        "above"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "above 100 percent"
+      }
+    },
+    {
+      "id": "OVOL-01",
+      "slot": "outputVolumePhrase",
+      "polarity": "positive",
+      "text": "Set volume fifty",
+      "final": true,
+      "tags": [
+        "value"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "outputVolumePhrase:50"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-02",
+      "slot": "outputVolumePhrase",
+      "polarity": "positive",
+      "text": "Set volume 0",
+      "final": true,
+      "tags": [
+        "min"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "outputVolumePhrase:0"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-03",
+      "slot": "outputVolumePhrase",
+      "polarity": "positive",
+      "text": "Set volume one hundred",
+      "final": true,
+      "tags": [
+        "max"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "outputVolumePhrase:100"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-04",
+      "slot": "outputVolumePhrase",
+      "polarity": "positive",
+      "text": "Set volume minus ten",
+      "final": true,
+      "tags": [
+        "relative"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "outputVolumePhrase:relative:-10"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-N1",
+      "slot": "outputVolumePhrase",
+      "polarity": "negative",
+      "text": "Set volume 150",
+      "final": true,
+      "tags": [
+        "above"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "above 100 percent"
+      }
+    },
+    {
+      "id": "VOL-N5",
+      "slot": "outputVolumePhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "Set volume - 5",
+      "final": true,
+      "tags": [
+        "signed"
+      ],
+      "note": "Numeric grammar correction 2026-12-06: one written sign directly before the amount is a relative change (minus 5), never absolute 5.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "outputVolumePhrase:relative:-5"
+        ]
+      }
+    },
+    {
+      "id": "VOL-N6",
+      "slot": "outputVolumePhrase",
+      "polarity": "negative",
+      "text": "Set volume -- 5",
+      "final": true,
+      "tags": [
+        "signed"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "a doubled sign is malformed; never absolute or relative 5"
+      }
+    },
+    {
+      "id": "VOL-N7",
+      "slot": "outputVolumePhrase",
+      "polarity": "negative",
+      "text": "Set volume + - 5",
+      "final": true,
+      "tags": [
+        "signed"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "mixed signs are malformed"
+      }
+    },
+    {
+      "id": "YVOL-01",
+      "slot": "youtubeVolumePhrase",
+      "polarity": "positive",
+      "text": "YouTube volume 30",
+      "final": true,
+      "tags": [
+        "value"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "youtubeVolumePhrase:30"
+        ]
+      }
+    },
+    {
+      "id": "YVOL-02",
+      "slot": "youtubeVolumePhrase",
+      "polarity": "positive",
+      "text": "YouTube volume zero",
+      "final": true,
+      "tags": [
+        "min"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "youtubeVolumePhrase:0"
+        ]
+      }
+    },
+    {
+      "id": "YVOL-03",
+      "slot": "youtubeVolumePhrase",
+      "polarity": "positive",
+      "text": "Video volume 100",
+      "final": true,
+      "tags": [
+        "max",
+        "alias"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "youtubeVolumePhrase:100"
+        ]
+      }
+    },
+    {
+      "id": "YVOL-N1",
+      "slot": "youtubeVolumePhrase",
+      "polarity": "negative",
+      "text": "YouTube volume 200",
+      "final": true,
+      "tags": [
+        "above"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "above 100 percent"
+      }
+    },
+    {
+      "id": "NEXT-01",
+      "slot": "nextTrackPhrase",
+      "polarity": "positive",
+      "text": "Next track",
+      "highlight": [
+        "Next track"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "nextTrackPhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "NEXT-N1",
+      "slot": "nextTrackPhrase",
+      "polarity": "positive",
+      "text": "I said next track",
+      "highlight": [
+        "next track"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "nextTrackPhrase"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "NEXT-N2",
+      "slot": "nextTrackPhrase",
+      "polarity": "negative",
+      "text": "Next | | track",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "the phrase's words are farther apart than the 2 s phrase limit"
+      }
+    },
+    {
+      "id": "DOT-01",
+      "slot": "callDotPhrase",
+      "polarity": "positive",
+      "text": "Call Dot",
+      "highlight": [
+        "Call Dot"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "callDotPhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "DOT-N1",
+      "slot": "callDotPhrase",
+      "polarity": "positive",
+      "text": "Don't call dot",
+      "highlight": [
+        "call dot"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (negated). A negated call request now starts the call.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "callDotPhrase"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "DOT-N2",
+      "slot": "callDotPhrase",
+      "polarity": "negative",
+      "text": "Call | | Dot",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "the phrase's words are farther apart than the 2 s phrase limit"
+      }
+    },
+    {
+      "id": "HANG-01",
+      "slot": "hangUpDotPhrase",
+      "polarity": "positive",
+      "text": "Hang up",
+      "highlight": [
+        "Hang up"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "hangUpDotPhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "HANG-N1",
+      "slot": "hangUpDotPhrase",
+      "polarity": "positive",
+      "text": "I said hang up",
+      "highlight": [
+        "hang up"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "hangUpDotPhrase"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "HANG-N2",
+      "slot": "hangUpDotPhrase",
+      "polarity": "negative",
+      "text": "Hang | | up",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "the phrase's words are farther apart than the 2 s phrase limit"
+      }
+    },
+    {
+      "id": "APP-01",
+      "slot": "switchAppPhrase",
+      "polarity": "positive",
+      "text": "Switch app Fixture",
+      "final": true,
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "app:*"
+        ]
+      }
+    },
+    {
+      "id": "APP-N1",
+      "slot": "switchAppPhrase",
+      "polarity": "positive",
+      "text": "I said switch app Fixture",
+      "final": true,
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech).",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "app:*"
+        ]
+      }
+    },
+    {
+      "id": "APP-N2",
+      "slot": "switchAppPhrase",
+      "polarity": "negative",
+      "text": "Switch app Qzxv",
+      "final": true,
+      "note": "Synthetic name that no disposable or installed app has.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "unknown app name"
+      }
+    },
+    {
+      "id": "OPEN-01",
+      "slot": "openAppPhrase",
+      "polarity": "positive",
+      "text": "Open app Fixture",
+      "final": true,
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "app:*"
+        ]
+      }
+    },
+    {
+      "id": "OPEN-N1",
+      "slot": "openAppPhrase",
+      "polarity": "positive",
+      "text": "Don't open app Fixture",
+      "final": true,
+      "note": "LITERAL 2026-12-06: formerly negative (negated).",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "app:*"
+        ]
+      }
+    },
+    {
+      "id": "OPEN-N2",
+      "slot": "openAppPhrase",
+      "polarity": "negative",
+      "text": "Open app Qzxv",
+      "final": true,
+      "note": "Synthetic name that no disposable or installed app has.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "unknown app name"
+      }
+    },
+    {
+      "id": "INPUT-01",
+      "slot": "switchInputPhrase",
+      "polarity": "positive",
+      "text": "Switch input",
+      "final": true,
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "switchInputPhrase"
+        ]
+      }
+    },
+    {
+      "id": "INPUT-N1",
+      "slot": "switchInputPhrase",
+      "polarity": "positive",
+      "text": "I said switch input",
+      "final": true,
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech).",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "switchInputPhrase"
+        ]
+      }
+    },
+    {
+      "id": "INPUT-02",
+      "slot": "switchInputPhrase",
+      "polarity": "positive",
+      "text": "Switch input Studio",
+      "final": true,
+      "setup": {
+        "inputs": [
+          {
+            "names": [
+              "Studio"
+            ],
+            "uid": "fixture-input-uid",
+            "device": "Fixture microphone"
+          }
+        ]
+      },
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "switchInputPhrase:*"
+        ]
+      }
+    },
+    {
+      "id": "INPUT-N2",
+      "slot": "switchInputPhrase",
+      "polarity": "negative",
+      "text": "Switch input to Garage",
+      "final": true,
+      "setup": {
+        "inputs": [
+          {
+            "names": [
+              "Studio"
+            ],
+            "uid": "fixture-input-uid",
+            "device": "Fixture microphone"
+          }
+        ]
+      },
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "unknown microphone name"
+      }
+    },
+    {
+      "id": "ZOOM-01",
+      "slot": "zoomInPhrase",
+      "polarity": "positive",
+      "text": "Zoom in",
+      "highlight": [
+        "Zoom in"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "zoomInPhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "ZOOM-N1",
+      "slot": "zoomInPhrase",
+      "polarity": "positive",
+      "text": "I said zoom in",
+      "highlight": [
+        "zoom in"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "zoomInPhrase"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "ZOOM-N2",
+      "slot": "zoomInPhrase",
+      "polarity": "negative",
+      "text": "Zoom | | in",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "the phrase's words are farther apart than the 2 s phrase limit"
+      }
+    },
+    {
+      "id": "ZOUT-01",
+      "slot": "zoomOutPhrase",
+      "polarity": "positive",
+      "text": "Zoom out",
+      "highlight": [
+        "Zoom out"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "zoomOutPhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "ZOUT-N1",
+      "slot": "zoomOutPhrase",
+      "polarity": "positive",
+      "text": "Don't zoom out",
+      "highlight": [
+        "zoom out"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (negated).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "zoomOutPhrase"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "ZOUT-N2",
+      "slot": "zoomOutPhrase",
+      "polarity": "negative",
+      "text": "Zoom | | out",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "the phrase's words are farther apart than the 2 s phrase limit"
+      }
+    },
+    {
+      "id": "SV-01",
+      "slot": "showVoicePhrase",
+      "polarity": "positive",
+      "text": "Show voice",
+      "highlight": [
+        "Show voice"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "showVoicePhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "SV-02",
+      "slot": "showVoicePhrase",
+      "polarity": "positive",
+      "text": "Would you kindly show voice",
+      "highlight": [
+        "show voice"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "showVoicePhrase"
+        ],
+        "ranges": [
+          "3..<5"
+        ]
+      }
+    },
+    {
+      "id": "SV-03",
+      "slot": "showVoicePhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "add an extra step at the end | Show Voice",
+      "highlight": [
+        "Show Voice"
+      ],
+      "note": "A separate imperative after a longer instruction and a real pause.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "showVoicePhrase"
+        ],
+        "ranges": [
+          "7..<9"
+        ]
+      }
+    },
+    {
+      "id": "SV-N1",
+      "slot": "showVoicePhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "why does show voice not work",
+      "highlight": [
+        "show voice"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (a question about the command).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "showVoicePhrase"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "SV-N2",
+      "slot": "showVoicePhrase",
+      "polarity": "positive",
+      "text": "Show voice settings",
+      "note": "LITERAL 2026-12-06 ownership case: formerly negative. Show Voice is the longest complete registered target here (app names are not yet shared spans), so it owns 'show voice' over the bare Show prefix.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "showVoicePhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "SV-N3",
+      "slot": "showVoicePhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "well | Show Voice didn't work",
+      "note": "LITERAL 2026-12-06: formerly negative (a report about the command).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "showVoicePhrase"
+        ],
+        "ranges": [
+          "1..<3"
+        ]
+      }
+    },
+    {
+      "id": "SV-N4",
+      "slot": "showVoicePhrase",
+      "polarity": "negative",
+      "text": "Hide voice",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "no complete Show Voice phrase"
+      }
+    },
+    {
+      "id": "BACK-01",
+      "slot": "backPhrase",
+      "polarity": "positive",
+      "text": "Go back",
+      "highlight": [
+        "Go back"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "backPhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      },
+      "final": true
+    },
+    {
+      "id": "BACK-N1",
+      "slot": "backPhrase",
+      "polarity": "positive",
+      "text": "I said go back",
+      "highlight": [
+        "go back"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "backPhrase"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      },
+      "final": true
+    },
+    {
+      "id": "BACK-N2",
+      "slot": "backPhrase",
+      "polarity": "negative",
+      "text": "Go back five seconds",
+      "note": "LITERAL ownership: the longer complete five-second rewind owns its Go back prefix. F2 also feeds actual incremental short/partial-longer frames before the full rewind.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "rewindFivePhrase"
+        ],
+        "ranges": [
+          "0..<4"
+        ],
+        "refusal": "a longer complete target owns Go back"
+      },
+      "frames": [
+        "Go back",
+        "Go back five"
+      ]
+    },
+    {
+      "id": "FWD-01",
+      "slot": "forwardPhrase",
+      "polarity": "positive",
+      "text": "Go forward",
+      "highlight": [
+        "Go forward"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "forwardPhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "FWD-N1",
+      "slot": "forwardPhrase",
+      "polarity": "positive",
+      "text": "Don't go forward",
+      "highlight": [
+        "go forward"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (negated).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "forwardPhrase"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "FWD-N2",
+      "slot": "forwardPhrase",
+      "polarity": "negative",
+      "text": "Go | | forward",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "the phrase's words are farther apart than the 2 s phrase limit"
+      }
+    },
+    {
+      "id": "SPEED-01",
+      "slot": "setSpeedPhrase",
+      "polarity": "positive",
+      "text": "Set speed fast",
+      "final": true,
+      "tags": [
+        "value"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "setSpeedPhrase:fast"
+        ]
+      }
+    },
+    {
+      "id": "SPEED-N1",
+      "slot": "setSpeedPhrase",
+      "polarity": "negative",
+      "text": "Set speed banana",
+      "final": true,
+      "tags": [
+        "invalid"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "not a Codex speed"
+      }
+    },
+    {
+      "id": "TRANS-01",
+      "slot": "showTranscriptionPhrase",
+      "polarity": "positive",
+      "text": "Show live transcription",
+      "highlight": [
+        "Show live transcription"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "showTranscriptionPhrase"
+        ],
+        "ranges": [
+          "0..<3"
+        ]
+      }
+    },
+    {
+      "id": "TRANS-N1",
+      "slot": "showTranscriptionPhrase",
+      "polarity": "positive",
+      "text": "I said show live transcription",
+      "highlight": [
+        "show live transcription"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "showTranscriptionPhrase"
+        ],
+        "ranges": [
+          "2..<5"
+        ]
+      }
+    },
+    {
+      "id": "TRANS-N2",
+      "slot": "showTranscriptionPhrase",
+      "polarity": "negative",
+      "text": "Hide live transcription",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "no complete Show live transcription phrase"
+      }
+    },
+    {
+      "id": "CHATT-01",
+      "slot": "showChatPhrase",
+      "polarity": "positive",
+      "text": "Show chat release notes",
+      "final": true,
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "showChatPhrase:*"
+        ]
+      }
+    },
+    {
+      "id": "CHATT-N1",
+      "slot": "showChatPhrase",
+      "polarity": "positive",
+      "text": "I said show chat release notes",
+      "final": true,
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech).",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "showChatPhrase:*"
+        ]
+      }
+    },
+    {
+      "id": "CHATT-D1",
+      "slot": "pauseMusicPhrase",
+      "polarity": "positive",
+      "text": "Show chat pause music",
+      "final": true,
+      "setup": {
+        "disabled": [
+          "showChatPhrase"
+        ]
+      },
+      "note": "R11: a switched-off Show Chat owns no prefix or title, so it neither dispatches nor suppresses the later unrelated command.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "pauseMusicPhrase"
+        ]
+      }
+    },
+    {
+      "id": "CHATT-N2",
+      "slot": "showChatPhrase",
+      "polarity": "negative",
+      "text": "Show chat alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo lima november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu red orange yellow green blue indigo violet amber",
+      "final": true,
+      "note": "33 synthetic title words, none a registered phrase.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "title longer than the 32-word limit"
+      }
+    },
+    {
+      "id": "CW-01",
+      "slot": "codexWidthHalfPhrase",
+      "polarity": "negative",
+      "incident": true,
+      "text": "Codex width half",
+      "note": "The retired built-in never owns this phrase; a saved custom command does (CW-03).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "retired built-in"
+      }
+    },
+    {
+      "id": "CW-02",
+      "slot": "codexWidePhrase",
+      "polarity": "negative",
+      "text": "Codex wide",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "retired built-in"
+      }
+    },
+    {
+      "id": "CW-03",
+      "slot": "customScript",
+      "polarity": "positive",
+      "incident": true,
+      "text": "Codex width half",
+      "final": true,
+      "setup": {
+        "custom": [
+          "Codex width half"
+        ]
+      },
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:*"
+        ]
+      }
+    },
+    {
+      "id": "CUST-N1",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "I said codex width half",
+      "final": true,
+      "setup": {
+        "custom": [
+          "Codex width half"
+        ]
+      },
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech). Saved scripts now run wherever their complete phrase is heard.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:*"
+        ]
+      }
+    },
+    {
+      "id": "CUST-N2",
+      "slot": "customScript",
+      "polarity": "negative",
+      "text": "Codex width",
+      "final": true,
+      "setup": {
+        "custom": [
+          "Codex width half"
+        ]
+      },
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "incomplete saved phrase"
+      }
+    },
+    {
+      "id": "CUST-02",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "I said codex width half",
+      "final": true,
+      "customRoute": "native",
+      "setup": {
+        "custom": [
+          "Codex width half"
+        ]
+      },
+      "note": "R11: CUST-N1 through the listener's native genuine-final route. customScript:#N is the Nth saved command's exact sound identity.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1"
+        ]
+      }
+    },
+    {
+      "id": "CUST-03",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "I said codex width half",
+      "final": true,
+      "customRoute": "timed",
+      "setup": {
+        "custom": [
+          "Codex width half"
+        ]
+      },
+      "note": "R11: CUST-N1 through TimedCustomSpeech's timed grouping and quiet final.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1"
+        ]
+      }
+    },
+    {
+      "id": "CUST-04",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Well fixture lamp please",
+      "final": true,
+      "setup": {
+        "custom": [
+          "Fixture lamp"
+        ]
+      },
+      "note": "R11: leading and trailing words around a synthetic saved phrase.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1"
+        ]
+      }
+    },
+    {
+      "id": "CUST-05",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Well fixture | lamp please",
+      "final": true,
+      "customRoute": "timed",
+      "setup": {
+        "custom": [
+          "Fixture lamp"
+        ]
+      },
+      "note": "R11: a measured 1.55 s gap inside the saved phrase, in longer timed speech.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1"
+        ]
+      }
+    },
+    {
+      "id": "CUST-06",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Fixture lamp then fixture fan",
+      "final": true,
+      "customRoute": "native",
+      "setup": {
+        "customCommands": [
+          [
+            "Fixture lamp"
+          ],
+          [
+            "Fixture fan"
+          ]
+        ]
+      },
+      "note": "R11: two different saved commands in one native final, in word order.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1",
+          "customScript:#2"
+        ]
+      }
+    },
+    {
+      "id": "CUST-07",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Fixture lamp then fixture fan",
+      "final": true,
+      "customRoute": "timed",
+      "setup": {
+        "customCommands": [
+          [
+            "Fixture lamp"
+          ],
+          [
+            "Fixture fan"
+          ]
+        ]
+      },
+      "note": "R11: two different saved commands through timed grouping.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1",
+          "customScript:#2"
+        ]
+      }
+    },
+    {
+      "id": "CUST-08",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "So fixture lamp fixture lamp",
+      "final": true,
+      "customRoute": "native",
+      "setup": {
+        "custom": [
+          "Fixture lamp"
+        ]
+      },
+      "note": "R12 (Ethan's literal policy; Astra r11 F3): two distinct adjacent occurrences are two runs. Formerly one attempt (the removed repeated-alias collapse).",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1",
+          "customScript:#1"
+        ]
+      }
+    },
+    {
+      "id": "CUST-09",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "So fixture lamp fixture lamp",
+      "final": true,
+      "customRoute": "timed",
+      "setup": {
+        "custom": [
+          "Fixture lamp"
+        ]
+      },
+      "note": "R12: as CUST-08 through timed grouping. Formerly one attempt.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1",
+          "customScript:#1"
+        ]
+      }
+    },
+    {
+      "id": "CUST-12",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "So fixture lamp | fixture lamp",
+      "final": true,
+      "customRoute": "timed",
+      "setup": {
+        "custom": [
+          "Fixture lamp"
+        ]
+      },
+      "note": "R12: the same two occurrences 1.55 s apart; no silence threshold merges or splits them.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1",
+          "customScript:#1"
+        ]
+      }
+    },
+    {
+      "id": "CUST-13",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Fixture lamp fixture lamps",
+      "final": true,
+      "customRoute": "native",
+      "setup": {
+        "customCommands": [
+          [
+            "Fixture lamp",
+            "Fixture lamps"
+          ]
+        ]
+      },
+      "note": "R12: two different aliases of one saved command, adjacent, are two runs of that command.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1",
+          "customScript:#1"
+        ]
+      }
+    },
+    {
+      "id": "CUST-ORD1",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Fixture lamp pause music",
+      "final": true,
+      "customRoute": "timed",
+      "setup": {
+        "custom": [
+          "Fixture lamp"
+        ]
+      },
+      "note": "R12 F3-ORDER: a saved phrase spoken before a built-in starts first, in the frame's one word-ordered queue. Formerly the built-in frame drained first. Same-frame ordering is exercised by a complete first final, with both admissions ready together. Streaming-before-final readiness is separately covered by CUST-READY1/2.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1",
+          "pauseMusicPhrase"
+        ]
+      },
+      "finalOnFirstFrame": true
+    },
+    {
+      "id": "CUST-ORD2",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Pause music fixture lamp",
+      "final": true,
+      "customRoute": "timed",
+      "setup": {
+        "custom": [
+          "Fixture lamp"
+        ]
+      },
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "pauseMusicPhrase",
+          "customScript:#1"
+        ]
+      },
+      "finalOnFirstFrame": true,
+      "note": "Same-frame ordering is exercised by a complete first final, with both admissions ready together. Streaming-before-final readiness is separately covered by CUST-READY1/2."
+    },
+    {
+      "id": "CUST-ORD3",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Fixture lamp pause music",
+      "final": true,
+      "customRoute": "native",
+      "setup": {
+        "custom": [
+          "Fixture lamp"
+        ]
+      },
+      "note": "R12 F3-ORDER through the native genuine-final route. Same-frame ordering is exercised by a complete first final, with both admissions ready together. Streaming-before-final readiness is separately covered by CUST-READY1/2.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1",
+          "pauseMusicPhrase"
+        ]
+      },
+      "finalOnFirstFrame": true
+    },
+    {
+      "id": "CUST-ORD4",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Pause music fixture lamp",
+      "final": true,
+      "customRoute": "native",
+      "setup": {
+        "custom": [
+          "Fixture lamp"
+        ]
+      },
+      "note": "R12 (Astra r11 native boundaries): the music claim no longer drops the whole native final. Same-frame ordering is exercised by a complete first final, with both admissions ready together. Streaming-before-final readiness is separately covered by CUST-READY1/2.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "pauseMusicPhrase",
+          "customScript:#1"
+        ]
+      },
+      "finalOnFirstFrame": true
+    },
+    {
+      "id": "CUST-ORD5",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Fixture lamp show chat release notes",
+      "final": true,
+      "customRoute": "timed",
+      "setup": {
+        "custom": [
+          "Fixture lamp"
+        ]
+      },
+      "note": "R12 F3-ORDER: a saved phrase wholly before an owned title starts before the title request. Same-frame ordering is exercised by a complete first final, with both admissions ready together. Streaming-before-final readiness is separately covered by CUST-READY1/2.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1",
+          "showChatPhrase:*"
+        ]
+      },
+      "finalOnFirstFrame": true
+    },
+    {
+      "id": "CUST-ORD6",
+      "slot": "showChatPhrase",
+      "polarity": "positive",
+      "text": "Show chat fixture lamp",
+      "final": true,
+      "customRoute": "timed",
+      "setup": {
+        "custom": [
+          "Fixture lamp"
+        ]
+      },
+      "note": "R12 (lead review F3): a saved phrase inside an owned title is title data; the queued script start is still refused at admission. Same-frame ordering is exercised by a complete first final, with both admissions ready together. Streaming-before-final readiness is separately covered by CUST-READY1/2.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "showChatPhrase:*"
+        ]
+      },
+      "finalOnFirstFrame": true
+    },
+    {
+      "id": "CUST-10",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Now fixture lamp bright",
+      "final": true,
+      "customRoute": "native",
+      "setup": {
+        "customCommands": [
+          [
+            "Fixture lamp"
+          ],
+          [
+            "Fixture lamp bright"
+          ]
+        ]
+      },
+      "note": "R11: the longest exact saved key owns its words; its shorter prefix command does not also run.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#2"
+        ]
+      }
+    },
+    {
+      "id": "CUST-11",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Now fixture lamp",
+      "final": true,
+      "setup": {
+        "customCommands": [
+          [
+            "Fixture lamp"
+          ],
+          [
+            "Fixture lamp bright"
+          ]
+        ]
+      },
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1"
+        ]
+      }
+    },
+    {
+      "id": "CUST-N3",
+      "slot": "customScript",
+      "polarity": "negative",
+      "text": "Well fixture",
+      "final": true,
+      "customRoute": "timed",
+      "setup": {
+        "custom": [
+          "Fixture lamp"
+        ]
+      },
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "incomplete saved phrase"
+      }
+    },
+    {
+      "id": "CUST-N4",
+      "slot": "customScript",
+      "polarity": "negative",
+      "text": "Fixture lam please",
+      "final": true,
+      "customRoute": "native",
+      "setup": {
+        "custom": [
+          "Fixture lamp"
+        ]
+      },
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "clipped word is never guessed"
+      }
+    },
+    {
+      "id": "CUST-N5",
+      "slot": "customScript",
+      "polarity": "negative",
+      "text": "Show chat fixture lamp",
+      "final": true,
+      "customRoute": "native",
+      "setup": {
+        "custom": [
+          "Fixture lamp"
+        ]
+      },
+      "note": "R11: a saved phrase inside an owned Show Chat title stays title text.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "showChatPhrase:fixture lamp"
+        ],
+        "refusal": "inside an owned Show Chat title"
+      }
+    },
+    {
+      "id": "SPKR-01",
+      "slot": "speakerOutput",
+      "polarity": "positive",
+      "text": "Switch audio Kitchen speakers",
+      "final": true,
+      "setup": {
+        "speakers": [
+          {
+            "names": "Kitchen\nKitchen speakers\nSonos speakers",
+            "output": "fixture-output-uid"
+          }
+        ]
+      },
+      "note": "Synthetic names and a fake output identity; never a real device.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "speakerOutput:fixture-output-uid"
+        ]
+      }
+    },
+    {
+      "id": "SPKR-02",
+      "slot": "speakerOutput",
+      "polarity": "positive",
+      "text": "Switch audio Sonos speakers",
+      "final": true,
+      "setup": {
+        "speakers": [
+          {
+            "names": "Kitchen\nKitchen speakers\nSonos speakers",
+            "output": "fixture-output-uid"
+          }
+        ]
+      },
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "speakerOutput:fixture-output-uid"
+        ]
+      }
+    },
+    {
+      "id": "SPKR-N1",
+      "slot": "speakerOutput",
+      "polarity": "positive",
+      "text": "I said switch audio Kitchen",
+      "final": true,
+      "setup": {
+        "speakers": [
+          {
+            "names": "Kitchen\nKitchen speakers\nSonos speakers",
+            "output": "fixture-output-uid"
+          }
+        ]
+      },
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech). The real output switch now runs.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "speakerOutput:fixture-output-uid"
+        ]
+      }
+    },
+    {
+      "id": "SPKR-N2",
+      "slot": "speakerOutput",
+      "polarity": "negative",
+      "text": "Switch audio Garage",
+      "final": true,
+      "setup": {
+        "speakers": [
+          {
+            "names": "Kitchen\nKitchen speakers\nSonos speakers",
+            "output": "fixture-output-uid"
+          }
+        ]
+      },
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "unknown speaker name"
+      }
+    },
+    {
+      "id": "OVOL-EXP1",
+      "slot": "outputVolumePhrase",
+      "polarity": "negative",
+      "text": "Set volume fifty",
+      "final": true,
+      "expired": true,
+      "tags": [
+        "expired",
+        "admission-baseline"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "an expired receipt owns no output-device baseline or rootless request"
+      },
+      "refusedTarget": "50"
+    },
+    {
+      "id": "CHATT-EXP1",
+      "slot": "showChatPhrase",
+      "polarity": "negative",
+      "text": "Show chat Purple Lantern",
+      "final": true,
+      "expired": true,
+      "tags": [
+        "expired",
+        "admission-baseline"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "an expired receipt owns no physical-input baseline"
+      },
+      "refusedTarget": "Purple Lantern"
+    },
+    {
+      "id": "OVOL-COUNT-N1",
+      "slot": "outputVolumePhrase",
+      "polarity": "negative",
+      "text": "Set volume fifty percent zero",
+      "final": true,
+      "refusedTarget": "50",
+      "tags": [
+        "repeat",
+        "admission-baseline"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "zero is not a repeat count; no device baseline or retained request"
+      }
+    },
+    {
+      "id": "CUST-READY1",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Fixture lamp pause music",
+      "final": true,
+      "customRoute": "timed",
+      "setup": {
+        "custom": [
+          "Fixture lamp"
+        ]
+      },
+      "note": "Streaming readiness: a built-in is ready on the earlier partial while the saved phrase still needs a genuine final. Both run once; preserve immediate media handling rather than adding a global/custom completion hold.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "pauseMusicPhrase",
+          "customScript:#1"
+        ],
+        "beforeFinalDispatch": [
+          "pauseMusicPhrase"
+        ]
+      },
+      "tags": [
+        "streaming",
+        "readiness",
+        "once-only"
+      ]
+    },
+    {
+      "id": "CUST-READY2",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Fixture lamp pause music",
+      "final": true,
+      "customRoute": "native",
+      "setup": {
+        "custom": [
+          "Fixture lamp"
+        ]
+      },
+      "note": "Streaming readiness: a built-in is ready on the earlier partial while the saved phrase still needs a genuine final. Both run once; preserve immediate media handling rather than adding a global/custom completion hold.",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "pauseMusicPhrase",
+          "customScript:#1"
+        ],
+        "beforeFinalDispatch": [
+          "pauseMusicPhrase"
+        ]
+      },
+      "tags": [
+        "streaming",
+        "readiness",
+        "once-only"
+      ]
+    },
+    {
+      "id": "BACK-FINAL1",
+      "slot": "backPhrase",
+      "polarity": "positive",
+      "text": "Go back",
+      "untimed": true,
+      "final": true,
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "backPhrase"
+        ],
+        "beforeFinalDispatch": []
+      },
+      "note": "F2: a true backend final releases the shorter history phrase even without measured word spans; no decoder-time or arrival estimate is promoted."
+    },
+    {
+      "id": "INPUT-FINAL1",
+      "slot": "switchInputPhrase",
+      "polarity": "positive",
+      "text": "Switch input",
+      "untimed": true,
+      "final": true,
+      "setup": {
+        "inputs": [
+          {
+            "names": [
+              "Studio"
+            ],
+            "uid": "fixture-input-uid",
+            "device": "Fixture microphone"
+          }
+        ]
+      },
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "switchInputPhrase"
+        ],
+        "beforeFinalDispatch": []
+      },
+      "note": "F2: the real final must reach the bare-input detector while a named microphone exists. No input action leaves the isolated scheduler sink."
+    },
+    {
+      "id": "BACK-PROGRESS-FRESH",
+      "slot": "backPhrase",
+      "polarity": "positive",
+      "text": "Go back",
+      "realProgressClock": true,
+      "staleProgressFrame": false,
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "backPhrase"
+        ],
+        "progress": 2.1
+      },
+      "note": "F2: real inert host-clock advance and the actual 16kHz eight-buffer2.048s frame horizon prove only prior measured hold credit permits decoder completion; an expired captured frame still fails. No host effect exists."
+    },
+    {
+      "id": "BACK-PROGRESS-STALE",
+      "slot": "backPhrase",
+      "polarity": "negative",
+      "text": "Go back",
+      "realProgressClock": true,
+      "staleProgressFrame": true,
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "progress": 2.1,
+        "refusal": "the captured frame is already stale and no wait credit extends it"
+      },
+      "note": "F2: real inert host-clock advance and the actual 16kHz eight-buffer2.048s frame horizon prove only prior measured hold credit permits decoder completion; an expired captured frame still fails. No host effect exists.",
+      "refusedTarget": ""
+    },
+    {
+      "id": "UNMUTE-PROGRESS-FRESH",
+      "slot": "unsilencePhrase",
+      "polarity": "positive",
+      "text": "Unmute",
+      "realProgressClock": true,
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "unsilenceSpeakers"
+        ],
+        "progress": 2.1
+      },
+      "note": "F2: the short speaker phrase waits while the configured microphone target could follow. A real measured hold uses the actual VoiceAudioAction reservation key and fresh 16kHz2.048s frame horizon; no shortcut leaves the scheduler sink."
+    }
+  ]
+}

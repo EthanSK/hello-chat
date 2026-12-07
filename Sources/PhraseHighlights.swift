@@ -37,7 +37,8 @@ enum PhraseHighlights {
         let phrases = patterns ?? configuredPatterns(phrase: phrase, endPhrase: endPhrase, similar: similar,
                                                     controlPhrases: controlPhrases, dictionaries: dictionaries)
         let source = tokenize(text)
-        return render(text, source: source, candidates: phrases.flatMap { spans($0, in: source.tokens) },
+        let sequence = Sequence(text: text, patterns: phrases)
+        return render(text, source: source, candidates: phrases.flatMap { spans($0, in: source.tokens, sequence: sequence) },
                       accepted: accepted, limit: limit)
     }
 
@@ -59,6 +60,7 @@ enum PhraseHighlights {
             }
             if self.text != text {
                 let next = tokenize(text)
+                let sequence = Sequence(text: text, patterns: patterns)
                 var common = 0
                 while common < min(source.tokens.count, next.tokens.count),
                       source.tokens[common] == next.tokens[common] { common += 1 }
@@ -76,7 +78,7 @@ enum PhraseHighlights {
                         retained = matches[index].filter { $0.end <= start }
                     }
                     scannedTokenCount += next.tokens.count - start
-                    let updated = retained + spans(pattern, in: next.tokens, startingAt: start)
+                    let updated = retained + spans(pattern, in: next.tokens, startingAt: start, sequence: sequence)
                     if index < matches.count { matches[index] = updated } else { matches.append(updated) }
                 }
                 self.text = text; source = next
@@ -113,9 +115,30 @@ enum PhraseHighlights {
         }
         return Tokenized(tokens: tokens, ranges: ranges)
     }
-    private static func spans(_ pattern: PhrasePattern, in tokens: [String], startingAt: Int = 0) -> [Span] {
-        pattern.matches(in: tokens, startingAt: startingAt).compactMap { match in
-            guard let kind = pattern.kind(for: tokens[match.start..<match.end].joined()) else { return nil }
+    // Highlighting uses the detector's validated next-command closure for a rewind amount,
+    // so “Rewind video twenty play video” is coloured exactly when it can be accepted.
+    // Built only for rewind patterns on text changes. REGRESSION RW-02. — Claude Opus 5.5
+    //
+    // REGRESSION F6/G4 (R12): the sequence now carries the same typed value arguments as the
+    // detectors (ValueArgumentEvidence, installed by GateModel), so a unitless rewind closed by a
+    // complete typed argument (“Rewind video twenty set volume fifty”, each volume owner, named
+    // speed) is coloured in both the cached and uncached render. Without an installed source (a
+    // pure test target that does not compile the value parsers) it stays the untyped sequence, as
+    // before. The highlight reads no audio timing, so a value split beyond the 2 s phrase limit can
+    // still be coloured while admission refuses it: colour means heard, never accepted or run.
+    // — Claude Opus 5.5
+    static var valueArguments: (String, [PhrasePattern]) -> [DirectCommandSequence.Argument] = { _, _ in [] }
+    private final class Sequence {
+        private let text: String, patterns: [PhrasePattern]
+        private lazy var value = DirectCommandSequence(text: text, patterns: patterns,
+            arguments: PhraseHighlights.valueArguments(text, patterns))
+        init(text: String, patterns: [PhrasePattern]) { self.text = text; self.patterns = patterns }
+        func contains(_ range: Range<Int>) -> Bool { value.contains(range) }
+    }
+    private static func spans(_ pattern: PhrasePattern, in tokens: [String], startingAt: Int = 0, sequence: Sequence? = nil) -> [Span] {
+        let continuation: (Range<Int>) -> Bool = pattern.isRewindArgumentOwner ? { sequence?.contains($0) == true } : { _ in false }
+        return pattern.matches(in: tokens, commandContinuation: continuation, startingAt: startingAt).compactMap { match in
+            guard let kind = pattern.highlightKind(in: tokens, start: match.start, end: match.end) else { return nil }
             return Span(start: match.start, end: match.end, kind: kind)
         }
     }

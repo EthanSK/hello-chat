@@ -79,11 +79,21 @@ private final class MemoryDefaults: UserDefaults {
             check(parse("\(prefix) to plus ten") == [.relative(10)] && parse("\(prefix) up by ten") == [.relative(10)] && parse("\(prefix) down by twenty") == [.relative(-20)], "Optional to/by forms")
             check(parse("\(prefix) up two") == [.relative(2)], "Up two is +2, like plus two")
             for tail in ["up", "down", "up to fifty", "down to ten", "up too fifty", "up by", "down by to ten", "plus 101", "up 101", "down one hundred five",
-                         "minus minus ten", "up -10", "down ten decibels", "up ten tomorrow", "plus thirty point five", "normal", "lower", "lowered", "-1", "101", "2.5", "up up ten"] {
+                         "minus minus ten", "up -10", "down ten decibels", "plus thirty point five", "normal", "lower", "lowered", "101", "2.5", "up up ten"] {
                 check(parse("\(prefix) \(tail)").isEmpty, "Refuse ambiguous, unbounded or Spotify-only form: \(prefix) \(tail)")
             }
-            for text in ["Don't \(prefix) plus ten", "I said \(prefix) up ten", "The phrase \(prefix) thirty", "Add \(prefix) down ten"] {
-                check(parse(text).isEmpty, "Mention/negation protection: \(text)")
+            // Ethan's literal policy keeps a completed amount inside surrounding words, while
+            // numeric grammar still rejects mixed signs and unsupported units. Stale test
+            // expectations found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            for (text,expected) in [("Don't \(prefix) plus ten",VolumeAdjustment.relative(10)), ("I said \(prefix) up ten",.relative(10)),
+                                    ("The phrase \(prefix) thirty",.absolute(30)), ("Add \(prefix) down ten",.relative(-10)),
+                                    ("\(prefix) up ten tomorrow",.relative(10))] {
+                var literal=VolumeCommandPhrase();literal.audio(level:0.2,seconds:0.1,at:0);literal.update(text,at:1,timings:nil)
+                check(literal.poll(at:1,prefixes:video).map(\.value)==[expected], "The literal browser amount retains its value and direction: \(text)")
+                check(literal.poll(at:2,prefixes:video).isEmpty,"The same literal browser amount never replays")
+            }
+            for (amount,expected) in [("-1",VolumeAdjustment.relative(-1)),("+10",.relative(10)),("− 10",.relative(-10))] {
+                check(parse("\(prefix) \(amount)")==[expected],"The current shared grammar treats one written sign as a relative amount")
             }
             let repeated = commands("\(prefix) plus ten three times", video)
             check(repeated.map(\.value) == [.relative(10)] && repeated.first?.count == 3, "Trailing times is a count, never the amount")
@@ -110,8 +120,10 @@ private final class MemoryDefaults: UserDefaults {
               "A saved whole-utterance script with polite leading words owns both its partial numeric prefix and final text")
         check(commands("Video volume twenty", politeOwners).map(\.value) == [.absolute(20)], "An unrelated direct video-volume request remains available")
 
-        // The original plus/minus/absolute grammar is the oracle: every phrase it accepted parses the
-        // same, and a new acceptance only ever starts with an explicit up/down.
+        // The original unsigned/plus/minus grammar remains the oracle for its accepted forms.
+        // The shared grammar also added explicit up/down and one written sign; those additions
+        // must retain their exact relative meaning. Stale oracle expectation found and fixed by
+        // GPT-6.1 Sol. — Claude Opus 5.5; GPT-6.1 Sol
         func legacy(_ text: String, _ words: [String], _ start: Int) -> (value: VolumeAdjustment, end: Int)? {
             var at = start
             if ["to", "two", "too"].contains(words[safe: at] ?? ""), ["plus", "minus"].contains(words[safe: at + 1] ?? "") { at += 1 }
@@ -125,15 +137,36 @@ private final class MemoryDefaults: UserDefaults {
         let tokens = ["to", "two", "too", "plus", "minus", "up", "down", "by", "ten", "10", "forty", "five", "percent", "per", "cent", "times", "three", "point", "hundred", "-10"]
         var tails: [[String]] = [[]]
         for _ in 0..<3 { tails = tails + tails.filter { $0.count == tails.map(\.count).max() }.flatMap { tail in tokens.map { tail + [$0] } } }
-        var compared = 0, added = 0
+        var compared = 0, added = 0, refusedMalformedSigns = 0
         for tail in tails where !tail.isEmpty {
             let text = "Video volume " + tail.joined(separator: " ")
             let words = PhraseMatcher.words(text)
             let old = legacy(text, words, 2), new = VolumeCommandGrammar.parse(text, words, 2)
-            if let old { check(new?.value == old.value && new?.end == old.end, "Legacy acceptance unchanged: \(text)"); compared += 1 }
-            else if new != nil { check(["up", "down"].contains(words[2]), "New acceptance starts with up/down: \(text)"); added += 1 }
+            if let old {
+                // The old oracle discarded a sign on a pending/repeated count after the value.
+                // The current operator guard correctly refuses both “ten percent -10” and
+                // “ten -10 times”; neither is a second valid volume or repeat. Stale oracle
+                // expectation found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+                let malformedSignedSuffix = tail.count == 3 && (tail[1] == "percent" && tail[2] == "-10"
+                    || tail[1] == "-10" && tail[2] == "times")
+                if malformedSignedSuffix {
+                    check(new == nil, "A malformed signed suffix never becomes a volume or repeat: \(text)")
+                    refusedMalformedSigns += 1
+                } else {
+                    check(new?.value == old.value && new?.end == old.end, "Legacy acceptance unchanged: \(text)")
+                    compared += 1
+                }
+            }
+            else if let new {
+                if !["up", "down"].contains(words[2]) {
+                    let amount = ["to", "two", "too"].contains(tail[0]) ? 1 : 0
+                    check(tail.indices.contains(amount) && tail[amount] == "-10" && new.value == .relative(-10),
+                          "A new non-up/down form must be the explicit signed amount, never absolute +10: \(text)")
+                }
+                added += 1
+            }
         }
-        check(compared > 100 && added > 10, "Oracle covered both preserved and new forms")
+        check(compared > 100 && added > 10 && refusedMalformedSigns > 0, "Oracle covered preserved, new and malformed-suffix forms")
 
         // Revisions: the shared rule retires any changed relative amount.
         var revised = VolumeCommandPhrase(); revised.audio(level: 0.2, seconds: 0.1, at: 0)

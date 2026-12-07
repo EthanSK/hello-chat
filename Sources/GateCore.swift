@@ -164,6 +164,13 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     // Browser-video phrases go through Agent Flow Bridge and never reach Codex Voice.
     var controlsVideo: Bool { [.pauseVideoPhrase, .playVideoPhrase, .youtubeVolumePhrase].contains(self) || isRewind }
     var isRewind: Bool { [.rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase].contains(self) }
+    // Commands whose trigger is followed by a spoken argument (an app, title, value or rewind
+    // duration). One list shared by GateModel's continuation forms and StandaloneWake's
+    // same-owner collapse; formerly GateModel's local `argumentSlots`. — Claude Opus 5.5
+    var takesSpokenArgument: Bool {
+        [.switchAppPhrase, .openAppPhrase, .showChatPhrase, .setSpeedPhrase,
+         .outputVolumePhrase, .spotifyVolumePhrase, .youtubeVolumePhrase, .rewindVideoPhrase].contains(self)
+    }
     var settingsTitle: String {
         if isRewind { return "Rewind video" }
         if self == .spotifyVolumePhrase { return "Spotify volume" }
@@ -256,9 +263,22 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
             .pauseVideoPhrase: ["Pause video": ["Pause vid", "Paws vid"]],
             .playVideoPhrase: ["Play video": ["Play vid", "Play a video", "Resume the video", "Resume this video"]],
             .rewindVideoPhrase: ["Rewind video": ["Rewind the video", "Rewind this video", "Rewind vid"]],
-            .pauseMusicPhrase: ["Pause music": ["Pause the music", "Paws music", "Paws the music"]],
+            // Ethan's requested “pose music” spelling joins this spelling owner only; an explicit
+            // saved dictionary, custom primary or disabled row keeps precedence. Fixtures PM-01/PM-N*
+            // in Tests/Fixtures/CommandRegressions.json. — Claude Opus 5.5
+            .pauseMusicPhrase: ["Pause music": ["Pause the music", "Paws music", "Paws the music", "Pose music"]],
             .playMusicPhrase: ["Play music": ["Play the music", "Resume music", "Resume the music"]],
-            .spotifyVolumePhrase: ["Spotify volume": ["Spotify volume to", "Set Spotify volume", "Set Spotify volume to", "Spot ify volume"]],
+            // Ethan's requested “Spot a five volume” and “Spot of five volume” join this stock
+            // spelling owner only, like the other added forms: a saved dictionary, deleted row,
+            // disabled matching or another action's exact trigger keeps precedence. The value is
+            // still parsed after the whole spelling, so “five” is never the level. Fixtures:
+            // SPOT-R9 in Tests/ValueOwnershipTests.swift. — Claude Opus 5.5
+            // R10: “Support five volume” and “Spot five volume” are two more recovered recognizer
+            // forms of the same request, authorized by Ethan via root, under the same precedence.
+            // Literal policy: each counts wherever it occurs with a valid amount. — Claude Opus 5.5
+            .spotifyVolumePhrase: ["Spotify volume": ["Spotify volume to", "Set Spotify volume", "Set Spotify volume to", "Spot ify volume",
+                                                      "Spot a five volume", "Spot of five volume",
+                                                      "Support five volume", "Spot five volume"]],
             .nextTrackPhrase: ["Next track": ["Next song", "Skip track", "Skip song"]],
             .backPhrase: ["Go back": []],
             .forwardPhrase: ["Go forward": ["Go forth"]],
@@ -935,12 +955,13 @@ struct PhrasePattern: Equatable {
     let ending: Bool
     let dictionaries: PhraseDictionaries
     private let slot: PhraseSlot?
+    private let targetOwner: String?
     // Formerly customRewindOwners/customRewindKeys; duration and new video-volume arguments share ownership. — GPT-6.1 Sol
     private var customArgumentOwners: [[String]] = []
     private var customArgumentKeys: Set<String> = []
     var finalizedOccurrence: Range<Int>?
-    init(text: String, similar: Bool, ending: Bool = false, dictionaries: PhraseDictionaries = .init(), slot: PhraseSlot? = nil) {
-        self.text = text; self.similar = similar; self.ending = ending; self.dictionaries = dictionaries; self.slot = slot
+    init(text: String, similar: Bool, ending: Bool = false, dictionaries: PhraseDictionaries = .init(), slot: PhraseSlot? = nil, targetOwner: String? = nil) {
+        self.text = text; self.similar = similar; self.ending = ending; self.dictionaries = dictionaries; self.slot = slot; self.targetOwner = targetOwner
     }
     init(slot: PhraseSlot, text: String, similar: Bool, dictionaries: PhraseDictionaries) {
         if !slot.isDefault(text), let entries = dictionaries[slot.spellingKey(for: text)] {
@@ -950,38 +971,20 @@ struct PhrasePattern: Equatable {
             self.init(text: text, similar: similar && slot.isDefault(text), ending: slot.ending, dictionaries: dictionaries, slot: slot)
         }
     }
-    // The local recognizer heard an isolated “Unsilenced shot” for Ethan's request.
-    // This one dictionary entry also occurs in ordinary prose, so require a direct utterance.
-    func needsStandaloneUnsilence(_ words: ArraySlice<String>) -> Bool {
-        slot == .unsilencePhrase && words.elementsEqual(["unsilenced", "shot"])
-            && !words.elementsEqual(PhraseMatcher.words(text))
-    }
-    // The short hush/restore family addresses Voice directly; quoted examples and unrelated
-    // words must not silence it. Existing longer speaker phrases keep their policy. — GPT-6.1 Sol
-    // Formerly isBareSpeakerSilence; both directions share the direct-only guard. — GPT-6.1 Sol
-    var isBareSpeakerHush: Bool {
-        (slot?.action == .silenceSpeakers && PhraseList.key(text) == "shush")
-            || (slot?.action == .unsilenceSpeakers && PhraseList.key(text) == "unshush")
-            // “They speak again” is ordinary prose. Ethan's new alias reuses
-            // the established direct-only, repeat-aware Unshush guard.
-            // Found and fixed by GPT-6.1 Sol.
-            || (slot?.action == .unsilenceSpeakers && PhraseList.key(text) == "speakagain")
-    }
-    var isZoom: Bool { slot == .zoomInPhrase || slot == .zoomOutPhrase }
-    var isBareNavigation: Bool { slot == .backPhrase || slot == .forwardPhrase }
-    // A leading hesitation is still a direct fixed request: the 4 December archived
-    // “Uh, play music” matched but was rejected before dispatch. Reuse navigation's
-    // protected-prefix check for these complete controls; wake, End, speaker silence,
-    // value prefixes and custom scripts retain their existing policy.
-    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-    var hasLeadingHesitationSupport: Bool {
-        guard let slot else { return false }
-        return [PhraseSlot.backPhrase, .forwardPhrase, .playMusicPhrase, .pauseMusicPhrase,
-                .playVideoPhrase, .pauseVideoPhrase, .nextTrackPhrase,
-                .showVoicePhrase, .showTranscriptionPhrase, .zoomInPhrase, .zoomOutPhrase].contains(slot)
-    }
+    // LITERAL POLICY (Ethan, 6 December 2026): the former direct-utterance guards for the
+    // “Unsilenced shot” spelling, Shush/Unshush/“Speak again”, bare Go back/Go forward and the
+    // leading-hesitation list are removed with the sentence rules. Every alias of one action is
+    // one shared owner. Dynamic microphone/speaker aliases derive one owner from the actual
+    // destination, so singular/plural spellings cannot hold each other as different actions.
+    // DirectCommandSequence resolves these owners once for every detector. — Claude Opus 5.5; GPT-6.1 Sol
+    var ownerKey: String { targetOwner ?? slot.map { "action:" + $0.action.rawValue } ?? "phrase:" + PhraseList.key(text) }
     var isRewindCommand: Bool { slot?.isRewind == true }
+    var takesSpokenArgument: Bool { slot?.takesSpokenArgument == true }
+    var isRewindArgumentOwner: Bool { slot == .rewindVideoPhrase }
     var isWidthPreset: Bool { slot == .codexWidthHalfPhrase || slot == .codexWidePhrase }
+    // R12 F6/G4: lets the one typed-argument source (ValueArgumentEvidence) group the same enabled
+    // patterns by their value owner for both admission and highlighting. Read-only. — Claude Opus 5.5
+    var registeredSlot: PhraseSlot? { slot }
     // A prefix awaiting an app/title/value is not a completed command boundary.
     // Derive wording from PhraseConfiguration, never a second list of triggers. — GPT-6.1 Sol
     var separatesDirectCommands: Bool {
@@ -1026,8 +1029,10 @@ struct PhrasePattern: Equatable {
     }
     // Spoken-value parsing expands dictionary prefixes individually. Carry their derived
     // script ownership into that expansion without changing the original spelling policy. — GPT-6.1 Sol
+    // R9: the spelling keeps this prefix's slot, so shared literal ownership treats it as the
+    // same command (a slotless spelling was a separate owner that lost its own words). — Claude Opus 5.5
     func valuePrefixSpelling(_ text: String) -> Self {
-        var result = Self(text: text, similar: false)
+        var result = Self(text: text, similar: false, slot: slot, targetOwner: targetOwner)
         result.customArgumentOwners = customArgumentOwners
         result.customArgumentKeys = customArgumentKeys
         return result
@@ -1046,50 +1051,54 @@ struct PhrasePattern: Equatable {
         func rewindWords(after prefix: Int) -> [String] {
             RewindDuration.commandWords(tokens, after: prefix, boundaries: rewindBoundaries)
         }
+        // REGRESSION RW-02 (“Rewind video twenty” then play and mute amid playback): a unitless
+        // amount followed by ordinary words stays invalid (“twenty bananas”), but a validated
+        // following direct command closes it, as it already closes width presets. Owning
+        // fixtures: Tests/RewindCommandTests.swift and Tests/Fixtures/CommandRegressions.json.
+        // Found by GPT-6.2 Astra, Claude Fable 5.2 and Gemini 4 Neon; fixed by Claude Opus 5.5. — Claude Opus 5.5
+        func rewindEnd(_ match: (start: Int, end: Int)) -> Int? {
+            switch RewindDuration.argument(rewindWords(after: match.end), after: match.end) {
+            case .bare: return match.end
+            case .seconds(_, let end, _):
+                return PhraseMatcher.closeInTime(start: match.start, end: end, tokens: tokens, timings: timings) ? end : nil
+            case .invalid:
+                guard let end = RewindDuration.amountClosedByFollowingWord(tokens, after: match.end),
+                      PhraseMatcher.closeInTime(start: match.start, end: end, tokens: tokens, timings: timings),
+                      commandContinuation(match.start..<end) else { return nil }
+                return end
+            }
+        }
         return PhraseMatcher.matches(in: tokens, phrase: text, similar: similar, ending: ending, timings: timings,
                                      dictionaries: dictionaries, blockSplitUn: blockSplitUn, startingAt: startingAt).filter { match in
             if let finalizedOccurrence, match.start..<match.end != finalizedOccurrence { return false }
-            let next = tokens[safe: match.end]
             switch slot {
             case .rewindVideoPhrase:
-                switch RewindDuration.argument(rewindWords(after: match.end), after: match.end) {
-                case .bare: return true
-                case .invalid: return false
-                case .seconds(_, let end, _):
-                    return PhraseMatcher.closeInTime(start: match.start, end: end, tokens: tokens, timings: timings)
-                }
-            case .codexWidthHalfPhrase, .codexWidePhrase:
-                // A following validated command closes this fixed preset without a
-                // pause. Ordinary target-taking prose keeps the original guard. — GPT-6.1 Sol
-                if commandContinuation(match.start..<match.end) { return true }
-                // A preset has no free-form argument: “half baked” and discussion continuations
-                // must not resize a window. Keep the normal explicit repeat count. — GPT-6.1 Sol
-                if match.end == tokens.count || Array(tokens.dropFirst(match.end)) == ["please"] { return true }
-                if ["and", "then", "but"].contains(next ?? "") { return true }
-                if case .value(_, let used) = CommandRepetition.count(in: tokens, after: match.end) {
-                    return match.end + used == tokens.count || Array(tokens.dropFirst(match.end + used)) == ["please"]
-                }
-                return false
-            case .showVoicePhrase:
-                return !["memos", "memo", "over", "control"].contains(next ?? "") && (forReservation || next != "settings")
+                return rewindEnd(match) != nil
+            // No fixed phrase uses its following prose as an intent test, including legacy
+            // window presets (which remain retired). Parsed arguments and competing owners retain
+            // their own guards. Found by GPT-6.1 Sol. Fixed by GPT-6.1 Sol. — Claude Opus 5.5; GPT-6.1 Sol
             default: return true
             }
         }.map { match in
-            guard slot == .rewindVideoPhrase,
-                  case .seconds(_, let end, _) = RewindDuration.argument(rewindWords(after: match.end), after: match.end) else { return match }
+            guard slot == .rewindVideoPhrase, let end = rewindEnd(match) else { return match }
             return (start: match.start, end: end)
         }
     }
     // Transcript-only reuse must retain the detector's scan bound and context.
-    // Argument/custom-owner and width filters inspect the whole suffix, so those
+    // Argument/custom-owner filters inspect the whole suffix, so those
     // few patterns deliberately keep full scans. Detection still starts at zero. — GPT-6.1 Sol
     var highlightContextWords: Int? {
-        guard customArgumentKeys.isEmpty, slot != .rewindVideoPhrase,
-              slot != .codexWidthHalfPhrase, slot != .codexWidePhrase else { return nil }
+        guard customArgumentKeys.isEmpty, slot != .rewindVideoPhrase else { return nil }
         return PhraseMatcher.maximumMatchSpan(expected: PhraseMatcher.words(text), similar: similar, ending: ending, dictionaries: dictionaries) + 1
     }
     // Ethan's “rewind video <any number of seconds>” is an argument, not a list of
     // new phrases. Keep legacy fixed-distance owners and their cues. — GPT-6.1 Sol
+    // First word after this rewind trigger, for the amount-only sign check.
+    func rewindAmountStart(in words: [String], range: Range<Int>) -> Int? {
+        guard slot == .rewindVideoPhrase else { return nil }
+        return PhraseMatcher.matches(in: words, phrase: text, similar: similar, ending: ending,
+            dictionaries: dictionaries).first(where: { $0.start == range.lowerBound && $0.end <= range.upperBound })?.end
+    }
     func rewindArgument(in words: [String], range: Range<Int>) -> RewindDuration.Argument? {
         guard slot == .rewindVideoPhrase,
               let prefix = PhraseMatcher.matches(in: words, phrase: text, similar: similar, ending: ending,
@@ -1100,6 +1109,19 @@ struct PhrasePattern: Equatable {
     func kind(for candidate: String) -> PhraseMatcher.MatchKind? {
         PhraseMatcher.matchKind(candidate, to: text, similar: similar, ending: ending, dictionaries: dictionaries)
     }
+    // REGRESSION RW-HL (“Rewind video twenty” not highlighted): a matched rewind spans its
+    // amount, but its colour belongs to the trigger words alone. Comparing “rewindvideotwenty”
+    // with “rewindvideo” dropped the whole accepted span. Owning fixture:
+    // Tests/PhraseHighlightTests.swift (RW-HL). Found by GPT-6.2 Astra, Claude Fable 5.2 and
+    // Gemini 4 Neon, timed-scan aspect by Claude Opus 5.5; fixed by Claude Opus 5.5. — Claude Opus 5.5
+    func highlightKind(in tokens: [String], start: Int, end: Int) -> PhraseMatcher.MatchKind? {
+        if slot == .rewindVideoPhrase,
+           let trigger = PhraseMatcher.matches(in: Array(tokens.prefix(end)), phrase: text, similar: similar, ending: ending,
+               dictionaries: dictionaries).first(where: { $0.start == start && $0.end <= end }) {
+            return kind(for: tokens[start..<trigger.end].joined())
+        }
+        return kind(for: tokens[start..<end].joined())
+    }
 }
 
 // Whole spoken seconds share the bridge's limit. Do not widen repeat counts or
@@ -1107,12 +1129,59 @@ struct PhrasePattern: Equatable {
 enum RewindDuration {
     static let range = 1...3600
     enum Argument: Equatable { case bare, seconds(Int, end: Int, hasUnit: Bool), invalid }
+    static let units: Set<String> = ["second", "seconds", "sec", "secs"]
+    // REGRESSION RW-06: “for twenty seconds” and a recognizer's “20s” fell back to the saved
+    // default after the final. “for” introduces only a following number, so “Rewind video for
+    // me” keeps its bare meaning; “20th”/“3pm” stay invalid. Found by Claude Opus 5.5 and
+    // Gemini 4 Neon; fixed by Claude Opus 5.5. — Claude Opus 5.5
+    private static func compactSeconds(_ word: String) -> Int? {
+        guard let first = word.firstIndex(where: { !$0.isNumber }), first > word.startIndex,
+              ["s", "sec", "secs"].contains(String(word[first...])) else { return nil }
+        return Int(word[..<first])
+    }
+    private static func introducer(_ words: [String], at start: Int) -> Int {
+        if words[safe: start] == "by" { return start + 1 }
+        if words[safe: start] == "for", numericLooking(words, at: start + 1) { return start + 1 }
+        return start
+    }
+    // REGRESSION RW-N8: “for minus five”, “for 20th”, “a thousand” and “20s 30s” looked like
+    // no amount, or like a shorter one, and could seek the saved default or the first value.
+    // A word that looks numeric must be parsed whole or refused. Found by Claude Opus 5.5 and
+    // Gemini 4 Neon; fixed by Claude Opus 5.5. — Claude Opus 5.5
+    private static let numericWords: Set<String> = ["minus", "negative", "plus", "point", "hundred", "thousand"]
+    private static func numericLooking(_ words: [String], at index: Int) -> Bool {
+        guard let word = words[safe: index] else { return false }
+        return word.contains(where: \.isNumber) || numericWords.contains(word) || number(words, at: index) != nil
+    }
+    // The end of a valid amount when only an ordinary following word made it invalid.
+    // Units, numbers and numeric continuations never close this way. — Claude Opus 5.5
+    static func amountClosedByFollowingWord(_ words: [String], after start: Int) -> Int? {
+        let at = introducer(words, at: start)
+        let end: Int
+        if let first = words[safe: at], compactSeconds(first) != nil { end = at + 1 }
+        else if let number = number(words, at: at) { end = at + number.words + (units.contains(words[safe: at + number.words] ?? "") ? 1 : 0) }
+        else { return nil }
+        guard let next = words[safe: end], !numericLooking(words, at: end),
+              !["hundred", "thousand", "point", "minus", "negative", "plus", "minute", "minutes", "hour", "hours", "percent"].contains(next),
+              !units.contains(next), case .seconds = argument(Array(words.prefix(end)), after: start) else { return nil }
+        return end
+    }
     static func argument(_ words: [String], after start: Int) -> Argument {
         if case .value(_, let used) = CommandRepetition.count(in: words, after: start),
            words[start + used - 1] == "times" { return .bare }
-        var at = start
-        if words[safe: at] == "by" { at += 1 }
+        let at = introducer(words, at: start)
         guard let first = words[safe: at] else { return at == start ? .bare : .invalid }
+        if let compact = compactSeconds(first) {
+            guard range.contains(compact) else { return .invalid }
+            let end = at + 1
+            if let next = words[safe: end] {
+                if case .value(_, let used) = CommandRepetition.count(in: words, after: end),
+                   words[end + used - 1] == "times" { return .seconds(compact, end: end, hasUnit: true) }
+                if numericLooking(words, at: end) || ["second", "seconds", "sec", "secs", "minute", "minutes", "hour", "hours", "percent"].contains(next) { return .invalid }
+            }
+            return .seconds(compact, end: end, hasUnit: true)
+        }
+        if first.contains(where: \.isNumber), Int(first) == nil { return .invalid } // “20th”, “3pm”, “2x”
         guard let number = number(words, at: at) else {
             let invalid = at != start || first.allSatisfy(\.isNumber) ||
                 ["minus", "negative", "plus", "point", "hundred", "thousand", "second", "seconds", "sec", "secs", "minute", "minutes", "hour", "hours"].contains(first)
@@ -1125,7 +1194,7 @@ enum RewindDuration {
         if let next = words[safe: end] {
             if unit, case .value(_, let used) = CommandRepetition.count(in: words, after: end),
                words[end + used - 1] == "times" { return .seconds(number.value, end: end, hasUnit: true) }
-            if Self.number(words, at: end) != nil || ["hundred", "thousand", "point", "second", "seconds", "sec", "secs", "minute", "minutes", "hour", "hours", "percent"].contains(next) { return .invalid }
+            if numericLooking(words, at: end) || ["second", "seconds", "sec", "secs", "minute", "minutes", "hour", "hours", "percent"].contains(next) { return .invalid }
             if !unit && !["please", "now"].contains(next) { return .invalid }
         }
         return .seconds(number.value, end: end, hasUnit: unit)
@@ -1138,8 +1207,12 @@ enum RewindDuration {
         let continuation: Set<String> = ["and", "hundred", "thousand", "point", "minus", "negative", "plus",
             "second", "seconds", "sec", "secs", "minute", "minutes", "hour", "hours", "percent"]
         for end in boundaries where end > prefix && end < words.count {
-            guard number(words, at: end) == nil, !words[end].allSatisfy(\.isNumber),
-                  !continuation.contains(words[end]) else { continue }
+            // REGRESSION RW-N8: after a real 1–2 s word gap, “Rewind video for | 20s” kept only
+            // “for” and could seek the saved default. Any numeric-looking word (compact, signed or
+            // invalid forms included) and an introducer before one stay with the amount, so the
+            // amount is parsed whole or refused. Found by GPT-6.2 Astra; fixed by Claude Opus 5.5.
+            let introducer = ["by", "for"].contains(words[end]) && (end + 1 == words.count || numericLooking(words, at: end + 1))
+            guard !numericLooking(words, at: end), !introducer, !continuation.contains(words[end]) else { continue }
             return Array(words.prefix(end))
         }
         return words
@@ -1147,6 +1220,11 @@ enum RewindDuration {
     private static func number(_ words: [String], at start: Int) -> (value: Int, words: Int)? {
         guard let first = words[safe: start] else { return nil }
         if let numeric = Int(first) { return (numeric, 1) }
+        // “a hundred”, “an hundred” and “a thousand” are one hundred and one thousand.
+        if ["a", "an"].contains(first), ["hundred", "thousand"].contains(words[safe: start + 1] ?? "") {
+            var spoken = words; spoken[start] = "one"
+            return number(spoken, at: start)
+        }
         // CommandNumber retains its deliberately small repeat/percentage vocabulary.
         func belowThousand(_ position: Int) -> (value: Int, words: Int)? {
             let units = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
@@ -1170,14 +1248,24 @@ enum RewindDuration {
         }
         return belowThousand(start)
     }
-    static func invalidPunctuation(_ text: String, words: [String], range: Range<Int>) -> Bool {
+    // `amountStart` is the first word after the trigger. A sign anywhere from the trigger's
+    // last word to the end of the amount (“-nineteen”, “- 5”) refuses it; a hyphen inside a
+    // word (“twenty-five”) never does, and trigger punctuation is outside the amount span.
+    // REGRESSION RW-N8. Found by Gemini 4 Neon; fixed by Claude Opus 5.5. — Claude Opus 5.5
+    static func invalidPunctuation(_ text: String, words: [String], range: Range<Int>, amountStart: Int? = nil) -> Bool {
         let source = text as NSString
         let spans = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+")
             .matches(in: text, range: NSRange(location: 0, length: source.length)).map(\.range)
         guard spans.count == words.count, !range.isEmpty, range.upperBound <= spans.count else { return true }
-        let raw = source.substring(with: NSRange(location: spans[range.lowerBound].location,
-            length: NSMaxRange(spans[range.upperBound - 1]) - spans[range.lowerBound].location))
-        return raw.range(of: "(?<![\\p{L}\\p{N}])[-−+]\\s*(?:[0-9]|one\\b|two\\b|three\\b|four\\b|five\\b|six\\b|seven\\b|eight\\b|nine\\b|ten\\b|twenty\\b|thirty\\b|forty\\b|fifty\\b|sixty\\b|seventy\\b|eighty\\b|ninety\\b)|[0-9]\\s*[.,]\\s*[0-9]", options: [.regularExpression, .caseInsensitive]) != nil
+        let from: Int
+        if let amountStart, amountStart > range.lowerBound, amountStart <= range.upperBound {
+            from = NSMaxRange(spans[amountStart - 1])
+        } else { from = spans[range.lowerBound].location }
+        let raw = source.substring(with: NSRange(location: from, length: NSMaxRange(spans[range.upperBound - 1]) - from))
+        let sign = amountStart == nil
+            ? "(?<![\\p{L}\\p{N}])[-−+]\\s*(?:[0-9]|one\\b|two\\b|three\\b|four\\b|five\\b|six\\b|seven\\b|eight\\b|nine\\b|ten\\b|twenty\\b|thirty\\b|forty\\b|fifty\\b|sixty\\b|seventy\\b|eighty\\b|ninety\\b)"
+            : "(?<![\\p{L}\\p{N}])[-−+]\\s*[\\p{L}\\p{N}]"
+        return raw.range(of: sign + "|[0-9]\\s*[.,]\\s*[0-9]", options: [.regularExpression, .caseInsensitive]) != nil
     }
 }
 
@@ -1235,19 +1323,8 @@ enum DesktopSpeechBoundaries {
                 && (span.end > span.start || nativePoints.contains(index) && span.end == span.start)
         }
     }
-    // A short hesitation can split a quoted example from “a case where” or “it picked up”.
-    // Keep the grammatical lead-in across acoustic pauses, until the next written sentence.
-    // Match only an immediate reported-speech construction, never the general topic.
-    static func introducesQuotation(words: [String], before start: Int, sentences: [Int]) -> Bool {
-        let beginning = max(sentences.last(where: { $0 <= start }) ?? 0, start - 6)
-        var lead = words[beginning..<start]
-        if let last = lead.last, ["l", "lol", "like"].contains(last) { lead = lead.dropLast() }
-        let endings = [["case", "where"], ["example", "where"], ["it", "picked", "up"],
-                       ["it", "heard"], ["heard", "it", "say"], ["heard", "you", "say"],
-                       ["when", "i", "say"], ["i", "said"], ["you", "said"], ["you", "said", "it"]]
-        return endings.contains { lead.suffix($0.count).elementsEqual($0) }
-    }
-
+    // The former reported-speech lead-in test (introducesQuotation) is removed with the literal
+    // policy: quotation no longer decides whether a configured phrase counts. — Claude Opus 5.5
     static func indices(words: [String], timings: [(word: String, start: Double, end: Double)]?, gap: Double) -> [Int] {
         guard let timings, timings.map(\.word) == words, timings.count > 1 else { return [] }
         return (1..<timings.count).filter { index in
@@ -1512,20 +1589,6 @@ struct PhraseMatcher {
         }
         guard last.end - first.start - silence <= maximumDuration(for: end - start) + 1e-9 else { return false }
         return true
-    }
-    // While Ethan dictates into Agent Flow, only a standalone "ByteChat" /
-    // "by chat" (including repetitions) may interrupt Voice. Talking about
-    // the phrase must not end the call. Reuse the same dictionary as detection.
-    static func isStandaloneEnd(_ text: String, phrase: String, similar: Bool,
-                                timings: [(word: String, start: Double, end: Double)]? = nil) -> Bool {
-        let tokens = words(text)
-        guard !tokens.isEmpty else { return false }
-        var covered = 0
-        for match in matches(in: tokens, phrase: phrase, similar: similar, ending: true, timings: timings) {
-            guard match.start == covered else { return false }
-            covered = match.end
-        }
-        return covered == tokens.count
     }
     mutating func consume(_ text: String, wake: String, sleep: String, similar: Bool = false,
                           timings: [(word: String, start: Double, end: Double)]? = nil) -> PhraseCommand? {

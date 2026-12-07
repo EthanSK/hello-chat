@@ -29,11 +29,13 @@ import Foundation
         }
         precondition(detect("switch speakers") == nil, "A missing target must not change the output")
         precondition(detect("switch speakers computer") == "Scarlett")
+        // LITERAL POLICY (Ethan, 6 December 2026): a complete speaker phrase switches the output in a
+        // report, quotation, negation or plan too. Formerly negatives SPK-N1/SPK2-N1/SPKR-N1. — Claude Opus 5.5
         for text in ["because switch speakers kitchen didn't work", "the command switch speakers kitchen",
                      "nothing happened switch speakers kitchen never works", "how come switch speakers kitchen",
                      "typing switch speakers kitchen", "music didn't switch speakers kitchen",
                      "the app won't switch speakers kitchen", "Ethan didn't switch speakers kitchen"] {
-            precondition(detect(text) == nil, text)
+            precondition(detect(text) == "Soundcore", "LITERAL: " + text)
         }
         precondition(detect("of an intersection switch speakers kitchen all over") == "Soundcore",
                      "The recorded mixed-narration command dispatches without a silence gap")
@@ -51,14 +53,10 @@ import Foundation
                      "anything except switch speaker kitchen", "avoid switch speaker kitchen",
                      "instead switch speakers kitchen later", "I want to switch speakers kitchen",
                      "the phrase switch speakers kitchen", "say switch speakers kitchen"] {
-            precondition(detect(text) == nil, text)
+            precondition(detect(text) == "Soundcore", "LITERAL: " + text)
         }
-        for text in ["because switch speakers kitchen didn't work", "the command switch speakers kitchen",
-                     "nothing happened switch speakers kitchen never works", "how come switch speakers kitchen",
-                     "typing switch speakers kitchen", "music didn't switch speakers kitchen", "the app won't switch speakers kitchen",
-                     "Ethan didn't switch speakers kitchen", "it wouldnt switch speakers kitchen"] {
-            precondition(detect(text) == nil, text)
-        }
+        precondition(detect("it wouldnt switch speakers kitchen") == "Soundcore", "LITERAL: a report still switches")
+        precondition(detect("kitchen") == nil, "A name without its prefix never switches")
         for prefix in ["don't switch speakers", "I should be able to say switch speakers", "the app won't switch speakers"] {
             var paused = StandaloneWake(speakerRoute: true)
             paused.audio(level: 0.2, seconds: 0.2)
@@ -66,7 +64,9 @@ import Foundation
             paused.audio(level: 0, seconds: 0.6)
             paused.audio(level: 0.2, seconds: 0.1)
             paused.update(prefix + " kitchen", at: 2)
-            paused.dispatchSpeaker(at: 2, commands: commands) { _, _ in preconditionFailure("An internal hesitation must preserve context: " + prefix) }
+            var outputs: [String] = []
+            paused.dispatchSpeaker(at: 2, commands: commands) { output, _ in outputs.append(output) }
+            precondition(outputs == ["Soundcore"], "LITERAL: a paused complete request switches once: " + prefix)
         }
         var timingFlip = StandaloneWake(speakerRoute: true)
         timingFlip.audio(level: 0.2, seconds: 0.2)
@@ -91,21 +91,22 @@ import Foundation
         precondition(revisedAction.poll(at: 3, aliases: playbackPatterns).count == 1)
         revisedAction.update("play video now", at: 4, timings: [("play",0,0.2),("video",0.2,0.4),("now",0.4,0.6)])
         precondition(revisedAction.poll(at: 4, aliases: playbackPatterns).isEmpty, "Changing action and timing together still represents one utterance")
-        // In the observed microphone transcript, discussion ran into an actual saved phrase.
-        // A short pause before the quote must not turn the end of the sentence into a command.
-        for text in ["it's a separate case where switch speakers kitchen didn't",
-                     "kitchen speakers I didn't ask for that oh it's cause you said it and it picked up L switch speakers computer",
-                     "you said switch speakers computer"] {
-            precondition(detect(text, pauseBefore: "switch") == nil, text)
+        // In the observed microphone transcript, discussion ran into an actual saved phrase. Under the
+        // literal policy the complete saved phrase now acts even inside that quotation. — Claude Opus 5.5
+        for (text, output) in [("it's a separate case where switch speakers kitchen didn't", "Soundcore"),
+                               ("kitchen speakers I didn't ask for that oh it's cause you said it and it picked up L switch speakers computer", "Scarlett"),
+                               ("you said switch speakers computer", "Scarlett")] {
+            precondition(detect(text, pauseBefore: "switch") == output, "LITERAL: " + text)
         }
         for text in ["we fixed the previous issue switch speakers kitchen",
                      "that's what you said. Switch speakers kitchen"] {
             precondition(detect(text, pauseBefore: "switch") == "Soundcore", text)
         }
         for text in ["whoa it just switched back now to the kitchen speakers", "switch back",
-                     "switch back to the unknown speaker", "don't switch back to the kitchen"] {
-            precondition(detect(text) == nil, text)
+                     "switch back to the unknown speaker"] {
+            precondition(detect(text) == nil, "A different word, a missing name or an unknown name never switches: " + text)
         }
+        precondition(detect("don't switch back to the kitchen") == "Soundcore", "LITERAL: a negated complete request switches")
         // Replay the incident in the real opening buffer, speech detector, dispatch callback and
         // cross-process receipt format. Use a fixture for the only hardware-facing operation.
         let call = "01a2045e-2c3c-7663-8973-fb711cbff3b1:1798449c-9a4d-4f56-9e8b-53011287690c"
@@ -167,9 +168,12 @@ import Foundation
         precondition(detect("switch speakers to kitchen") == "Soundcore")
         precondition(detect("change audio computer") == "Scarlett")
         precondition(detect("switch audio to Bose") == "Bose")
-        precondition(detect("don't switch speakers to kitchen") == nil)
-        precondition(detect("I said switch speakers to kitchen") == nil)
-        precondition(detect("switch speakers to kitchen settings") == nil)
+        // Ethan's literal policy also covers connector forms and ordinary words following a
+        // complete destination. The existing detect fixture verifies no replay. Stale
+        // expectations found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        for text in ["don't switch speakers to kitchen", "I said switch speakers to kitchen", "switch speakers to kitchen settings"] {
+            precondition(detect(text) == "Soundcore", "The complete literal destination keeps its exact output: " + text)
+        }
         let conflicting = [PhrasePattern(text: "switch audio to Bose", similar: false)]
         precondition(settings.conflictingPhrase(with: conflicting) != nil, "Existing commands keep ownership")
         let contained = [PhrasePattern(text: "audio to Bose", similar: false)]

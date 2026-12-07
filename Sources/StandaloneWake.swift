@@ -1,143 +1,332 @@
 import Foundation
 
 // Ethan's successive "Go back, go forth, go forward" requests can share one ASR
-// context. Derive complete direct-command chains once per text update; commas
-// alone never erase negation, quoted examples or unfinished arguments. Found by
+// context. Derive complete command chains once per text update. Found by
 // GPT-6.1 Sol and Claude Opus 5.5; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+//
+// LITERAL POLICY (Ethan, 6 December 2026, app-wide): every complete enabled phrase counts
+// where it occurs in the recognized stream, in spoken order. Quotation, negation, reports,
+// surrounding conversation, filler lists, punctuation and acoustic sentence boundaries no
+// longer decide whether a command counts. This sequence therefore only (1) records completed
+// command and argument ranges, so a unitless amount or a repeat count can be closed by a
+// following complete command, and (2) resolves competing owners of the same words once for
+// every detector: exact before approximate on the same span, a longer complete target over
+// a shorter one it contains, and zero effects plus a visible conflict for a real tie between
+// different actions, independent of enumeration order. The former sentence-root walk,
+// protected-lead governor, copula/opener lists and cropped-lead flag are removed, not renamed.
+// Consequence: quoted, negated, reported or played-back phrases can now act. — Claude Opus 5.5
 struct DirectCommandSequence {
-    // Courtesy words allowed before a direct command. "kindly", "will" and "just" were added
-    // after a live "Would you kindly show voice?" was highlighted but rejected as context, so
-    // nothing ran (3 December 2026). Subjects ("I", "it"), negation, mention and plan words
-    // stay outside this list, so "I will show voice later" remains closed. One shared list
-    // serves every direct command and the command-sequence parser. — Claude Opus 5.5
-    static let polite: Set<String> = ["please", "can", "could", "would", "will", "you", "kindly", "just",
-                                      "okay", "ok", "now", "and", "then"]
-    // Ethan's “Well, zoom in” is a fixed-command opener, never a new
-    // general courtesy word for title, value or Voice controls. — GPT-6.2 Astra
-    static let hesitations: Set<String> = ["um", "uh", "erm", "er"]
-    static let fixedHesitations = hesitations.union(["well"])
-    static let referenceWords: Set<String> = ["say", "says", "said", "saying", "mention", "mentions", "mentioned",
-        "mentioning", "called", "named", "phrase", "word", "words", "spell", "spelling", "spelled", "detect", "detects",
-        "detected", "detecting", "recognize", "recognise", "recognizing", "recognising", "match", "matches", "matched",
-        "matching", "register", "registers", "registered", "registering"]
-    // Extraction of the existing mention vocabulary; hesitation and sequence roots
-    // use the same words rather than maintaining another editable policy. — GPT-6.1 Sol
-    static let protectedLead = referenceWords.union(["not", "never", "don", "dont", "t", "stop", "command", "configured", "literal"])
-    // An acoustic gap cannot sever “don't … zoom in” or “I said … please
-    // zoom in”. Preserve immediate governance at both the occurrence and the
-    // chain root, without letting unrelated earlier narration veto a new request.
-    static func hasImmediateGovernor(_ words: [String], in range: Range<Int>, sentences: [Int]) -> Bool {
-        guard !range.isEmpty else { return false }
-        var lead = words[range]
-        while let last = lead.last, polite.contains(last) || fixedHesitations.contains(last) {
-            if ["will", "would", "can", "could"].contains(last),
-               let subject = lead.dropLast().last, ["i", "we", "they", "he", "she", "it"].contains(subject) { return true }
-            lead = lead.dropLast()
-        }
-        if let last = lead.last, protectedLead.contains(last) || last == "example" { return true }
-        return DesktopSpeechBoundaries.introducesQuotation(words: words, before: lead.endIndex, sentences: sentences)
-    }
+    // Argument grammar only: words that may separate a unitless amount or a repeat count from
+    // the following complete command (“Rewind video twenty and play video”). They never decide
+    // whether a command counts. Formerly the courtesy-opener and hesitation lists. — Claude Opus 5.5
+    static let argumentJoiners: Set<String> = ["please", "can", "could", "would", "will", "you", "kindly", "just",
+        "okay", "ok", "now", "and", "then", "um", "uh", "erm", "er", "well"]
 
-    let croppedProtectedLead: Bool
+    enum Ownership: Equatable { case owned, elsewhere, conflict }
+    // R9 (Astra finding 2): a complete parsed value as its own parser reports it: the full span,
+    // the trigger words that started it, the registered owner of that trigger and whether the
+    // trigger is the registered wording (exact) or an approximate spelling. — Claude Opus 5.5
+    struct Argument: Equatable {
+        let range: Range<Int>
+        let trigger: Range<Int>
+        let owner: String
+        let exact: Bool
+    }
+    private enum State { case won, lost, conflicted }
+    private struct Candidate { let range: Range<Int>; let owner: String; let rank: Int; var state = State.won }
+
     private(set) var repeatBoundaries = Set<Int>()
     private let completedRanges: Set<Range<Int>>
     private let starts: [Int]
-    private let ends: [Int]
+    private let resolved: [Candidate]
+    private let unfinishedLongerRanges: Set<Range<Int>>
+    // `completeArguments` are untyped ranges (older callers and tests); `arguments` carry their
+    // parser's real owner. GateModel supplies only typed arguments. — Claude Opus 5.5
     init(text: String, timings: [(word: String, start: Double, end: Double)]? = nil, patterns: [PhrasePattern],
-         completeArguments: [Range<Int>] = [], croppedProtectedLead: Bool = false) {
-        self.croppedProtectedLead = croppedProtectedLead
-        let (words, sentences) = StandaloneWake.tokenize(text)
-        let boundaries = Set([0] + sentences + DesktopSpeechBoundaries.indices(words: words, timings: timings,
-            gap: DesktopSpeechBoundaries.commandGapSeconds))
+         completeArguments: [Range<Int>] = [], arguments: [Argument] = []) {
+        let words = StandaloneWake.tokenize(text).0
         var matches: [Int: Int] = [:]
-        for range in completeArguments where range.lowerBound >= 0 && range.upperBound <= words.count && !range.isEmpty {
+        func valid(_ range: Range<Int>) -> Bool { range.lowerBound >= 0 && range.upperBound <= words.count && !range.isEmpty }
+        let typedArguments = arguments.filter { valid($0.range) && valid($0.trigger) && $0.range.lowerBound == $0.trigger.lowerBound
+            && $0.trigger.upperBound <= $0.range.upperBound && !$0.owner.isEmpty }
+        let untypedArguments = completeArguments.filter(valid)
+        let validArguments = untypedArguments + typedArguments.map(\.range)
+        for range in validArguments {
             matches[range.lowerBound] = max(matches[range.lowerBound] ?? 0, range.upperBound)
         }
         var widthCandidates = Set<Range<Int>>()
+        let gaps = Set(DesktopSpeechBoundaries.indices(words: words, timings: timings, gap: DesktopSpeechBoundaries.commandGapSeconds))
         for pattern in patterns where pattern.separatesDirectCommands {
             if pattern.isWidthPreset {
                 widthCandidates.formUnion(pattern.matches(in: words, timings: timings, commandContinuation: { _ in true }).map { $0.start..<$0.end })
             }
+            if pattern.isRewindArgumentOwner {
+                // REGRESSION RW-02/RW-03: a unitless amount closed only by the validated next
+                // command joins the chain, resolved backwards like width presets. A bare
+                // rewind is never closed this way. — Claude Opus 5.5
+                for match in pattern.matches(in: words, timings: timings, commandContinuation: { _ in true }) {
+                    if case .seconds(_, let end, false) = pattern.rewindArgument(in: words, range: match.start..<match.end),
+                       end < words.count { widthCandidates.insert(match.start..<match.end) }
+                }
+            }
             for match in pattern.matches(in: words, timings: timings) {
-                // A spoken duration is complete only with its unit. Bare rewind
-                // keeps its existing final-frame/argument policy. — GPT-6.1 Sol
+                // A spoken duration is complete with its unit or a genuine measured word
+                // gap. Bare rewind keeps its final-frame/argument policy. — GPT-6.1 Sol
                 if let argument = pattern.rewindArgument(in: words, range: match.start..<match.end) {
-                    guard case .seconds(_, _, true) = argument else { continue }
+                    guard case .seconds(_, let end, let unit) = argument, unit || gaps.contains(end) else { continue }
                 }
                 matches[match.start] = max(matches[match.start] ?? 0, match.end)
             }
         }
-        // Width formerly accepted only an utterance ending or a conjunction. A
-        // complete next command also ends its argument; resolve backwards so two
+        // A complete next command ends a unitless argument; resolve backwards so two
         // adjacent presets work without treating “half baked” as a command. — GPT-6.1 Sol
         for candidate in widthCandidates.sorted(by: { $0.lowerBound > $1.lowerBound }) {
             var next = candidate.upperBound
             if case .value(_, let used) = CommandRepetition.count(in: words, after: next) { next += used }
-            while next < words.count && Self.polite.contains(words[next]) { next += 1 }
+            while next < words.count && Self.argumentJoiners.contains(words[next]) { next += 1 }
             if matches[next] != nil { matches[candidate.lowerBound] = max(matches[candidate.lowerBound] ?? 0, candidate.upperBound) }
         }
+        // Every complete match is a completed range wherever it occurs; no sentence root,
+        // opener or governor decides it. A bare count after a command is that command's
+        // repeat only when a complete next command closes it. — Claude Opus 5.5
         var found = Set<Range<Int>>()
-        var commandEnds = Set<Int>()
-        var visited = Set<Int>() // Many sentence/gap roots must not rescan the same long chain.
-        var protectedCounts = [0]
-        for word in words { protectedCounts.append(protectedCounts.last! + (Self.protectedLead.contains(word) ? 1 : 0)) }
-        var sentenceIndex = 0, written = 0
-        for beginning in boundaries.sorted() where beginning < words.count {
-            while sentenceIndex < sentences.count, sentences[sentenceIndex] <= beginning {
-                written = sentences[sentenceIndex]; sentenceIndex += 1
-            }
-            // An acoustic root cannot turn a quoted/rejected earlier command
-            // into authority for the next one. Prefix counts keep this linear.
-            guard !(croppedProtectedLead && written == 0), protectedCounts[written] == protectedCounts[beginning],
-                  !Self.hasImmediateGovernor(words, in: written..<beginning, sentences: sentences) else { continue }
-            var cursor = beginning
-            while cursor < words.count {
-                guard visited.insert(cursor).inserted else { break }
-                if Self.polite.contains(words[cursor]) || Self.fixedHesitations.contains(words[cursor]) { cursor += 1; continue }
-                guard let end = matches[cursor], end > cursor else { break }
-                found.insert(cursor..<end)
-                cursor = end
-                // Only an enabled, complete next command may close a bare count
-                // inside prose. Reuse the actual argument and phrase owners above.
-                if case .value(_, let used) = CommandRepetition.count(in: words, after: cursor, followedByCommand: { offset in
-                    var next = offset
-                    while next < words.count && (Self.polite.contains(words[next]) || Self.fixedHesitations.contains(words[next])) { next += 1 }
-                    guard let followingEnd = matches[next] else { return false }
-                    return !StandaloneWake.isQualifiedOrMentioned(words[followingEnd...])
-                }) {
-                    cursor += used
-                    repeatBoundaries.insert(cursor)
-                }
-                // The next request starts after this command's validated repeat
-                // count, not before “two times”. No extra pause. — GPT-6.1 Sol
-                commandEnds.insert(cursor)
+        for (start, end) in matches where end > start {
+            found.insert(start..<end)
+            if case .value(_, let used) = CommandRepetition.count(in: words, after: end, followedByCommand: { offset in
+                var next = offset
+                while next < words.count && Self.argumentJoiners.contains(words[next]) { next += 1 }
+                return matches[next] != nil
+            }) {
+                repeatBoundaries.insert(end + used)
             }
         }
         completedRanges = found
-        starts = found.map(\.lowerBound).sorted(); ends = commandEnds.sorted()
+        starts = found.map(\.lowerBound).sorted()
+        let candidates = Self.resolve(words: words, timings: timings, patterns: patterns,
+                                      arguments: untypedArguments, typed: typedArguments)
+        resolved = candidates
+        // F2: an enabled longer literal can still own a currently complete shorter prefix.
+        // Use the registry's real spellings and articulation clock, never an opener/target list
+        // or a new timer. A final or an incompatible next word releases the shorter command.
+        // Found by Claude Fable 5.2. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        let forms = patterns.flatMap { pattern in
+            PhraseMatcher.knownSpellings(for: pattern.text, similar: pattern.similar,
+                                        ending: pattern.ending, dictionaries: pattern.dictionaries).map { form in
+                (owner: pattern.ownerKey, compact: PhraseMatcher.words(form).joined(), span: PhraseMatcher.maximumMatchSpan(
+                    expected: PhraseMatcher.words(form), similar: false, ending: false, dictionaries: .init()))
+            }
+        }
+        unfinishedLongerRanges = Set(candidates.compactMap { candidate in
+            guard case .won = candidate.state,
+                  PhraseMatcher.closeInTime(start: candidate.range.lowerBound, end: words.count, tokens: words, timings: timings) else { return nil }
+            // An alternative spelling of this same action is already the same occurrence;
+            // only a competing action can require the shorter command to wait.
+            let literal = forms.contains { $0.owner != candidate.owner && PhraseMatcher.literalPrefix(words[candidate.range.lowerBound...],
+                compact: $0.compact, maximumSpan: $0.span) == .partial }
+            guard literal else { return nil }
+            return candidate.range
+        })
+    }
+    func awaitsLongerPhrase(over range: Range<Int>) -> Bool { unfinishedLongerRanges.contains(range) }
+
+    // Collect every enabled candidate once, then decide ownership without depending on the
+    // order of patterns or detectors. Rank: 2 exact phrase, 1 exact trigger with a parsed
+    // argument, 0 approximate (dictionary, split or fuzzy) spelling. — Claude Opus 5.5
+    private static func resolve(words: [String], timings: [(word: String, start: Double, end: Double)]?,
+                                patterns: [PhrasePattern], arguments: [Range<Int>], typed: [Argument]) -> [Candidate] {
+        var candidates: [Candidate] = []
+        func add(_ range: Range<Int>, _ owner: String, _ rank: Int) {
+            if let index = candidates.firstIndex(where: { $0.range == range && $0.owner == owner }) {
+                if candidates[index].rank < rank { candidates[index] = Candidate(range: range, owner: owner, rank: rank) }
+            } else { candidates.append(Candidate(range: range, owner: owner, rank: rank)) }
+        }
+        func rank(_ phrase: [String], _ range: Range<Int>) -> Int {
+            guard !phrase.isEmpty, range.count >= phrase.count,
+                  words[range.lowerBound..<(range.lowerBound + phrase.count)].elementsEqual(phrase) else { return 0 }
+            return range.count == phrase.count ? 2 : 1
+        }
+        var triggers: [(range: Range<Int>, owner: String, phrase: [String])] = []
+        for pattern in patterns {
+            let phrase = PhraseMatcher.words(pattern.text)
+            guard !phrase.isEmpty else { continue }
+            for match in pattern.matches(in: words, timings: timings, commandContinuation: { _ in true }) {
+                let range = match.start..<match.end
+                add(range, pattern.ownerKey, rank(phrase, range))
+                triggers.append((range, pattern.ownerKey, phrase))
+            }
+        }
+        // R9 (Astra finding 2): a complete value belongs to the owner its own parser reports,
+        // never to whichever same-start trigger happened to be enumerated first (a Pause video
+        // alias “Set” must not inherit “Set volume 40”). Exact registered trigger wording ranks 1,
+        // a dictionary spelling 0. Found by GPT-6.2 Astra; fixed by Claude Opus 5.5. — Claude Opus 5.5
+        for argument in typed { add(argument.range, argument.owner, argument.exact ? 1 : 0) }
+        // Untyped ranges (older callers): the longest registered trigger starting there, every
+        // owner of that length, so the result never depends on pattern order. An equal claim
+        // stays an honest conflict.
+        for range in arguments {
+            let fitting = triggers.filter { $0.range.lowerBound == range.lowerBound && $0.range.upperBound <= range.upperBound }
+            guard let longest = fitting.map(\.range.upperBound).max() else { continue }
+            for trigger in fitting where trigger.range.upperBound == longest {
+                add(range, trigger.owner, rank(trigger.phrase, range) > 0 ? 1 : 0)
+            }
+        }
+        func contains(_ outer: Range<Int>, _ inner: Range<Int>) -> Bool {
+            outer.lowerBound <= inner.lowerBound && inner.upperBound <= outer.upperBound
+        }
+        func beats(_ a: Candidate, _ b: Candidate) -> Bool {
+            if a.range == b.range { return a.rank > b.rank }
+            if contains(a.range, b.range) { return true }   // A longer complete target owns its prefix.
+            if contains(b.range, a.range) { return false }
+            return a.rank > b.rank                          // Partial overlap: exact beats approximate.
+        }
+        func competes(_ i: Int, _ j: Int) -> Bool {
+            i != j && candidates[i].owner != candidates[j].owner && candidates[i].range.overlaps(candidates[j].range)
+        }
+        // REGRESSION G2 (R12; Gemini 4 Neon, reproduced in all six orders by GPT-6.2 Astra's R10
+        // witness; owning tests Tests/ValueOwnershipTests.swift OI197, OI197-E and G2-*). One shared
+        // decision over every enabled candidate, as before; only how losses propagate changed.
+        //
+        // History. OI197 (Astra post-delivery trace and r10 01:32 finding): containment first,
+        // then rank, can form a cycle on one span (a dictionary spelling contains an exact alias,
+        // that alias outranks a parsed value, and the value outranks the spelling where they
+        // partly overlap), so every candidate lost and ownership answered “owned” for all of
+        // them. R10 turned every loss not settled by a direct survivor into a conflict. That also
+        // blocked two acyclic shapes: (1) a chain where A beats B by containment and E beats A
+        // by rank: B's only defeater A has itself lost to a real winner, yet B became a
+        // conflict; (2) an action X whose same-action neighbour X' ties a different action Y on
+        // other words: X' and Y are a real tie, but X's own words are uncontested, yet X read
+        // the neighbour's conflict.
+        //
+        // Rule now (grounded labelling of the “attacks” graph, order independent):
+        //   • j attacks i when they compete (different actions, overlapping words) and i does not
+        //     beat j: either j beats i, or the two tie (a tie attacks both ways).
+        //   • A candidate on a genuine cycle of attacks (its strongly connected component has
+        //     more than one member; every tie is such a cycle) can never win. It is lost when a
+        //     winner attacks it, and otherwise stays a conflict. An outside winner that defeats
+        //     one member does NOT free the rest of the cycle (OI197-E stays blocked).
+        //   • Any other candidate wins once every attacker has lost, and loses as soon as one
+        //     attacker wins. Whatever is still undecided (attacked only by conflicts) is a
+        //     conflict: zero effects for its words, reported as rejected_conflict.
+        // So two different actions whose candidates overlap can never both win; a defeated
+        // acyclic bridge no longer suppresses an uncontested action; a range with no registered
+        // overlap stays owned. Cost: O(n²) to build the graph, O(n + e) for the components
+        // (Tarjan) and at most n passes of the labelling, O(n³) worst case for n candidates in one
+        // context; not profiled (performance remains unmeasured). Found by Gemini 4 Neon (G2) and
+        // GPT-6.2 Astra; fixed by Claude Opus 5.5. UNRUN. — Claude Opus 5.5
+        let indices = candidates.indices
+        var attackers = Array(repeating: [Int](), count: candidates.count)
+        var attacks = Array(repeating: [Int](), count: candidates.count)
+        for i in indices {
+            for j in indices where competes(i, j) && !beats(candidates[i], candidates[j]) {
+                attackers[i].append(j); attacks[j].append(i)
+            }
+        }
+        // Tarjan's strongly connected components; a member of a component of size > 1 is cyclic.
+        var cyclic = Array(repeating: false, count: candidates.count)
+        var order = Array(repeating: -1, count: candidates.count), low = Array(repeating: 0, count: candidates.count)
+        var onStack = Array(repeating: false, count: candidates.count), stack: [Int] = [], counter = 0
+        func visit(_ v: Int) {
+            order[v] = counter; low[v] = counter; counter += 1
+            stack.append(v); onStack[v] = true
+            for w in attacks[v] {
+                if order[w] < 0 { visit(w); low[v] = min(low[v], low[w]) }
+                else if onStack[w] { low[v] = min(low[v], order[w]) }
+            }
+            guard low[v] == order[v] else { return }
+            var component: [Int] = []
+            while let w = stack.popLast() {
+                onStack[w] = false; component.append(w)
+                if w == v { break }
+            }
+            if component.count > 1 { component.forEach { cyclic[$0] = true } }
+        }
+        for v in indices where order[v] < 0 { visit(v) }
+        enum Label { case undecided, won, lost }
+        var label = Array(repeating: Label.undecided, count: candidates.count)
+        var changed = true
+        while changed {
+            changed = false
+            for i in indices where label[i] == .undecided {
+                if attackers[i].contains(where: { label[$0] == .won }) { label[i] = .lost; changed = true }
+                else if !cyclic[i], attackers[i].allSatisfy({ label[$0] == .lost }) { label[i] = .won; changed = true }
+            }
+        }
+        for i in indices {
+            switch label[i] {
+            case .won: candidates[i].state = .won
+            case .lost: candidates[i].state = .lost
+            case .undecided: candidates[i].state = .conflicted
+            }
+        }
+        return candidates
+    }
+
+    // One detector's candidate under the shared decision. A range that no registered
+    // candidate overlaps (for example a test-local pattern) stays owned; a loss that no
+    // surviving candidate on the same words settles is a conflict (resolve, OI197). — Claude Opus 5.5
+    // R12 G2: a registered candidate answers with its own decision, so a same-action neighbour's
+    // tie on other words no longer turns this candidate's uncontested words into a conflict. Any
+    // other range (an unregistered probe, a relocated repeat) keeps the overlap rule below.
+    // — Claude Opus 5.5
+    func ownership(of range: Range<Int>, owner: String) -> Ownership {
+        if let own = resolved.first(where: { $0.range == range && $0.owner == owner }) {
+            switch own.state {
+            case .won: return .owned
+            case .lost: return .elsewhere
+            case .conflicted: return .conflict
+            }
+        }
+        var conflict = false
+        for candidate in resolved where candidate.range.overlaps(range) {
+            if candidate.state == .won && candidate.owner != owner { return .elsewhere }
+            if candidate.state == .conflicted { conflict = true }
+        }
+        return conflict ? .conflict : .owned
     }
     func contains(_ range: Range<Int>) -> Bool { completedRanges.contains(range) }
-    private func insertion(_ value: Int, in values: [Int], afterEqual: Bool) -> Int {
-        var lower = 0, upper = values.count
+    // First completed command starting at or after `end`.
+    func after(_ end: Int) -> Int? {
+        var lower = 0, upper = starts.count
         while lower < upper {
             let middle = lower + (upper - lower) / 2
-            if values[middle] < value || (afterEqual && values[middle] == value) { lower = middle + 1 }
-            else { upper = middle }
+            if starts[middle] < end { lower = middle + 1 } else { upper = middle }
         }
-        return lower
+        return lower < starts.count ? starts[lower] : nil
     }
-    func before(_ start: Int) -> Int {
-        let index = insertion(start, in: ends, afterEqual: true)
-        return index > 0 ? ends[index - 1] : 0
+}
+
+// R9 (GPT-6.2 Astra finding 4): one recognition frame's accepted command starts. Each family's
+// detector is polled first (detector state only); every reservation and handler start is then run
+// here in shared word order, stable for equal positions (polling order), so “Pause music next
+// track” and “Next track pause music” start in opposite orders. It neither waits nor retries, and
+// owns no sender, target, receipt or lifecycle rule. — Claude Opus 5.5
+struct SpokenStartQueue {
+    private var items: [(position: Int, order: Int, run: () -> Void)] = []
+    // R12 F3-ORDER: the words of each built-in start queued with its range. A saved-phrase
+    // occurrence overlapping one of them keeps the existing precedence (the built-in claimed those
+    // words first when customs ran after the frame), now decided before the one drain instead of by
+    // running later. — Claude Opus 5.5
+    private(set) var coveredRanges: [Range<Int>] = []
+    var isEmpty: Bool { items.isEmpty }
+    var positions: [Int] { items.sorted { ($0.position, $0.order) < ($1.position, $1.order) }.map { $0.position } }
+    mutating func add(at position: Int, _ run: @escaping () -> Void) {
+        items.append((position, items.count, run))
     }
-    func after(_ end: Int) -> Int? {
-        let index = insertion(end, in: starts, afterEqual: false)
-        return index < starts.count ? starts[index] : nil
+    mutating func add(covering range: Range<Int>, _ run: @escaping () -> Void) {
+        coveredRanges.append(range)
+        add(at: range.lowerBound, run)
+    }
+    func overlapsQueued(_ range: Range<Int>) -> Bool { coveredRanges.contains { $0.overlaps(range) } }
+    // One pass in word order. The queue is emptied first, so a start can never run twice.
+    mutating func drain() {
+        let ordered = items.sorted { ($0.position, $0.order) < ($1.position, $1.order) }
+        items.removeAll(); coveredRanges.removeAll()
+        for item in ordered { item.run() }
     }
 }
 
 // Fixed-phrase commands outside Voice (browser video, zoom) share these rules: one occurrence
-// counter per command, mention/negation rejection, and consumption independent of the action.
+// counter per command, shared literal ownership, and consumption independent of the action.
 struct CommandPhraseDetectors<Command: CaseIterable & Hashable> {
     private var detectors = Dictionary(uniqueKeysWithValues: Command.allCases.map { ($0, StandaloneWake()) })
     // Different keyword spellings can be a revision of the same audio ("five" becoming "ten").
@@ -156,6 +345,10 @@ struct CommandPhraseDetectors<Command: CaseIterable & Hashable> {
     func permitsRepeat(_ command: Command, in range: Range<Int>) -> Bool {
         detectors[command]?.permitsFixedRepeat(in: range) == true
     }
+    // The decoded-progress wait that closed this just-polled occurrence (RW-04).
+    func finalizationWait(_ command: Command, range: Range<Int>) -> Double {
+        detectors[command]?.occurrences.first { $0.words == range }?.finalizationWait ?? 0
+    }
     // End wins over these commands in the same transcript, as it does over audio commands.
     mutating func cancelPending(patterns: [Command: PhrasePattern], endPattern: PhrasePattern) {
         cancelPending(aliases: patterns.mapValues { [$0] }, endPatterns: [endPattern])
@@ -172,15 +365,19 @@ struct CommandPhraseDetectors<Command: CaseIterable & Hashable> {
                        onDecision: ((Command, String) -> Void)? = nil) -> [(command: Command, range: Range<Int>)] {
         poll(at: time, aliases: patterns.mapValues { [$0] }, directOnly: directOnly, utteranceEnded: utteranceEnded, onDecision: onDecision)
     }
+    // `directOnly`, `directCommands` and `embeddedCommands` no longer decide admission. They
+    // remain only for call-site compatibility; their removal is the next churn-only slice.
     mutating func poll(at time: Double, aliases: [Command: [PhrasePattern]], directOnly: Bool = false, directCommands: Set<Command> = [], embeddedCommands: Set<Command> = [], utteranceEnded: Bool = false,
                        onDecision: ((Command, String) -> Void)? = nil) -> [(command: Command, range: Range<Int>)] {
         var matches: [(command: Command, range: Range<Int>)] = []
         for command in Command.allCases {
             guard let list = aliases[command]?.filter({ !PhraseMatcher.words($0.text).isEmpty }), let pattern = list.first,
                   detectors[command, default: StandaloneWake()].poll(at: time, phrase: pattern.text, similar: pattern.similar,
-                      rejectNegated: true, ending: pattern.ending, patterns: list, directOnly: directOnly || directCommands.contains(command), embeddedCommand: embeddedCommands.contains(command),
+                      ending: pattern.ending, patterns: list, directOnly: true,
                       collectOccurrences: true, utteranceEnded: utteranceEnded, sequencePatterns: aliases.values.flatMap { $0 }, onDecision: { decision, _, _ in onDecision?(command, decision) })
             else { continue }
+            // Shared ownership has already separated different actions on one span. This
+            // only keeps one action for a revision of the same audio (“five” to “ten”).
             for occurrence in detectors[command]?.occurrences ?? [] {
                 if usedOccurrences.contains(where: { $0.0 != command && $0.1.overlaps(occurrence) }) { continue }
                 usedOccurrences.append((command, occurrence))
@@ -208,13 +405,13 @@ struct StandaloneWake {
 
     mutating func pollMicrophone(at time: Double, phrases: [String] = Self.microphonePhrases, similar: Bool = false) -> Bool {
         guard let first = phrases.first else { return false }
-        return poll(at: time, phrase: first, similar: similar,
-             alternatives: Array(phrases.dropFirst()), rejectNegated: true)
+        return poll(at: time, phrase: first, similar: similar, alternatives: Array(phrases.dropFirst()))
     }
-    // End uses the same direct-address filter as wake and mute. B Chat is
-    // only a safe discussion name, never an extra command alias.
+    // End matches literally, like every other phrase. B Chat is only a safe
+    // discussion name, never an extra command alias. FinalizedEndSpelling stays a
+    // separate exact-final exception, never a general substring alias.
     mutating func pollEnd(at time: Double, phrase: String, similar: Bool, dictionaries: PhraseDictionaries = .init()) -> Bool {
-        poll(at: time, phrase: phrase, similar: similar, rejectNegated: true, ending: true, dictionaries: dictionaries)
+        poll(at: time, phrase: phrase, similar: similar, ending: true, dictionaries: dictionaries)
     }
     private static let tokenizer = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+|[.!?;\\n]+")
     static func tokenize(_ text: String) -> ([String], [Int]) {
@@ -230,10 +427,9 @@ struct StandaloneWake {
     private var context: [String] = []
     private var sourceText = ""
     private var wordTimings: [(word: String, start: Double, end: Double)]?
+    // Written stops remain available to argument and grouping owners; no command uses them as intent.
     private(set) var sentenceStarts: [Int] = []
     private var desktopBoundaries: [Int] = []
-    private var audioBoundary = 0
-    private var directAudioBoundaries: [Int] = []
     private var quiet = 1.0
     var quietSeconds: Double { quiet } // Existing processed-audio counter, read only; no extra capture or delay.
     var hasTranscriptWords: Bool { !context.isEmpty }
@@ -243,17 +439,22 @@ struct StandaloneWake {
     private var consumed = 0
     private var consumedUntimed = 0
     private var consumedAudioRanges: [ClosedRange<Double>] = []
+    // Siblings still waiting for their argument or pause at the last poll. A measured span
+    // identifies a measured sibling; an unmeasured one keeps the existing index identity.
+    // `since` is the decoded command-clock time at which this detector first held it.
+    private typealias PendingSibling = (index: Int, words: Range<Int>, audio: ClosedRange<Double>?, measured: Bool, owner: String?, since: Double?, longerSince: Double?, longerPending: Bool)
+    private var pendingSiblings: [PendingSibling] = []
+    var hasPendingLongerPhrase: Bool { pendingSiblings.contains { $0.longerPending } }
     private var occurrenceClock = SpeechOccurrenceTimings()
     private var heardSpeech = false
     private var revision = 0
     private var checkedRevision = -1
     private var waitingForPause = false
     private var configuration: [PhrasePattern] = []
-    // Retain the original detector's own policy when ASR revises its count.
-    // A later poll with no new match must not forget that policy. — GPT-6.2 Astra
-    typealias Admission = (pattern: PhrasePattern, direct: Bool, embedded: Bool, ending: Bool)
+    // The pattern that admitted the original occurrence. A revised count rechecks the
+    // same owner, so a newer alias can never change this receipt's policy. — GPT-6.2 Astra
+    typealias Admission = PhrasePattern
     private(set) var admitted: Admission?
-    private var rejectsNegated = false
     private var reportedDecisionRevision = -1
     private var reportedDecision: String?
     private var suppliedSequence: DirectCommandSequence?
@@ -263,6 +464,8 @@ struct StandaloneWake {
         let audio: ClosedRange<Double>?
         var timed = true
         var patternIndex: Int? = nil
+        // Decoded model progress already waited after the last word (RW-04), credited by admission.
+        var finalizationWait = 0.0
         func overlaps(_ other: Self) -> Bool {
             if timed && other.timed, let audio, let compared = other.audio { return SpeechOccurrenceTimings.overlaps(audio, compared) }
             return words.overlaps(other.words)
@@ -271,16 +474,19 @@ struct StandaloneWake {
     private(set) var occurrences: [Occurrence] = []
     private(set) var acceptedRange: Range<Int>?
     private(set) var acceptedPatternIndex: Int?
+    func finalizationWait(over range: Range<Int>) -> Double {
+        occurrences.first { $0.words == range }?.finalizationWait ?? 0
+    }
 
     mutating func reset() { self = StandaloneWake(requiredPause: requiredPause, speakerRoute: speakerRoute) }
     mutating func resetContext() {
-        context = []; sourceText = ""; sentenceStarts = []; desktopBoundaries = []; audioBoundary = 0
-        directAudioBoundaries = []
+        context = []; sourceText = ""; sentenceStarts = []; desktopBoundaries = []
         suppliedSequence = nil; commandSequence = DirectCommandSequence(text: "", patterns: [])
         wordTimings = nil; occurrenceClock = .init()
         consumed = 0; revision += 1; quiet = 0
         consumedUntimed = 0
         consumedAudioRanges.removeAll()
+        pendingSiblings.removeAll()
         waitingForPause = false
         audioTime = nil
         occurrences.removeAll()
@@ -290,20 +496,12 @@ struct StandaloneWake {
     mutating func audio(level: Double, seconds: Double, at time: Double? = nil) {
         audioTime = time
         if level < 0.02 { quiet += seconds }
-        else {
-            if quiet >= DesktopSpeechBoundaries.commandGapSeconds, heardSpeech {
-                audioBoundary = context.count
-                if directAudioBoundaries.last != context.count {
-                    directAudioBoundaries.append(context.count)
-                    if directAudioBoundaries.count > 64 { directAudioBoundaries.removeFirst() }
-                }
-            }
-            heardSpeech = true; quiet = 0
-        }
+        else { heardSpeech = true; quiet = 0 }
     }
     mutating func update(_ text: String, at time: Double,
                          timings: [(word: String, start: Double, end: Double)]? = nil,
                          commandSequence: DirectCommandSequence? = nil, occurrenceTimings: SpeechOccurrenceTimings? = nil) {
+        occurrences.removeAll(keepingCapacity: true)
         let (words, starts) = Self.tokenize(text)
         occurrenceClock = (occurrenceTimings ?? .init(spans: timings ?? [])).aligned(with: words)
         suppliedSequence = commandSequence
@@ -313,20 +511,18 @@ struct StandaloneWake {
         let sourceChanged = sourceText != text
         sourceText = text
         guard words != context || starts != sentenceStarts || boundaries != desktopBoundaries || sourceChanged else { return }
-        if audioBoundary > 0 {
-            let common = zip(context, words).prefix { $0 == $1 }.count
-            audioBoundary = min(audioBoundary, common)
-            var clamped: [Int] = []
-            for boundary in directAudioBoundaries.map({ min($0, common) }) where clamped.last != boundary { clamped.append(boundary) }
-            directAudioBoundaries = clamped
-        }
         context = words; sentenceStarts = starts; desktopBoundaries = boundaries; changedAt = time; revision += 1
     }
+    // `rejectNegated`, `directOnly` and `embeddedCommand` never decide admission under the literal
+    // policy. They remain only for call-site compatibility; `directOnly` still builds this family's
+    // own command sequence when no shared one was supplied. — Claude Opus 5.5
     mutating func poll(at time: Double, phrase: String, similar: Bool, alternatives: [String] = [], rejectNegated: Bool = false, ending: Bool = false, dictionaries: PhraseDictionaries = .init(), patterns: [PhrasePattern]? = nil, directOnly: Bool = false, embeddedCommand: Bool = false, collectOccurrences: Bool = false, utteranceEnded: Bool = false, sequencePatterns: [PhrasePattern]? = nil,
                        onDecision: ((String, Double, Double) -> Void)? = nil) -> Bool {
+        // Results belong only to this poll; admission cannot borrow an older occurrence's wait.
+        occurrences.removeAll(keepingCapacity: true)
         let patterns = patterns ?? ([phrase] + alternatives).map { PhrasePattern(text: $0, similar: similar, ending: ending, dictionaries: dictionaries) }
-        if configuration != patterns || rejectsNegated != rejectNegated {
-            configuration = patterns; rejectsNegated = rejectNegated; checkedRevision = -1
+        if configuration != patterns {
+            configuration = patterns; checkedRevision = -1
             reportedDecisionRevision = -1
         }
         guard heardSpeech, checkedRevision != revision || waitingForPause else { return false }
@@ -356,11 +552,15 @@ struct StandaloneWake {
             var starts = Set<Int>()
             candidates = candidates.reversed().filter { starts.insert($0.start).inserted }.reversed()
         }
+        // SAME-R9: overlapping fixed phrases of one owner are one occurrence (see sameOwnerOccurrences).
+        let distinct = Self.sameOwnerOccurrences(candidates.map { $0.start..<$0.end }) { range in
+            patternByRange[range].map { patterns[$0.index] }
+        }
+        candidates = candidates.filter { distinct.contains($0.start..<$0.end) }
         // A timed “Unmute speaker” also contains the short “Unmute”. Rejecting that
         // short prefix for its trailing word used to consume the same audio span and
-        // suppress the complete request. Let the known complete restore own the span;
-        // its normal mention/negation/freshness checks still decide acceptance. This
-        // never revives audio already consumed by an earlier recognition update.
+        // suppress the complete request. Let the known complete restore own the span.
+        // This never revives audio already consumed by an earlier recognition update.
         // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
         var completeRestoreEnds: [Int: Int] = [:]
         for match in candidates {
@@ -372,80 +572,138 @@ struct StandaloneWake {
             }
         }
         let audioRanges = candidates.map { occurrenceClock.audioRange(in: $0.start..<$0.end) }
+        // REGRESSION RW-N7 corrected start, by evidence rather than restatement wording: a bare
+        // rewind that nothing has closed yet (no amount, “now”, “times” count, decoded progress or
+        // final) is uncommitted. When this same detector already hears another rewind after it,
+        // with no other complete command between them, that later rewind replaces the bare start,
+        // so “Rewind video, sorry, rewind video thirty seconds” seeks 30 s once. A bare rewind
+        // that was already closed was accepted on an earlier poll and is not revisited. Formerly
+        // a filler/“I mean” word list. Found by GPT-6.2 Astra; fixed by Claude Opus 5.5. — Claude Opus 5.5
+        var restartedStarts = Set<Int>()
+        let rewindStarts = Set(candidates.filter { candidate in
+            patternByRange[candidate.start..<candidate.end].map({ patterns[$0.index].isRewindCommand }) == true
+        }.map(\.start))
+        for (index, match) in candidates.enumerated() {
+            let range = match.start..<match.end
+            guard let pattern = patternByRange[range].map({ patterns[$0.index] }),
+                  pattern.rewindArgument(in: context, range: range) == .bare,
+                  !closesBareRewind(after: match.end, rewindStarts: rewindStarts) else { continue }
+            guard let next = candidates[(index + 1)...].first(where: { candidate in
+                candidate.start >= match.end
+                    && patternByRange[candidate.start..<candidate.end].map({ patterns[$0.index].isRewindCommand }) == true
+            }) else { continue }
+            if let between = commandSequence.after(match.end), between < next.start { continue }
+            restartedStarts.insert(match.start)
+        }
         waitingForPause = false
         occurrences.removeAll(keepingCapacity: true)
         var accepted: (start: Int, end: Int)?
+        var acceptedIndices: [Int] = []
+        var pending: [PendingSibling] = []
+        let previouslyPending = pendingSiblings
         var evaluatedFreshOccurrence = false
-        var rejection = "rejected_context"
+        var rejection = "rejected_owned"
         for (index, match) in candidates.enumerated() {
             let range = match.start..<match.end
             let pattern = patternByRange[range].map { patterns[$0.index] }
             if pattern?.isBareSpeakerRestore(context[range]) == true,
                (completeRestoreEnds[match.start] ?? 0) > match.end { continue }
-            if index < consumedUntimed { continue }
-            if let range = audioRanges[index] {
-                if consumedAudioRanges.contains(where: { SpeechOccurrenceTimings.overlaps($0, range) }) {
-                    rememberConsumed(range)
+            let measured = occurrenceClock.hasMeasuredWords(in: range)
+            // A measured pending sibling is the same occurrence when its measured span overlaps.
+            // Arrival estimates share one timestamp per hypothesis, so they and missing timings
+            // keep the existing index identity, as does any change of provenance.
+            let heldSibling = previouslyPending.first { sibling in
+                guard sibling.owner == pattern?.ownerKey else { return false }
+                if sibling.measured, measured, let audio = sibling.audio, let current = audioRanges[index] {
+                    return SpeechOccurrenceTimings.overlaps(audio, current)
+                }
+                return sibling.index == index
+            }
+            let samePhysicalHold = measured && heldSibling?.measured == true
+            var pendingEntry: PendingSibling = (index, range, audioRanges[index], measured, pattern?.ownerKey,
+                samePhysicalHold ? heldSibling?.since : audioTime,
+                samePhysicalHold ? heldSibling?.longerSince : nil, false)
+            var closingWait = 0.0
+            // F2 uses the existing measured sibling and decoder clock. Only time actually held
+            // for this same physical occurrence is credited, including a genuine final or an
+            // incompatible next word. Admission still caps it and retains the frame deadline.
+            // Found by GPT-6.2 Astra; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            if measured, heldSibling?.measured == true, let since = heldSibling?.longerSince,
+               let audioTime, audioTime.isFinite, since.isFinite, let end = range.last,
+               let wordTimings, end < wordTimings.count {
+                closingWait = max(0, min(audioTime - since, audioTime - wordTimings[end].end))
+            }
+            if heldSibling == nil {
+                if index < consumedUntimed { continue }
+                if let range = audioRanges[index] {
+                    if consumedAudioRanges.contains(where: { SpeechOccurrenceTimings.overlaps($0, range) }) {
+                        rememberConsumed(range)
+                        continue
+                    }
+                } else if index + 1 <= consumed { continue }
+            }
+            evaluatedFreshOccurrence = true
+            // A malformed amount is numeric grammar, not intent: it never becomes a default seek.
+            if pattern?.isRewindCommand == true, RewindDuration.invalidPunctuation(sourceText, words: context, range: range,
+                                                                                amountStart: pattern?.rewindAmountStart(in: context, range: range)) {
+                rejection = "rejected_argument"
+                consumed = max(consumed, index + 1); rememberConsumed(audioRanges[index]); continue
+            }
+            if restartedStarts.contains(match.start) {
+                // Arrival estimates share one point per hypothesis; only a measured span is an identity.
+                rejection = "rejected_restart"
+                consumed = max(consumed, index + 1); if measured { rememberConsumed(audioRanges[index]) }; continue
+            }
+            // Shared literal ownership: the same words cannot run two different actions. A
+            // longer complete target or an exact spelling of another action owns them; a real tie
+            // between different actions runs neither and is reported. — Claude Opus 5.5
+            if let pattern {
+                let ownership = commandSequence.ownership(of: range, owner: pattern.ownerKey)
+                if ownership != .owned {
+                    rejection = ownership == .conflict ? "rejected_conflict" : "rejected_owned"
+                    consumed = max(consumed, index + 1)
+                    rememberConsumed(audioRanges[index])
                     continue
                 }
-            } else if index + 1 <= consumed { continue }
-            evaluatedFreshOccurrence = true
-            let weakSplit = patterns.contains { !$0.ending && $0.similar && PhraseMatcher.words($0.text) == ["hello", "chat"]
-                && $0.dictionaries[PhraseMatcher.words($0.text).joined()] == nil }
-                && PhraseMatcher.isWeakWakeVariant(context[match.start..<match.end].joined())
-                && sentenceStarts.contains { $0 > match.start && $0 < match.end }
-            if pattern?.isRewindCommand == true, RewindDuration.invalidPunctuation(sourceText, words: context, range: range) {
-                consumed = index + 1; rememberConsumed(audioRanges[index]); continue
+            }
+            if !utteranceEnded, commandSequence.awaitsLongerPhrase(over: range), decodedWait(after: context.count) == nil {
+                pendingEntry.longerPending = true
+                if pendingEntry.longerSince == nil, measured, let audioTime, audioTime.isFinite {
+                    pendingEntry.longerSince = audioTime
+                }
+                waitingForPause = true; pending.append(pendingEntry); continue
             }
             if let rewind = pattern?.rewindArgument(in: context, range: range) {
                 // Seconds or the existing real word-time boundary close a duration.
                 // An unfinished bare phrase/number still uses the model's final signal;
                 // no post-keyword timer or whole-room silence gate is added.
                 // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+                // REGRESSION RW-04: during playback no recognizer final arrives, so a trailing
+                // “twenty” waited until its captured frame expired. Decoded model progress (never
+                // capture or wall time) more than the 2 s phrase-gap limit past the last measured
+                // word, with no new word, closes it. Only the part of that progress during which
+                // this detector actually held the amount is credited, so a late first hypothesis,
+                // a fixed or unit-complete seek and every other command keep zero credit, and the
+                // captured frame's deadline still holds. A following validated command also closes
+                // it (RW-02). Owning fixtures: Tests/RewindCommandTests.swift. Found by GPT-6.2
+                // Astra, Claude Fable 5.2 and Gemini 4 Neon; fixed by Claude Opus 5.5. — Claude Opus 5.5
                 let ready: Bool
+                func closedByProgress(after end: Int) -> Bool {
+                    guard let wait = decodedWait(after: end) else { return false }
+                    if let since = heldSibling?.since, let audioTime { closingWait = max(closingWait, min(wait, max(0, audioTime - since))) }
+                    return true
+                }
                 switch rewind {
-                case .seconds(_, let end, let hasUnit): ready = hasUnit || desktopBoundaries.contains(end)
+                case .seconds(_, let end, let hasUnit):
+                    ready = hasUnit || desktopBoundaries.contains(end) || commandSequence.contains(range)
+                        || closedByProgress(after: end)
                 case .bare:
-                    if Array(context.dropFirst(range.upperBound)) == ["now"] { ready = true }
-                    else if case .value(_, let used) = CommandRepetition.count(in: context, after: range.upperBound) {
-                        ready = context[range.upperBound + used - 1] == "times"
-                    } else { ready = false }
+                    ready = closesBareRewind(after: range.upperBound, rewindStarts: rewindStarts) || closedByProgress(after: range.upperBound)
                 case .invalid: ready = false
                 }
                 if !utteranceEnded && (!ready || pattern?.awaitsCustomRewindContinuation(context, range: range) == true) {
-                    waitingForPause = true; continue
+                    waitingForPause = true; pending.append(pendingEntry); continue
                 }
-            }
-            let bareSpeakerRestore = pattern?.isBareSpeakerRestore(context[range]) ?? false
-            if !permitsStandaloneTail(pattern, in: range, embedded: embeddedCommand) {
-                consumed = index + 1
-                rememberConsumed(audioRanges[index])
-                continue
-            }
-            if directOnly && !isDirectCommand(start: match.start, end: match.end, allowEmbedded: embeddedCommand,
-                                              allowLeadingHesitation: pattern?.hasLeadingHesitationSupport == true) {
-                rejection = "rejected_context"
-                consumed = index + 1
-                rememberConsumed(audioRanges[index])
-                continue
-            }
-            // A bare "unmute" may still become "unmute chat" in the next recognition update.
-            // Use the existing utterance boundary only for these short speaker commands. — GPT-6.2 Sol
-            if bareSpeakerRestore && !utteranceEnded {
-                waitingForPause = true
-                break
-            }
-            // The actual 4 December call ended when “Sent by ChatGPT” matched the
-            // stock End homophone. Its preceding verb already proves attribution,
-            // even in the partial text before “GPT” arrives; no extra delay is needed.
-            // Keep standalone End spellings and other commands unchanged.
-            // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-            let attributionEnd = ending && isAttributionEnd(start: match.start)
-            if attributionEnd || isMention(start: match.start, end: match.end, rejectNegated: rejectNegated, directOnly: directOnly) || weakSplit {
-                rejection = "rejected_mention"
-                consumed = index + 1
-                rememberConsumed(audioRanges[index])
-                continue
             }
             if requiredPause > 0, match.end < context.count {
                 // A late transcript can already contain words after the pause.
@@ -454,7 +712,7 @@ struct StandaloneWake {
                       timings[match.end].start.isFinite,
                       timings[match.end].start - timings[match.end - 1].end + 1e-9 >= requiredPause else { // Avoid rounding an exact configured gap below the boundary.
                     rejection = "rejected_pause"
-                    consumed = index + 1
+                    consumed = max(consumed, index + 1)
                     rememberConsumed(audioRanges[index])
                     continue
                 }
@@ -466,31 +724,46 @@ struct StandaloneWake {
                     elapsed = quiet // Text-only diagnostics have no model clock; live backends supply it for every frame.
                 }
                 if !elapsed.isFinite || elapsed + 1e-9 < requiredPause {
-                    waitingForPause = true
+                    waitingForPause = true; pending.append(pendingEntry)
                     break // Keep this occurrence pending; another audio frame can satisfy its pause.
                 }
             }
             accepted = match
-            // If one delayed hypothesis contains two physical output requests, the last destination wins.
-            if collectOccurrences { occurrences.append(Occurrence(words: match.start..<match.end, audio: audioRanges[index],
-                timed: occurrenceClock.hasMeasuredWords(in: match.start..<match.end), patternIndex: patternByRange[match.start..<match.end]?.index)) }
+            acceptedIndices.append(index)
+            // acceptedRange is the latest accepted occurrence; collecting callers receive every one in order.
+            occurrences.append(Occurrence(words: match.start..<match.end, audio: audioRanges[index],
+                timed: occurrenceClock.hasMeasuredWords(in: match.start..<match.end), patternIndex: patternByRange[match.start..<match.end]?.index,
+                finalizationWait: closingWait))
             if !speakerRoute && !collectOccurrences { break }
         }
         acceptedRange = accepted.map { $0.start..<$0.end }
         acceptedPatternIndex = acceptedRange.flatMap { patternByRange[$0]?.index }
-        if let index = acceptedPatternIndex {
-            admitted = (patterns[index], directOnly, embeddedCommand, ending)
-        }
+        if let index = acceptedPatternIndex { admitted = patterns[index] }
         let directAddress = accepted != nil
         checkedRevision = revision
-        // Monotonic occurrence counts prevent corrections to an old sentence
-        // from replaying either a rejected mention or an accepted address.
+        // Monotonic occurrence counts prevent corrections to an old hypothesis
+        // from replaying either a refused or an accepted occurrence.
         if !waitingForPause {
             consumed = max(consumed, candidates.count)
             for (index, match) in candidates.enumerated() where !occurrenceClock.hasMeasuredWords(in: match.start..<match.end) {
                 consumedUntimed = max(consumedUntimed, index + 1)
             }
             audioRanges.forEach { rememberConsumed($0) }
+            pendingSiblings.removeAll()
+        } else {
+            // REGRESSION RW-N7: a complete rewind beside a still-pending sibling was offered again
+            // on every audio frame, so one spoken request produced dozens of expired receipts.
+            // Consume each accepted occurrence with the same index, untimed and audio claims used
+            // above, and exempt only the genuinely pending siblings, so a transcript gaining or
+            // losing word timings cannot replay it and a later new request is still evaluated.
+            // Found by GPT-6.2 Astra; implemented by Claude Opus 5.5. — Claude Opus 5.5
+            for index in acceptedIndices {
+                let words = candidates[index].start..<candidates[index].end
+                consumed = max(consumed, index + 1)
+                if occurrenceClock.hasMeasuredWords(in: words) { rememberConsumed(audioRanges[index]) }
+                else { consumedUntimed = max(consumedUntimed, index + 1) }
+            }
+            pendingSiblings = pending
         }
         if evaluatedFreshOccurrence, let onDecision {
             let decision = directAddress ? (requiredPause > 0 ? "accepted_after_pause" : "accepted_without_pause") : (waitingForPause ? "waiting_for_pause" : rejection)
@@ -503,6 +776,70 @@ struct StandaloneWake {
             }
         }
         return directAddress
+    }
+
+    // REGRESSION SAME-R9 (Astra R9 same-owner alias review): the shared resolver makes only
+    // different owners compete, so a stock “Pause music” and a user's “Pause music now” alias
+    // (one action) both reached requestMusic for one spoken occurrence: two toggles, and an
+    // extra one when unmeasured words grew by a word. Overlapping fixed phrases of one owner
+    // are one occurrence. The earliest, then longest, complete target is kept, so a count
+    // attaches after the whole target; nonoverlapping repeats stay separate. A trigger that
+    // takes a spoken argument (value, title, app or rewind) is never collapsed here: its own
+    // argument decides its extent. Different owners are left to the shared resolver.
+    // Found by GPT-6.2 Astra; fixed by Claude Opus 5.5. — Claude Opus 5.5
+    private static func sameOwnerOccurrences(_ ranges: [Range<Int>], pattern: (Range<Int>) -> PhrasePattern?) -> Set<Range<Int>> {
+        var kept: [String: [Range<Int>]] = [:], result = Set<Range<Int>>()
+        let ordered = ranges.sorted { $0.lowerBound == $1.lowerBound ? $0.upperBound > $1.upperBound : $0.lowerBound < $1.lowerBound }
+        for range in ordered {
+            guard let owner = pattern(range), !owner.takesSpokenArgument else { result.insert(range); continue }
+            if kept[owner.ownerKey]?.contains(where: { $0.overlaps(range) }) == true { continue }
+            kept[owner.ownerKey, default: []].append(range)
+            result.insert(range)
+        }
+        return result
+    }
+
+    // Spoken grammar that closes a bare rewind without waiting for the model final: a lone
+    // trailing “now”, or an explicit repeat count ending in “times”. — GPT-6.1 Sol
+    //
+    // R11 (Astra r9 rewind disposition, reproduced on frozen source): “Rewind video now rewind
+    // video thirty seconds” in one frame lost the first saved-amount request (the bare start was
+    // treated as an uncommitted restart, because “now” closed it only as the whole remaining
+    // suffix), yet the same words delivered first through “now” sought the saved amount and then
+    // 30 s. The same explicit “now” now also closes the bare request at its own argument boundary
+    // when the very next word starts a validated complete command in the shared sequence, so both
+    // deliveries give the same result. No other word, punctuation or sentence start closes it, and
+    // a following bare or incomplete rewind is not a validated command. — Claude Opus 5.5
+    //
+    // REGRESSION RW-NOW2 (R12; GPT-6.2 Astra r11 OI-186): “Rewind video now rewind video” in one
+    // frame still lost the closed first request (the second, bare, rewind is not a completed
+    // command, so the first was consumed as an uncommitted restart), while the same words delivered
+    // first through “now” sought the saved amount and then judged the second on its own. The
+    // explicit “now” now also closes the bare request when the very next word starts another
+    // rewind occurrence of this detector, complete or not: an amount can never begin with a rewind
+    // phrase. The second keeps its own open argument, finality, count grammar and malformed-number
+    // refusal; no timer or sentence rule is added. Without “now”, the uncommitted-restart rule is
+    // unchanged. Owning tests: RewindCommandTests RW-NOW2. UNRUN. — Claude Opus 5.5
+    private func closesBareRewind(after end: Int, rewindStarts: Set<Int> = []) -> Bool {
+        if Array(context.dropFirst(end)) == ["now"] { return true }
+        if end + 1 < context.count, context[end] == "now",
+           commandSequence.after(end + 1) == end + 1 || rewindStarts.contains(end + 1) { return true }
+        if case .value(_, let used) = CommandRepetition.count(in: context, after: end) { return context[end + used - 1] == "times" }
+        return false
+    }
+
+    // Decoded model audio after the last word with no newer word, only when that word has a
+    // measured span and the wait exceeds the existing 2 s phrase-gap limit (a word arriving at
+    // exactly 2 s still extends the amount). `audioTime` and `wordTimings` are both on the
+    // command clock, which subtracts the same rollover credit; the physical occurrence clock
+    // only proves that the word was measured. — Claude Opus 5.5
+    private func decodedWait(after end: Int) -> Double? {
+        let last = (end - 1)..<end
+        guard end == context.count, end > 0, let audioTime, let wordTimings, wordTimings.map(\.word) == context,
+              occurrenceClock.hasMeasuredWords(in: last),
+              DesktopSpeechBoundaries.hasAudioSpans(wordTimings, in: last, nativePoints: occurrenceClock.nativePoints) else { return nil }
+        let wait = audioTime - wordTimings[end - 1].end
+        return wait.isFinite && wait > CommandPhraseTiming.maximumPhraseWordGap ? wait : nil
     }
 
     private mutating func rememberConsumed(_ range: ClosedRange<Double>?) {
@@ -527,213 +864,35 @@ struct StandaloneWake {
         // With several phrases for one command, the latest heard one bounds the consumed wakes.
         guard let end = endPatterns.compactMap({ $0.matches(in: context, timings: wordTimings).last?.end }).max() else { return }
         // End withdraws earlier occurrences from this recognition context.
-        let earlier = Array(Set(patterns.flatMap { $0.matches(in: context, timings: wordTimings) }.filter { $0.end <= end }.map { $0.start..<$0.end })) // Count the same ranges as poll when two spellings share one action.
+        // Count the same ranges as poll when two spellings share one action, including poll's
+        // exact-wording choice per range and its same-owner collapse (SAME-R9). — Claude Opus 5.5
+        var ownerByRange: [Range<Int>: (pattern: PhrasePattern, exact: Bool)] = [:]
+        for pattern in patterns {
+            let phraseWords = PhraseMatcher.words(pattern.text)
+            for match in pattern.matches(in: context, timings: wordTimings) where match.end <= end {
+                let range = match.start..<match.end, exact = context[range].elementsEqual(phraseWords)
+                if let previous = ownerByRange[range], previous.exact || !exact { continue }
+                ownerByRange[range] = (pattern, exact)
+            }
+        }
+        let earlier = Array(Self.sameOwnerOccurrences(Array(ownerByRange.keys)) { ownerByRange[$0]?.pattern })
         consumed = max(consumed, earlier.count)
         if earlier.contains(where: { !occurrenceClock.hasMeasuredWords(in: $0) }) {
             consumedUntimed = max(consumedUntimed, earlier.count)
         }
         for match in earlier { rememberConsumed(occurrenceClock.audioRange(in: match)) }
+        // REGRESSION RW-N7 held-then-End: a sibling already held pending (a bare “Rewind video”
+        // waiting for its amount) is exempt from the claims above, so End must also withdraw the
+        // hold itself. A request that starts after End's phrase is unaffected. — Claude Opus 5.5
+        pendingSiblings.removeAll { $0.words.lowerBound < end }
         checkedRevision = -1
     }
 
-    private func contextBounds(start: Int, end: Int, directOnly: Bool) -> (Int, Int) {
-        // Only desktop direct commands use timed context slicing. Preserve the
-        // tuned wake, End, audio and browser rules verbatim.
-        let boundaries = directOnly ? (sentenceStarts + desktopBoundaries).sorted() : sentenceStarts
-        let beginning = boundaries.last(where: { $0 <= start }) ?? 0
-        let finish = boundaries.first(where: { $0 >= end }) ?? context.count
-        return directOnly ? (max(beginning, commandSequence.before(start)), min(finish, commandSequence.after(end) ?? context.count)) : (beginning, finish)
-    }
-    private func isAttributionEnd(start: Int) -> Bool {
-        guard context.indices.contains(start), ["by", "buy", "bye", "byte"].contains(context[start]) else { return false }
-        // Use written context, not an acoustic gap: a gap inside “sent … by” does
-        // not turn a label into a command addressed to Voice. — GPT-6.1 Sol
-        let sentence = sentenceStarts.last(where: { $0 <= start }) ?? 0
-        guard start > sentence else { return false }
-        return ["sent", "send", "written", "created", "generated", "powered", "made",
-                "provided", "received", "produced", "signed"].contains(context[start - 1])
-    }
-
-    private func isMention(start: Int, end: Int, rejectNegated: Bool, directOnly: Bool) -> Bool {
-        if DesktopSpeechBoundaries.introducesQuotation(words: context, before: start, sentences: sentenceStarts) { return true }
-        // A local duration boundary cannot erase a written negation before this
-        // relative seek. Keep other command families' existing scope unchanged.
-        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-        if rejectNegated, configuration.contains(where: \.isRewindCommand) {
-            let prefix = context[(sentenceStarts.last(where: { $0 <= start }) ?? 0)..<start].suffix(3)
-            if prefix.contains(where: { ["not", "never", "don", "dont", "don’t", "stop"].contains($0) }) { return true }
-            if end < context.count, Self.deferredOrQualified.contains(context[end]) { return true }
-        }
-        let (sentenceStart, sentenceEnd) = contextBounds(start: start, end: end, directOnly: directOnly)
-        let boundary = directOnly ? (directAudioBoundaries.last(where: { $0 <= start }) ?? 0) : min(audioBoundary, start)
-        let left = Array(context[max(boundary, sentenceStart)..<start].suffix(3))
-        let right = Array(rightContext(after: end, until: sentenceEnd, direct: directOnly).prefix(3))
-        // Mute requests are reversible toggles, so "don't mute chat" is not a
-        // command. Leave the already-tuned wake behavior unchanged.
-        if rejectNegated, left.contains(where: { ["not", "never", "don", "dont", "don’t", "stop"].contains($0) }) { return true }
-        let referenceWords = DirectCommandSequence.referenceWords
-        if left.contains(where: referenceWords.contains) { return true }
-        if left.contains(where: { ["does", "doesn", "doesnt"].contains($0) }) { return true }
-        if let last = left.last, ["about", "the", "your", "my", "configured", "literal"].contains(last) { return true }
-        // These describe the wake feature, rather than addressing Chat. Leave
-        // requests such as "Hello Chat, can you help?" deliberately permissive.
-        if let first = right.first, ["is", "was", "does"].contains(first), right.count > 1,
-           ["it", "there", "this", "that"].contains(right[1]) { return false }
-        if directOnly, configuration.contains(where: \.isZoom), right.count >= 3, right[0] == "and",
-           ["in", "out"].contains(right[1]), Self.reportWords.contains(right[2]) { return true }
-        return Self.isReport(right[...])
-    }
-
-    private static let reportWords: Set<String> = ["phrase", "detection", "detector", "trigger", "keyword", "command",
-        "setting", "settings", "button", "feature", "app", "works", "worked", "working", "fails", "failed",
-        "opens", "starts", "closes", "ends", "activates", "triggers", "detects", "hears", "listens", "uses",
-        "is", "isn", "isnt", "was", "wasn", "does", "doesn", "doesnt"]
-    private static func isReport(_ words: ArraySlice<String>) -> Bool {
-        words.first.map(reportWords.contains) == true || (words.first == "should" && words.dropFirst().first == "work")
-    }
-    fileprivate static func isQualifiedOrMentioned(_ words: ArraySlice<String>) -> Bool {
-        words.first.map(deferredOrQualified.contains) == true || isReport(words)
-    }
-    private func rightContext(after end: Int, until stop: Int, direct: Bool) -> ArraySlice<String> {
-        var tail = context[end..<stop]
-        // A count does not turn “zoom in three times works” into a request.
-        if direct, !tail.isEmpty, configuration.contains(where: \.hasLeadingHesitationSupport),
-           CommandNumber.read(context, at: end) != nil,
-           case .value(_, let used) = CommandRepetition.count(in: Array(tail), after: 0) {
-            tail = tail.dropFirst(used)
-        }
-        return tail
-    }
-
-    // Extraction of isDirectCommand's existing deferred wording; relative rewinds
-    // also preserve it across a local acoustic boundary. — GPT-6.1 Sol
-    private static let deferredOrQualified: Set<String> = ["later", "tomorrow", "tonight", "after", "when", "if", "unless", "on", "into"]
-
-    private static func hasMarkedRestart(_ text: String, before index: Int) -> Bool {
-        let source = text as NSString
-        let matches = tokenizer.matches(in: text, range: NSRange(location: 0, length: source.length))
-            .filter { source.substring(with: $0.range).rangeOfCharacter(from: .alphanumerics) != nil }
-        guard index > 0, matches.indices.contains(index) else { return false }
-        let from = NSMaxRange(matches[index - 1].range), to = matches[index].range.location
-        return ["-", "–", "—"].contains(source.substring(with: .init(location: from, length: to - from)).trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-
-    private func isDirectCommand(start: Int, end: Int, allowEmbedded: Bool = false,
-                                 allowLeadingHesitation: Bool = false) -> Bool {
-        let (sentenceStart, sentenceEnd) = contextBounds(start: start, end: end, directOnly: true)
-        // A hesitation inside a command cannot erase its preceding negation/reference.
-        // Preserve the established non-direct wake/End rules. Found by Claude Opus 5.5.
-        // Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-        let boundary = directAudioBoundaries.last(where: { $0 <= start }) ?? 0
-        var left = context[max(boundary, sentenceStart)..<start]
-        if let clipped = left.last, clipped.count >= 2, clipped != context[start], context[start].hasPrefix(clipped),
-           Self.hasMarkedRestart(sourceText, before: start) {
-            // “Spot- Spotify”: only a recognizer-marked clipped word immediately
-            // repeated as its full word. Keep every earlier word, including negation.
-            left = left.dropLast()
-        }
-        let right = rightContext(after: end, until: sentenceEnd, direct: true).drop(while: { $0 == "please" || $0 == "now" })
-        let politeOpeners = DirectCommandSequence.polite
-        // A fixed command is complete at its last keyword. Requiring an empty tail made
-        // continued playback act like a silence gate. Preserve explicit plans and zoom's
-        // target-taking prose; ordinary mention/negation checks still run in isMention.
-        guard !(right.first.map(Self.deferredOrQualified.contains) ?? false) else { return false }
-        if allowEmbedded, let first = right.first,
-           ["never", "did", "didn", "didnt", "won", "wont"].contains(first) { return false }
-        // The incident's “um Forward” is still a direct navigation request. Use the
-        // written prefix after any validated earlier command, so a timed/audio gap
-        // cannot erase “I said” or “don't” or let a custom phrase poison the next request.
-        // Complete playback/view/navigation controls share this check; wake, End, speaker
-        // silence and value prefixes keep their existing policy. — GPT-6.1 Sol
-        if allowLeadingHesitation {
-            let beginning = max(sentenceStarts.last(where: { $0 <= start }) ?? 0, commandSequence.before(start))
-            let prefix = context[beginning..<start]
-            let hesitations = DirectCommandSequence.fixedHesitations
-            if DirectCommandSequence.hasImmediateGovernor(context, in: beginning..<start, sentences: sentenceStarts) { return false }
-            // Keep the old anti-quotation/negation protection across a hesitation,
-            // without letting an unrelated earlier "uh" poison this request.
-            // Found by Claude Opus 5.5; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-            if prefix.contains(where: DirectCommandSequence.hesitations.contains),
-               (prefix.contains(where: DirectCommandSequence.protectedLead.contains) || beginning == 0 && commandSequence.croppedProtectedLead) { return false }
-            if left.allSatisfy({ politeOpeners.contains($0) || hesitations.contains($0) }) { return true }
-        }
-        if left.allSatisfy(politeOpeners.contains) { return true }
-        // Ethan's "also switch speaker kitchen" and "but switch audio kitchen" arrived
-        // inside a single recognition segment with other speech. A conjunction can start a
-        // fresh imperative. Keep the ordinary quote, negation and qualified-command guards.
-        if speakerRoute, let conjunction = left.lastIndex(where: { $0 == "also" || $0 == "but" }),
-           left[left.index(after: conjunction)...].allSatisfy(politeOpeners.contains) {
-            let previous = left[..<conjunction].last
-            let governed: Set<String> = ["i", "we", "you", "they", "he", "she", "it", "ll", "can", "could", "may",
-                                         "might", "must", "should", "will", "would", "to", "not", "never", "t",
-                                         "anything", "nothing", "all", "everything", "only"]
-            return previous.map { !governed.contains($0) } ?? true
-        }
-        // Exact absolute playback and configured speaker requests can interrupt narration.
-        // Preserve the contrast rule above (“anything but…”), plus plans and mention checks;
-        // no silence gap or post-keyword wait is added. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-        if allowEmbedded {
-            let governed: Set<String> = ["i", "we", "you", "they", "he", "she", "it", "ll", "will", "would", "should",
-                "can", "could", "might", "may", "must", "to", "want", "wanna", "need", "try", "trying",
-                "think", "thinking", "thought", "mean", "means", "meant", "pressed", "pressing", "clicked", "clicking",
-                "except", "avoid", "without", "rather", "instead", "because", "cause", "why", "how", "come",
-                "command", "typing", "typed", "type", "didn", "didnt", "won", "wont", "wouldn", "couldn",
-                "shouldn", "isn", "wasn", "aren", "wouldnt", "couldnt", "shouldnt", "isnt", "wasnt", "arent"]
-            if !left.suffix(3).contains(where: governed.contains) { return true }
-        }
-        return false
-    }
-
-    // Shush, Unshush and navigation allow explicit repeats. A bare speaker
-    // restore must still be the whole utterance. Both initial admission and
-    // count corrections use this same rule. — GPT-6.2 Astra
-    private func permitsStandaloneTail(_ pattern: PhrasePattern?, in range: Range<Int>, embedded: Bool) -> Bool {
-        guard let pattern else { return true }
-        let restore = pattern.isBareSpeakerRestore(context[range])
-        let counted = pattern.isBareSpeakerHush || pattern.isBareNavigation
-        guard restore || counted || pattern.needsStandaloneUnsilence(context[range]) else { return true }
-        let (_, end) = contextBounds(start: range.lowerBound, end: range.upperBound, directOnly: true)
-        var trailing = Array(context[range.upperBound..<(restore ? context.count : end)])
-        if counted, case .value(_, let used) = CommandRepetition.count(in: trailing, after: 0) {
-            trailing.removeFirst(used)
-        }
-        return isDirectCommand(start: range.lowerBound, end: range.upperBound,
-                               allowEmbedded: embedded, allowLeadingHesitation: pattern.hasLeadingHesitationSupport)
-            && trailing.allSatisfy { $0 == "please" || $0 == "now" }
-    }
-
-    // Recheck the same occurrence without consuming it again. Keep the wake
-    // detector's permissive first greeting. A revised negation may never add
-    // more launches, even when that greeting already ran. — GPT-6.2 Astra
+    // Recheck a revised count on the same occurrence without consuming it again: the
+    // scheduler has relocated these same words, and the original owner must still own them
+    // under the shared resolution. No surrounding word decides it. — Claude Opus 5.5
     func permitsFixedRepeat(in range: Range<Int>, original: Admission? = nil) -> Bool {
-        guard let admitted = original ?? admitted, range.lowerBound >= 0, range.upperBound <= context.count, !range.isEmpty,
-              !admitted.ending || !isAttributionEnd(start: range.lowerBound),
-              permitsStandaloneTail(admitted.pattern, in: range, embedded: admitted.embedded) else { return false }
-        if admitted.direct && !isDirectCommand(start: range.lowerBound, end: range.upperBound,
-            allowEmbedded: admitted.embedded, allowLeadingHesitation: admitted.pattern.hasLeadingHesitationSupport) { return false }
-        return !isMention(start: range.lowerBound, end: range.upperBound, rejectNegated: true, directOnly: admitted.direct)
+        guard let admitted = original ?? admitted, range.lowerBound >= 0, range.upperBound <= context.count, !range.isEmpty else { return false }
+        return commandSequence.ownership(of: range, owner: admitted.ownerKey) == .owned
     }
-
-    // Value commands retain their prefix's occurrence while ASR completes the
-    // argument. Recheck the same context rules for the whole revised value.
-    func permitsDirectCommand(in range: Range<Int>, allowEmbedded: Bool = false) -> Bool {
-        guard range.lowerBound >= 0, range.upperBound <= context.count, !range.isEmpty else { return false }
-        return isDirectCommand(start: range.lowerBound, end: range.upperBound, allowEmbedded: allowEmbedded)
-            && !isMention(start: range.lowerBound, end: range.upperBound, rejectNegated: true, directOnly: true)
-    }
-
-    // Settings must reject a control that could fire before a destination arrives.
-    // Preserve punctuation/leading context, but do not let later words hide that
-    // partial-command conflict. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-    func permitsDirectCommandPrefix(in range: Range<Int>, allowEmbedded: Bool = false, allowLeadingHesitation: Bool = false) -> Bool {
-        guard range.lowerBound >= 0, range.upperBound <= context.count, !range.isEmpty else { return false }
-        var prefix = self
-        prefix.context = Array(context.prefix(range.upperBound))
-        prefix.sentenceStarts.removeAll { $0 >= range.upperBound }
-        prefix.desktopBoundaries.removeAll { $0 >= range.upperBound }
-        prefix.directAudioBoundaries.removeAll { $0 >= range.upperBound }
-        return prefix.isDirectCommand(start: range.lowerBound, end: range.upperBound, allowEmbedded: allowEmbedded, allowLeadingHesitation: allowLeadingHesitation)
-            && !prefix.isMention(start: range.lowerBound, end: range.upperBound, rejectNegated: true, directOnly: true)
-    }
-
 }

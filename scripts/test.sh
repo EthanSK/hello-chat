@@ -73,6 +73,9 @@ swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources
 "$build_dir/SystemOutputVolumeDrainTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VolumeCommandGrammar.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Tests/VolumeCommandTests.swift -o "$build_dir/VolumeCommandTests"
 "$build_dir/VolumeCommandTests"
+# R9 typed value ownership and full-owner sign grammar (inert values only). — Claude Opus 5.5
+swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VolumeCommandGrammar.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Sources/PhraseHighlights.swift Tests/ValueOwnershipTests.swift -o "$build_dir/ValueOwnershipTests"
+"$build_dir/ValueOwnershipTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/VolumeCommandGrammar.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Tests/VolumeNearMissTests.swift -o "$build_dir/VolumeNearMissTests"
 "$build_dir/VolumeNearMissTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/SpotifyVolumeSession.swift Sources/VoiceStatusRefresh.swift Tests/VoiceStatusRefreshTests.swift -o "$build_dir/VoiceStatusRefreshTests"
@@ -189,7 +192,7 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/Command
 "$build_dir/ChatTitleCatalogueTests" "$build_dir/ChatTitleCatalogueChecks.noindex"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/SpotifyMusicIdentityContract.generated.swift Sources/VideoMusicWireContract.generated.swift Sources/VideoMusicResume.swift Sources/VideoMusicObservation.swift Sources/VideoBridge.swift Sources/AppCommands.swift Sources/Diagnostics.swift Sources/SpotifyVolumeSession.swift Sources/SpeechPreparationGate.swift Sources/CustomScriptPhrases.swift Sources/CustomCommandSound.swift Sources/NotificationReplyCore.swift Sources/FeedbackSounds.swift Tests/FeedbackSoundTests.swift -o "$build_dir/FeedbackSoundTests" -framework AppKit -framework Combine -framework AVFoundation
 "$build_dir/FeedbackSoundTests"
-swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/PhraseHighlights.swift Tests/PhraseHighlightTests.swift -o "$build_dir/PhraseHighlightTests"
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/PhraseHighlights.swift Tests/PhraseHighlightTests.swift -o "$build_dir/PhraseHighlightTests"
 "$build_dir/PhraseHighlightTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/StartupSpeech.swift Sources/SpokenCommandJournal.swift Sources/SpeakerOutput.swift Sources/NativeOutputRouting.swift Sources/PhraseHighlights.swift Tests/PluralPhraseTests.swift -o "$build_dir/PluralPhraseTests"
 "$build_dir/PluralPhraseTests"
@@ -213,7 +216,7 @@ zsh scripts/test-warm-speech.sh
 swiftc -swift-version 5 -parse-as-library Sources/DesktopSession.swift Tests/DesktopSessionTests.swift -o "$build_dir/DesktopSessionTests" -framework AppKit
 "$build_dir/DesktopSessionTests"
 
-swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/PhraseHighlights.swift Sources/HeardTranscript.swift Tests/TranscriptRenderingTests.swift -o "$build_dir/TranscriptRenderingTests" -framework SwiftUI
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/PhraseHighlights.swift Sources/HeardTranscript.swift Tests/TranscriptRenderingTests.swift -o "$build_dir/TranscriptRenderingTests" -framework SwiftUI
 "$build_dir/TranscriptRenderingTests"
 
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Sources/StandaloneWake.swift Sources/PhraseHighlights.swift Tests/PhraseDictionaryTests.swift -o "$build_dir/PhraseDictionaryTests" -framework AppKit -framework ApplicationServices -framework CoreAudio
@@ -249,3 +252,7 @@ swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources
 "$build_dir/VoiceClarityTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/SettingsNumberBinding.swift Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Sources/SpotifyVolumeSession.swift Sources/VoiceCallMonitor.swift Sources/VoiceObserverRegistration.swift Sources/SpotifyMusicIdentityContract.generated.swift Sources/VideoMusicWireContract.generated.swift Sources/VideoMusicResume.swift Sources/VideoMusicObservation.swift Sources/SpotifyVoiceVolume.swift Sources/VoiceClarityEqualizer.swift Sources/VoiceClarityPolicy.swift Sources/VoiceClarityAudio.swift Sources/CommandInfoButton.swift Sources/VoiceClarity.swift Tests/VoiceClaritySettingsTests.swift -o "$build_dir/VoiceClaritySettingsTests" -framework AppKit -framework ApplicationServices -framework CoreAudio -framework AudioToolbox -framework SwiftUI -lsqlite3
 "$build_dir/VoiceClaritySettingsTests"
+# The command regression gate's pure owner. scripts/test-command-regressions.sh runs every
+# case again at the GateModel owner with a checked count. — Claude Opus 5.5
+swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/PhraseHighlights.swift Sources/SpotifyMusicIdentityContract.generated.swift Sources/VideoMusicWireContract.generated.swift Sources/VideoMusicResume.swift Sources/VideoMusicObservation.swift Sources/VideoBridge.swift Tests/CommandRegressionTests.swift -o "$build_dir/CommandRegressionTests" -framework Combine
+"$build_dir/CommandRegressionTests" "$PWD/Tests/Fixtures/CommandRegressions.json"

@@ -74,17 +74,24 @@ import CoreAudio
             var detector = StandaloneWake()
             detector.audio(level: 0.2, seconds: 0.1, at: 0)
             detector.update(text, at: 1, commandSequence: DirectCommandSequence(text: text, patterns: patterns))
-            return detector.poll(at: 1, phrase: input[0].text, similar: true, rejectNegated: true,
+            let accepted = detector.poll(at: 1, phrase: input[0].text, similar: true, rejectNegated: true,
                 patterns: input, directOnly: true, collectOccurrences: true)
+            check(!detector.poll(at: 2, phrase: input[0].text, similar: true, rejectNegated: true,
+                patterns: input, directOnly: true, collectOccurrences: true), "The same input-prefix occurrence never replays")
+            return accepted
         }
         // With no named microphones the bare phrase stays immediate, including the old wording.
         for text in ["Switch input", "Switch the input", "Switch microphone", "Would you kindly switch input",
                      "Go back, switch input, go forward", "Switch input headset"] {
             check(accepts(text), "Direct input command or mixed sequence accepted: " + text)
         }
-        for text in ["Don't switch input", "I said switch input", "The phrase switch input", "Switch audio headset"] {
-            check(!accepts(text), "Negation, mention and output command remain separate: " + text)
+        // Ethan's literal policy accepts a complete configured input phrase in reports and
+        // negation; a different output prefix still cannot choose a microphone. Stale
+        // expectations found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        for text in ["Don't switch input", "I said switch input", "The phrase switch input"] {
+            check(accepts(text), "Surrounding words do not veto the literal input prefix: " + text)
         }
+        check(!accepts("Switch audio headset"), "The output prefix never becomes an input command")
 
         // Named microphones: one spoken list per exact device. — Claude Opus 5.5
         let headsetEntry = SwitchInputMicrophone(names: ["Headset", "Headphones"], uid: headset.uid, deviceName: headset.name)
@@ -105,22 +112,27 @@ import CoreAudio
             var detector = StandaloneWake(speakerRoute: true)
             detector.audio(level: 0.2, seconds: 0.1, at: 0)
             detector.update(text, at: 1)
-            // Same call as StandaloneWake.dispatchSpeaker, which lives outside this test's sources.
+            // Same call as StandaloneWake.dispatchSpeaker, which lives outside this test's sources:
+            // every accepted occurrence is delivered in spoken order. — Claude Opus 5.5
             guard let first = commands.first,
-                  detector.poll(at: 1, phrase: first.pattern.text, similar: false, rejectNegated: true,
-                                patterns: commands.map(\.pattern), directOnly: true, embeddedCommand: true),
-                  let index = detector.acceptedPatternIndex, commands.indices.contains(index) else { return nil }
-            return commands[index].output
+                  detector.poll(at: 1, phrase: first.pattern.text, similar: false,
+                                patterns: commands.map(\.pattern), directOnly: true, collectOccurrences: true) else { return nil }
+            return detector.occurrences.compactMap { occurrence in
+                occurrence.patternIndex.flatMap { commands.indices.contains($0) ? commands[$0].output : nil }
+            }.last
         }
         let headsetID = headsetEntry.id.uuidString, laptopID = laptopEntry.id.uuidString
         check(dispatched("Switch input to headset") == headsetID, "Prefix, connector and name select the entry")
         check(dispatched("Switch input headphones") == headsetID, "Every name of one microphone selects it")
         check(dispatched("Switch microphone to the MacBook Pro") == laptopID, "Prefix spelling, connector and multiword name")
-        check(dispatched("Switch input to headset. Switch input to laptop") == laptopID, "The last request wins")
+        check(dispatched("Switch input to headset. Switch input to laptop") == laptopID, "Both requests run in order; the last is the final input")
         check(dispatched("Switch input to desk") == deskEntry.id.uuidString, "A name can follow the command microphone")
         check(dispatched("Switch input to Scarlett") == nil, "An unconfigured name doesn't switch")
-        for text in ["Don't switch input to headset", "I said switch input to headset", "Switch audio to headset"] {
-            check(dispatched(text) == nil, "Negation, mention and other commands stay separate: " + text)
+        check(dispatched("Switch audio to headset") == nil, "Another command's prefix stays separate")
+        // LITERAL POLICY (Ethan, 6 December 2026): negation and mention no longer refuse a
+        // complete named input request. Formerly negative INPUT-N1. — Claude Opus 5.5
+        for text in ["Don't switch input to headset", "I said switch input to headset"] {
+            check(dispatched(text) == headsetID, "A literal complete named request counts where it occurs: " + text)
         }
 
         // Resolution is by exact UID, without a fallback device.
@@ -143,20 +155,24 @@ import CoreAudio
         sameDevice.microphones.append(SwitchInputMicrophone(names: ["Headset mic"], uid: headset.uid))
         check(sameDevice.issue(prefixes: input) == nil, "Nested names for one microphone are harmless")
 
-        // A bare phrase is accepted at utterance end only when it ends its sentence and no later named request supersedes it.
+        // A bare phrase is accepted at utterance end only when its name slot, up to the next complete
+        // configured command in the shared sequence, is empty (bar please/now) and no overlapping
+        // named request owns it. Written stops no longer bound the slot. — Claude Opus 5.5
         func bare(_ text: String) -> [Bool] {
-            let (words, starts) = StandaloneWake.tokenize(text)
+            let words = StandaloneWake.tokenize(text).0
+            let sequence = DirectCommandSequence(text: text, patterns: input + commands.map(\.pattern))
             return input[0].matches(in: words).sorted { $0.start < $1.start }.map {
-                SwitchInputNamedMicrophones.acceptsBarePhrase(words: words, sentenceStarts: starts, occurrence: $0.start..<$0.end,
-                                                              named: commands.map(\.pattern))
+                SwitchInputNamedMicrophones.acceptsBarePhrase(words: words, nextCommand: sequence.after($0.end),
+                                                              occurrence: $0.start..<$0.end, named: commands.map(\.pattern))
             }
         }
         check(bare("Switch input") == [true] && bare("Switch input please") == [true], "Bare phrase alone")
         check(bare("Switch input to headset") == [false], "A named request isn't also a bare one")
         check(bare("Switch input to Studio") == [false], "An unknown name never falls back")
-        check(bare("Switch input. Okay") == [true], "A later sentence doesn't hold the bare phrase")
+        check(bare("Switch input. Okay") == [false], "A written stop no longer closes the name slot; an unknown trailing word never falls back")
         check(bare("Switch input. Headset.") == [false], "A split named request still wins")
         check(bare("Switch input to headset. Switch input") == [false, true], "A later bare request after a named one counts")
+        check(bare("Switch input switch input to headset") == [true, false], "A later separate named request cannot erase an earlier bare one")
 
         namePluralChecks(check, named: named, input: input, owners: patterns, configuration: configuration,
                          headsetID: headsetID, laptopID: laptopID, devices: (headset.uid, builtIn.uid))
@@ -187,6 +203,9 @@ import CoreAudio
                   detector.poll(at: 1, phrase: first.pattern.text, similar: false, rejectNegated: true,
                                 patterns: commands.map(\.pattern), directOnly: true, embeddedCommand: true),
                   let index = detector.acceptedPatternIndex, commands.indices.contains(index) else { return nil }
+            check(!detector.poll(at: 2, phrase: first.pattern.text, similar: false, rejectNegated: true,
+                                 patterns: commands.map(\.pattern), directOnly: true, embeddedCommand: true),
+                  "The same named/plural input occurrence never replays")
             return commands[index].output
         }
         let saved = named
@@ -204,8 +223,11 @@ import CoreAudio
         check(Set(plain.map { PhraseList.key($0.pattern.text) }).isSubset(of: Set(plural.map { PhraseList.key($0.pattern.text) })),
               "Plurals only add phrases")
         check(named == saved && named.microphones[0].names == ["Headset", "Headphones"], "Saved names are never rewritten")
-        for text in ["Don't switch input to headsets", "I said switch input to headsets", "Switch audio to headsets", "Headsets are great"] {
-            check(dispatch(text, plural) == nil, "Negation, mention and other commands stay separate: " + text)
+        for text in ["Don't switch input to headsets", "I said switch input to headsets"] {
+            check(dispatch(text, plural) == headsetID, "The complete literal plural input phrase selects its exact device: " + text)
+        }
+        for text in ["Switch audio to headsets", "Headsets are great"] {
+            check(dispatch(text, plural) == nil, "A different prefix or a name without its command stays separate: " + text)
         }
 
         // Prefix plurals come from the prefix pattern's dictionaries; both combine. — Claude Opus 5.5

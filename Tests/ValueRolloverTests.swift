@@ -94,7 +94,10 @@ import Foundation
                     == (gap <= 2 ? [.relative(10)] : []),
                   "A final prefix uses the physical gap across a measured-pause reset, including its quiet credit: \(gap)")
         }
-        check(afterModelEnd("Spotify volume plus.", suffix: "ten", gap: 1).isEmpty, "A finalized sentence remains separate")
+        // LITERAL POLICY (R8 endUtterance change, recorded R9): a written stop no longer refuses a value that a
+        // real later word completes inside the measured gap; the recording endpoint still decides. UNRUN. — Claude Opus 5.5
+        check(afterModelEnd("Spotify volume plus.", suffix: "ten", gap: 1) == [.relative(10)],
+              "Literal policy: a written stop at an incomplete final no longer vetoes its measured completion")
         check(afterModelEnd("Spotify volume plus", suffix: "ten", gap: 1, hasTiming: false).isEmpty, "Missing word timing cannot revive an ended value prefix")
         check(afterModelEnd("Spotify volume plus ten", suffix: "three times", gap: 1).isEmpty, "A finalized relative amount cannot reopen")
         let command = split("Spotify", "volume plus ten")
@@ -108,17 +111,158 @@ import Foundation
               "Archived continuation retains the completed command before later discussion")
         check(split("Spotify", "volume fifty").map(\.value) == [.percent(50)], "Absolute amount shares continuation")
         check(split("Spotify", "Spotify volume plus ten").map(\.value) == [.relative(10)], "Fresh complete command wins over an unused prefix")
+        // LITERAL POLICY: the complete enabled phrase counts where it occurs, including after a mention,
+        // negation or quotation; only timing, grammar, claims and finalization decide. UNRUN. — Claude Opus 5.5
         for first in ["I said Spotify", "Don't Spotify", "The word Spotify", "We discussed Spotify", "\"Spotify\""] {
-            check(split(first, "volume plus ten").isEmpty, "Discussion or negation does not become a command: " + first)
+            check(split(first, "volume plus ten").map(\.value) == [.relative(10)], "Literal policy: a phrase after other words still counts: " + first)
         }
         check(split("Spotify", "volume plus ten", gap: 10).isEmpty, "Stale prefix fails original timing limits")
         check(split("Spotify", "volume plus ten", claim: true).isEmpty, "Already owned words do not carry")
         check(split("Spotify", "volume plus ten", active: []).isEmpty, "Disabled command does not complete")
         check(split("Spotify", "volume plus ten", hasClock: false).isEmpty, "Missing clock does not carry")
         check(split("Spotify volume plus ten", "volume plus ten").map(\.value) == [.relative(10)], "Completed relative command never carries or repeats")
-        check(split("Spotify", "volume plus ten tomorrow").isEmpty, "Qualified prose remains rejected")
+        // LITERAL POLICY: no sentence qualifier vetoes a complete value; “tomorrow” is not volume grammar, so
+        // the value ends before it. Expectation derived from source reading only, UNRUN. — Claude Opus 5.5
+        check(split("Spotify", "volume plus ten tomorrow").map(\.value) == [.relative(10)], "Literal policy: a later qualifier does not veto")
         check(split("Spotify", "volume plus one hundred five").isEmpty, "Invalid amount remains rejected")
         check(split("Spotify", "unrelated words").isEmpty, "Unrelated next context cannot complete")
+        // REGRESSION CTX-R9 (Astra finding 1, R9): an older malformed value prefix must not displace a later
+        // real owner at an actual soft reset or finalized rollover. The search selects the eligible owner while
+        // it searches, using the value owner's own parser (ValueArgumentContinuation, the same predicate
+        // GateModel installs); invalid earlier candidates are passed over. Synthetic words and measured synthetic
+        // clocks only; no detector effect, device, audio or app. UNRUN. — Claude Opus 5.5
+        do {
+            typealias Form = CommandRecognitionContext.Form
+            let setVolume = Form(words: ["set", "volume"], takesArgument: true,
+                                 argument: ValueArgumentContinuation.predicate(for: .outputVolumePhrase))
+            let untypedVolume = Form(words: ["set", "volume"], takesArgument: true)
+            let showChat = Form(words: ["show", "chat"], takesArgument: true, acceptsCommandWordsAsArgument: true)
+            let pauseVideo = Form(words: ["pause", "video"], takesArgument: false)
+            let byeChat = Form(words: ["bye", "chat"], takesArgument: false)
+            let devices = [Form(words: ["switch", "audio", "computer"], takesArgument: false, preservesDevicePause: true),
+                           Form(words: ["switch", "audio", "kitchen"], takesArgument: false, preservesDevicePause: true)]
+            let forms = [setVolume, showChat, pauseVideo, byeChat] + devices
+            // One measured context: words every 0.3 s from host 1.0 (decoder clock == host clock, anchor 0).
+            func heard(_ text: String) -> CommandRecognitionContext {
+                var view = CommandRecognitionContext()
+                let timed = spans(text, start: 1)
+                _ = view.update(text, timings: timed, capturedAt: timed.last!.end, inputTime: timed.last!.end)
+                return view
+            }
+            // The next fragment, `gap` seconds after the last frozen word, on a fresh decoder clock.
+            func resume(_ view: inout CommandRecognitionContext, _ text: String, lastEnd: Double, gap: Double) -> Bool {
+                let fresh = spans(text, start: 0.2)
+                return view.update(text, timings: fresh, capturedAt: lastEnd + gap + fresh.last!.end - fresh.first!.start,
+                                   inputTime: fresh.last!.end)
+            }
+            for title in ["Set volume nonsense. Show chat", "Set volume nonsense show chat"] {
+                let lastEnd = spans(title, start: 1).last!.end
+                for (next, label) in [("Pause video", "a command-like title"), ("Bye chat notes", "an End-like title")] {
+                    // Quiet soft reset (measured pause) and finalized provider rollover.
+                    for rollover in [false, true] {
+                        var view = heard(title)
+                        if rollover { view.endUtterance() }
+                        let kept = view.boundary(rollover: rollover, quiet: rollover ? nil : 0.8, forms: forms, titlePrefix: 3..<5)
+                        check(kept, "CTX-R9: the real Show chat title owner survives an older malformed value prefix (\(title), rollover \(rollover))")
+                        let joined = resume(&view, next, lastEnd: lastEnd, gap: 0.4)
+                        check(joined && view.prefixCount == 5 && view.text.hasSuffix("chat " + next),
+                              "CTX-R9: \(label) continues the protected title across the boundary (\(title), rollover \(rollover))")
+                    }
+                }
+                // The title rule is applied during the search itself: even a value form with no argument
+                // grammar cannot be chosen first and then filtered away.
+                var plain = heard(title)
+                check(plain.boundary(rollover: false, quiet: 0.8, forms: [untypedVolume, showChat], titlePrefix: 3..<5),
+                      "CTX-R9: the title start is found past an earlier candidate during the search (\(title))")
+                // Words newly claimed by an owner and a true discontinuity still reset.
+                var claimed = heard(title)
+                claimed.claim(3..<5)
+                check(!claimed.boundary(rollover: false, quiet: 0.8, forms: forms, titlePrefix: 3..<5),
+                      "CTX-R9: claimed title words are never carried (\(title))")
+                var discontinuity = heard(title)
+                check(!discontinuity.boundary(rollover: false, quiet: nil, forms: forms, titlePrefix: 3..<5),
+                      "CTX-R9: a true discontinuity still discards the view (\(title))")
+            }
+            // An invalid older value cannot erase a later named-device suffix, its device-pause join, or the
+            // required handoff deferral. Gap 5.0 s: only the device-pause allowance (quiet + phrase budget)
+            // accepts it; an ordinary continuation does not, so a stale value owner would have dropped it.
+            for text in ["Set volume nonsense. Switch audio", "Set volume nonsense switch audio"] {
+                let lastEnd = spans(text, start: 1).last!.end
+                var protected = heard(text)
+                check(protected.protectsHandoff(at: lastEnd + 4, forms: forms, pause: 2),
+                      "CTX-R9: a later device suffix keeps the installer handoff deferral (\(text))")
+                check(!protected.protectsHandoff(at: lastEnd + 30, forms: forms, pause: 2),
+                      "CTX-R9: the deferral still expires on the unchanged phrase budget (\(text))")
+                check(protected.boundary(rollover: false, quiet: 2, forms: forms),
+                      "CTX-R9: the device suffix is the selected unfinished owner (\(text))")
+                check(resume(&protected, "Computer", lastEnd: lastEnd, gap: 5.0) && protected.prefixCount == 5,
+                      "CTX-R9: “Computer” after a 5 s device pause joins the later device owner (\(text))")
+                // Without the value grammar the stale value prefix is still the first candidate; this shows
+                // what the argument predicate changes (no device-pause join).
+                var stale = heard(text)
+                _ = stale.boundary(rollover: false, quiet: 2, forms: [untypedVolume] + devices)
+                check(!resume(&stale, "Computer", lastEnd: lastEnd, gap: 5.0),
+                      "CTX-R9 control: an ungrammatical value form taken first loses the device-pause join (\(text))")
+            }
+            // The value owner's own continuation grammar: streaming and complete values stay unfinished.
+            let volumeArgument = ValueArgumentContinuation.predicate(for: .outputVolumePhrase)!
+            for tail in [[], ["to"], ["minus"], ["down", "by"], ["twenty"], ["twenty", "five"], ["ten", "percent"],
+                         ["ten", "per"], ["ten", "three", "times"], ["forty", "please"]] as [[String]] {
+                check(volumeArgument(tail[...]), "CTX-R9: a possible value stays an unfinished owner: \(tail)")
+            }
+            for tail in [["nonsense"], ["nonsense", "show", "chat"], ["ten", "show", "chat"], ["to", "kitchen"]] as [[String]] {
+                check(!volumeArgument(tail[...]), "CTX-R9: words that cannot be this value end the value owner: \(tail)")
+            }
+            let speedArgument = ValueArgumentContinuation.predicate(for: .setSpeedPhrase)!
+            check(speedArgument(["to"][...]) && speedArgument(["ultra"][...]) && !speedArgument(["ten"][...]) && !speedArgument(["nonsense", "show"][...]),
+                  "CTX-R9: Set speed uses its own named-choice grammar")
+            check(ValueArgumentContinuation.predicate(for: .showChatPhrase) == nil && ValueArgumentContinuation.predicate(for: .switchAppPhrase) == nil,
+                  "CTX-R9: titles and app names keep accepting any words")
+            // OWN-R9 (Astra finding 2 and the typed-value review): words already claimed across a value owner
+            // are never authority for a different owner's effect (GateModel.reserveSpeech refuses it); the
+            // claiming owner keeps its own revision path. A claim is admission evidence, not a proven write.
+            let output = PhraseSlot.outputVolumePhrase.rawValue, video = PhraseSlot.pauseVideoPhrase.rawValue
+            var claimedValue = heard("Set volume thirty")
+            claimedValue.claim(0..<3, action: output)
+            check(claimedValue.claimedAcrossCommandOwner(0..<3, action: video)
+                  && claimedValue.claimedAcrossCommandOwner(0..<1, action: video),
+                  "OWN-R9: value → fixed: another action cannot reserve words a value owner claimed")
+            check(!claimedValue.claimedAcrossCommandOwner(0..<3, action: output),
+                  "OWN-R9: the claiming value owner keeps its own revision path")
+            var claimedFixed = heard("Set volume forty")
+            claimedFixed.claim(0..<3, action: video)
+            check(claimedFixed.claimedAcrossCommandOwner(0..<3, action: output),
+                  "OWN-R9: fixed → value: a value cannot reserve words a fixed action already claimed")
+            var independent = heard("Set volume thirty pause video")
+            independent.claim(0..<3, action: output)
+            check(!independent.claimedAcrossCommandOwner(3..<5, action: video),
+                  "OWN-R9: truly later independent words stay eligible")
+            var ordinary = heard("Pause video next track")
+            ordinary.claim(0..<2, action: video)
+            check(ordinary.claimedAcrossCommandOwner(0..<2, action: PhraseSlot.nextTrackPhrase.rawValue)
+                  && !ordinary.claimedAcrossCommandOwner(2..<4, action: PhraseSlot.nextTrackPhrase.rawValue),
+                  "F2: a fixed owner's same audio cannot become another effect; disjoint commands stay eligible")
+            check(!claimedValue.claimedAcrossCommandOwner(0..<3, action: "sleepPhrase")
+                  && !claimedValue.claimedAcrossCommandOwner(0..<3, action: "customScript"),
+                  "OWN-R9: End keeps its priority and custom scripts keep their own owner rules")
+            // Mixed provenance: an unclocked first claim (no measured audio) revised with measured spans, and the
+            // converse (a measured claim revised with an unmeasured point). Both fall back to the claimed words,
+            // as claimed() does, without promoting a point to timing.
+            var unclocked = CommandRecognitionContext()
+            _ = unclocked.update("Set volume thirty", timings: spans("Set volume thirty", start: 1), capturedAt: nil, inputTime: nil)
+            unclocked.claim(0..<3, action: output)
+            let measuredRevision = spans("Set volume forty", start: 1)
+            _ = unclocked.update("Set volume forty", timings: measuredRevision, capturedAt: measuredRevision.last!.end,
+                                 inputTime: measuredRevision.last!.end)
+            check(unclocked.claimedAcrossCommandOwner(0..<3, action: video),
+                  "OWN-R9: an unclocked value claim still guards its measured revision")
+            var measuredFirst = heard("Set volume thirty")
+            measuredFirst.claim(0..<3, action: output)
+            let pointRevision: [(word: String, start: Double, end: Double)] = [("set", 1.0, 1.2), ("volume", 1.3, 1.5), ("forty", 1.6, 1.6)]
+            _ = measuredFirst.update("Set volume forty", timings: pointRevision, capturedAt: 1.6, inputTime: 1.6)
+            check(measuredFirst.claimedAcrossCommandOwner(0..<3, action: video),
+                  "OWN-R9: a measured value claim still guards an unmeasured revision")
+        }
         func shared<Value>(_ detector: SpokenValuePhrase<Value>, _ first: String, _ second: String, prefix: PhrasePattern) -> [Value] {
             exercise(detector, prefix: prefix, first: first, second: second).map(\.value)
         }

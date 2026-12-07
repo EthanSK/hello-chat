@@ -42,40 +42,59 @@ struct CustomScriptPhrases {
         commands[PhraseList.key(utterance)]
     }
 
-    // Ethan can say the same command twice to help recognition. The whole
-    // run must consist of exact aliases of one saved command, with no other words.
-    func repeatedAttempt(in text: String) -> CustomCommandUtterance? {
-        let words = PhraseMatcher.words(text)
-        guard words.count >= 2, command(for: text) == nil else { return nil }
-        var context = StandaloneWake()
-        context.update(text, at: 0)
-        let sentenceEnds = context.sentenceStarts
-
-        func prefixes(at start: Int) -> [(end: Int, command: Command)] {
-            let stop = sentenceEnds.first(where: { $0 > start }) ?? words.count
-            var key = ""
-            var found: [(Int, Command)] = []
-            for index in start..<stop {
-                key += words[index]
-                if key.count > longestKey { break }
-                if let command = commands[key] { found.append((index + 1, command)) }
-            }
-            return found
-        }
-
-        for first in prefixes(at: 0) where first.end < words.count {
-            var reachable: Set<Int> = [first.end]
-            for start in first.end..<words.count where reachable.contains(start) {
-                for next in prefixes(at: start) where next.command == first.command {
-                    if next.end == words.count {
-                        return .init(words[start..<next.end].joined(separator: " "), wordRange: start..<next.end)
-                    }
-                    reachable.insert(next.end)
-                }
-            }
-        }
-        return nil
+    // R11 CUST-N1 (Astra r10p1 custom occurrence acceptance): every complete saved phrase inside a
+    // run of whole words, with its exact word range. The unit is the stored compact key of one
+    // configured phrase: never a substring of a word, never the surrounding utterance, never a
+    // guessed word. command(for:) keeps its exact whole-key meaning for settings and conflicts.
+    // Leftmost first, then the longest exact key whose words `fits` (the caller's real timing
+    // rule, the shared 1–2 s articulation limit), bounded by the registry's longest key. Spoken
+    // words never become script arguments.
+    //
+    // REGRESSION CUST-R12 (Ethan's literal policy; GPT-6.2 Astra r11 F3): two distinct complete
+    // occurrences are two runs. The former adjacent-alias collapse (one attempt for “fixture lamp
+    // fixture lamp” unless 0.72 s apart) and the 0.72 s cut of the longest key (Lamp over Lamp
+    // Bright although Lamp Bright fits) are removed: a gap between valid words is not evidence of
+    // intent, and no silence threshold merges disjoint occurrences. A longer complete key still owns
+    // its shorter prefix when its own words fit. Only the same recorded occurrence republished is
+    // refused, by its claim/audio ledger, never by this scan. — Claude Opus 5.5
+    struct Occurrence: Equatable {
+        let range: Range<Int>
+        let command: Command
     }
+    func occurrences(in words: [String], from lower: Int = 0, fits: (Range<Int>) -> Bool = { _ in true }) -> [Occurrence] {
+        guard longestKey > 0 else { return [] }
+        var found: [Occurrence] = []
+        var start = max(0, lower)
+        while start < words.count {
+            var key = "", end = start
+            var best: (end: Int, command: Command)?
+            while end < words.count {
+                key += words[end]; end += 1
+                if key.count > longestKey { break }
+                if let command = commands[key], fits(start..<end) { best = (end, command) }
+            }
+            guard let best else { start += 1; continue }
+            found.append(Occurrence(range: start..<best.end, command: best.command))
+            start = best.end
+        }
+        return found
+    }
+    // A delivered utterance with no word clock (a recording check, a provider without spans): the
+    // same scan as text, which is the shared text-only convention (PhraseMatcher.closeInTime with
+    // no timings). An utterance that is itself one exact saved phrase is returned unchanged.
+    func textOccurrences(in utterance: CustomCommandUtterance) -> [CustomCommandUtterance] {
+        if command(for: utterance.text) != nil { return [utterance] }
+        let words = PhraseMatcher.words(utterance.text), offset = utterance.wordRange.lowerBound
+        guard words.count == utterance.wordRange.count else { return [] }
+        return occurrences(in: words).map {
+            CustomCommandUtterance(words[$0.range].joined(separator: " "),
+                                   wordRange: (offset + $0.range.lowerBound)..<(offset + $0.range.upperBound))
+        }
+    }
+
+    // R12: `repeatedAttempt` (a whole run of one command's aliases as ONE attempt, ahead of every
+    // other rule) is removed with its listener hook. Saying a command twice now runs it twice; see
+    // CUST-R12 above. — Claude Opus 5.5
 
     static func load(from file: URL = file) throws -> Self {
         guard FileManager.default.fileExists(atPath: file.path) else { return try .init() }
@@ -310,6 +329,8 @@ struct CustomScriptCheck: Equatable {
 struct CustomSpeechFinals {
     private var lastEnd = -Double.infinity
 
+    // R12: the end of the audio already run, so a scan resumes after it. — Claude Opus 5.5
+    var acceptedThrough: Double { lastEnd }
     // Apple final results may be repeated or revised for the same span. Only a new span can run a script. — GPT-6.2 Sol
     mutating func accept(start: Double, end: Double) -> Bool {
         guard start.isFinite, end.isFinite, end > start, start + 1e-6 >= lastEnd else { return false }
@@ -332,7 +353,9 @@ struct TimedCustomSpeech {
     // Nemotron emits word spans on an encoder clock. Live-style fixtures put
     // up to 640 ms between the two words of one command. Punctuation can still
     // close the sentence when it shares a frame with the first following word.
-    private static let groupGap = 0.72
+    // R12: only the registry-less grouping below still uses this gap; the saved-phrase scan no
+    // longer cuts or merges occurrences at it. — Claude Opus 5.5
+    static let groupGap = 0.72
     private struct Segment {
         let utterance: CustomCommandUtterance?
         let start: Double
@@ -341,33 +364,70 @@ struct TimedCustomSpeech {
 
     private var pending: [Segment] = []
     private var finals = CustomSpeechFinals()
+    // REGRESSION CUST-LEDGER (R12; GPT-6.2 Astra r11 F3). Three counters could lose or replay
+    // speech. `hasTimings` stayed true after one measured partial, so an unaligned surrounding
+    // final skipped the text path while its pending match had been cleared: now it describes the
+    // latest update. `usedFallback` ended every later custom command of the context after one
+    // fallback: now that emission joins the ledger below and only its own words are spent. The
+    // `emittedWords` index skipped fresh speech when an editable prefix shrank: with an aligned
+    // measured clock the scan now resumes after the audio already run (the physical ledger,
+    // CustomSpeechFinals); without one, only when the words through the last emission are
+    // unchanged. An edited prefix with no clock cannot tell a re-finalized old occurrence from a
+    // new one and stays refused, as the former rule refused it. No time is invented and arrival
+    // points are never promoted to measured evidence (update requires real spans). — Claude Opus 5.5
     private var hasTimings = false
-    private var usedFallback = false
     private var emittedMatch = false
-    // Words of this recognition context already covered by an emitted command, plus the
-    // latest aligned timings, so a quiet final's later command can be named and checked
-    // against the same audio identity as timed groups. — Claude Opus 5.5
-    private var emittedWords = 0
+    private var emittedPrefix: [String] = []
+    private var untimedEmission = false
+    private var emittedWords: Int { emittedPrefix.count }
     private var alignedTimings: [(word: String, start: Double, end: Double)] = []
+
+    private func freshStart(_ words: [String], timings: [(word: String, start: Double, end: Double)]?) -> Int? {
+        guard emittedMatch else { return 0 }
+        let wordLedger = words.starts(with: emittedPrefix) ? emittedPrefix.count : nil
+        guard let timings, timings.count == words.count else { return wordLedger }
+        let audio = timings.firstIndex { $0.start + 1e-6 >= finals.acceptedThrough } ?? words.count
+        guard untimedEmission else { return audio }
+        return wordLedger.map { max($0, audio) }
+    }
+    private mutating func recordUntimed(_ words: [String], through end: Int) {
+        emittedMatch = true; untimedEmission = true
+        emittedPrefix = Array(words.prefix(end))
+    }
 
     // Nemotron's token clock can identify a pause when room noise prevents the
     // microphone from going quiet. Keep the same standalone pause and require real spans. — GPT-6.2 Sol
     mutating func update(_ text: String, timings: [(word: String, start: Double, end: Double)]?,
-                         matches: (String) -> Bool = { _ in false },
-                         repeats: (String) -> CustomCommandUtterance? = { _ in nil }, registry: CustomScriptPhrases? = nil) {
+                         matches: (String) -> Bool = { _ in false }, registry: CustomScriptPhrases? = nil) {
         let words = PhraseMatcher.words(text)
         let range = words.indices
         guard let timings, timings.map(\.word) == words,
               DesktopSpeechBoundaries.hasAudioSpans(timings, in: range) else {
             pending.removeAll()
             alignedTimings = []
+            hasTimings = false
             return
         }
         hasTimings = true
         alignedTimings = timings
-        if let attempt = repeats(text) {
-            // Reserve the full acoustic span, even though only the last alias is highlighted.
-            pending = [Segment(utterance: attempt, start: timings[0].start, end: timings.map(\.end).max()!)]
+        // R11 CUST-N1 / R12: with the saved registry, the pending units are the complete saved
+        // phrases themselves, found in the fresh aligned words, each with its exact range. Written
+        // stops, quotation, acoustic sentence roots and group gaps neither group nor split them;
+        // only the shared articulation rule (PhraseMatcher.closeInTime, so measured 1–2 s gaps
+        // inside one phrase still count) does, for a whole text that is one saved phrase exactly as
+        // for one inside longer speech. Quiet finality (completed below) and the audio identity are
+        // unchanged, so a revised or re-primed frame of the same recording is admitted once, while
+        // two spoken occurrences are two. A whole saved phrase whose clock is distorted waits for
+        // the quiet-final exception below. — Claude Opus 5.5
+        if let registry, registry.longestKey > 0 {
+            guard let fresh = freshStart(words, timings: timings) else { pending = []; return }
+            let found = registry.occurrences(in: words, from: fresh,
+                fits: { PhraseMatcher.closeInTime(start: $0.lowerBound, end: $0.upperBound, tokens: words, timings: timings) })
+            pending = found.map { occurrence in
+                let run = timings[occurrence.range]
+                return Segment(utterance: CustomCommandUtterance(words[occurrence.range].joined(separator: " "), wordRange: occurrence.range),
+                               start: run.first!.start, end: run.map(\.end).max()!)
+            }
             return
         }
         var context = StandaloneWake()
@@ -407,32 +467,23 @@ struct TimedCustomSpeech {
             index = chosen
             segmentEnds.append(boundaries[index])
         }
+        // LITERAL POLICY (Ethan, 6 December 2026): a saved script phrase counts where it is
+        // spoken. The former negation, left/right reference-word, quotation and direct-address
+        // vetoes are removed. A saved phrase inside a quotation, a negative sentence or
+        // played-back speech can now run its script. R11: with a registry, the exact saved span
+        // inside longer speech comes from the occurrence scan above; this grouping remains only
+        // for a whole text that is one saved phrase and for callers without a registry.
+        // — Claude Opus 5.5
         pending = zip(segmentEnds, segmentEnds.dropFirst()).map { start, end in
             let spans = timings[start..<end]
-            let lead = words.prefix(start)
-            let negated = lead.last.map(["no", "not", "never", "dont"].contains) == true
-                || lead.suffix(2).elementsEqual(["don", "t"])
-            // A hesitation in a reference is shorter than a new utterance.
-            let leftReference = start > 0 && timings[start].start - timings[start - 1].end < SpeechOnset.pauseSeconds
-                && ["say", "said", "saying", "called", "named", "mention", "mentioned",
-                    "example", "phrase", "word", "words", "spelling", "the", "your", "my"].contains(words[start - 1])
-            let rightReference = end < words.count && timings[end].start - timings[end - 1].end < SpeechOnset.pauseSeconds
-                && (["phrase", "command", "spelling", "is", "was", "works", "worked", "should"].contains(words[end])
-                    || words[end - 1] == "but"
-                    || (words[end - 1] == "both" && words[end] == "times"))
-            let direct = context.permitsDirectCommand(in: start..<end)
-                && !negated && !leftReference && !rightReference
-                && !DesktopSpeechBoundaries.introducesQuotation(words: words, before: start, sentences: [])
-            let utterance = direct ? CustomCommandUtterance(words[start..<end].joined(separator: " "), wordRange: start..<end) : nil
-            return Segment(utterance: utterance,
+            return Segment(utterance: CustomCommandUtterance(words[start..<end].joined(separator: " "), wordRange: start..<end),
                            start: spans.first!.start, end: spans.map(\.end).max()!)
         }
     }
 
     mutating func completed(through decodedTime: Double, quietFinals: [CustomCommandUtterance],
                             matches: (String) -> Bool = { _ in true },
-                            repeats: (String) -> CustomCommandUtterance? = { _ in nil }) -> [CustomCommandUtterance] {
-        guard !usedFallback else { return [] }
+                            registry: CustomScriptPhrases? = nil) -> [CustomCommandUtterance] {
         // The recognizer's quiet final can contain one exact command even when the
         // token clock split its words. Never re-run a previously emitted
         // matching group from the same recognition context.
@@ -441,26 +492,22 @@ struct TimedCustomSpeech {
         // rest of the context, and a fallback disabled every later command in it. Only words
         // after an emitted command are eligible now, and the same audio identity as timed
         // groups refuses replays. Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
+        // R12: the exception keeps its finality and audio identity, without a sentence veto: a
+        // quiet final that is exactly one saved phrase with a written stop inside it (“Fixture.
+        // Lamp.”) counts, as the same words always did inside longer speech. — Claude Opus 5.5
         let unheard = quietFinals.compactMap { unemitted($0) }
         if let exact = unheard.first(where: { matches($0.utterance.text) }) {
-            var context = StandaloneWake()
-            context.update(exact.utterance.text, at: 0)
-            let wordCount = PhraseMatcher.words(exact.utterance.text).count
-            if !context.sentenceStarts.contains(where: { $0 > 0 && $0 < wordCount }) {
-                return emitFallback(exact.utterance, covering: exact.utterance.wordRange, finalWords: exact.finalWords)
-            }
-        }
-        for final in unheard {
-            guard let repeated = repeats(final.utterance.text) else { continue }
-            let offset = final.utterance.wordRange.lowerBound
-            let attempt = offset == 0 ? repeated : CustomCommandUtterance(repeated.text,
-                wordRange: (repeated.wordRange.lowerBound + offset)..<(repeated.wordRange.upperBound + offset))
-            // Reserve the whole repeated run, as the timed path does.
-            return emitFallback(attempt, covering: final.utterance.wordRange, finalWords: final.finalWords)
+            return emitFallback(exact.utterance, finalWords: exact.finalWords)
         }
         if !hasTimings {
-            usedFallback = !quietFinals.isEmpty
-            return []
+            // R11 CUST-N1 / R12: no aligned word clock for the latest words, so the complete saved
+            // phrases inside the quiet final count as text (the shared text-only convention), each
+            // with its exact range. They join the word ledger; later words of this context stay
+            // eligible. — Claude Opus 5.5
+            guard let registry, let final = unheard.first else { return [] }
+            let found = registry.textOccurrences(in: final.utterance)
+            if let last = found.last { recordUntimed(final.finalWords, through: last.wordRange.upperBound) }
+            return found
         }
         var outputs: [CustomCommandUtterance] = []
         while let first = pending.first,
@@ -469,7 +516,7 @@ struct TimedCustomSpeech {
             if let utterance = first.utterance, matches(utterance.text),
                finals.accept(start: first.start, end: first.end) {
                 emittedMatch = true
-                emittedWords = max(emittedWords, utterance.wordRange.upperBound)
+                emittedPrefix = alignedTimings.prefix(utterance.wordRange.upperBound).map(\.word)
                 outputs.append(utterance)
             }
         }
@@ -477,30 +524,32 @@ struct TimedCustomSpeech {
     }
 
     // A quiet final's words not yet covered by an emitted command. Before any command it is
-    // the whole final, as before. Afterwards it is only the words after that command, and
+    // the whole final, as before. Afterwards it is only its fresh words (freshStart), and
     // only for a whole-context final, which is what Nemotron reports. — Claude Opus 5.5
     private func unemitted(_ final: CustomCommandUtterance) -> (utterance: CustomCommandUtterance, finalWords: [String])? {
         let words = PhraseMatcher.words(final.text)
         guard emittedMatch else { return (final, words) }
-        guard final.wordRange.lowerBound == 0, emittedWords > 0, emittedWords < words.count else { return nil }
-        return (CustomCommandUtterance(words[emittedWords...].joined(separator: " "), wordRange: emittedWords..<words.count), words)
+        guard final.wordRange.lowerBound == 0,
+              let cut = freshStart(words, timings: alignedTimings.map(\.word) == words ? alignedTimings : nil),
+              cut < words.count else { return nil }
+        guard cut > 0 else { return (final, words) }
+        return (CustomCommandUtterance(words[cut...].joined(separator: " "), wordRange: cut..<words.count), words)
     }
 
     // Record a fallback's audio span with the same identity rule as timed groups, so neither
-    // path can replay it while later groups in this context still run. Without aligned spans
-    // for the same words, keep the previous rule: one fallback ends this context's custom
-    // commands. — Claude Opus 5.5
-    private mutating func emitFallback(_ utterance: CustomCommandUtterance, covering span: Range<Int>,
-                                       finalWords: [String]) -> [CustomCommandUtterance] {
+    // path can replay it while later groups in this context still run. Without aligned spans for
+    // the same words it joins the word ledger (R12; formerly it ended the context). — Claude Opus 5.5
+    private mutating func emitFallback(_ utterance: CustomCommandUtterance, finalWords: [String]) -> [CustomCommandUtterance] {
+        let span = utterance.wordRange
         guard alignedTimings.map(\.word) == finalWords, span.lowerBound >= 0, span.upperBound <= alignedTimings.count,
               DesktopSpeechBoundaries.hasAudioSpans(alignedTimings, in: span) else {
-            usedFallback = true
+            recordUntimed(finalWords, through: span.upperBound)
             return [utterance]
         }
         let spans = alignedTimings[span]
         guard finals.accept(start: spans.first!.start, end: spans.map(\.end).max()!) else { return [] }
         emittedMatch = true
-        emittedWords = max(emittedWords, span.upperBound)
+        emittedPrefix = Array(finalWords.prefix(span.upperBound))
         return [utterance]
     }
 }

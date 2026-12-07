@@ -2,18 +2,129 @@ import Foundation
 
 @main enum StandaloneWakeTests {
     static func main() {
+        // LITERAL POLICY (Ethan, 6 December 2026): mention, negation, a following word and reports no
+        // longer decide; every row containing the complete phrase opens. — Claude Opus 5.5
         for (words, shouldShow) in [("show voice", true), ("please show voice", true),
-                                     ("I said show voice", false), ("don't show voice", false),
-                                     ("show voice settings", false), ("Show voice. Now continue", true),
+                                     ("I said show voice", true), ("don't show voice", true),
+                                     ("show voice settings", true), ("Show voice. Now continue", true),
                                      ("Now show voice. Now continue", true),
-                                     ("I'm also separating show voice crime shows", false),
-                                     ("H chat detected show voice but it didn't", false)] {
+                                     ("I'm also separating show voice crime shows", true),
+                                     ("H chat detected show voice but it didn't", true),
+                                     ("show", false), ("voice show", false)] {
             var detector = StandaloneWake()
             detector.audio(level: 0.2, seconds: 0.1)
             detector.update(words, at: 1)
             let phrase = PhraseSlot.showVoicePhrase.defaultText
             precondition(detector.poll(at: 1, phrase: phrase, similar: false, rejectNegated: true, directOnly: true) == shouldShow)
             precondition(!detector.poll(at: 2, phrase: phrase, similar: false, rejectNegated: true, directOnly: true))
+        }
+        // LITERAL POLICY shared ownership, directly on DirectCommandSequence and in both pattern
+        // orders: exact beats approximate on the same words, a longer complete target owns the
+        // shorter phrase inside it, a real equal claim by two actions is a conflict for both, and
+        // separate commands stay independent. Synthetic text only. — Claude Opus 5.5
+        do {
+            let zoomIn = PhrasePattern(text: "Zoom in", similar: false, slot: .zoomInPhrase)
+            let zoomOut = PhrasePattern(text: "Zoom out", similar: false, slot: .zoomOutPhrase)
+            let musicSpelling = PhrasePattern(text: "Pause music", similar: true,
+                dictionaries: PhraseDictionaries([PhraseList.key("Pause music"): ["Zoom in"]]), slot: .pauseMusicPhrase)
+            let bareRestore = PhrasePattern(text: "Unmute", similar: false, slot: .unsilencePhrase)
+            let microphone = PhrasePattern(text: "Unmute Chat", similar: false, slot: .unmutePhrase)
+            let musicTie = PhrasePattern(text: "Hush it", similar: false, slot: .pauseMusicPhrase)
+            let videoTie = PhrasePattern(text: "Hush it", similar: false, slot: .pauseVideoPhrase)
+            for patterns in [[zoomIn, zoomOut, musicSpelling, bareRestore, microphone, musicTie, videoTie],
+                             [videoTie, musicTie, microphone, bareRestore, musicSpelling, zoomOut, zoomIn]] {
+                let exact = DirectCommandSequence(text: "zoom in", patterns: patterns)
+                precondition(exact.ownership(of: 0..<2, owner: zoomIn.ownerKey) == .owned, "An exact phrase owns its words")
+                precondition(exact.ownership(of: 0..<2, owner: musicSpelling.ownerKey) == .elsewhere,
+                             "Another action's approximate spelling of the same words loses")
+                let contained = DirectCommandSequence(text: "unmute chat", patterns: patterns)
+                precondition(contained.ownership(of: 0..<2, owner: microphone.ownerKey) == .owned, "The longer complete target owns its span")
+                precondition(contained.ownership(of: 0..<1, owner: bareRestore.ownerKey) == .elsewhere,
+                             "The shorter phrase inside it does not also run")
+                let bare = DirectCommandSequence(text: "unmute the tv", patterns: patterns)
+                precondition(bare.ownership(of: 0..<1, owner: bareRestore.ownerKey) == .owned, "Without a longer target the bare phrase is its own")
+                let tie = DirectCommandSequence(text: "hush it", patterns: patterns)
+                precondition(tie.ownership(of: 0..<2, owner: musicTie.ownerKey) == .conflict
+                             && tie.ownership(of: 0..<2, owner: videoTie.ownerKey) == .conflict,
+                             "A real equal claim by two different actions runs neither")
+                let separate = DirectCommandSequence(text: "zoom in zoom out", patterns: patterns)
+                precondition(separate.ownership(of: 0..<2, owner: zoomIn.ownerKey) == .owned
+                             && separate.ownership(of: 2..<4, owner: zoomOut.ownerKey) == .owned,
+                             "Independent non-overlapping commands both keep their words")
+            }
+        }
+        // ORDER-R9 (Astra finding 4): the production frame queue runs starts in word order whatever
+        // order the families were polled in, keeps polling order for equal positions, and runs each
+        // start exactly once. Inert closures only. UNRUN. — Claude Opus 5.5
+        do {
+            for (polled, expected) in [([(2, "next track"), (0, "pause music")], ["pause music", "next track"]),
+                                       ([(0, "next track"), (2, "pause music")], ["next track", "pause music"]),
+                                       ([(4, "mute"), (0, "music"), (2, "show chat"), (0, "music alias")], ["music", "music alias", "show chat", "mute"])] {
+                var queue = SpokenStartQueue(), started: [String] = []
+                for (position, name) in polled { queue.add(at: position) { started.append(name) } }
+                precondition(queue.positions == polled.map { $0.0 }.sorted(), "Queued positions are reported in start order")
+                queue.drain()
+                precondition(started == expected, "Starts run in shared word order, stable for equal words: \(started)")
+                precondition(queue.isEmpty, "A drained queue is empty")
+                queue.drain()
+                precondition(started == expected, "A start never runs twice")
+            }
+        }
+        // REGRESSION SAME-R9 (Astra R9 same-owner alias review): a stock “Pause music” and a user's
+        // “Pause music now” alias are one action. One spoken occurrence starts once, keeping the
+        // complete target (where a count attaches); a word that grows the same audio adds nothing;
+        // genuinely separate occurrences start separately. Both alias orders, measured and unmeasured
+        // spans, through the real detector with GateModel's collected occurrences. Inert ranges only;
+        // no player, key or cue. UNRUN. — Claude Opus 5.5
+        do {
+            let stock = PhrasePattern(text: "Pause music", similar: false, slot: .pauseMusicPhrase)
+            let alias = PhrasePattern(text: "Pause music now", similar: false, slot: .pauseMusicPhrase)
+            let play = PhrasePattern(text: "Play music", similar: false, slot: .playMusicPhrase)
+            let end = PhrasePattern(text: "Bye chat", similar: false, ending: true, slot: .sleepPhrase)
+            func spans(_ text: String) -> [(word: String, start: Double, end: Double)] {
+                PhraseMatcher.words(text).enumerated().map { ($0.element, 1 + Double($0.offset) * 0.3, 1.2 + Double($0.offset) * 0.3) }
+            }
+            func started(_ frames: [String], _ patterns: [PhrasePattern], measured: Bool, endAt: Int? = nil) -> [Range<Int>] {
+                var detector = StandaloneWake(), result: [Range<Int>] = []
+                for (index, text) in frames.enumerated() {
+                    let time = Double(index + 2), timings = measured ? spans(text) : nil
+                    detector.audio(level: 0.2, seconds: 0.1, at: time)
+                    detector.update(text, at: time, timings: timings,
+                                    commandSequence: DirectCommandSequence(text: text, timings: timings, patterns: patterns + [end]))
+                    if endAt == index { detector.cancelPending(patterns: patterns, endPatterns: [end]) }
+                    if detector.poll(at: time, phrase: patterns[0].text, similar: false, patterns: patterns, collectOccurrences: true) {
+                        result += detector.occurrences.map(\.words)
+                    }
+                }
+                return result
+            }
+            for patterns in [[stock, alias, play], [alias, stock, play], [play, alias, stock]] {
+                for measured in [false, true] {
+                    let label = "\(patterns.map(\.text)) measured \(measured)"
+                    precondition(started(["Pause music now"], patterns, measured: measured) == [0..<3],
+                                 "SAME-R9: one occurrence starts once on the complete alias (\(label))")
+                    precondition(started(["Pause music now three times"], patterns, measured: measured) == [0..<3],
+                                 "SAME-R9: the count follows the complete target (\(label))")
+                    precondition(started(["Pause music", "Pause music now", "Pause music now."], patterns, measured: measured) == [0..<2],
+                                 "SAME-R9: the same audio growing by a word adds no second start (\(label))")
+                    precondition(started(["Pause music now", "Pause music"], patterns, measured: measured) == [0..<3],
+                                 "SAME-R9: a shrinking revision of the same audio adds no start (\(label))")
+                    precondition(started(["Pause music now. Pause music"], patterns, measured: measured) == [0..<3, 3..<5],
+                                 "SAME-R9: two genuinely separate occurrences start twice (\(label))")
+                    precondition(started(["Pause music", "Pause music. Pause music now"], patterns, measured: measured) == [0..<2, 2..<5],
+                                 "SAME-R9: a later separate alias occurrence still starts once (\(label))")
+                    precondition(started(["Pause music play music"], patterns, measured: measured) == [0..<2, 2..<4],
+                                 "SAME-R9: nonoverlapping commands of one action stay separate (\(label))")
+                    // End withdraws exactly the earlier collapsed occurrence; its count matches poll's.
+                    precondition(started(["Pause music now bye chat pause music"], patterns, measured: measured, endAt: 0) == [5..<7],
+                                 "SAME-R9: End's withdrawal count matches the collapsed occurrences (\(label))")
+                }
+            }
+            // A trigger that takes a spoken argument is never collapsed here; its own argument decides.
+            let setVolume = PhrasePattern(text: "Set volume", similar: false, slot: .outputVolumePhrase)
+            let setVolumeTo = PhrasePattern(text: "Set volume to", similar: false, slot: .outputVolumePhrase)
+            precondition(started(["Set volume to forty"], [setVolume, setVolumeTo], measured: false) == [0..<2, 0..<3],
+                         "SAME-R9: value triggers keep every prefix occurrence for their own parser")
         }
         var successiveShow = StandaloneWake()
         let showPhrase = PhraseSlot.showVoicePhrase.defaultText
@@ -69,10 +180,15 @@ import Foundation
             expect(musicPoll(&detector), "A direct music phrase is accepted")
             expect(!musicPoll(&detector, at: 2), "Polling the same occurrence never toggles twice")
         }
-        for text in ["I said play music", "Don't pause music", "The pause music phrase", "Play video", "Pause video", "Play music later"] {
+        for text in ["I said play music", "Don't pause music", "The pause music phrase", "Play music later"] {
             var detector = StandaloneWake()
             detector.audio(level: 0.2, seconds: 0.1); detector.update(text, at: 1)
-            expect(!musicPoll(&detector), "Music rejects discussion, negation, trailing plans and video commands: \(text)")
+            expect(musicPoll(&detector), "LITERAL: a music phrase counts in discussion, negation or a plan: \(text)")
+        }
+        for text in ["Play video", "Pause video", "pause", "music"] {
+            var detector = StandaloneWake()
+            detector.audio(level: 0.2, seconds: 0.1); detector.update(text, at: 1)
+            expect(!musicPoll(&detector), "A different or incomplete command never toggles music: \(text)")
         }
         var revisedMusic = StandaloneWake()
         revisedMusic.audio(level: 0.2, seconds: 0.1)
@@ -99,7 +215,7 @@ import Foundation
         var revisedOccurrences = StandaloneWake()
         revisedOccurrences.audio(level: 0.2, seconds: 0.1, at: 2)
         revisedOccurrences.update("I said mute chat. Mute chat", at: 1, timings: [("i", 0, 0.1), ("said", 0.1, 0.2), ("mute", 0.2, 0.3), ("chat", 0.3, 0.4), ("mute", 1, 1.1), ("chat", 1.1, 1.2)])
-        expect(revisedOccurrences.poll(at: 1, phrase: "Mute Chat", similar: true, rejectNegated: true), "The direct occurrence after a mention is accepted")
+        expect(revisedOccurrences.poll(at: 1, phrase: "Mute Chat", similar: true, rejectNegated: true), "LITERAL: the first occurrence, after “I said”, is accepted")
         revisedOccurrences.update("Mute chat", at: 2, timings: [("mute", 1, 1.1), ("chat", 1.1, 1.2)])
         expect(!revisedOccurrences.poll(at: 2, phrase: "Mute Chat", similar: true, rejectNegated: true), "Removing earlier words cannot replay the old occurrence")
         revisedOccurrences.update("Mute chat. Mute chat", at: 3, timings: [("mute", 1, 1.1), ("chat", 1.1, 1.2), ("mute", 3, 3.1), ("chat", 3.1, 3.2)])
@@ -121,10 +237,15 @@ import Foundation
             expect(detector.poll(at: 1.6, phrase: "unsilence chat", similar: true, rejectNegated: true), "Observed real-word variants activate after the pause")
             expect(!detector.poll(at: 2, phrase: "unsilence chat", similar: true, rejectNegated: true), "A variant fires only once")
         }
-        for text in ["do not unsilenced chat", "I said unsilenced chat", "the unsilenced chat command", "silenced chat", "unmute chat"] {
+        for text in ["do not unsilenced chat", "I said unsilenced chat"] {
             var detector = StandaloneWake(requiredPause: 0.6)
             detector.audio(level: 0.2, seconds: 0.1); detector.update(text, at: 1); detector.audio(level: 0, seconds: 0.6)
-            expect(!detector.poll(at: 1.6, phrase: "unsilence chat", similar: true, rejectNegated: true), "Variants preserve negation, mention and direction boundaries")
+            expect(detector.poll(at: 1.6, phrase: "unsilence chat", similar: true, rejectNegated: true), "LITERAL: a variant counts after negation or mention: \(text)")
+        }
+        for text in ["the unsilenced chat command", "silenced chat", "unmute chat"] {
+            var detector = StandaloneWake(requiredPause: 0.6)
+            detector.audio(level: 0.2, seconds: 0.1); detector.update(text, at: 1); detector.audio(level: 0, seconds: 0.6)
+            expect(!detector.poll(at: 1.6, phrase: "unsilence chat", similar: true, rejectNegated: true), "The configured pause and direction still refuse: \(text)")
         }
         for phrase in ["Hello Chat", "Bye Chat", "Mute Chat", "Unmute Chat", "Silent Chat", "Silence Chat", "Unsilenced Chat"] {
             var immediate = StandaloneWake()
@@ -134,13 +255,11 @@ import Foundation
             expect(immediate.poll(at: 1, phrase: configured, similar: true, rejectNegated: true, ending: phrase == "Bye Chat"), "Trial accepts the complete recognized phrase without a quiet frame")
             expect(!immediate.poll(at: 1, phrase: configured, similar: true, rejectNegated: true, ending: phrase == "Bye Chat"), "Immediate mode retains occurrence deduplication")
         }
-        for text in ["do not mute chat", "I said unsilenced chat", "the silence chat command"] {
+        for (text, phrase) in [("do not mute chat", "Mute Chat"), ("I said unsilenced chat", "Unsilence Chat"), ("the silence chat command", "Silence Chat")] {
             var immediate = StandaloneWake()
             immediate.audio(level: 0.2, seconds: 0.1)
             immediate.update(text, at: 1)
-            for phrase in ["Mute Chat", "Silence Chat", "Unsilence Chat"] {
-                expect(!immediate.poll(at: 1, phrase: phrase, similar: true, rejectNegated: true), "Immediate mode keeps mention and negation filters")
-            }
+            expect(immediate.poll(at: 1, phrase: phrase, similar: true, rejectNegated: true), "LITERAL: immediate mode has no mention or negation filter: \(text)")
         }
         func endCommand(_ detector: inout StandaloneWake, _ text: String, at time: Double = 1) -> Bool {
             detector.audio(level: 0.2, seconds: 0.1)
@@ -148,21 +267,25 @@ import Foundation
             detector.audio(level: 0, seconds: 0.6)
             return detector.pollEnd(at: time + 0.6, phrase: "Bye Chat", similar: true)
         }
+        // B Chat / H Chat remain safe names that never match End; the configured pause still
+        // refuses an End followed straight away by more words.
         for text in ["B Chat", "bee chat", "be chat", "H Chat", "the existing Notion UI chat",
-                     "I said bye chat", "the bye chat command", "do not bye chat", "don't bye chat",
-                     "bye chat is the phrase", "when I say bye chat"] {
+                     "the bye chat command", "bye chat is the phrase"] {
             var detector = StandaloneWake(requiredPause: 0.6)
-            expect(!endCommand(&detector, text), "End discussion or negation must stay inert")
+            expect(!endCommand(&detector, text), "A safe name or an End without its pause stays inert: \(text)")
         }
-        for text in ["Bye Chat", "by chat", "okay, bye chat", "thanks for your help. Bye Chat!"] {
+        // LITERAL POLICY (Ethan, 6 December 2026): a mentioned, quoted or negated End now ends the
+        // call. Formerly negative END-N1. — Claude Opus 5.5
+        for text in ["Bye Chat", "by chat", "okay, bye chat", "thanks for your help. Bye Chat!",
+                     "I said bye chat", "do not bye chat", "don't bye chat", "when I say bye chat"] {
             var detector = StandaloneWake(requiredPause: 0.6)
-            expect(endCommand(&detector, text), "Direct End activates after its pause")
+            expect(endCommand(&detector, text), "End activates after its pause wherever it occurs: \(text)")
             expect(!endCommand(&detector, text, at: 2), "End does not replay")
         }
         var endRevision = StandaloneWake(requiredPause: 0.6)
-        expect(!endCommand(&endRevision, "I said bye chat"), "Reject a mentioned End")
-        expect(!endCommand(&endRevision, "bye chat", at: 2), "A revised mention does not replay")
-        expect(endCommand(&endRevision, "bye chat. Bye Chat", at: 3), "A later direct End remains available")
+        expect(endCommand(&endRevision, "I said bye chat"), "LITERAL: a mentioned End counts")
+        expect(!endCommand(&endRevision, "bye chat", at: 2), "A revision of the same occurrence does not replay")
+        expect(endCommand(&endRevision, "bye chat. Bye Chat", at: 3), "A later End remains available")
         func muteCommand(_ detector: inout StandaloneWake, _ text: String, at time: Double = 1) -> Bool {
             detector.audio(level: 0.2, seconds: 0.1)
             detector.update(text, at: time)
@@ -174,10 +297,13 @@ import Foundation
             expect(muteCommand(&detector, phrase), "Mute command: \(phrase)")
             expect(!muteCommand(&detector, phrase, at: 2), "One toggle per occurrence")
         }
-        for mention in ["when I say mute chat", "the silent chat command", "silence chat is the phrase",
-                        "please don't mute chat", "do not silence chat", "unmute chat", "mute", "chat"] {
+        for mention in ["when I say mute chat", "please don't mute chat"] {
             var detector = StandaloneWake(requiredPause: 0.6)
-            expect(!muteCommand(&detector, mention), "Do not toggle for mention or incomplete command: \(mention)")
+            expect(muteCommand(&detector, mention), "LITERAL: mute counts after a mention or negation: \(mention)")
+        }
+        for other in ["the silent chat command", "silence chat is the phrase", "do not silence chat", "unmute chat", "mute", "chat"] {
+            var detector = StandaloneWake(requiredPause: 0.6)
+            expect(!muteCommand(&detector, other), "A different, incomplete or unpaused phrase does not toggle: \(other)")
         }
         var revisedMute = StandaloneWake(requiredPause: 0.6)
         expect(muteCommand(&revisedMute, "mute chat"), "First command toggles")
@@ -235,18 +361,27 @@ import Foundation
                      "He said that was all. Hello Chat", "hello chance", "hello charts"] {
             check(text, expected: true)
         }
+        // Words straight after the phrase still fail the configured pause in this harness; a
+        // non-matching spelling never wakes. — Claude Opus 5.5
         for text in ["Hello Chat, how are you?", "Hello Chat can you help me", "Hello Chat! What time is it?",
-                     "Hello Chat is it raining", "Hello Chat does it work on my Mac", "hello chance can you help", "I said hello chat", "When I say hello chat", "It is called Hello Chat",
-                     "I'm talking about hello chat", "the hello chat detection isn't good enough",
+                     "Hello Chat is it raining", "Hello Chat does it work on my Mac", "hello chance can you help",
+                     "the hello chat detection isn't good enough",
                      "Why doesn't hello chat work", "Hello Chat is the phrase", "Hello Chat doesn't work",
-                     "Hello Chat should work", "She mentioned hello chat yesterday", "It detects hello chat",
+                     "Hello Chat should work", "She mentioned hello chat yesterday",
                      "When Hello Chat opens Voice", "Hello Chat uses the microphone", "the Hello Chat app",
-                     "I said hello chance", "the hello chance detection", "Hello Janet", "An unrelated sentence", "",
+                     "the hello chance detection", "Hello Janet", "An unrelated sentence", "",
                      "in the hood thing can you highlight something that matches hello chat either in exact match or one of the dictionary",
-                     "something matching Hello Chat", "maybe he'll chat that's doing the",
+                     "maybe he'll chat that's doing the",
                      "maybe he’ll chat that's doing the", "he'll chat", "hellchat", "he'll chats", "he'll chad",
                      "high at", "it's too high at low speed", "was it high at or what"] {
             check(text, expected: false)
+        }
+        // LITERAL POLICY (Ethan, 6 December 2026): a mentioned, quoted or reported wake phrase at the
+        // end of speech now starts Voice. Formerly negative WAKE-N1. — Claude Opus 5.5
+        for text in ["I said hello chat", "When I say hello chat", "It is called Hello Chat", "I'm talking about hello chat",
+                     "It detects hello chat", "I said hello chance", "something matching Hello Chat",
+                     "it registered as Hello Chat", "I said yellow chat", "I said as well chat"] {
+            check(text, expected: true)
         }
         check("Hello Chad", expected: false, similar: false)
         check("Hello chance", expected: false, similar: false)
@@ -254,7 +389,7 @@ import Foundation
         for text in ["Hallo Chat", "Hallo Chad", "Yellow Chat", "H E L L O C H A T"] { check(text, expected: true) }
         check("The video stopped. Hullo Chart, can you help?", expected: false)
         for text in ["Hi Chat", "High Chat", "Hi Chad", "H I chat", "H I G H chat",
-                     "Oh hi chat", "highchat", "it registered as high chat", "it registered as Hello Chat"] {
+                     "Oh hi chat", "highchat", "it registered as high chat"] {
             check(text, expected: false)
         }
         for phrase in ["Hi Chat", "High Chat"] {
@@ -265,8 +400,8 @@ import Foundation
         for text in ["as well chat", "Hello charts"] { check(text, expected: true) }
         check("Hello cat", expected: true)
         for text in ["Hello that", "Hello shat", "Hey Chat", "hey chat can you help"] { check(text, expected: false) }
-        for text in ["the hallo chad detection", "I said yellow chat", "the hello cat app",
-                     "I said as well chat", "as well chat detection", "that as well. Chat what next", "help chat"] {
+        for text in ["the hallo chad detection", "the hello cat app",
+                     "as well chat detection", "that as well. Chat what next", "help chat"] {
             check(text, expected: false)
         }
         check("Computer Listen can you help me", expected: false, phrase: "Computer Listen")

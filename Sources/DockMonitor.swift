@@ -66,6 +66,16 @@ struct DockListeningDelay {
     private var displayObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
     var eligible: Bool { onPower && externalDisplays > 0 }
+#if DEBUG
+    // REGRESSION-ISOLATION R10: a fixed, non-observing reading for one command regression model.
+    // It registers no power source, screen or wake observer and never reads IOPS or NSScreen;
+    // refresh() republishes the same reading. Absent from Release. — Claude Opus 5.5
+    private var fixedReading: (onPower: Bool, externalDisplays: Int)?
+    init(fixedOnPower: Bool, externalDisplays: Int) {
+        fixedReading = (fixedOnPower, externalDisplays)
+        onPower = fixedOnPower; self.externalDisplays = externalDisplays; powerText = "Fixture power"
+    }
+#endif
 
     init() {
         refresh()
@@ -89,6 +99,9 @@ struct DockListeningDelay {
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
     }
     func refresh() {
+#if DEBUG
+        if let fixedReading { onPower = fixedReading.onPower; externalDisplays = fixedReading.externalDisplays; return }
+#endif
         let oldPower = onPower, oldDisplays = externalDisplays
         if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() {
             onPower = (IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() as String?) == kIOPSACPowerValue

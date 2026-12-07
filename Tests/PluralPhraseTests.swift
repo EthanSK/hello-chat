@@ -198,7 +198,7 @@ import Foundation
         check(detect("switch outputs kitchen", plural) == "Fixture kitchen", "Switch outputs kitchen dispatches")
         check(detect("switch outputs kitchen", plain) == nil, "Without plurals it does not")
         check(detect("switch output kitchen", plural) == "Fixture kitchen", "The singular still dispatches")
-        check(detect("the app didn't switch outputs kitchen", plural) == nil, "Mention protection still applies to plurals")
+        check(detect("the app didn't switch outputs kitchen", plural) == "Fixture kitchen", "A complete plural speaker phrase remains literal inside a report")
         let blocked = speakers.omittingConflictingBuiltIns(avoiding: otherPatterns + [PhrasePattern(text: "Switch outputs", similar: false)], plurals: true)
         check(!texts(blocked).contains("switchoutputskitchen") && blocked.conflictingPhrase(with: otherPatterns) == nil,
               "A plural another command owns is withheld, without disabling Switch audio")
@@ -281,9 +281,10 @@ import Foundation
         check(detect(["Switch audio to desk monitors"], plural) == ["Fixture desk"], "A multiword name takes the plural of its last word")
         check(!texts(plural).contains { $0.hasSuffix("speakerss") || $0.hasSuffix("headphoness") } && detect(["Switch audio to this computers"], plural) == [],
               "Plural names and singular-determiner names stay as saved")
-        for text in ["Don't switch audio headsets", "the app didn't switch audio headsets", "I said switch audio headsets", "Headsets are great"] {
-            check(detect([text], plural) == [], "Negation and mention still apply: " + text)
+        for text in ["Don't switch audio headsets", "the app didn't switch audio headsets", "I said switch audio headsets"] {
+            check(detect([text], plural) == ["Fixture headset"], "A complete plural destination phrase follows the literal rule: " + text)
         }
+        check(detect(["Headsets are great"], plural) == [], "A destination name without a configured prefix is not a speaker command")
         // One request revised between singular and plural is one dispatch, with and without word times. — Claude Opus 5.5
         for timed in [true, false] {
             check(detect(["Switch audio headset", "Switch audio headsets", "Switch audio headsets."], plural, timed: timed) == ["Fixture headset"],

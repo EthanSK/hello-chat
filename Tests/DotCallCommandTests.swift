@@ -80,9 +80,19 @@ import Foundation
             check(detector.poll(at: 1, aliases: patterns, directOnly: true).map(\.command) == [action], "Default Dot phrase reaches only its action")
             check(detector.poll(at: 2, aliases: patterns, directOnly: true).isEmpty, "Duplicate transcript cannot replay")
         }
-        for text in ["I said Call Dot", "Do not Call Dot", "Can you add Call Dot", "If I say Hang up", "Don't Hang up", "We should Call Dot tomorrow"] {
+        // Ethan's literal policy includes quoted, negated and planned command strings. These
+        // detector probes contain no Dot transport; native call readiness above stays protected.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        for (text, action) in [("I said Call Dot", DotCallCommand.Action.start), ("Do not Call Dot", .start),
+                               ("Can you add Call Dot", .start), ("If I say Hang up", .hangUp),
+                               ("Don't Hang up", .hangUp), ("We should Call Dot tomorrow", .start)] {
             detector.reset(); detector.audio(level: 0.2, seconds: 0.1); detector.update(text, at: 1)
-            check(detector.poll(at: 1, aliases: patterns, directOnly: true).isEmpty, "Mentions, negation and plans stay inert: " + text)
+            check(detector.poll(at: 1, aliases: patterns, directOnly: true).map(\.command) == [action], "A complete literal command counts: " + text)
+            check(detector.poll(at: 2, aliases: patterns, directOnly: true).isEmpty, "The same literal occurrence is not replayed")
+        }
+        for text in ["Call", "Hang", "Your dot is here", "The hang time is up"] {
+            detector.reset(); detector.audio(level: 0.2, seconds: 0.1); detector.update(text, at: 1)
+            check(detector.poll(at: 1, aliases: patterns, directOnly: true).isEmpty, "An incomplete or different phrase never calls: " + text)
         }
         check(CodexCallControlScope.classify([("AXButton", "Mute microphone"), ("AXGroup", "Call controls"), ("AXWindow", "Your dot")]) == .dot, "Dot-only microphone fixture is excluded from Voice")
         check(CodexCallControlScope.classify([("AXButton", "Mute microphone"), ("AXGroup", "Voice chat"), ("AXWindow", "Codex")]) == .voice, "Genuine Voice fixture keeps its microphone")

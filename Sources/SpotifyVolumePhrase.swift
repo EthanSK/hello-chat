@@ -13,6 +13,13 @@ struct SpokenValuePhrase<Value: Equatable> {
         var revised = false
         var invalid = false
         var countWords = 0
+        // R9 (Astra finding 2): the parser's own trigger words, the registered owner of that
+        // trigger (a dictionary spelling keeps its original slot) and whether the trigger is the
+        // registered wording itself or an approximate spelling. — Claude Opus 5.5
+        var trigger: Range<Int>?
+        var owner = ""
+        var exactTrigger = false
+        var finalizationWait = 0.0
     }
     private struct Occurrence { let id = UUID(); var prefix: Range<Int>; var audio: ClosedRange<Double>?; var value: Value?; var count = 1; var range: Range<Int>?; var finalized = false; var incompleteFinalEnd: Double?; var cancelled = false }
     private var occurrenceClock = SpeechOccurrenceTimings()
@@ -22,10 +29,34 @@ struct SpokenValuePhrase<Value: Equatable> {
     private var checkedText: String?
     private var admitted: [Occurrence] = []
     private var timings: [(word: String, start: Double, end: Double)]?
+    private var sequence: DirectCommandSequence?
 
-    private let parse: (String, [String], Int) -> (value: Value, end: Int)?
-    init(parse: @escaping (String, [String], Int) -> (value: Value, end: Int)?) { self.parse = parse }
+    // Text, words, the first argument word and the first word of the matched trigger.
+    private let parse: (String, [String], Int, Int) -> (value: Value, end: Int)?
+    init(parse: @escaping (String, [String], Int, Int) -> (value: Value, end: Int)?) { self.parse = parse }
     mutating func reset() { self = Self(parse: parse) }
+    // R9 (Astra finding 1): this owner's continuation test for the words after a complete trigger,
+    // from its own parser. True while the words can still become (or are) this value and nothing
+    // but a count, unit or courtesy word follows it; false once a word that is not this grammar's
+    // vocabulary appears where the value must be (“Set volume nonsense …”) or after a finished
+    // value (“… ten. Show chat”). Never a sentence rule; it only marks a malformed or finished
+    // value trigger as not unfinished, so a later real owner is searched. — Claude Opus 5.5
+    func argumentMayContinue(_ tail: ArraySlice<String>, vocabulary: Set<String>, numbers: Bool = true) -> Bool {
+        let words = Array(tail)
+        guard !words.isEmpty else { return true }
+        func lexical(from index: Int) -> Bool {
+            (index..<words.count).allSatisfy { vocabulary.contains(words[$0]) || numbers && CommandNumber.read(words, at: $0) != nil }
+        }
+        if let parsed = parse(words.joined(separator: " "), words, 0, 0), parsed.end <= words.count {
+            return lexical(from: parsed.end)
+        }
+        return lexical(from: 0)
+    }
+    static var volumeVocabulary: Set<String> {
+        ["to", "two", "too", "plus", "minus", "up", "down", "by", "a", "percent", "per", "cent", "times", "please", "now"]
+    }
+    static var speedVocabulary: Set<String> { ["to", "two", "too", "standard", "fast", "ultrafast", "ultra"] }
+    static var spotifyPresetVocabulary: Set<String> { ["normal", "lower", "lowered"] }
     mutating func audio(level: Double, seconds: Double, at time: Double) { detector.audio(level: level, seconds: seconds, at: time) }
     mutating func update(_ text: String, at time: Double, timings: [(word: String, start: Double, end: Double)]?,
                          commandSequence: DirectCommandSequence? = nil, occurrenceTimings: SpeechOccurrenceTimings? = nil) {
@@ -48,12 +79,14 @@ struct SpokenValuePhrase<Value: Equatable> {
                 admitted[index].range = nil
             } else { admitted[index].cancelled = true }
         }
-        self.text = text; words = next; self.timings = timings
+        self.text = text; words = next; self.timings = timings; sequence = commandSequence
         detector.update(text, at: time, timings: timings, commandSequence: commandSequence, occurrenceTimings: occurrenceTimings)
     }
     mutating func endUtterance() {
         let last = words.count - 1
-        let measuredEnd = last >= 0 && !detector.sentenceStarts.contains(words.count)
+        // LITERAL POLICY: a written stop at an incomplete final no longer refuses a value that
+        // a real later word completes; the measured recording endpoint still decides. — Claude Opus 5.5
+        let measuredEnd = last >= 0
             && occurrenceClock.hasMeasuredWords(in: last..<(last + 1)) ? occurrenceClock.spans[last].end : nil
         for index in admitted.indices {
             admitted[index].finalized = true
@@ -66,9 +99,13 @@ struct SpokenValuePhrase<Value: Equatable> {
         guard let end = endPatterns.flatMap({ $0.matches(in: words, timings: timings) }).map(\.end).max() else { return }
         for index in admitted.indices where admitted[index].prefix.upperBound <= end { admitted[index].cancelled = true }
     }
-    mutating func poll(at time: Double, prefixes: [PhrasePattern], freshWordsFrom: Int = 0, onDecision: ((String) -> Void)? = nil) -> [Command] {
-        guard checkedText != text else { return [] }
-        let prefixes = recognitionPrefixes(prefixes)
+    mutating func poll(at time: Double, prefixes: [PhrasePattern], freshWordsFrom: Int = 0, utteranceEnded: Bool = false, onDecision: ((String) -> Void)? = nil) -> [Command] {
+        // F2 may resolve on a real final or decoded progress without changing words. Re-poll
+        // only an actual unfinished competing trigger; completed values remain revision-only.
+        // Found by GPT-6.2 Astra; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        guard checkedText != text || detector.hasPendingLongerPhrase else { return [] }
+        let owners = recognitionOwners(prefixes)
+        let prefixes = owners.map(\.pattern)
         guard let first = prefixes.first else { return [] }
         checkedText = text
         let prefixesByPosition = ranges(prefixes)
@@ -83,8 +120,8 @@ struct SpokenValuePhrase<Value: Equatable> {
                 admitted[index].prefix = range
             }
         }
-        if detector.poll(at: time, phrase: first.text, similar: first.similar, rejectNegated: true,
-                         patterns: prefixes, directOnly: true, collectOccurrences: true,
+        if detector.poll(at: time, phrase: first.text, similar: first.similar,
+                         patterns: prefixes, directOnly: true, collectOccurrences: true, utteranceEnded: utteranceEnded,
                          onDecision: { decision, _, _ in onDecision?("prefix_" + decision) }) {
             for occurrence in detector.occurrences {
                 if let prefix = prefixesByPosition.first(where: { $0.overlaps(occurrence.words) }),
@@ -93,20 +130,41 @@ struct SpokenValuePhrase<Value: Equatable> {
                 }
             }
         }
-        let candidates = commands(prefixes: prefixes)
+        let candidates = commands(prefixes: owners)
         var result: [Command] = []
         for index in admitted.indices {
             var occurrence = admitted[index]
             guard !occurrence.cancelled, !occurrence.finalized || occurrence.incompleteFinalEnd != nil else { continue }
-            guard let candidate = candidates.first(where: { $0.range.lowerBound == occurrence.prefix.lowerBound }),
-                  detector.permitsDirectCommand(in: candidate.range) else {
-                onDecision?(candidates.contains(where: { $0.range.lowerBound == occurrence.prefix.lowerBound }) ? "rejected_context" : "no_valid_value")
+            // Surrounding words never veto the complete value (formerly a second context check).
+            guard let candidate = candidates.first(where: { $0.range.lowerBound == occurrence.prefix.lowerBound }) else {
+                onDecision?("no_valid_value")
                 if let previous = occurrence.value, words.count > freshWordsFrom {
                     admitted[index].cancelled = true
                     result.append(Command(id: occurrence.id, value: previous, range: occurrence.prefix,
                         pattern: PhrasePattern(text: words[occurrence.prefix].joined(separator: " "), similar: false), revised: true, invalid: true))
                 }
                 continue
+            }
+            // R9 (Astra finding 2): the admitted prefix passed shared ownership when it was heard,
+            // but a revision can complete a span that another action owns, for example “Set volume”
+            // revised to “Set volume 40” when “Set volume 40” is also another command's registered
+            // phrase. Recheck the complete span with the parser's own owner before any value is
+            // applied. With no earlier admitted value, the losing value is withdrawn: no receipt and
+            // no cue. After an admitted value (a reservation, not proof of a completed write), the
+            // revised words are never authority for another effect: the earlier receipt is
+            // invalidated rather than retargeted. Found by GPT-6.2 Astra; fixed by
+            // Claude Opus 5.5. — Claude Opus 5.5
+            if let sequence, !candidate.owner.isEmpty {
+                let ownership = sequence.ownership(of: candidate.range, owner: candidate.owner)
+                if ownership != .owned {
+                    onDecision?(ownership == .conflict ? "rejected_conflict" : "rejected_owned")
+                    admitted[index].cancelled = true
+                    if let previous = occurrence.value {
+                        result.append(Command(id: occurrence.id, value: previous, range: occurrence.range ?? occurrence.prefix,
+                            pattern: candidate.pattern, revised: true, invalid: true))
+                    }
+                    continue
+                }
             }
             if let end = occurrence.incompleteFinalEnd {
                 // A model end can fall inside a natural pause. Only a formerly
@@ -116,7 +174,6 @@ struct SpokenValuePhrase<Value: Equatable> {
                 guard occurrenceClock.hasMeasuredWords(in: candidate.range),
                       let oldLast = candidate.range.last(where: { abs(physical[$0].end - end) <= 1e-9 }),
                       oldLast + 1 < candidate.range.upperBound, physical[oldLast + 1].start >= end,
-                      !detector.sentenceStarts.contains(oldLast + 1),
                       PhraseMatcher.closeInTime(start: candidate.range.lowerBound, end: candidate.range.upperBound,
                                                 tokens: words, timings: physical) else { continue }
                 occurrence.finalized = false
@@ -131,7 +188,9 @@ struct SpokenValuePhrase<Value: Equatable> {
             // in the old generation. Only the detector's contributing fresh words
             // can authorize a revision after rotation.
             guard !revised || candidate.range.upperBound + candidate.countWords > freshWordsFrom else { continue }
-            result.append(Command(id: occurrence.id, value: candidate.value, range: candidate.range, pattern: candidate.pattern, count: candidate.count, revised: revised))
+            result.append(Command(id: occurrence.id, value: candidate.value, range: candidate.range, pattern: candidate.pattern, count: candidate.count, revised: revised,
+                                  trigger: candidate.trigger, owner: candidate.owner, exactTrigger: candidate.exactTrigger,
+                                  finalizationWait: detector.finalizationWait(over: occurrence.prefix)))
         }
         return result
     }
@@ -155,35 +214,82 @@ struct SpokenValuePhrase<Value: Equatable> {
     // Match configured spelling forms individually. The general matcher prefers
     // an exact short prefix, which can otherwise hide its longer “… to” form.
     private func recognitionPrefixes(_ prefixes: [PhrasePattern]) -> [PhrasePattern] {
-        var seen = Set<String>()
-        return prefixes.flatMap { prefix -> [PhrasePattern] in
+        recognitionOwners(prefixes).map(\.pattern)
+    }
+    // Each recognition form with the registered prefix it spells. A dictionary spelling keeps
+    // that prefix's slot, so shared ownership never treats it as a different command. — Claude Opus 5.5
+    // R9 (Astra typed-value review, exact first): a registered prefix is its own exact owner even
+    // when an earlier prefix's dictionary already lists the same spelling (“Change volume” as a
+    // spelling of “Set volume” and as an explicit alias). The explicit entry takes the spelling's
+    // place, so the result no longer depends on enumeration order; positions are unchanged.
+    // — Claude Opus 5.5
+    private func recognitionOwners(_ prefixes: [PhrasePattern]) -> [(pattern: PhrasePattern, origin: PhrasePattern)] {
+        var owners: [(pattern: PhrasePattern, origin: PhrasePattern, explicit: Bool)] = []
+        var position: [String: Int] = [:]
+        for prefix in prefixes {
             let variants = prefix.similar ? prefix.dictionaries[PhraseList.key(prefix.text)] ?? [] : []
-            return [prefix] + variants.map { prefix.valuePrefixSpelling($0) }
-        }.filter { seen.insert(PhraseList.key($0.text)).inserted }
+            let forms: [(pattern: PhrasePattern, explicit: Bool)] = [(prefix, true)]
+                + variants.map { (pattern: prefix.valuePrefixSpelling($0), explicit: false) }
+            for form in forms {
+                let key = PhraseList.key(form.pattern.text)
+                if let at = position[key] {
+                    if form.explicit && !owners[at].explicit { owners[at] = (form.pattern, prefix, true) }
+                    continue
+                }
+                position[key] = owners.count
+                owners.append((form.pattern, prefix, form.explicit))
+            }
+        }
+        return owners.map { (pattern: $0.pattern, origin: $0.origin) }
     }
 
-    private func commands(prefixes: [PhrasePattern]) -> [Command] {
-        var seen = Set<Range<Int>>()
-        return prefixes.filter { !$0.awaitsCustomArgumentContinuation(words) }.flatMap { $0.matches(in: words, timings: timings) }.compactMap { match in
-            guard let parsed = parse(text, words, match.end), parsed.end > match.end, parsed.end <= words.count else { return nil }
+    private func commands(prefixes: [(pattern: PhrasePattern, origin: PhrasePattern)]) -> [Command] {
+        // One candidate per complete range. R9 (exact first): when two spellings parse to the
+        // same range, the registered wording's own trigger is kept, whatever the order. — Claude Opus 5.5
+        var seen: [Range<Int>: Int] = [:], kept: [Command] = []
+        let candidates = prefixes.filter { !$0.pattern.awaitsCustomArgumentContinuation(words) }.flatMap { owner in
+            owner.pattern.matches(in: words, timings: timings).map { (match: $0, origin: owner.origin) }
+        }.compactMap { item -> Command? in
+            let match = item.match
+            guard let parsed = parse(text, words, match.end, match.start), parsed.end > match.end, parsed.end <= words.count else { return nil }
             let range = match.start..<parsed.end
-            guard PhraseMatcher.closeInTime(start: range.lowerBound, end: range.upperBound, tokens: words, timings: timings),
-                  seen.insert(range).inserted else { return nil }
+            guard PhraseMatcher.closeInTime(start: range.lowerBound, end: range.upperBound, tokens: words, timings: timings) else { return nil }
             let requested: Int, countWords: Int
             if case .value(let value, let used) = CommandRepetition.count(in: words, after: parsed.end), words[parsed.end + used - 1] == "times" { requested = value; countWords = used }
             else { requested = 1; countWords = 0 }
+            let trigger = match.start..<match.end
             return Command(id: UUID(), value: parsed.value, range: range,
-                           pattern: PhrasePattern(text: words[range].joined(separator: " "), similar: false), count: requested, countWords: countWords)
+                           pattern: PhrasePattern(text: words[range].joined(separator: " "), similar: false), count: requested, countWords: countWords,
+                           trigger: trigger, owner: item.origin.ownerKey,
+                           exactTrigger: words[trigger].elementsEqual(PhraseMatcher.words(item.origin.text)))
         }
+        for command in candidates {
+            if let at = seen[command.range] {
+                if command.exactTrigger && !kept[at].exactTrigger { kept[at] = command }
+                continue
+            }
+            seen[command.range] = kept.count
+            kept.append(command)
+        }
+        return kept
     }
     // Reuse this command's actual argument parser when deriving shared boundaries;
     // an incomplete prefix cannot delimit another command. No admission/state change.
     // — GPT-6.1 Sol
     func completeArgumentRanges(in text: String, timings: [(word: String, start: Double, end: Double)]?,
                                 prefixes: [PhrasePattern]) -> [Range<Int>] {
+        completeArguments(in: text, timings: timings, prefixes: prefixes).map(\.range)
+    }
+    // R9 (Astra finding 2): the same parsed values with their real owner, originating trigger
+    // and match kind, so the shared resolver never guesses an owner from an earlier trigger
+    // that merely starts at the same word. — Claude Opus 5.5
+    func completeArguments(in text: String, timings: [(word: String, start: Double, end: Double)]?,
+                           prefixes: [PhrasePattern]) -> [DirectCommandSequence.Argument] {
         var frame = Self(parse: parse)
         frame.text = text; frame.words = PhraseMatcher.words(text); frame.timings = timings
-        return frame.commands(prefixes: frame.recognitionPrefixes(prefixes)).map(\.range)
+        return frame.commands(prefixes: frame.recognitionOwners(prefixes)).compactMap { command in
+            command.trigger.map { DirectCommandSequence.Argument(range: command.range, trigger: $0, owner: command.owner, exact: command.exactTrigger) }
+        }
     }
 }
 
@@ -197,9 +303,13 @@ extension SpokenValuePhrase where Value == Int {
     // Extraction of the original Spotify numeric/unit/sign validation; existing
     // callers keep SpotifyVolumePhrase() and its volume result. — GPT-6.1 Sol
     init() { self.init(parse: Self.parseVolume) }
-    // The grammar now lives in VolumeCommandGrammar; this keeps the legacy absolute-only entry. — Claude Opus 5.5
-    fileprivate static func parseVolume(_ text: String, _ words: [String], _ start: Int) -> (value: Int, end: Int)? {
-        VolumeCommandGrammar.absolute(text, words, start)
+    // The grammar now lives in VolumeCommandGrammar; this keeps the legacy absolute-only entry.
+    // It shares the full-command operator check and accepts only an unsigned absolute level,
+    // exactly the values the former absolute-only parser accepted. — Claude Opus 5.5
+    fileprivate static func parseVolume(_ text: String, _ words: [String], _ start: Int, _ prefixStart: Int) -> (value: Int, end: Int)? {
+        guard let parsed = VolumeCommandGrammar.parse(text, words, start, prefixStart: prefixStart),
+              case .absolute(let value) = parsed.value else { return nil }
+        return (value, parsed.end)
     }
 }
 
@@ -211,8 +321,8 @@ typealias VolumeCommandPhrase = SpokenValuePhrase<VolumeAdjustment>
 typealias OutputCommandVolumePhrase = VolumeCommandPhrase
 extension SpokenValuePhrase where Value == VolumeAdjustment {
     init() { self.init(parse: Self.parseAdjustment) }
-    fileprivate static func parseAdjustment(_ text: String, _ words: [String], _ start: Int) -> (value: VolumeAdjustment, end: Int)? {
-        VolumeCommandGrammar.parse(text, words, start)
+    fileprivate static func parseAdjustment(_ text: String, _ words: [String], _ start: Int, _ prefixStart: Int) -> (value: VolumeAdjustment, end: Int)? {
+        VolumeCommandGrammar.parse(text, words, start, prefixStart: prefixStart)
     }
 }
 
@@ -222,7 +332,7 @@ typealias ChatSpeedPhrase = SpokenValuePhrase<CodexSpeed>
 extension SpokenValuePhrase where Value == CodexSpeed {
     // “Set speed” takes a named choice, never a model change or an implicit default.
     // Revisions share the original command receipt just like Spotify volume. — GPT-6.1 Sol
-    init() { self.init { _, words, start in
+    init() { self.init { _, words, start, _ in
         var at = start
         if ["to", "two", "too"].contains(words[safe: at] ?? "") { at += 1 }
         let speed: CodexSpeed, end: Int
@@ -237,6 +347,46 @@ extension SpokenValuePhrase where Value == CodexSpeed {
     } }
 }
 
+// REGRESSION F6/G4 (R12; Claude Fable 5.2 F6 and Gemini 4 Neon G4, reproduced by GPT-6.2 Astra's R10
+// witness): the one source of typed value arguments (the real Spotify, Output and YouTube/Video
+// volume parsers and the named speed parser, each with its own owner, trigger and match kind).
+// GateModel's shared command sequence and the transcript highlighter both read it, so “Rewind video
+// twenty set volume fifty” closes the unitless rewind at the typed Set volume argument in admission
+// and in both the cached and uncached highlight, instead of a second sequence without arguments. A
+// highlighted span is still only “heard”; admission, its receipt and the effect stay separate.
+// Owning tests: Tests/ValueOwnershipTests.swift F6/G4. — Claude Opus 5.5
+enum ValueArgumentEvidence {
+    static func arguments(in text: String, timings: [(word: String, start: Double, end: Double)]? = nil,
+                          patterns: [PhrasePattern]) -> [DirectCommandSequence.Argument] {
+        func owned(_ slot: PhraseSlot) -> [PhrasePattern] { patterns.filter { $0.registeredSlot == slot } }
+        return SpotifyCommandVolumePhrase().completeArguments(in: text, timings: timings, prefixes: owned(.spotifyVolumePhrase))
+            + OutputCommandVolumePhrase().completeArguments(in: text, timings: timings, prefixes: owned(.outputVolumePhrase))
+            + VolumeCommandPhrase().completeArguments(in: text, timings: timings, prefixes: owned(.youtubeVolumePhrase))
+            + ChatSpeedPhrase().completeArguments(in: text, timings: timings, prefixes: owned(.setSpeedPhrase))
+    }
+}
+
+// R9 (Astra finding 1): each value owner's continuation grammar, built from its real parser and
+// shared by GateModel's continuation forms and their tests. Nil: the slot's argument accepts any
+// words (a title, app name or rewind duration). — Claude Opus 5.5
+enum ValueArgumentContinuation {
+    static func predicate(for slot: PhraseSlot) -> ((ArraySlice<String>) -> Bool)? {
+        switch slot {
+        case .outputVolumePhrase, .youtubeVolumePhrase:
+            let volume = VolumeCommandPhrase()
+            return { volume.argumentMayContinue($0, vocabulary: VolumeCommandPhrase.volumeVocabulary) }
+        case .spotifyVolumePhrase:
+            let spotify = SpotifyCommandVolumePhrase()
+            let vocabulary = VolumeCommandPhrase.volumeVocabulary.union(VolumeCommandPhrase.spotifyPresetVocabulary)
+            return { spotify.argumentMayContinue($0, vocabulary: vocabulary) }
+        case .setSpeedPhrase:
+            let speed = ChatSpeedPhrase()
+            return { speed.argumentMayContinue($0, vocabulary: VolumeCommandPhrase.speedVocabulary, numbers: false) }
+        default: return nil
+        }
+    }
+}
+
 // The presets and percentages share the same admitted occurrence, revisions and receipt.
 // “Normal” is a saved pre-Voice level, never a factory percentage. — GPT-6.1 Sol
 enum SpotifyVolumeChoice: Equatable {
@@ -248,14 +398,15 @@ enum SpotifyVolumeChoice: Equatable {
 }
 typealias SpotifyCommandVolumePhrase = SpokenValuePhrase<SpotifyVolumeChoice>
 extension SpokenValuePhrase where Value == SpotifyVolumeChoice {
-    init() { self.init { text, words, start in
-        if let parsed = VolumeCommandGrammar.parse(text, words, start) {
+    init() { self.init { text, words, start, prefixStart in
+        if let parsed = VolumeCommandGrammar.parse(text, words, start, prefixStart: prefixStart) {
             switch parsed.value {
             case .absolute(let value): return (.percent(value), parsed.end)
             case .relative(let value): return (.relative(value), parsed.end)
             }
         }
-        guard words.indices.contains(start) else { return nil }
+        guard words.indices.contains(start),
+              VolumeCommandGrammar.unsignedWord(text, words, at: start, prefixStart: prefixStart) else { return nil }
         switch words[start] {
         case "normal": return (.preset(.normal), start + 1)
         case "lower", "lowered": return (.preset(.lowered), start + 1)

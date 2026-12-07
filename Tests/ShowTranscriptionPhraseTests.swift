@@ -19,8 +19,11 @@ import Foundation
         check(HomeCommand.containing(slot)?.title == "Show live transcription", "Discoverable fixed Home/settings title")
         check(accepts("Show live transcription"), "Stock command works without saved phrases or alternatives")
         check(accepts("Please show live transcription"), "Direct polite request")
-        for text in ["do not show live transcription", "don't show live transcription", "say show live transcription", "the phrase show live transcription", "add the phrase show live transcription", "show live", "show voice"] {
-            check(!accepts(text), "Mention/negation/partial/other command stays closed: \(text)")
+        for text in ["do not show live transcription", "don't show live transcription", "say show live transcription", "the phrase show live transcription", "add the phrase show live transcription"] {
+            check(accepts(text), "A complete transcription phrase follows the literal rule wherever heard: \(text)")
+        }
+        for text in ["show live", "show voice"] {
+            check(!accepts(text), "A partial phrase or another command cannot open transcription: \(text)")
         }
         let customized = PhraseConfiguration(rows: [slot: ["Show my words"]])
         let custom = customized.phrases(for: slot).map { PhrasePattern(slot: slot, text: $0, similar: false, dictionaries: .init()) }
@@ -36,10 +39,10 @@ import Foundation
         let sequencePatterns = PhraseSlot.allCases.flatMap { row in stock.phrases(for: row).map {
             PhrasePattern(slot: row, text: $0, similar: true, dictionaries: .init())
         } }
-        func acceptsSequence(_ text: String) -> Bool {
+        func acceptsSequence(_ text: String, arguments: [DirectCommandSequence.Argument] = []) -> Bool {
             var detector = StandaloneWake()
             detector.audio(level: 0.2, seconds: 0.1, at: 0)
-            detector.update(text, at: 1, commandSequence: DirectCommandSequence(text: text, patterns: sequencePatterns))
+            detector.update(text, at: 1, commandSequence: DirectCommandSequence(text: text, patterns: sequencePatterns, arguments: arguments))
             return detector.poll(at: 1, phrase: slot.defaultText, similar: true,
                 rejectNegated: true, patterns: patterns, directOnly: true)
         }
@@ -48,11 +51,17 @@ import Foundation
             check(acceptsSequence(earlier + " show live transcription"), "A complete fixed command separates the next different command: " + earlier)
         }
         for text in ["I said hello chat show live transcription", "don't hello chat show live transcription",
-                     "the phrase hello chat show live transcription", "show chat hello chat show live transcription",
+                     "the phrase hello chat show live transcription",
                      "switch app hello chat show live transcription", "set volume hello chat show live transcription", "codex width half baked show live transcription",
                      "codex wide if show live transcription"] {
-            check(!acceptsSequence(text), "Reference, negation or unfinished argument cannot authorize the following command: " + text)
+            check(acceptsSequence(text), "Unrelated wording or an unfinished earlier argument cannot veto a complete transcription phrase: " + text)
         }
+        let titleText = "show chat hello chat show live transcription"
+        let titlePrefix = PhrasePattern(slot: .showChatPhrase, text: "Show chat", similar: false, dictionaries: .init())
+        let titleArgument = DirectCommandSequence.Argument(range: 0..<PhraseMatcher.words(titleText).count,
+            trigger: 0..<2, owner: titlePrefix.ownerKey, exact: true)
+        check(!acceptsSequence(titleText, arguments: [titleArgument]),
+              "An actual supplied Show chat title owner still keeps embedded command words as title data")
         // Cross-family coverage catches a fixed preset whose own continuation
         // policy accidentally makes it a missing boundary for the next command.
         let fixedSlots = PhraseSlot.allCases.filter {
@@ -72,7 +81,7 @@ import Foundation
         } } }
         for text in ["Go forward zero times show live transcription", "Go forward 101 times show live transcription",
                      "Codex width half two times baked show live transcription"] {
-            check(!acceptsSequence(text), "Invalid repeats and intervening prose cannot clear the context guard")
+            check(acceptsSequence(text), "Invalid earlier counts and intervening prose cannot veto a separate complete transcription phrase")
         }
         var streaming = StandaloneWake()
         streaming.audio(level: 0.2, seconds: 0.1, at: 0)

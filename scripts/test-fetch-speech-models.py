@@ -85,30 +85,36 @@ class Downloads(unittest.TestCase):
             self.assertEqual((root / 'encoder/weight.bin').read_bytes(), GOOD)
 
     def test_transfer_interruptions_and_transient_http_errors_recover(self):
+        # urllib's real HTTP errors own a response body. A body-less mock makes Python 3.9's
+        # cleanup fail before retry policy is tested; retain a real closeable fixture stream.
+        # Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
         for first in [InterruptedResponse(), urllib.error.URLError('offline'), TimeoutError('timeout'),
-                      urllib.error.HTTPError('https://example.test', 503, 'Unavailable', {}, None)]:
+                      urllib.error.HTTPError('https://example.test', 503, 'Unavailable', {}, io.BytesIO())]:
             with self.subTest(failure=type(first).__name__), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 request = self.run_fetch(root, [first, Response()])
                 self.assertEqual(request.call_count, 2)
                 self.assertEqual((root / 'encoder/weight.bin').read_bytes(), GOOD)
                 self.assertFalse(list(root.rglob('*.download')))
+                if isinstance(first, urllib.error.HTTPError): self.assertTrue(first.fp.closed)
 
     def test_permanent_http_failure_is_not_retried(self):
         for code in [403, 404, 429]:
             with self.subTest(code=code), tempfile.TemporaryDirectory() as temp:
-                error = urllib.error.HTTPError('https://example.test', code, 'Rejected', {}, None)
+                error = urllib.error.HTTPError('https://example.test', code, 'Rejected', {}, io.BytesIO())
                 with patch.object(models.urllib.request, 'urlopen', side_effect=error) as request:
                     with self.assertRaises(urllib.error.HTTPError): models.fetch(MANIFEST, Path(temp))
                 self.assertEqual(request.call_count, 1)
                 self.assertFalse(list(Path(temp).rglob('*.download')))
+                self.assertTrue(error.fp.closed)
 
     def test_server_requested_wait_is_not_bypassed_with_an_immediate_retry(self):
         with tempfile.TemporaryDirectory() as temp:
-            error = urllib.error.HTTPError('https://example.test', 503, 'Wait', {'Retry-After': '60'}, None)
+            error = urllib.error.HTTPError('https://example.test', 503, 'Wait', {'Retry-After': '60'}, io.BytesIO())
             with patch.object(models.urllib.request, 'urlopen', side_effect=error) as request:
                 with self.assertRaises(urllib.error.HTTPError): models.fetch(MANIFEST, Path(temp))
             self.assertEqual(request.call_count, 1)
+            self.assertTrue(error.fp.closed)
 
     def test_repeated_corruption_stops_and_preserves_previous_file(self):
         with tempfile.TemporaryDirectory() as temp:

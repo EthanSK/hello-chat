@@ -8,14 +8,43 @@ struct CommandRecognitionContext {
     struct Form {
         let words: [String]
         let takesArgument: Bool
-        var allowsEmbedded = false
         var preservesDevicePause = false
         var acceptsCommandWordsAsArgument = false
-        var supportsLeadingHesitation = false
         var matchSpan: Int?
+        // R9 (Astra finding 1): the owner's own argument grammar, when it has one. Given the words
+        // after the complete trigger, true while they can still be (the start of) this command's
+        // argument running to the end of the tail. A value prefix followed by words that can never
+        // be its value (“Set volume nonsense. Show chat …”) is not an unfinished owner. Nil: any
+        // words can be the argument (a title or app name). — Claude Opus 5.5
+        var argument: ((ArraySlice<String>) -> Bool)?
         func relation(_ tokens: ArraySlice<String>) -> PhraseMatcher.LiteralPrefix {
-            PhraseMatcher.literalPrefix(tokens, compact: words.joined(), maximumSpan: matchSpan ??
-                PhraseMatcher.maximumMatchSpan(expected: words, similar: false, ending: false, dictionaries: .init()))
+            PhraseMatcher.literalPrefix(tokens, compact: words.joined(), maximumSpan: span)
+        }
+        private var span: Int {
+            matchSpan ?? PhraseMatcher.maximumMatchSpan(expected: words, similar: false, ending: false, dictionaries: .init())
+        }
+        // Words consumed by the complete trigger, as literalPrefix counts them.
+        func completeLength(_ tokens: ArraySlice<String>) -> Int? {
+            let compact = words.joined()
+            guard !compact.isEmpty else { return nil }
+            var candidate = "", count = 0
+            for word in tokens.prefix(span) {
+                candidate += word; count += 1
+                if candidate == compact { return count }
+            }
+            return nil
+        }
+        // Still an unfinished owner of this tail: a partial trigger, or a complete trigger whose
+        // remaining words can still be its argument.
+        func fits(_ tokens: ArraySlice<String>, checkingArgument: Bool) -> Bool {
+            switch relation(tokens) {
+            case .partial: return true
+            case .different: return false
+            case .complete:
+                guard takesArgument else { return false }
+                guard checkingArgument, let argument, let length = completeLength(tokens) else { return true }
+                return argument(tokens.dropFirst(length))
+            }
         }
     }
     private(set) var text = ""
@@ -86,6 +115,38 @@ struct CommandRecognitionContext {
     func claimedByBuiltIn(in range: Range<Int>) -> Bool {
         claimed(range, builtInsOnly: true)
     }
+    // R11 CUST-N1 (Astra r10p1): one recorded saved-phrase occurrence can arrive again through a
+    // revised final, a timed group, a quiet fallback or a re-prime. Its earlier custom claim
+    // (overlapping measured audio when both sides have it, otherwise the claimed words, exactly as
+    // claimed() judges) admits it once. A truly later occurrence has its own words. — Claude Opus 5.5
+    func claimedByCustom(in range: Range<Int>) -> Bool {
+        let audio = audioRange(range)
+        return claims.contains { claim in
+            guard claim.action == "customScript" else { return false }
+            if let old = claim.audio, let audio { return SpeechOccurrenceTimings.overlaps(old, audio) }
+            return claim.words.overlaps(range)
+        }
+    }
+    // R11 CUST-N1: the complete saved phrases inside one delivered custom utterance (a native
+    // genuine final, a quiet completion or any whole completion), each with its exact context word
+    // range, for the one existing admission and scheduler path. An utterance that is itself one
+    // exact saved phrase is returned unchanged, so its existing join, finality and distorted-clock
+    // rules stay as they were. A shorter phrase inside it needs the delivered words to be these
+    // context words and the shared articulation rule on the shared matcher clock
+    // (PhraseMatcher.closeInTime over `spans`, as every built-in owner uses); without that
+    // alignment only the exact whole utterance can count. — Claude Opus 5.5
+    func customOccurrences(in utterance: CustomCommandUtterance, registry: CustomScriptPhrases) -> [CustomCommandUtterance] {
+        if registry.command(for: utterance.text) != nil { return [utterance] }
+        let words = PhraseMatcher.words(utterance.text), range = utterance.wordRange
+        guard !words.isEmpty, words.count == range.count, range.lowerBound >= 0, range.upperBound <= spans.count,
+              spans[range].map(\.word) == words else { return [] }
+        let tokens = spans.map(\.word), offset = range.lowerBound
+        // R12 CUST-R12: no group-gap cut or adjacent collapse; two complete occurrences are two.
+        return registry.occurrences(in: words,
+            fits: { PhraseMatcher.closeInTime(start: offset + $0.lowerBound, end: offset + $0.upperBound, tokens: tokens, timings: spans) }
+        ).map { CustomCommandUtterance(words[$0.range].joined(separator: " "),
+                                       wordRange: (offset + $0.range.lowerBound)..<(offset + $0.range.upperBound)) }
+    }
     func claimedByApp(in range: Range<Int>) -> Bool {
         let audio = audioRange(range)
         return claims.contains { claim in
@@ -95,6 +156,29 @@ struct CommandRecognitionContext {
             case (nil, nil): return claim.words.overlaps(range)
             default: return false
             }
+        }
+    }
+    // R9 (Astra finding 2 and the typed-value review): once words have been claimed by one owner,
+    // a later revision of the same speech is never authority for a different owner's effect.
+    // Value → fixed, fixed → value and fixed → fixed use the same occurrence evidence. A claim
+    // is made at reservation, before
+    // availability, deadline, journal and execution, so it is evidence of admission, not of a
+    // completed write. Occurrence evidence is the same as claimed(): overlapping measured audio
+    // when both sides have it, otherwise the claimed words (synthetic points are never promoted
+    // to timing). The same owner keeps its own revision path; truly later words stay eligible.
+    // Open-argument owners (custom scripts, apps, Show Chat titles) and the End/wake lifecycle
+    // owners, which keep their own priority, are not judged here. F2 extends that established
+    // claim to a shorter fixed command already committed before a longer different owner arrives;
+    // holding a viable longer prefix cannot undo an earlier genuine completion.
+    // Found by Claude Fable 5.2. Fixed by GPT-6.1 Sol. — Claude Opus 5.5; GPT-6.1 Sol
+    static let unguardedActions: Set<String> = ["customScript", "app", "showChatPhrase", "sleepPhrase", "wakePhrase"]
+    func claimedAcrossCommandOwner(_ range: Range<Int>, action: String) -> Bool {
+        guard !Self.unguardedActions.contains(action) else { return false }
+        let audio = audioRange(range)
+        return claims.contains { claim in
+            guard let owner = claim.action, owner != action, !Self.unguardedActions.contains(owner) else { return false }
+            if let old = claim.audio, let audio { return SpeechOccurrenceTimings.overlaps(old, audio) }
+            return claim.words.overlaps(range)
         }
     }
     mutating func claim(_ range: Range<Int>, action: String? = nil) {
@@ -179,7 +263,6 @@ struct CommandRecognitionContext {
     private var junctionCredit = 0.0
     private var independentFixedForms: [Form] = []
     var sequence: DirectCommandSequence?
-    private(set) var croppedProtectedLead = false
     private(set) var customGroup = UUID()
 
     var hasPrefix: Bool { prefixCount > 0 }
@@ -237,51 +320,59 @@ struct CommandRecognitionContext {
     }
 
     // Only the continuation decision uses configured forms. Actual values, names,
-    // repeats, mentions and finality remain exclusively with their command detectors.
-    private func unfinished(_ forms: [Form], forHandoff: Bool = false) -> (start: Int, forms: [Form])? {
+    // repeats and finality remain exclusively with their command detectors.
+    // LITERAL POLICY: an unfinished configured form counts wherever it occurs in the
+    // bounded tail. No written sentence start bounds the search and no direct-address
+    // prefix test filters the installer handoff; protecting any eligible unfinished
+    // form is the conservative choice. The timing and claim checks below and every
+    // quiet/expiry guard in protectsHandoff are unchanged. — Claude Opus 5.5
+    //
+    // REGRESSION CTX-R9 (Astra finding 1): the search used to return the FIRST fitting start and
+    // the boundary then filtered it away, so a stale malformed value prefix (“Set volume nonsense.
+    // Show chat …”) displaced the real later title, device or unfinished owner and the whole
+    // continuation was discarded. Candidates are now enumerated oldest first and the eligible
+    // actual owner is selected during the search; an invalid earlier candidate is skipped and the
+    // search continues. Claims, measured timing and the bounded window are unchanged.
+    // Found by GPT-6.2 Astra; fixed by Claude Opus 5.5. — Claude Opus 5.5
+    private func firstUnfinished(_ forms: [Form], checkingArgument: Bool,
+                                 where accept: (Int, [Form]) -> Bool) -> (start: Int, forms: [Form])? {
         let words = spans.map(\.word)
-        let starts = StandaloneWake.tokenize(text).1
         guard !words.isEmpty else { return nil }
-        var direct = StandaloneWake()
-        var embedded = StandaloneWake(speakerRoute: true)
-        embedded.update(text, at: 0, timings: spans, commandSequence: sequence)
-        direct.update(text, at: 0, timings: spans, commandSequence: sequence)
-        let first = max(starts.last(where: { $0 < words.count }) ?? 0, words.count - max(1, (forms.map { $0.words.count }.max() ?? 0) + ShowChatPhrase.maximumTitleWords))
+        let first = max(0, words.count - max(1, (forms.map { $0.words.count }.max() ?? 0) + ShowChatPhrase.maximumTitleWords))
         for start in first..<words.count {
             let tail = words[start...]
-            let fitting = forms.filter { form in
-                let relation = form.relation(tail)
-                return relation == .partial || form.takesArgument && relation == .complete
-            }
+            let fitting = forms.filter { $0.fits(tail, checkingArgument: checkingArgument) }
             let range = start..<words.count
             guard !fitting.isEmpty, !claimed(range), range.allSatisfy(hasMeasuredTiming) else { continue }
-            // The normal owners see the retained left context and decide final
-            // admission. Handoff uses stricter evidence to defer an install.
-            if !forHandoff { return (start, fitting) }
-            if direct.permitsDirectCommandPrefix(in: range) { return (start, fitting) }
-            let hesitations = fitting.filter(\.supportsLeadingHesitation)
-            if !hesitations.isEmpty && direct.permitsDirectCommandPrefix(in: range, allowLeadingHesitation: true) { return (start, hesitations) }
-            let permitted = fitting.filter(\.allowsEmbedded)
-            if !permitted.isEmpty, embedded.permitsDirectCommandPrefix(in: range, allowEmbedded: true) { return (start, permitted) }
+            // Not eligible: keep searching later starts instead of stopping here.
+            if accept(start, fitting) { return (start, fitting) }
         }
         return nil
     }
+    private func unfinished(_ forms: [Form], eligible: (Int) -> Bool = { _ in true }) -> (start: Int, forms: [Form])? {
+        firstUnfinished(forms, checkingArgument: true) { start, _ in eligible(start) }
+    }
+    // R9: ANY fitting candidate keeps the handoff deferral, not only the oldest. An older candidate
+    // (valid or not) can therefore never erase a later device suffix's or title's required
+    // deferral. Argument grammar is deliberately not applied here, so this is never less
+    // protective than before. The quiet, gap and duration formulas are unchanged. — Claude Opus 5.5
     func protectsHandoff(at time: Double, forms: [Form], pause: Double) -> Bool {
-        guard time.isFinite, let last = spans.last, anchor != nil || needsFreshWords,
-              let unfinished = unfinished(forms, forHandoff: true) else { return false }
+        guard time.isFinite, let last = spans.last, anchor != nil || needsFreshWords else { return false }
         let earliest = max(time - credit, last.end)
         let quiet = min(max(0, earliest - last.end), max(0, pause))
-        let length = spans.count - unfinished.start
         let gap = earliest - last.end
-        let prefix = spans[unfinished.start...]
-        let silence = zip(prefix, prefix.dropFirst()).reduce(CommandPhraseTiming.silenceAllowance(for: gap, quiet: quiet)) {
-            $0 + CommandPhraseTiming.silenceAllowance(for: $1.1.start - $1.0.end)
-        }
-        return unfinished.forms.contains { form in
-            let count = max(form.words.count, length + 1)
-            return (form.preservesDevicePause && quiet > 0 || CommandPhraseTiming.acceptsContinuationGap(gap, quiet: quiet))
-                && earliest - spans[unfinished.start].start - silence <= PhraseMatcher.maximumDuration(for: count) + 1e-9
-        }
+        return firstUnfinished(forms, checkingArgument: false) { start, fitting in
+            let length = spans.count - start
+            let prefix = spans[start...]
+            let silence = zip(prefix, prefix.dropFirst()).reduce(CommandPhraseTiming.silenceAllowance(for: gap, quiet: quiet)) {
+                $0 + CommandPhraseTiming.silenceAllowance(for: $1.1.start - $1.0.end)
+            }
+            return fitting.contains { form in
+                let count = max(form.words.count, length + 1)
+                return (form.preservesDevicePause && quiet > 0 || CommandPhraseTiming.acceptsContinuationGap(gap, quiet: quiet))
+                    && earliest - spans[start].start - silence <= PhraseMatcher.maximumDuration(for: count) + 1e-9
+            }
+        } != nil
     }
 
     // Carry only the bounded evidence and occurrence owners that apply to this
@@ -290,9 +381,11 @@ struct CommandRecognitionContext {
         guard (rollover || quiet != nil), (!needsFreshWords || rollover), let last = spans.last, (anchor != nil || (rollover && needsFreshWords)),
               hasMeasuredTiming(spans.count - 1) else { self = Self(); return false }
         let overlongTitle = titlePrefix.map { spans.count - $0.upperBound > ShowChatPhrase.maximumTitleWords } ?? false
-        let unfinished = unfinished(forms).flatMap { candidate in
-            // A wake/device/value literal inside a protected title is title data.
-            !overlongTitle && (titlePrefix == nil || titlePrefix?.lowerBound == candidate.start) ? candidate : nil
+        // A wake/device/value literal inside a protected title is title data. R9: the title rule is
+        // applied DURING the search, so an older invalid prefix before the title start is passed
+        // over and the real title owner is found; it is not chosen first and then discarded.
+        let unfinished = overlongTitle ? nil : unfinished(forms) { start in
+            titlePrefix == nil || titlePrefix?.lowerBound == start
         }
         if let unfinished {
             let tail = spans[unfinished.start...].map(\.word)
@@ -314,8 +407,8 @@ struct CommandRecognitionContext {
             trim = titlePrefix.lowerBound
             retainedEnd = min(previousWords, titlePrefix.upperBound + ShowChatPhrase.maximumTitleWords + 1)
         } else {
-            // Retain the actual nearby words so every detector can apply its
-            // own quote/negation/direct-address rules to the fresh phrase.
+            // Retain the actual nearby words for argument, count and timing owners.
+            // No retained word decides intent under the literal policy.
             trim = minimum
         }
         eligibleForms = unfinished?.forms
@@ -323,11 +416,6 @@ struct CommandRecognitionContext {
         let retainedRaw = atGenuineStart ? Self.afterGenuineFinal(text, at: trim, previousTrivia: previousFinalTrivia) : Self.suffix(text, startingAt: trim)
         if let start = genuineUtteranceStart {
             genuineUtteranceStart = retainedRaw != nil && start >= trim && retainedEnd == previousWords ? start - trim : nil
-        }
-        if trim > 0 {
-            let sentenceStart = StandaloneWake.tokenize(text).1.last(where: { $0 <= trim }) ?? 0
-            croppedProtectedLead = (sentenceStart == 0 && croppedProtectedLead)
-                || spans[sentenceStart..<trim].contains { DirectCommandSequence.protectedLead.contains($0.word) }
         }
         eligibleStart = max(0, (unfinished?.start ?? trim) - trim)
         previousCredit = credit
@@ -460,11 +548,9 @@ struct CommandRecognitionContext {
                 && !current.boundaries.contains { $0 >= range.upperBound && $0 < end }
         }
         guard range.lowerBound < prefixCount else { return true }
-        guard !claimed(range), !StandaloneWake.tokenize(text).1.contains(where: { $0 > range.lowerBound && $0 < range.upperBound }) else { return false }
-        let left = Self.suffix(frozenText, startingAt: range.lowerBound)
-        let quotes = CharacterSet(charactersIn: "\"“”‘’")
-        guard left.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.last.map({ !quotes.contains($0) }) != false else { return false }
-        guard range.upperBound <= spans.count else { return false }
+        // A phrase joined across the reset counts literally: written stops and quote marks
+        // inside or before it no longer refuse it. Claims and real timing still do. — Claude Opus 5.5
+        guard !claimed(range), range.upperBound <= spans.count else { return false }
         if boundaryQuiet == 0 {
             return PhraseMatcher.closeInTime(start: range.lowerBound, end: range.upperBound, tokens: spans.map(\.word), timings: spans)
         }
@@ -481,57 +567,89 @@ struct CommandRecognitionContext {
         guard !needsFreshWords else { return nil }
         let fresh = Self.softLines(utterance.text)
         let range = (prefixCount + utterance.wordRange.lowerBound)..<(prefixCount + utterance.wordRange.upperBound)
+        // REGRESSION CUST-NATIVE (R12; GPT-6.2 Astra r11 F3 native boundaries). A nonzero final was
+        // dropped wholesale when ANY claim touched it (“pause music fixture lamp” after the music
+        // claim), and a join needed the WHOLE new final as the saved phrase's suffix (“fixture” then
+        // “lamp please” never joined). Claims are now judged per exact occurrence downstream (the
+        // custom/built-in claim checks at admission) and per joined candidate here; a join may end
+        // at any word inside the new final, bounded by the registry's longest key, and the shared
+        // scan reads the rest of that final. Pre-flush counts, genuine-final authority, real span
+        // alignment, measured words and the articulation limit are unchanged. — Claude Opus 5.5
         if utterance.wordRange.lowerBound > 0, let registry, registry.longestKey > 0 {
             let freshWords = PhraseMatcher.words(fresh)
             guard range.upperBound <= spans.count, spans[range].map(\.word) == freshWords,
-                  !claimed(range), !earlierCustoms.contains(where: { $0.overlaps(range) }) else { return nil }
-            if let joined = continuedNativeCustom(freshWords.joined(), range: range, registry: registry, earlierCustoms: earlierCustoms) {
+                  !earlierCustoms.contains(where: { $0.overlaps(range) }) else { return nil }
+            if let joined = continuedNativeCustom(range: range, registry: registry, earlierCustoms: earlierCustoms) {
                 return joined
             }
         }
         guard hasPrefix, utterance.wordRange.lowerBound == 0 else { return .init(fresh, wordRange: range) }
-        var detector = StandaloneWake()
-        detector.update(text, at: 0, timings: spans)
+        // Literal native delivery: the retained words before a joined final no longer
+        // decide whether it counts. The match, claims and real timing still do. — Claude Opus 5.5
         for start in 0..<prefixCount {
             let joined = Self.suffix(frozenText, startingAt: start) + " " + fresh
             let full = start..<range.upperBound
-            if matches(joined), permitsNewOccurrence(in: full), detector.permitsDirectCommand(in: full) {
+            if matches(joined), permitsNewOccurrence(in: full) {
                 return .init(joined, wordRange: full)
             }
         }
-        guard detector.permitsDirectCommand(in: range) else { return nil }
+        // R12 CUST-NATIVE: a retained rollover also joins a saved phrase ending INSIDE the new final.
+        if let registry, registry.longestKey > 0, range.count > 1, range.upperBound <= spans.count,
+           spans[range].map(\.word) == PhraseMatcher.words(fresh) {
+            let words = spans.map(\.word)
+            var first = prefixCount, retained = 0
+            while first > 0, retained + words[first - 1].count < registry.longestKey { first -= 1; retained += words[first].count }
+            for start in first..<prefixCount {
+                for end in stride(from: range.upperBound - 1, to: range.lowerBound, by: -1) {
+                    let full = start..<end
+                    guard matches(words[full].joined(separator: " ")), permitsNewOccurrence(in: full) else { continue }
+                    return joinedTail(full, through: range.upperBound, registry: registry)
+                }
+            }
+        }
         return .init(fresh, wordRange: range)
+    }
+
+    // The validated joined phrase plus the rest of its new final, when the shared occurrence scan
+    // reads that same phrase first; otherwise the validated phrase alone, so the scan can never
+    // substitute a longer, unvalidated key. — Claude Opus 5.5
+    private func joinedTail(_ joined: Range<Int>, through end: Int, registry: CustomScriptPhrases) -> CustomCommandUtterance {
+        let words = spans.map(\.word)
+        let tail = CustomCommandUtterance(words[joined.lowerBound..<end].joined(separator: " "), wordRange: joined.lowerBound..<end)
+        if joined.upperBound == end || customOccurrences(in: tail, registry: registry).first?.wordRange == joined { return tail }
+        return .init(words[joined].joined(separator: " "), wordRange: joined)
     }
 
     // Apple may finalize a required word before the rest of a saved literal.
     // Prefer the eligible whole request, even if the latest segment is an alias
     // on its own. An earlier completed occurrence keeps its original recording.
-    private func continuedNativeCustom(_ suffix: String, range: Range<Int>, registry: CustomScriptPhrases,
+    // R12 CUST-NATIVE: every end inside the new final, not only its whole text; earliest join
+    // start, then the longest validated end. — Claude Opus 5.5
+    private func continuedNativeCustom(range: Range<Int>, registry: CustomScriptPhrases,
                                        earlierCustoms: [Range<Int>]) -> CustomCommandUtterance? {
-        guard !suffix.isEmpty, suffix.count < registry.longestKey else { return nil }
         let words = spans.map(\.word), physical = occurrenceTimings
-        var prefix = "", length = suffix.count
-        var whole: CustomCommandUtterance?
-        var detector = StandaloneWake()
-        detector.update(text, at: 0, timings: spans)
-        for start in stride(from: range.lowerBound - 1, through: 0, by: -1) {
-            length += words[start].count
-            if length > registry.longestKey || detector.sentenceStarts.contains(start + 1) { break }
-            prefix = words[start] + prefix
-            let full = start..<range.upperBound
-            guard registry.containsCompactKey(prefix + suffix), !claimed(full),
-                  !earlierCustoms.contains(where: { $0.overlaps(full) }),
-                  physical.hasMeasuredWords(in: full), detector.permitsDirectCommand(in: full),
-                  !detector.sentenceStarts.contains(where: { $0 > start && $0 < range.upperBound }),
-                  PhraseMatcher.closeInTime(start: start, end: range.upperBound, tokens: words, timings: physical.spans) else { continue }
-            let raw = Self.suffix(Self.prefix(text, wordCount: range.upperBound), startingAt: start)
-            let quotes = "\"“”‘’'"
-            guard Self.prefix(text, wordCount: start).last.map(quotes.contains) != true,
-                  Self.prefix(text, wordCount: range.lowerBound).last.map(quotes.contains) != true,
-                  raw.last.map(quotes.contains) != true,
-                  !raw.contains(where: { "\"“”‘".contains($0) }) else { continue }
-            whole = .init(words[full].joined(separator: " "), wordRange: full)
+        var best: Range<Int>?
+        var suffix = ""
+        // The exact saved key, its claims, measured words and the 1–2 s articulation limit
+        // decide the joined span. Written stops and quote marks no longer do. — Claude Opus 5.5
+        for end in range {
+            suffix += words[end]
+            if suffix.count >= registry.longestKey { break }
+            var prefix = "", length = suffix.count
+            for start in stride(from: range.lowerBound - 1, through: 0, by: -1) {
+                length += words[start].count
+                if length > registry.longestKey { break }
+                prefix = words[start] + prefix
+                let full = start..<(end + 1)
+                guard registry.containsCompactKey(prefix + suffix), !claimed(full),
+                      !earlierCustoms.contains(where: { $0.overlaps(full) }),
+                      physical.hasMeasuredWords(in: full),
+                      PhraseMatcher.closeInTime(start: start, end: end + 1, tokens: words, timings: physical.spans) else { continue }
+                if best.map({ start < $0.lowerBound || (start == $0.lowerBound && full.upperBound > $0.upperBound) }) ?? true {
+                    best = full
+                }
+            }
         }
-        return whole
+        return best.map { joinedTail($0, through: range.upperBound, registry: registry) }
     }
 }

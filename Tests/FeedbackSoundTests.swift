@@ -141,7 +141,7 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
             PhrasePattern(slot: $0, text: $1, similar: true, dictionaries: .init())
         }
         check(speakerCue("Quiet now", patterns: edited) == .speakersMuted, "Edited speaker wording keeps its slot's sound")
-        check(speakerCue("I said quiet now", patterns: edited) == nil, "A phrase mention has no speaker sound")
+        check(speakerCue("I said quiet now", patterns: edited) == .speakersMuted, "An accepted literal phrase retains its owning synthetic cue even inside a report")
         let titles = PhraseSlot.allCases.map(\.soundTitle)
         check(Set(titles).count == titles.count && titles.contains("Silent (Codex Voice speakers)") && titles.contains("Silence (Codex Voice speakers)"),
               "The two speaker-silence previews are independently named")

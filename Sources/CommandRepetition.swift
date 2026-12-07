@@ -282,7 +282,8 @@ enum CommandRepetition {
     @discardableResult func begin(id: UUID, range: Range<Int>, repeats: Bool, requiresTimes: Bool = false,
                                  valueArgument: Bool = false,
                                  discard: Bool = false, command: String? = nil, revisionOwner: String? = nil,
-                                 revisionCheck: ((Range<Int>) -> Bool)? = nil, sealedArgument: Bool = false, serialGroup: String? = nil, firstDispatchBefore: Double? = nil, run: @escaping (UUID) -> Void) -> UUID? {
+                                 revisionCheck: ((Range<Int>) -> Bool)? = nil, sealedArgument: Bool = false, serialGroup: String? = nil, firstDispatchBefore: Double? = nil,
+                                 onAccepted: (UUID) -> Void = { _ in }, run: @escaping (UUID) -> Void) -> UUID? {
         guard !records.contains(where: { $0.id == id }), range.lowerBound >= 0,
               range.upperBound <= words.count, !range.isEmpty else { return nil }
         // Keep all requested actions in spoken order; a later request cannot silently turn
@@ -314,6 +315,10 @@ enum CommandRepetition {
             publish(record, .superseded)
             return nil
         }
+        // G5: capture an admitted action's baseline after range/count/discard refusal, but before
+        // any synchronous first dispatch or queue publication. A queued root is accepted here too.
+        // Found by Gemini 4 Neon. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        onAccepted(id)
         publish(record, nil)
         advance(record)
         return record.firstStep

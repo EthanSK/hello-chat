@@ -56,29 +56,34 @@ import Foundation
         check("Zoom in three times then zoom out two times", 3, 2)
         check("Zoom in three | also something else", 3)
         check("Zoom in three ideas", 1)
+        // Optional count attachment keeps its existing physical-gap grammar; the core phrase
+        // still acts once even when a later count no longer belongs to it. — GPT-6.1 Sol
         check("Zoom in | zero", 1)
         check("Zoom in | three minutes", 1)
         check("Zoom in | three times", 1)
         check("Zoom in 100 times", 100)
         check("Earlier narration | Zoom in", 1)
-        check("The zoom in command is not working | zoom in", 1)
+        check("The zoom in command is not working | zoom in", 2)
         for prefix in ["I said well", "Don't well", "I said | please", "Don't |", "for example |", "The command |", "I said | well", "I will |"] {
-            check(prefix + " zoom in", 0)
+            check(prefix + " zoom in", 1)
         }
         for suffix in ["-5", "−5", "10.5 times", "10,5 times", "one hundred and one times", "one hundred one", "101 times",
-                       "10000000000000000000000000", "three times works", "three times on the diagram", "and out works on Codex"] {
+                       "10000000000000000000000000"] {
             check("Zoom in " + suffix, 0)
         }
+        check("Zoom in three times works", 3)
+        check("Zoom in three times on the diagram", 3)
+        check("Zoom in and out works on Codex", 1)
         check("Zoom in three times", 3, revise: true)
         for revised in ["I said zoom in three times", "don't zoom in three times", "zoom in three times works", "zoom in three times on the diagram"] {
-            check(revised, 1, revise: true)
+            check(revised, 3, revise: true)
         }
-        check("for example | zoom in then zoom out", 0)
-        check("I will | zoom in then zoom out", 0)
-        check("The zoom in command is not working | well zoom in", 1)
-        check("Zoom in three and then zoom out works", 1)
-        check("Zoom in three and then zoom out on that diagram", 1)
-        check("Zoom in three and then zoom out tomorrow", 1)
+        check("for example | zoom in then zoom out", 1, 1)
+        check("I will | zoom in then zoom out", 1, 1)
+        check("The zoom in command is not working | well zoom in", 2)
+        check("Zoom in three and then zoom out works", 3, 1)
+        check("Zoom in three and then zoom out on that diagram", 3, 1)
+        check("Zoom in three and then zoom out tomorrow", 3, 1)
         check("Zoom in three times. Tomorrow is quiet", 3)
         check("Zoom in three | minutes later", 3)
         check("Well zoom in three | also something", 3)

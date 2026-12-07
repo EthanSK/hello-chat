@@ -216,6 +216,37 @@ import Foundation
         now = 150
         precondition(repeatSteps.count == 2 && repeated.shouldRun(repeatSteps[1]), "An already-started explicit repeat sequence retains its ordinary lifetime")
         repeated.finish(repeatSteps[1], .submitted)
+        // G5: baseline acquisition belongs to a validated scheduler root, before a synchronous
+        // callback or a queued first step, never to a refused range/count/discard. The fake device
+        // changes while the second action waits; its captured value must stay at admission.
+        // Found by Gemini 4 Neon. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        let admission = RepeatedCommands()
+        admission.update(["first", "second"], timings: nil)
+        var admissionOrder: [String] = [], capturedDevices: [UUID: String] = [:], currentDevice = "first-device"
+        let firstRoot = UUID(), queuedRoot = UUID()
+        let firstStep = admission.begin(id: firstRoot, range: 0..<1, repeats: false, serialGroup: "fixture-baselines",
+            onAccepted: { root in capturedDevices[root] = currentDevice; admissionOrder.append("first baseline") }) { _ in
+                admissionOrder.append("first run")
+            }!
+        let queuedStep = admission.begin(id: queuedRoot, range: 1..<2, repeats: false, serialGroup: "fixture-baselines",
+            onAccepted: { root in capturedDevices[root] = currentDevice; admissionOrder.append("second baseline") }) { step in
+                precondition(capturedDevices[queuedRoot] == "first-device")
+                admissionOrder.append("second run")
+                admission.finish(step, .submitted)
+            }
+        precondition(queuedStep == nil && admissionOrder == ["first baseline", "first run", "second baseline"])
+        currentDevice = "new-device"
+        admission.finish(firstStep, .submitted)
+        precondition(admissionOrder == ["first baseline", "first run", "second baseline", "second run"])
+        precondition(capturedDevices.count == 2 && !admission.hasPendingWork)
+        for (words, range, discard) in [(["fixture", "zero"], 0..<1, false),
+                                         (["fixture"], 0..<2, false), (["fixture"], 0..<1, true)] {
+            let refused = RepeatedCommands(); var acquisitions = 0, effects = 0
+            refused.update(words, timings: nil)
+            let step = refused.begin(id: UUID(), range: range, repeats: true, discard: discard,
+                onAccepted: { _ in acquisitions += 1 }) { _ in effects += 1 }
+            precondition(step == nil && acquisitions == 0 && effects == 0)
+        }
         for _ in 0..<100000 { idle.poll() }
         print("100000 idle repeat polls after 256 completed commands: \(Date().timeIntervalSince(started)) seconds")
         print("Repeat-count parsing, every-action scheduling, default-on settings, partial revisions, End priority, async ownership and uncertain-action stops passed; no live effects.")

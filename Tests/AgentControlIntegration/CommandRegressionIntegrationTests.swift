@@ -1,0 +1,898 @@
+// GateModel owner of the command regression gate. Every case in Tests/Fixtures/CommandRegressions.json,
+// including the pure video/fixed cases, runs through the real listener callbacks, GateModel's
+// command owners, admission and repeat scheduler, recorded at the isolated dispatch sink: the
+// exact ordered action[:target] list (each repeated case's steps included), with unchanged frames
+// after it. A missing expectation fails; nothing is skipped. scripts/test-command-regressions.sh
+// runs this class on a disposable profile and checks the receipt's executed count.
+// Found by GPT-6.2 Astra (R12); implemented by Claude Opus 5.5. — Claude Opus 5.5
+//
+// R10 NO-LIVE-CAPTURE / NO-EFFECTS BINDING (Astra next-native-isolation and r10 reviews):
+//   • CommandFixtureProfile.validate() runs before any preference, singleton or model access, also
+//     under a direct XCTest run. No regression receipt requested: skip with nothing constructed
+//     (the gate script fails a skip). Requested but invalid: fail with nothing constructed.
+//   • Each row gets a fresh model built through GateModelOwners with every dependency supplied
+//     before construction: non-observing synthetic microphone hardware, preview speech models,
+//     an inert video transport, both cue factories, a denying Voice transport, denying Spotify and
+//     authorization fakes, an inert Voice-call reader, a fixed non-observing dock, a non-observing
+//     desktop session, a private Reply owner with an inert video hold (no distributed observer),
+//     a windowless HUD, a private command journal and synthetic desktop, frontmost, Codex and
+//     accessibility reads. The validated construction token arms the boundary on GateModel.init's
+//     first line, so no callback, task or mutation precedes it.
+//   • Each row starts from owned preferences written before construction (no didSet mutation), and
+//     a prior row's aliases, repetitions, custom commands and receipts cannot carry over.
+//   • Counters: armed at construction, listener starts (0), unarmed edges (0), default denials (0),
+//     refused capture starts after the real restart callbacks, refused observers, teardown residue
+//     after drain (0). Scheduler counts prove admission and order only, never an OS effect or
+//     readback order, which remain open.
+//   • r10 delta: rows are built only through GateModel.commandFixture(_:construction:) from a
+//     complete, non-optional CommandFixtureDependencies (no individual production fallback);
+//     refused effects must be empty; synthetic reads are allowlisted with exact counts (the
+//     output-volume device and Show Chat's input counters, one per reservation); every injected
+//     frame must be accepted; every counter is rechecked after teardown; each receipt carries the
+//     measured sums, never literals; each of the three methods writes its own receipt.
+//   • R11 (Astra r10p1 native disposition): the coordinator's closing nil dismissal is counted
+//     exactly per teardown call (teardownDismissals), and every other nil or presentation stays
+//     an unexpected observer; the Reply attempt is cancelled and its inert media release
+//     acknowledged before shutdown; saved-command rows run through the native or timed listener
+//     route as well as the direct callback, republish their final on every unchanged frame and
+//     expect exact sound-identity targets (customScript:#N).
+//   • R12 (Gemini 4 Neon G1, confirmed by GPT-6.2 Astra r11): the Voice audio task starts only
+//     after a reservation hands back a real step, and the host shortcut-notice lookup is refused
+//     on every fixture path; both are measured (voiceAudioTaskLaunches, refusedShortcutLookups)
+//     and must be zero, including the mixed, same-frame, expired and busy batch method. The
+//     Reply probe's two nil dismissals are exported separately (probeDismissals). Saved-command
+//     rows now expect two runs for two distinct occurrences, run in spoken order with built-ins
+//     (CUST-ORD*), and the native route uses the real Apple segment flag, an explicit genuine
+//     count and the listener's Reply/session delivery guard.
+// Synthetic text and identities only. UNRUN; not cleared for execution. — Claude Opus 5.5
+import AppKit
+import SQLite3
+import XCTest
+@testable import HelloChat
+
+#if DEBUG
+
+@MainActor final class CommandRegressionIntegrationTests: XCTestCase {
+    private struct Inventory: Decodable {
+        struct Speaker: Decodable { var names: String; var output: String }
+        struct Input: Decodable { var names: [String]; var uid: String; var device: String }
+        // R11: `customCommands` adds further synthetic saved commands after `custom` (command #1);
+        // `disabled` names phrase slots whose Home command is switched off before construction.
+        struct Setup: Decodable {
+            var dictionaries: [String: [String]]?; var speakers: [Speaker]?; var inputs: [Input]?; var custom: [String]?
+            var customCommands: [[String]]?; var disabled: [String]?
+        }
+        struct Expect: Decodable { var owner: String; var dispatch: [String]; var refusal: String?; var repeats: Int?; var progress: Double?; var beforeFinalDispatch: [String]? }
+        // R11: `customRoute` sends the final (and its republications) through the listener's real
+        // custom completion: "native" (genuine finals), "timed" (TimedCustomSpeech) or, absent,
+        // the direct completed-utterance callback.
+        struct Case: Decodable {
+            var id: String; var slot: String; var text: String; var frames: [String]?; var untimed: Bool?; var final: Bool?
+            var customRoute: String?; var expired: Bool?; var refusedTarget: String?; var finalOnFirstFrame: Bool?
+            var realProgressClock: Bool?; var staleProgressFrame: Bool?
+            var setup: Setup?; var expect: Expect?
+        }
+        var schema: Int
+        var cases: [Case]
+    }
+    // Every fake that stands for a real-world effect records a denial here; synthetic cue plays are
+    // counted separately. Lock-protected because some fakes run off the main actor.
+    private final class Ledger: @unchecked Sendable {
+        private let lock = NSLock()
+        private var deniedNames: [String] = [], cueNames: [String] = [], readNames: [String] = []
+        func deny(_ name: String) { lock.lock(); deniedNames.append(name); lock.unlock() }
+        func cue(_ name: String) { lock.lock(); cueNames.append(name); lock.unlock() }
+        func read(_ name: String) { lock.lock(); readNames.append(name); lock.unlock() }   // Synthetic, allowlisted.
+        var denied: [String] { lock.lock(); defer { lock.unlock() }; return deniedNames }
+        var cues: [String] { lock.lock(); defer { lock.unlock() }; return cueNames }
+        var reads: [String] { lock.lock(); defer { lock.unlock() }; return readNames }
+    }
+    private struct Denied: Error { let name: String }
+    // Sink records: the action[:target] list, plus each reservation's identity so synthetic reads
+    // can be counted per reservation (a repeated step reuses its reservation's read).
+    private final class Runs {
+        var values: [String] = []
+        var reservations: [(action: String, id: UUID)] = []
+        func record(_ action: String, _ target: String, _ id: UUID) {
+            values.append(target.isEmpty ? action : action + ":" + target)
+            if !reservations.contains(where: { $0.action == action && $0.id == id }) { reservations.append((action, id)) }
+        }
+        func reservationCount(_ action: String) -> Int { reservations.filter { $0.action == action }.count }
+    }
+    // The only synthetic reads a row may make, each once per reservation of its owning action.
+    private static let syntheticReads = ["outputVolumeDevice": PhraseSlot.outputVolumePhrase.rawValue,
+                                         "physicalInputCounters": PhraseSlot.showChatPhrase.rawValue]
+    private final class Player: FeedbackPlayback {
+        let name: String, ledger: Ledger
+        init(_ name: String, ledger: Ledger) { self.name = name; self.ledger = ledger }
+        var currentTime = 0.0
+        var volume: Float = 0
+        var duration = 0.2
+        func play() -> Bool { ledger.cue(name); return true }   // Synthetic: no audio device.
+        func stop() {}
+    }
+    private final class InertVideoTransport: VideoBridgeTransport {
+        let ledger: Ledger
+        var onReply: (@MainActor (VideoBridgeReply) -> Void)?
+        init(ledger: Ledger) { self.ledger = ledger }
+        func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?) { ledger.deny("video.post") }
+    }
+    private final class InertReplyVideo: NotificationReplyVideoHolding {
+        var acquired = Set<UUID>(), released = Set<UUID>()
+        func acquire(_ owner: UUID, changed: @escaping (NotificationReplyCoordinator.MediaHold) -> Void) { acquired.insert(owner); changed(.none) }
+        func renew(_ owner: UUID) {}
+        func release(_ owner: UUID, completion: @escaping (Bool) -> Void) { released.insert(owner); completion(true) }
+    }
+    private struct Row {
+        let model: GateModel
+        let engine: RepeatedCommands
+        let ledger: Ledger
+        let boundary: CommandFixtureIsolation
+        let replies: NotificationReplyCoordinator
+        let replyVideo: InertReplyVideo
+        let directory: URL
+    }
+    private typealias Spans = [(word: String, start: Double, end: Double)]
+    // The same conventions as Tests/CommandRegressionTests.swift's RegressionSpeech.
+    private static func plain(_ marked: String) -> String {
+        marked.replacingOccurrences(of: " | ", with: " ").replacingOccurrences(of: "|", with: " ")
+    }
+    private static func spans(_ marked: String) -> Spans {
+        var clock = 1.0, spans: Spans = []
+        for (index, piece) in marked.components(separatedBy: "|").enumerated() {
+            if index > 0 { clock += 1.5 }
+            for word in PhraseMatcher.words(piece) { spans.append((word, clock, clock + 0.15)); clock += 0.2 }
+        }
+        return spans
+    }
+    // `action:*` needs a real, non-empty target (Astra r10: an empty target no longer passes).
+    private static func matches(_ expected: [String], _ actual: [String]) -> Bool {
+        expected.count == actual.count && zip(expected, actual).allSatisfy { want, got in
+            guard want.hasSuffix(":*") else { return want == got }
+            let action = String(want.dropLast(2))
+            return got.hasPrefix(action + ":") && got.count > action.count + 1
+        }
+    }
+    // The only observers a row may refuse: construction-time shortcut and keybinding preparation.
+    private static let constructionRefusals = ["shortcutLeaseRestore", "prepareShortcuts"]
+    private static let syntheticPID = getpid()   // This test process; never a real target app.
+
+    // Validated once per process, before the first preference or model access. Later methods reuse
+    // the same answer (the first method writes the receipt, which a fresh check would refuse).
+    private static var validated: Result<CommandFixtureProfile, Error>?
+    private func regressionProfile() throws -> CommandFixtureProfile? {
+        if let validated = Self.validated { return try validated.get() }
+        guard ProcessInfo.processInfo.environment[CommandFixtureProfile.receiptKey] != nil else {
+            throw XCTSkip("Command regression run not requested (no \(CommandFixtureProfile.receiptKey)); nothing was constructed")
+        }
+        let result = Result { () throws -> CommandFixtureProfile in
+            let profile = try CommandFixtureProfile.validate(requireFreshReceipt: true)
+            let outside = profile.derivedPathsOutsideProfile()
+            guard outside.isEmpty else {
+                throw CommandFixtureProfile.Refusal(description: "home-derived paths outside the profile: \(outside)")
+            }
+            return profile
+        }
+        Self.validated = result
+        do { return try result.get() } catch {
+            XCTFail(String(describing: error))   // Nothing has been constructed or written.
+            return nil
+        }
+    }
+
+    // Owned preferences for one row, written before construction so the model reads them in its
+    // stored defaults instead of being mutated afterwards. Only this process's app domain inside
+    // the validated profile is cleared; XCTest's own keys are left alone.
+    private func resetOwnedPreferences() {
+        let defaults = UserDefaults.standard
+        for key in defaults.persistentDomainKeys() { defaults.removeObject(forKey: key) }
+        try? FileManager.default.removeItem(at: CustomScriptPhrases.file)   // Inside the profile (validated).
+        defaults.set(false, forKey: "soundEffects")
+        defaults.set(false, forKey: "bringHomeForward")
+        defaults.set(true, forKey: "similarPhrases")
+        // Astra r10 02:02 note: listener.stop() in teardown would otherwise schedule a transcript
+        // archive boundary on the archive's private queue, outside the model's task list.
+        defaults.set(false, forKey: "saveTranscripts")
+    }
+
+    private func makeRow(_ id: String, profile: CommandFixtureProfile, disabledCommands: Set<String> = [],
+                         sink: @escaping (String, String, UUID) -> Void) throws -> Row {
+        resetOwnedPreferences()
+        for key in [PhraseList.defaultsKey, "phraseDictionaries", CommandAvailability.preferenceKey,
+                    SpeakerOutputSettings.defaultsKey, SwitchInputNamedMicrophones.defaultsKey] {
+            XCTAssertNil(UserDefaults.standard.object(forKey: key), "\(id): \(key) carried over from an earlier row")
+        }
+        // R11: a row's switched-off Home commands are owned preferences too, read at construction.
+        if !disabledCommands.isEmpty { CommandAvailability(disabledIDs: disabledCommands).save() }
+        let directory = try profile.rowDirectory(id)
+        let ledger = Ledger(), engine = RepeatedCommands()
+        let cues = directory.appendingPathComponent("cues", isDirectory: true)   // Never created: no cue file is read.
+        let feedback = FeedbackSounds(locate: { cues.appendingPathComponent($0.rawValue + ".wav") },
+            createPlayer: { Player($0.deletingPathExtension().lastPathComponent, ledger: ledger) },
+            createCustomPlayer: { _ in Player("custom", ledger: ledger) },
+            resolveCustom: { _ in 1 },
+            defaults: .standard, record: { _, _, _ in })
+        var transport = NativeVoice.Transport(snapshot: {
+            VoiceSnapshot(pid: nil, inputRunning: false, recorderRunning: false, microphone: nil, accessibilityAllowed: true)
+        }, send: { _, _ in ledger.deny("voice.send"); throw Denied(name: "voice.send") },
+           activate: { _ in ledger.deny("voice.activate"); throw Denied(name: "voice.activate") })
+        transport.requestEnd = { ledger.deny("voice.requestEnd"); throw Denied(name: "voice.requestEnd") }
+        transport.retryEnd = { _ in ledger.deny("voice.retryEnd"); throw Denied(name: "voice.retryEnd") }
+        transport.launch = { ledger.deny("voice.launch"); throw Denied(name: "voice.launch") }
+        transport.unmute = { _ in ledger.deny("voice.unmute"); throw Denied(name: "voice.unmute") }
+        transport.startSession = { .interactive }
+        transport.wait = { _ in ledger.deny("voice.wait"); throw CancellationError() }
+        transport.guardedShortcut = { _, _, _ in ledger.deny("voice.guardedShortcut"); throw Denied(name: "voice.guardedShortcut") }
+        transport.audioTargetPID = { nil }
+        transport.prepareNewVoiceSpeed = { _, _ in ledger.deny("voice.prepareNewVoiceSpeed"); throw Denied(name: "voice.prepareNewVoiceSpeed") }
+        transport.finishLaunchDefaults = { _, _ in ledger.deny("voice.finishLaunchDefaults"); throw Denied(name: "voice.finishLaunchDefaults") }
+        transport.prepareReuse = { _ in ledger.deny("voice.prepareReuse"); throw Denied(name: "voice.prepareReuse") }
+        transport.currentCall = { ledger.deny("voice.currentCall"); return VoicePeerReceipt(status: .disabled) }
+        transport.physicalInput = { [0] }
+        let microphone = MicrophoneInput(id: 9_100, uid: "fixture.regression.microphone", name: "Fixture regression microphone")
+        let inputs = MicrophoneInputs(defaults: .standard, hardware: .init(devices: { [microphone] }, systemDefault: { 9_100 }))
+        let replyVideo = InertReplyVideo()
+        let replies = NotificationReplyCoordinator(settings: NotificationReplySettings(defaults: .standard),
+            directory: directory.appendingPathComponent("notification-replies-v1", isDirectory: true), compositionVideo: replyVideo)
+        replies.showPresentation = { _ in ledger.deny("reply.presentation") }   // GateModel re-routes to its refusal.
+        replies.currentDesktop = { (directory.appendingPathComponent("fixture-codex"), Self.syntheticPID) }
+        replies.readDesktopProcess = { _ in ledger.deny("reply.readDesktopProcess"); return nil }
+        replies.configurationExecutable = { _ in ledger.deny("reply.configurationExecutable"); throw Denied(name: "reply.configurationExecutable") }
+        replies.submitRelay = { _ in ledger.deny("reply.submitRelay"); throw Denied(name: "reply.submitRelay") }
+        replies.captureOrigin = { _, _, _ in ledger.deny("reply.captureOrigin"); throw Denied(name: "reply.captureOrigin") }
+        replies.validateOrigin = { _ in ledger.deny("reply.validateOrigin"); throw Denied(name: "reply.validateOrigin") }
+        replies.validateSubmittedOrigin = { _, _ in ledger.deny("reply.validateSubmittedOrigin"); throw Denied(name: "reply.validateSubmittedOrigin") }
+        replies.observeOrigin = { _, _, _ in ledger.deny("reply.observeOrigin"); throw Denied(name: "reply.observeOrigin") }
+        replies.openOrigin = { _, _ in ledger.deny("reply.openOrigin"); return false }
+        // App, zoom and media owner: updatePhrases() inside init reads its catalogue, so it is
+        // supplied before construction. No running-app list, installed-app scan or key post.
+        var desktop = DesktopCommands.Environment()
+        let target = AppCandidate(id: "fixture.active", names: ["Fixture"], url: nil, pid: Self.syntheticPID)
+        desktop.session = { .interactive }; desktop.running = { [target] }; desktop.isFrontmost = { _ in true }
+        desktop.reveal = { _ in true } // Inert: the sink claims an app request before any reveal.
+        desktop.frontmostName = { "Fixture" }
+        desktop.installed = { [] }
+        desktop.verify = { _ in ledger.deny("desktop.verify"); return false }
+        desktop.activate = { _ in ledger.deny("desktop.activate"); return false }
+        desktop.open = { _ in ledger.deny("desktop.open"); return false }
+        desktop.sleep = { _ in }
+        desktop.zoom.frontmost = { Self.syntheticPID }
+        desktop.zoom.session = { .interactive }
+        desktop.zoom.accessibilityTrusted = { true }
+        desktop.zoom.currentFlags = { [] }
+        desktop.zoom.post = { _, _, _ in ledger.deny("desktop.zoom.post"); return false }
+        desktop.mediaNextTrack = MediaPlayPauseShortcut(session: { .interactive }, accessibilityTrusted: { true },
+            makeEvents: MediaPlayPauseShortcut.nextTrackEvents, post: { _ in ledger.deny("desktop.mediaNextTrack") })
+        desktop.mediaPlayPause = MediaPlayPauseShortcut(session: { .interactive }, accessibilityTrusted: { true },
+            post: { _ in ledger.deny("desktop.mediaPlayPause") })
+        // The complete dependency set: every field is non-optional, so a forgotten fake does not
+        // compile, and the factory is the only way to attach the construction token.
+        let dependencies = CommandFixtureDependencies(
+            voice: NativeVoice(transport: transport, diagnostics: nil),
+            speechModels: SpeechModelLibrary(preview: [.nemotron560: .init(availability: .bundled), .appleLocal: .init(availability: .system)]),
+            videoBridge: VideoBridge(transport: InertVideoTransport(ledger: ledger), now: { 0 }, schedule: { _, _ in {} }),
+            listeningAccess: .init(permission: { .authorized },
+                authorize: { ledger.deny("listening.authorize"); throw Denied(name: "listening.authorize") },
+                start: { ledger.deny("listening.start"); throw Denied(name: "listening.start") }),
+            spotifyVolumeAccess: .init(read: { ledger.deny("spotify.read"); throw SpotifyControlError.unavailable },
+                write: { _, _, _ in ledger.deny("spotify.write"); throw SpotifyControlError.unavailable },
+                load: { nil }, save: { _ in }),   // The lease record is local state, never Spotify itself.
+            spotifyAuthorization: { ledger.deny("spotify.authorize"); throw SpotifyControlError.unavailable },
+            spotifyMusicAccess: .init(now: { 0 }, read: { _ in ledger.deny("spotify.music.read"); throw Denied(name: "spotify.music.read") },
+                pause: { _, _, _ in ledger.deny("spotify.music.pause"); throw Denied(name: "spotify.music.pause") }),
+            spotifyMusicBridgeValidator: { _ in ledger.deny("spotify.music.bridge"); return false },
+            feedback: feedback, repetitions: engine, microphoneInputs: inputs,
+            voiceCalls: VoiceCallMonitor(home: profile.home, read: { _, _ in
+                ledger.deny("voiceCalls.read")
+                return (VoiceCallRead(controlsPresent: false, controlsComplete: false, applicationAbsent: true), nil, [], 0, [])
+            }),
+            dock: DockMonitor(fixedOnPower: false, externalDisplays: 0),
+            desktopSession: DesktopSessionMonitor(readState: { .interactive }, observe: false),
+            notificationReplies: replies,
+            notificationHUD: NotificationReplyHUD(defaults: .standard, showsWindows: false),
+            receipts: SpokenCommandJournal(directory: directory.appendingPathComponent("CommandReceipts", isDirectory: true)),
+            desktopState: { .interactive },
+            codexApplicationPID: { Self.syntheticPID },
+            frontmostPID: { Self.syntheticPID },
+            accessibilityTrusted: { true },
+            physicalInputCounters: { ledger.read("physicalInputCounters"); return [0, 0, 0, 0] },   // Fixed four-slot snapshot.
+            desktopCommands: DesktopCommands(environment: desktop))
+        let construction = profile.construction(sink: sink)
+        guard let model = GateModel.commandFixture(dependencies, construction: construction) else {
+            throw CommandFixtureProfile.Refusal(description: "\(id): the profile no longer validates; nothing was constructed")
+        }
+        // Post-construction fakes for owners that are never evaluated during construction: the
+        // lazy history owner and Home's opener. No frame or callback has run yet.
+        model.openHome = {}
+        model.historyNavigation.session = { .interactive }; model.historyNavigation.trusted = { true }
+        model.historyNavigation.frontmost = { Self.syntheticPID }
+        model.historyNavigation.post = { _, _ in ledger.deny("history.post") }
+        model.commandFixtureRefuseChat = {}
+        return Row(model: model, engine: engine, ledger: ledger, boundary: construction.isolation,
+                   replies: replies, replyVideo: replyVideo, directory: directory)
+    }
+
+    // Measured per-row isolation counters; a receipt reports their sums, never literals.
+    private struct Measured {
+        var listenerStarts = 0, unarmedEdges = 0, defaultDenials = 0, refusedEffects = 0
+        var unexpectedReads = 0, unexpectedObservers = 0, rejectedFrames = 0, teardownResidue = 0
+        var outputVolumeReads = 0, inputCounterReads = 0, refusedCaptureStarts = 0, syntheticCues = 0
+        var teardownDismissals = 0   // R11: measured expected nil dismissals, two per row through the GateModel receiver.
+        // R12 G1: Voice audio task creations and refused shortcut-setup lookups (both must stay 0).
+        var voiceAudioTaskLaunches = 0, refusedShortcutLookups = 0
+        static func + (a: Measured, b: Measured) -> Measured {
+            Measured(listenerStarts: a.listenerStarts + b.listenerStarts, unarmedEdges: a.unarmedEdges + b.unarmedEdges,
+                     defaultDenials: a.defaultDenials + b.defaultDenials, refusedEffects: a.refusedEffects + b.refusedEffects,
+                     unexpectedReads: a.unexpectedReads + b.unexpectedReads, unexpectedObservers: a.unexpectedObservers + b.unexpectedObservers,
+                     rejectedFrames: a.rejectedFrames + b.rejectedFrames, teardownResidue: a.teardownResidue + b.teardownResidue,
+                     outputVolumeReads: a.outputVolumeReads + b.outputVolumeReads, inputCounterReads: a.inputCounterReads + b.inputCounterReads,
+                     refusedCaptureStarts: a.refusedCaptureStarts + b.refusedCaptureStarts, syntheticCues: a.syntheticCues + b.syntheticCues,
+                     teardownDismissals: a.teardownDismissals + b.teardownDismissals,
+                     voiceAudioTaskLaunches: a.voiceAudioTaskLaunches + b.voiceAudioTaskLaunches,
+                     refusedShortcutLookups: a.refusedShortcutLookups + b.refusedShortcutLookups)
+        }
+        var receiptFields: [String: Int] {
+            ["listenerStarts": listenerStarts, "unarmedEdges": unarmedEdges, "defaultDenials": defaultDenials,
+             "refusedEffects": refusedEffects, "unexpectedReads": unexpectedReads, "unexpectedObservers": unexpectedObservers,
+             "rejectedFrames": rejectedFrames, "teardownResidue": teardownResidue, "outputVolumeReads": outputVolumeReads,
+             "inputCounterReads": inputCounterReads, "refusedCaptureStarts": refusedCaptureStarts, "syntheticCues": syntheticCues,
+             "teardownDismissals": teardownDismissals, "voiceAudioTaskLaunches": voiceAudioTaskLaunches,
+             "refusedShortcutLookups": refusedShortcutLookups]
+        }
+    }
+    private func measure(_ row: Row, allowedObservers: Set<String> = []) -> Measured {
+        let reads = row.boundary.refusedReads + row.ledger.reads
+        var counters = Measured()
+        counters.listenerStarts = row.model.commandFixtureListenerStarts
+        counters.unarmedEdges = row.model.commandFixtureUnarmedEdges
+        counters.defaultDenials = row.ledger.denied.count
+        counters.refusedEffects = row.boundary.refusedEffects.count
+        counters.unexpectedReads = reads.filter { Self.syntheticReads[$0] == nil }.count
+        counters.unexpectedObservers = row.boundary.refusedObservers
+            .filter { !Self.constructionRefusals.contains($0) && !allowedObservers.contains($0) }.count
+        counters.outputVolumeReads = reads.filter { $0 == "outputVolumeDevice" }.count
+        counters.inputCounterReads = reads.filter { $0 == "physicalInputCounters" }.count
+        counters.refusedCaptureStarts = row.boundary.refusedCaptureStarts
+        counters.syntheticCues = row.ledger.cues.count
+        counters.teardownDismissals = row.boundary.teardownDismissals
+        counters.voiceAudioTaskLaunches = row.boundary.voiceAudioTaskLaunches
+        counters.refusedShortcutLookups = row.boundary.refusedShortcutLookups
+        return counters
+    }
+
+    // Construction-time evidence and per-row counter expectations shared by every method. Each
+    // synthetic read must match its owning action's reservations exactly (`runs`); no other read,
+    // no refused effect, no unexpected observer.
+    private func boundaryProblems(_ row: Row, runs: Runs, allowedObservers: Set<String> = []) -> [String] {
+        var problems: [String] = []
+        if row.model.commandFixtureArmedBoundary !== row.boundary || !row.boundary.armedAtConstruction {
+            problems.append("the boundary was not armed at construction")
+        }
+        let counters = measure(row, allowedObservers: allowedObservers)
+        if counters.listenerStarts != 0 { problems.append("listener starts \(counters.listenerStarts)") }
+        if counters.unarmedEdges != 0 { problems.append("unarmed edges \(counters.unarmedEdges)") }
+        if counters.defaultDenials != 0 { problems.append("default denials reached \(row.ledger.denied)") }
+        if counters.refusedEffects != 0 { problems.append("effects reached the refusal edge \(row.boundary.refusedEffects)") }
+        if counters.unexpectedReads != 0 { problems.append("reads outside the synthetic allowlist \(row.boundary.refusedReads + row.ledger.reads)") }
+        for (read, action) in Self.syntheticReads {
+            let count = read == "outputVolumeDevice" ? counters.outputVolumeReads : counters.inputCounterReads
+            let admitted = row.boundary.schedulerAdmissions.filter { $0.action == action }.count
+            if count != admitted {
+                problems.append("\(read) read \(count) times for \(admitted) admitted \(action) roots")
+            }
+        }
+        for name in Self.constructionRefusals where row.boundary.refusedObservers.filter({ $0 == name }).count != 1 {
+            problems.append("\(name) was not refused exactly once at construction")
+        }
+        if counters.unexpectedObservers != 0 { problems.append("unexpected refused observers \(row.boundary.refusedObservers)") }
+        // R12 G1: the sink owns every first dispatch, so no Voice audio task may be created, and no
+        // path may even ask for the host's shortcut-setup lookup (refused before any read).
+        if counters.voiceAudioTaskLaunches != 0 { problems.append("Voice audio task launched \(counters.voiceAudioTaskLaunches) times without a transferable step") }
+        if counters.refusedShortcutLookups != 0 { problems.append("shortcut-setup lookup requested \(counters.refusedShortcutLookups) times") }
+        if row.replies.compositionVideo !== row.replyVideo { problems.append("the Reply video hold is not the inert fixture hold") }
+        if row.model.saveTranscripts { problems.append("transcript saving is on, so teardown would queue archive work") }
+        if row.model.commandFixtureOrphanedOutputVolumeRequests != 0 { problems.append("an output-volume request has no receipt root") }
+        return problems
+    }
+    // Teardown: close admission, cancel and drain everything the model owns, prove nothing
+    // re-scheduled itself, then recheck every boundary counter after the drain.
+    // R11: each of the two teardown calls ends in the coordinator's one closing nil dismissal. It
+    // is counted exactly per call (`dismissalsPerTeardown`: 1 through GateModel's receiver, 0 when
+    // a method installed its own recording receiver), none before the first call and none between
+    // calls. Any other nil or any presentation stays an unexpected refused observer. — Claude Opus 5.5
+    private func teardownProblems(_ row: Row, runs: Runs, allowedObservers: Set<String> = [],
+                                  dismissalsPerTeardown: Int = 1) async -> (problems: [String], residue: Int) {
+        var problems: [String] = []
+        let before = row.boundary.teardownDismissals
+        if before != 0 { problems.append("\(before) teardown dismissals counted before teardown") }
+        _ = await row.model.commandFixtureTeardown()
+        let first = row.boundary.teardownDismissals - before
+        for _ in 0..<200 { await Task.yield() }
+        let drained = row.boundary.teardownDismissals - before - first
+        let residue = await row.model.commandFixtureTeardown()
+        let second = row.boundary.teardownDismissals - before - first - drained
+        if first != dismissalsPerTeardown || drained != 0 || second != dismissalsPerTeardown {
+            problems.append("teardown dismissals \(first), \(drained) between calls, \(second); expected \(dismissalsPerTeardown), 0, \(dismissalsPerTeardown)")
+        }
+        if !residue.isEmpty { problems.append("work re-scheduled after teardown \(residue)") }
+        if row.engine.hasPendingWork { problems.append("repeat steps still pending after teardown") }
+        if row.model.runningCustomScript { problems.append("a custom script process is running") }
+        problems += boundaryProblems(row, runs: runs, allowedObservers: allowedObservers).map { "after teardown: " + $0 }
+        return (problems, residue.count)
+    }
+    private func writeReceipt(_ fields: [String: Int], to url: URL) throws {
+        try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]).write(to: url, options: .withoutOverwriting)
+    }
+
+    func testEveryRegressionFixtureAtTheGateModelOwner() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        // Drain the private diagnostics writes after the last callbacks, before the scope closes.
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/CommandRegressions.json")
+        let inventory = try JSONDecoder().decode(Inventory.self, from: Data(contentsOf: url))
+        XCTAssertEqual(inventory.schema, 2)
+        var failures: [String] = [], executed = 0, armed = 0, totals = Measured()
+        for item in inventory.cases {
+            guard let expect = item.expect else { failures.append("\(item.id): every fixture needs an executable expect"); continue }
+            let (failure, row, counters) = try await run(item, expect: expect, profile: profile)
+            if let failure { failures.append(failure) }
+            executed += 1
+            if row.boundary.armedAtConstruction { armed += 1 }
+            totals = totals + counters
+        }
+        for failure in failures { XCTFail(failure) }
+        print("CommandRegressionIntegration: executed \(executed) of \(inventory.cases.count) cases at the GateModel owner, \(failures.count) failures")
+        // The gate script checks this receipt; a skipped, partial or failing run writes none. Every
+        // number is a measured sum over the rows (the script compares them with their expectations).
+        if failures.isEmpty, executed == inventory.cases.count, armed == executed {
+            var receipt = totals.receiptFields
+            receipt["executed"] = executed; receipt["total"] = inventory.cases.count; receipt["armedAtConstruction"] = armed
+            try writeReceipt(receipt, to: profile.receipt)
+        }
+    }
+
+    private func run(_ item: Inventory.Case, expect: Inventory.Expect, profile: CommandFixtureProfile) async throws -> (String?, Row, Measured) {
+        let runs = Runs()
+        let disabledSlots = (item.setup?.disabled ?? []).map { PhraseSlot(rawValue: $0) }
+        let disabledIDs = Set(disabledSlots.compactMap { $0.flatMap { HomeCommand.containing($0)?.id } })
+        let row = try makeRow(item.id, profile: profile, disabledCommands: disabledIDs) { action, target, id in runs.record(action, target, id) }
+        let model = row.model, engine = row.engine
+        var problems = boundaryProblems(row, runs: runs)
+        if disabledSlots.contains(where: { $0.flatMap { HomeCommand.containing($0) } == nil }) {
+            problems.append("unknown disabled slot \(item.setup?.disabled ?? [])")
+        }
+        for slot in disabledSlots.compactMap({ $0 }) where model.commandAvailability.isEnabled(slot) {
+            problems.append("\(slot.rawValue) was not switched off before construction")
+        }
+        var rejectedFrames = 0
+        // A false return means the frame never reached the listener; it is never rejection evidence.
+        func accept(_ accepted: Bool) { if !accepted { rejectedFrames += 1 } }
+        // Setup: spellings, synthetic destinations and scripts. Neither a speaker route nor an input
+        // switch can run: the sink claims the dispatch and both effect edges refuse; no device list is read.
+        if let dictionaries = item.setup?.dictionaries { model.phraseDictionaries = dictionaries }
+        if let speakers = item.setup?.speakers {
+            var settings = SpeakerOutputSettings()
+            settings.destinations = speakers.map { .init(names: $0.names, output: $0.output) }
+            if !model.saveSpeakerOutputSettings(settings) { problems.append("speaker setup was refused") }
+        }
+        if let inputs = item.setup?.inputs {
+            model.switchInputNamedMicrophones = .init(microphones: inputs.map { .init(names: $0.names, uid: $0.uid, deviceName: $0.device) })
+        }
+        // R11: every synthetic saved command, in order; `customScript:#N` expects the Nth one's
+        // exact sound identity (the reservation target), never a wildcard.
+        let savedPhrases: [[String]] = ((item.setup?.custom).map { [$0] } ?? []) + (item.setup?.customCommands ?? [])
+        var customTargets: [String] = []
+        if !savedPhrases.isEmpty {
+            // A never-run synthetic script inside the row directory only satisfies the editor's file
+            // checks; isolation is the sink plus the refused customScript edge, not this file.
+            let script = row.directory.appendingPathComponent("never-run.sh")
+            try Data("#!/bin/sh\nexit 97\n".utf8).write(to: script)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+            for (index, phrases) in savedPhrases.enumerated() {
+                let command = CustomScriptPhrases.Command(name: "Fixture regression \(item.id)" + (index == 0 ? "" : " \(index + 1)"),
+                    phrases: phrases, executable: script.path, arguments: [], workingDirectory: nil)
+                try model.saveCustomCommand(command, at: nil, replacing: try XCTUnwrap(model.customCommands))
+                customTargets.append(try command.soundIdentity.key())
+            }
+        }
+        let customGrouping: Bool? = item.customRoute == "native" ? false : item.customRoute == "timed" ? true : nil
+        if item.customRoute != nil, item.customRoute != "native", item.customRoute != "timed" {
+            problems.append("unknown custom route \(item.customRoute ?? "")")
+        }
+        if item.customRoute != nil, savedPhrases.isEmpty || item.final != true { problems.append("a custom route needs saved commands and a final") }
+        if item.finalOnFirstFrame == true, item.final != true || !(item.frames ?? []).isEmpty {
+            problems.append("a first-final fixture needs one complete final frame")
+        }
+        if item.realProgressClock == true, expect.progress == nil || item.final == true || item.expired == true {
+            problems.append("a real decoder-progress fixture needs progress and no synthetic final/expired first frame")
+        }
+        if item.realProgressClock == true, let progress = expect.progress,
+           !progress.isFinite || !(2...3).contains(progress) {
+            problems.append("a real decoder-progress fixture must advance between two and three seconds")
+        }
+        if customGrouping == false { model.commandFixtureRunningModel(.appleLocal) }
+        func resolved(_ want: String) -> String {
+            let marker = "customScript:#"
+            guard want.hasPrefix(marker), let number = Int(want.dropFirst(marker.count)),
+                  customTargets.indices.contains(number - 1) else { return want }
+            return "customScript:" + customTargets[number - 1]
+        }
+        if problems.isEmpty {
+            let untimed = item.untimed == true, final = item.final == true
+            let text = Self.plain(item.text), spans = Self.spans(item.text)
+            // R11: a saved-command row delivers its final through its route, and republishes that
+            // same final through the same route on every unchanged frame below (same recording).
+            let completed: [CustomCommandUtterance] = savedPhrases.isEmpty ? [] : [.init(text)]
+            let native = customGrouping == false && !completed.isEmpty
+            let frames = (item.frames ?? []) + [item.text]
+            for (index, frame) in frames.enumerated() {
+                let frameSpans = Self.spans(frame)
+                if index == frames.count - 1, let progress = expect.progress {
+                    // Decoded progress past the last word, as the listener reports it.
+                    let now = Diagnostics.now, last = frameSpans.last?.end ?? 1
+                    let realClock = item.realProgressClock == true
+                    let horizon = SpeechFrameFreshness(liveSampleRate: 16_000).maximumAge!
+                    accept(model.commandFixtureFrame(Self.plain(frame), reset: index == 0, timings: untimed ? nil : frameSpans,
+                        capturedAt: realClock ? now : now - progress, inputAudioTime: last,
+                        liveDeadline: now + (realClock ? horizon : 5)))
+                    if !runs.values.isEmpty { problems.append("the amount was not held before decoded progress: \(runs.values)") }
+                    // F2: let only this inert fixture's real host clock advance. Neither a
+                    // production timer nor a live microphone is involved. The second frame
+                    // retains the actual 16 kHz/8-buffer horizon, with a stale-frame control.
+                    if realClock { try await Task.sleep(nanoseconds: UInt64(progress * 1_000_000_000)) }
+                    let releasedAt = realClock ? Diagnostics.now : now
+                    model.commandFixtureQuiet(seconds: progress, capturedAt: releasedAt, inputTime: last + progress,
+                        deadline: item.staleProgressFrame == true ? releasedAt - 0.1 : releasedAt + (realClock ? horizon : 5),
+                        level: realClock ? 0.2 : 0)
+                } else {
+                    // One-frame ordering needs both actions to be ready in that same frame.
+                    // Separate streaming cases preserve an immediate built-in while a preceding
+                    // script still needs its genuine final; no new global delay is implied.
+                    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+                    let firstFinal = item.finalOnFirstFrame == true
+                    accept(model.commandFixtureFrame(Self.plain(frame), reset: index == 0, timings: untimed ? nil : frameSpans,
+                        finalized: firstFinal,
+                        capturedAt: item.expired == true ? Diagnostics.now - 30 : nil,
+                        inputAudioTime: item.expired == true ? frameSpans.last?.end : nil,
+                        liveDeadline: item.expired == true ? Diagnostics.now - 20 : nil,
+                        completedCustom: firstFinal ? completed : [],
+                        nativeCustomGrouping: completed.isEmpty ? nil : customGrouping,
+                        genuineFinalCount: firstFinal && native ? 1 : nil, nativeSegments: native))
+                }
+            }
+            if let expected = expect.beforeFinalDispatch {
+                if runs.values != expected.map(resolved) { problems.append("before genuine final: expected \(expected), got \(runs.values)") }
+            }
+            // R12 (Astra r11 F3 listener coverage): the native route uses the real Apple segment
+            // flag with an explicit genuine-final count of one (production reads a missing count as
+            // zero), and both routes go through the listener's one frame delivery. — Claude Opus 5.5
+            if final {
+                accept(model.commandFixtureFrame(text, timings: untimed ? nil : spans, finalized: true,
+                    capturedAt: item.expired == true ? Diagnostics.now - 30 : nil,
+                    inputAudioTime: item.expired == true ? spans.last?.end : nil,
+                    liveDeadline: item.expired == true ? Diagnostics.now - 20 : nil,
+                    completedCustom: completed, nativeCustomGrouping: completed.isEmpty ? nil : customGrouping,
+                    genuineFinalCount: native ? 1 : nil, nativeSegments: native))
+            }
+            for _ in 0..<200 where engine.hasPendingWork { await Task.yield() }
+            let settled = runs.values
+            // Unchanged frames must not replay anything, including a republished custom final.
+            for _ in 0..<3 {
+                accept(model.commandFixtureFrame(text, timings: untimed ? nil : spans, finalized: final,
+                    capturedAt: item.expired == true ? Diagnostics.now - 30 : nil,
+                    inputAudioTime: item.expired == true ? spans.last?.end : nil,
+                    liveDeadline: item.expired == true ? Diagnostics.now - 20 : nil,
+                    completedCustom: final ? completed : [], nativeCustomGrouping: final && !completed.isEmpty ? customGrouping : nil,
+                    genuineFinalCount: final && native ? 1 : nil, nativeSegments: final && native))
+            }
+            for _ in 0..<200 where engine.hasPendingWork { await Task.yield() }
+            if runs.values.count != settled.count { problems.append("unchanged frames replayed \(Array(runs.values.dropFirst(settled.count)))") }
+            if engine.hasPendingWork { problems.append("repeat steps still pending") }
+            let expected = expect.dispatch.map(resolved).flatMap { Array(repeating: $0, count: expect.repeats ?? 1) }
+            if !Self.matches(expected, settled) { problems.append("dispatch expected \(expected), got \(settled)") }
+            if let target = item.refusedTarget {
+                let journalURL = row.directory.appendingPathComponent("CommandReceipts/recent.json")
+                let entries = try JSONDecoder().decode([SpokenCommandJournal.Entry].self, from: Data(contentsOf: journalURL))
+                if entries.count != 1 || entries.first?.phase != .failedBeforeDispatch || entries.first?.action != item.slot
+                    || entries.first.map({ PhraseMatcher.words($0.target) }) != PhraseMatcher.words(target) {
+                    problems.append("the refused command needs one correctly targeted failed receipt")
+                }
+                if item.expired == true || item.staleProgressFrame == true, row.boundary.expiredAdmissions.count != 1 {
+                    problems.append("the command did not reach the expiry branch exactly once")
+                }
+                if item.expired == true || item.staleProgressFrame == true, let expired = row.boundary.expiredAdmissions.first,
+                   expired.id != entries.first?.id || expired.action != item.slot || PhraseMatcher.words(expired.target) != PhraseMatcher.words(target) {
+                    problems.append("the expired occurrence does not own the failed journal receipt")
+                }
+                if row.model.commandFixtureOutputVolumeRequestCount != 0 { problems.append("a refused command retained an output-volume request") }
+            }
+            // The real restart callbacks (route, configuration, stall, dock, wake, phrase update) must
+            // each stop at the refused capture edge.
+            let before = row.boundary.refusedCaptureStarts
+            if !model.commandFixtureAttemptRestarts() { problems.append("restart callbacks were not driven") }
+            for _ in 0..<50 { await Task.yield() }
+            if row.boundary.refusedCaptureStarts < before + 3 { problems.append("restart callbacks were not refused at the capture edge") }
+        }
+        if rejectedFrames != 0 { problems.append("\(rejectedFrames) injected frames were not accepted") }
+        let late = boundaryProblems(row, runs: runs).filter { !problems.contains($0) }
+        problems += late
+        let teardown = await teardownProblems(row, runs: runs)
+        problems += teardown.problems
+        var counters = measure(row)
+        counters.rejectedFrames = rejectedFrames
+        counters.teardownResidue = teardown.residue
+        return (problems.isEmpty ? nil : "\(item.id) “\(Self.plain(item.text))”: " + problems.joined(separator: "; "), row, counters)
+    }
+
+    // R10 Reply ownership at the GateModel owner: a real protected Reply on the injected, inert
+    // coordinator (the reviewed NotificationReplyIntegrationTests pattern, but on this row's private
+    // profile directory). The fake HUD records presentations; no live panel, Voice refresh, relay,
+    // origin navigation or video lease can run. Echo: our own announcement's wake phrase heard back
+    // neither releases the Reply nor starts anything. Body: words after Reply that contain a command
+    // phrase stay Reply content (no ambient admission). Title: the owned phase titles. UNRUN.
+    // — Claude Opus 5.5
+    private final class ReplyProbe {
+        var time = 100.0
+        let wallBase = 1_795_500_000.0
+        var presentations: [NotificationReplyCoordinator.Presentation] = []
+        var refreshes = 0, relays = 0, opens = 0, dismissals = 0
+    }
+    private func replyOrigin(in directory: URL) throws -> NotificationReplyOrigin {
+        let home = directory.appendingPathComponent("origin-home", isDirectory: true)
+        let sessions = home.appendingPathComponent(".codex/sessions", isDirectory: true)
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let thread = UUID(), file = sessions.appendingPathComponent("fixture.jsonl")
+        try Data().write(to: file)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(home.appendingPathComponent(".codex/state_5.sqlite").path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, archived INTEGER NOT NULL DEFAULT 0); INSERT INTO threads(id,rollout_path) VALUES ('\(thread.uuidString.lowercased())','\(file.path)');", nil, nil, nil), SQLITE_OK)
+        return try NotificationReplyOrigin.capture(thread: thread, turn: nil, question: "", home: home)
+    }
+
+    func testReplyBodyEchoAndTitleStayOwnedAtTheGateModelOwner() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        // Drain the private diagnostics writes after the last callbacks, before the scope closes.
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let runs = Runs()
+        let row = try makeRow("reply-ownership", profile: profile) { action, target, id in runs.record(action, target, id) }
+        let model = row.model, c = row.replies, probe = ReplyProbe()
+        let origin = try replyOrigin(in: row.directory)
+        // R11: a synthetic saved command whose complete phrase is later spoken inside the Reply body.
+        let script = row.directory.appendingPathComponent("never-run.sh")
+        try Data("#!/bin/sh\nexit 97\n".utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        try model.saveCustomCommand(CustomScriptPhrases.Command(name: "Fixture reply body", phrases: ["Fixture lamp"],
+            executable: script.path, arguments: [], workingDirectory: nil), at: nil, replacing: try XCTUnwrap(model.customCommands))
+        // Fake HUD, readiness refresh, relay and navigation before prepare; real GateModel readiness
+        // (synthetic desktop and Codex reads) and real outcome wiring stay in place.
+        c.showPresentation = { if let value = $0 { probe.presentations.append(value) } else { probe.dismissals += 1 } }
+        c.refreshAdmissionReadiness = { probe.refreshes += 1 }
+        c.clock = { probe.time }; c.wallClock = { probe.wallBase + probe.time }
+        // Synthetic process evidence: no verified Codex process, so this attempt never binds a
+        // desktop, captures a live origin or becomes dispatchable. The private origin below is
+        // what a capture would return. No NSRunningApplication or bundle metadata is read.
+        c.readDesktopProcess = { _ in nil }
+        c.captureOrigin = { _, _, _ in origin }
+        c.validateOrigin = { _ in }
+        c.submitRelay = { request in probe.relays += 1; return .init(id: request.id, state: .unknown) }
+        c.openOrigin = { _, _ in probe.opens += 1; return false }
+        c.settings.enabled = true
+        XCTAssertTrue(model.commandFixtureFrame("", reset: true))
+        func recognition(_ text: String, at start: Double) -> NotificationReplyCore.Recognition {
+            let words = PhraseMatcher.words(text).enumerated().map {
+                NotificationReplyCore.Word(text: $0.element, start: start + Double($0.offset) * 0.2, end: start + Double($0.offset) * 0.2 + 0.1)
+            }
+            return .init(batch: UUID(), text: text, words: words, stableWords: words.count)
+        }
+        func title(_ phase: NotificationReplyCore.Phase, for event: UUID) -> String? {
+            probe.presentations.last { $0.event == event && $0.phase == phase }
+                .map { NotificationReplyHUDContent.statusTitle($0.phase, reason: $0.reason) }
+        }
+        let event = UUID()
+        _ = try await c.prepare(event: event, thread: origin.thread, turn: nil, question: "",
+                                spokenText: "Say hello chat to continue.", manualFinish: true)
+        _ = try c.audioStarted(event: event, instance: c.instance, uptime: 100, wall: probe.wallBase + 100)
+        probe.time = 101
+        _ = try c.audioEnded(event: event, instance: c.instance, uptime: 101, wall: probe.wallBase + 101, completed: true)
+        probe.time = 103
+        XCTAssertEqual(title(.waiting, for: event), "Say Reply", "Title: the owned waiting state is presented")
+
+        // Echo: the announcement's own wake phrase heard back keeps the Reply and starts nothing.
+        XCTAssertTrue(model.commandFixtureFrame("Hello chat", capturedAt: Diagnostics.now, liveDeadline: Diagnostics.now + 2,
+                                                replyRecognition: recognition("Hello chat", at: 102)))
+        XCTAssertTrue(c.interceptsSpeech, "Echo: the Reply still owns speech")
+        XCTAssertNotEqual(try c.status(event: event, instance: c.instance)["reason"] as? String, "start-voice-command")
+        XCTAssertEqual(runs.values, [], "Echo: no ambient command or wake was admitted")
+
+        // Body: Reply, then words that contain a complete command phrase. They are Reply content only.
+        probe.time = 105
+        XCTAssertTrue(model.commandFixtureFrame("Reply", capturedAt: Diagnostics.now, liveDeadline: Diagnostics.now + 2,
+                                                replyRecognition: recognition("Reply", at: 104)))
+        c.processed(through: 104.6)
+        probe.time = 107
+        // R11: the body also holds a complete saved phrase, delivered as a native genuine final
+        // through the listener's real custom completion. It stays Reply content too.
+        let body = "Reply pause music now fixture lamp"
+        XCTAssertTrue(model.commandFixtureFrame(body, capturedAt: Diagnostics.now, liveDeadline: Diagnostics.now + 2,
+                                                replyRecognition: recognition(body, at: 104),
+                                                completedCustom: [.init(body)], nativeCustomGrouping: false))
+        c.processed(through: 105.2)
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertTrue(c.interceptsSpeech, "Body: the Reply still owns speech")
+        XCTAssertEqual(runs.values, [], "Body: “pause music” and the saved “fixture lamp” inside a Reply are never ambient commands")
+        XCTAssertFalse(model.runningCustomScript, "Body: no saved script started")
+        XCTAssertEqual(title(.composing, for: event), "Listening to your reply", "Title: the owned composing state is presented")
+        let composed = probe.presentations.last { $0.event == event && $0.phase == .composing }
+        XCTAssertTrue(composed?.replyText.lowercased().contains("pause music now") == true,
+                      "Body: the composing draft holds the spoken body, got \(composed?.replyText ?? "nil")")
+
+        // R11 (Astra r10p1 Reply release): close the synthetic attempt explicitly, as
+        // NotificationReplyIntegrationTests does at lines 58–62, before any coordinator shutdown.
+        // Cancel alone never acknowledges the media release (the coordinator tracks
+        // releaseAcknowledged separately), so the inert hold's release is then acknowledged. The
+        // production lease rules are unchanged; nothing here relays, submits or opens an origin.
+        _ = try c.cancel(event: event, instance: c.instance, reason: "fixture")
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertEqual(probe.relays, 0, "Cancel: no Reply was relayed")
+        XCTAssertEqual(probe.opens, 0, "Cancel: no origin was opened")
+        let released = try await c.mediaReleased(event: event, instance: c.instance, released: true)
+        for _ in 0..<10 { await Task.yield() }
+        let delivery = released["delivery"] as? [String: Any]
+        XCTAssertEqual(released["releaseAcknowledged"] as? Bool, true, "Release: the inert media release is acknowledged")
+        XCTAssertEqual(released["phase"] as? String, NotificationReplyCore.Phase.cancelled.rawValue,
+                       "Release: the attempt ends cancelled, needing nothing further from the user")
+        XCTAssertEqual(delivery?["state"] as? String, "not-submitted", "Release: no submission was attempted")
+        XCTAssertEqual(delivery?["sendClaimed"] as? Bool, false, "Release: no send was claimed")
+        XCTAssertFalse(c.hasOpenAttempt, "The Reply attempt is closed before the coordinator shuts down")
+        XCTAssertFalse(c.interceptsSpeech, "Speech is free once the attempt is closed")
+        XCTAssertTrue(row.replyVideo.acquired.isSubset(of: row.replyVideo.released), "Every inert video hold taken is released before shutdown")
+        XCTAssertEqual(probe.relays, 0, "Release: no Reply was relayed")
+        XCTAssertEqual(probe.opens, 0, "Release: no origin was opened")
+        XCTAssertEqual(runs.values, [], "Release: no ambient command was admitted")
+
+        // Prove nothing left the fixture. This method's own recording receiver replaced GateModel's
+        // synthetic one, so GateModel counts no teardown dismissal; the probe sees exactly the
+        // coordinator's one closing nil per shutdown call.
+        var problems = boundaryProblems(row, runs: runs)
+        let dismissedBeforeTeardown = probe.dismissals
+        let teardown = await teardownProblems(row, runs: runs, dismissalsPerTeardown: 0)
+        problems += teardown.problems
+        XCTAssertEqual(probe.dismissals - dismissedBeforeTeardown, 2, "One closing dismissal per teardown shutdown")
+        XCTAssertFalse(c.hasOpenAttempt, "The Reply attempt stays closed after teardown")
+        XCTAssertFalse(c.interceptsSpeech, "Speech stays free after teardown")
+        XCTAssertEqual(probe.relays, 0, "No Reply was relayed")
+        XCTAssertEqual(probe.opens, 0, "No origin was opened")
+        XCTAssertTrue(row.replyVideo.acquired.isSubset(of: row.replyVideo.released), "Every inert video hold taken is released by teardown")
+        for problem in problems { XCTFail("reply-ownership: " + problem) }
+        // Proof that this method ran to the end with no failure: its own receipt, measured counters only.
+        if (testRun?.totalFailureCount ?? 1) == 0 {
+            var counters = measure(row)
+            counters.teardownResidue = teardown.residue
+            var receipt = counters.receiptFields
+            receipt["executed"] = 1; receipt["armedAtConstruction"] = row.boundary.armedAtConstruction ? 1 : 0
+            receipt["admitted"] = runs.values.count; receipt["relays"] = probe.relays; receipt["opens"] = probe.opens
+            // R12 (Astra r11 G1/F3 gate note): the two closing nils seen by this method's own receiver,
+            // exported separately from GateModel's teardownDismissals (0 here) for the gate script.
+            receipt["probeDismissals"] = probe.dismissals - dismissedBeforeTeardown
+            try writeReceipt(receipt, to: profile.methodReceipt("reply"))
+        }
+    }
+
+    // R12 G1 (Gemini 4 Neon; confirmed by GPT-6.2 Astra): the shared Voice audio task is created only
+    // for a reservation that hands back a real transferable step. With the isolated sink owning every
+    // first dispatch, none of these may launch a task, set busy or request the host's shortcut-setup
+    // lookup: ordinary mixed audio in one frame, two back-to-back frames of the same turn (the second
+    // adds a different audio action), a frame past its live deadline (expired admission) and a
+    // busy-discarded occurrence. The sink records only real admissions, in spoken order. Synthetic
+    // text only. UNRUN; not cleared for execution. — Claude Opus 5.5
+    func testVoiceAudioBatchNeedsATransferableStepAtTheGateModelOwner() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let runs = Runs()
+        let row = try makeRow("voice-audio-batch", profile: profile) { action, target, id in runs.record(action, target, id) }
+        let model = row.model
+        var problems = boundaryProblems(row, runs: runs)
+        func settle() async { for _ in 0..<200 where row.engine.hasPendingWork { await Task.yield() } }
+        func check(_ label: String, expected: [String]) {
+            if runs.values != expected { problems.append("\(label): dispatch expected \(expected), got \(runs.values)") }
+            if row.boundary.voiceAudioTaskLaunches != 0 { problems.append("\(label): a Voice audio task was launched") }
+            if row.boundary.refusedShortcutLookups != 0 { problems.append("\(label): a shortcut-setup lookup was requested") }
+        }
+        // 1. Mixed audio and a later control in one frame (ORD-03's words), then unchanged republication.
+        let mixed = "Mute chat next track", mixedSpans = Self.spans(mixed)
+        XCTAssertTrue(model.commandFixtureFrame(mixed, reset: true, timings: mixedSpans))
+        XCTAssertTrue(model.commandFixtureFrame(mixed, timings: mixedSpans, finalized: true))
+        await settle()
+        for _ in 0..<2 { XCTAssertTrue(model.commandFixtureFrame(mixed, timings: mixedSpans, finalized: true)) }
+        await settle()
+        check("mixed", expected: ["muteMicrophone", "nextTrackPhrase"])
+        if model.busy { problems.append("mixed: busy was left set") }
+        // 2. Two back-to-back frames of one turn: the second adds a different audio action.
+        let first = "Mute chat", second = "Mute chat silence chat"
+        XCTAssertTrue(model.commandFixtureFrame(first, reset: true, timings: Self.spans(first)))
+        XCTAssertTrue(model.commandFixtureFrame(second, timings: Self.spans(second)))
+        XCTAssertTrue(model.commandFixtureFrame(second, timings: Self.spans(second), finalized: true))
+        await settle()
+        check("same turn", expected: ["muteMicrophone", "nextTrackPhrase", "muteMicrophone", "silenceSpeakers"])
+        if model.busy { problems.append("same turn: busy was left set") }
+        // 3. Expired admission: the frame's live deadline has already passed.
+        let expired = "Unmute chat"
+        let now = Diagnostics.now
+        XCTAssertTrue(model.commandFixtureFrame(expired, reset: true, timings: Self.spans(expired), finalized: true,
+            capturedAt: now - 30, inputAudioTime: Self.spans(expired).last?.end, liveDeadline: now - 20))
+        await settle()
+        check("expired", expected: ["muteMicrophone", "nextTrackPhrase", "muteMicrophone", "silenceSpeakers"])
+        if model.busy { problems.append("expired: busy was left set") }
+        // 4. Busy discard: the occurrence is consumed, never queued, and starts nothing.
+        if !model.commandFixtureBusy(true) { problems.append("busy could not be held on the armed model") }
+        let held = "Silence chat"
+        XCTAssertTrue(model.commandFixtureFrame(held, reset: true, timings: Self.spans(held), finalized: true))
+        await settle()
+        check("busy", expected: ["muteMicrophone", "nextTrackPhrase", "muteMicrophone", "silenceSpeakers"])
+        _ = model.commandFixtureBusy(false)
+        let teardown = await teardownProblems(row, runs: runs)
+        problems += teardown.problems
+        for problem in problems { XCTFail("voice-audio-batch: " + problem) }
+        if (testRun?.totalFailureCount ?? 1) == 0 {
+            var counters = measure(row)
+            counters.teardownResidue = teardown.residue
+            var receipt = counters.receiptFields
+            receipt["executed"] = 1; receipt["armedAtConstruction"] = row.boundary.armedAtConstruction ? 1 : 0
+            receipt["admitted"] = runs.values.count
+            try writeReceipt(receipt, to: profile.methodReceipt("voice-audio-batch"))
+        }
+    }
+
+    // R10 (Astra r10 native-inventory finding): Show Chat's title argument is data. Real GateModel
+    // input “Show chat pause music notes”: exactly one Show Chat reservation whose target is the
+    // exact title “pause music notes” (no wildcard), and the complete Pause music phrase inside
+    // the title is never an ambient command. The physical-input snapshot is the fixed synthetic
+    // read, once. Existing CHATT-01 and ORD-I1 titles contain no command. UNRUN. — Claude Opus 5.5
+    func testShowChatTitleArgumentStaysOwnedAtTheGateModelOwner() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        // Drain the private diagnostics writes after the last callbacks, before the scope closes.
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let runs = Runs()
+        let row = try makeRow("show-chat-title", profile: profile) { action, target, id in runs.record(action, target, id) }
+        let model = row.model
+        var problems = boundaryProblems(row, runs: runs)
+        let text = "Show chat pause music notes", spans = Self.spans(text)
+        XCTAssertTrue(model.commandFixtureFrame(text, reset: true, timings: spans), "the first frame reached the listener")
+        XCTAssertTrue(model.commandFixtureFrame(text, timings: spans, finalized: true), "the final frame reached the listener")
+        for _ in 0..<200 where row.engine.hasPendingWork { await Task.yield() }
+        let settled = runs.values
+        for _ in 0..<3 { XCTAssertTrue(model.commandFixtureFrame(text, timings: spans, finalized: true), "an unchanged frame reached the listener") }
+        for _ in 0..<200 where row.engine.hasPendingWork { await Task.yield() }
+        XCTAssertEqual(settled, [PhraseSlot.showChatPhrase.rawValue + ":pause music notes"],
+                       "Only the exact Show Chat title is reserved; no ambient Pause music")
+        XCTAssertEqual(runs.values, settled, "Unchanged frames replay nothing")
+        XCTAssertFalse(runs.values.contains { $0.hasPrefix(PhraseSlot.pauseMusicPhrase.rawValue) }, "Pause music never escapes the title")
+        XCTAssertEqual(row.ledger.reads, ["physicalInputCounters"], "One synthetic input snapshot, before the reservation")
+        let teardown = await teardownProblems(row, runs: runs)
+        problems += teardown.problems
+        for problem in problems { XCTFail("show-chat-title: " + problem) }
+        if (testRun?.totalFailureCount ?? 1) == 0 {
+            var counters = measure(row)
+            counters.teardownResidue = teardown.residue
+            var receipt = counters.receiptFields
+            receipt["executed"] = 1; receipt["armedAtConstruction"] = row.boundary.armedAtConstruction ? 1 : 0
+            receipt["admitted"] = runs.values.count
+            try writeReceipt(receipt, to: profile.methodReceipt("show-chat-title"))
+        }
+    }
+}
+
+private extension UserDefaults {
+    // Every visible key except XCTest's and the system's. removeObject(forKey:) only ever removes
+    // from this process's own app domain, which the validated CFFIXED_USER_HOME keeps in the profile.
+    func persistentDomainKeys() -> [String] {
+        dictionaryRepresentation().keys.filter { !$0.hasPrefix("XC") && !$0.hasPrefix("Apple") && !$0.hasPrefix("NS") && !$0.hasPrefix("com.apple.") }
+    }
+}
+#endif

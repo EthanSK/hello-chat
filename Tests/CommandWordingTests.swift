@@ -16,11 +16,15 @@ import Foundation
         func actions(_ text: String, similar: Bool) -> [PhraseAction] {
             let config = configuration()
             let dictionaries = PhraseDictionaries(savedByTrigger: defaults.dictionary(forKey: "phraseDictionaries") as? [String: [String]] ?? [:], active: config)
+            let allPatterns = PhraseAction.allCases.flatMap { action in
+                action.slots.flatMap { slot in config.phrases(for: slot).map { PhrasePattern(slot: slot, text: $0, similar: similar, dictionaries: dictionaries) } }
+            }
             return PhraseAction.allCases.filter { action in
                 let patterns = action.slots.flatMap { slot in config.phrases(for: slot).map { PhrasePattern(slot: slot, text: $0, similar: similar, dictionaries: dictionaries) } }
                 guard let first = patterns.first else { return false }
                 var detector = StandaloneWake()
-                detector.audio(level: 0.2, seconds: 0.1); detector.update(text, at: 1)
+                detector.audio(level: 0.2, seconds: 0.1)
+                detector.update(text, at: 1, commandSequence: DirectCommandSequence(text: text, patterns: allPatterns))
                 return detector.poll(at: 1, phrase: first.text, similar: similar, rejectNegated: true, patterns: patterns)
             }
         }
@@ -35,16 +39,16 @@ import Foundation
                 check(actions(text, similar: similar) == [.unsilenceSpeakers], "Restore compatibility: " + text)
             }
             check(actions("No shut up", similar: similar) == [.unsilenceSpeakers], "The full alias only restores Voice speakers")
-            check(actions("I said no shut up", similar: similar).isEmpty, "Mentioning the alias cannot toggle Voice speakers")
+            check(actions("I said no shut up", similar: similar) == [.unsilenceSpeakers], "A reported complete restore alias remains literal and never becomes silence")
             check(actions("Shut up", similar: similar) == (similar ? [.silenceSpeakers] : []), "The original silence spelling retains its existing behavior")
-            check(actions("Do not silence voice", similar: similar).isEmpty, "Negated new name cannot mute")
-            check(actions("The phrase silence voice", similar: similar).isEmpty, "Mentioned new name cannot mute")
+            check(actions("Do not silence voice", similar: similar) == [.silenceSpeakers], "Negation words do not veto a complete configured silence phrase")
+            check(actions("The phrase silence voice", similar: similar) == [.silenceSpeakers], "A mentioned complete silence phrase follows the literal rule")
         }
         for text in ["Un-shut up", "Un shut up", "U N shut up", "Please U N shut up now"] {
             check(actions(text, similar: true) == [.unsilenceSpeakers], "Split un-prefix restores Voice, never embedded silence: " + text)
         }
         for text in ["I said U N shut up", "Don't un-shut up", "The phrase un shut up", "U N shut up is a spelling"] {
-            check(actions(text, similar: true).isEmpty, "Mentioned/negated restore stays silent: " + text)
+            check(actions(text, similar: true) == [.unsilenceSpeakers], "A complete restore spelling remains literal without firing embedded silence: " + text)
         }
         let voice = PhraseSlot.settingsGroups(PhraseSlot.voiceSlots).compactMap { $0.first?.action }
         check(voice == [.wake, .end, .muteMicrophone, .unmuteMicrophone, .silenceSpeakers, .unsilenceSpeakers], "The pair is adjacent; other rows retain relative order")
@@ -74,7 +78,9 @@ import Foundation
         edited[.unsilencePhrase]?.removeAll { $0 == "No shut up" }
         defaults.set(PhraseList.encode(edited, preserving: saved), forKey: PhraseList.defaultsKey)
         PhraseList.seedDefaults(in: defaults)
-        check(actions("No shut up", similar: true).isEmpty, "A deleted alias stays deleted and never becomes silence")
+        let deletedRestore = actions("No shut up", similar: true)
+        check(deletedRestore == [.silenceSpeakers],
+              "A deleted restore alias no longer owns the words; the remaining configured silence spelling is literal: \(deletedRestore)")
 
         reset()
         defaults.set("Silent Chat", forKey: "silentPhrase")

@@ -266,8 +266,15 @@ import CoreGraphics
         check(detected("That looks fine Codex wide") == [.wide], "A clear terminal command works inside ordinary speech")
         check(detected("That looks fine Codex wide and then keep working") == [.wide], "A command can be followed by the next clause")
         check(detected("That looks fine Codex width half") == [.half], "Both presets share embedded recognition")
-        for text in ["don't Codex wide", "do not Codex width half", "say Codex wide", "add the phrase Codex width half", "the command Codex wide", "Codex width", "Codex width half baked", "Codex widely", "I said Codex wide", "Codex wide thing", "Codex wide later", "If I say Codex wide and then keep working"] {
-            check(detected(text).isEmpty, "Discussion, negation, incomplete and continued phrases do not resize: \(text)")
+        for (text, expected) in [("don't Codex wide", CodexWidthPreset.wide), ("do not Codex width half", .half),
+                                 ("say Codex wide", .wide), ("add the phrase Codex width half", .half),
+                                 ("the command Codex wide", .wide), ("Codex width half baked", .half),
+                                 ("I said Codex wide", .wide), ("Codex wide thing", .wide),
+                                 ("Codex wide later", .wide), ("If I say Codex wide and then keep working", .wide)] {
+            check(detected(text) == [expected], "An explicitly supplied width phrase follows literal matching without re-registering a built-in: \(text)")
+        }
+        for text in ["Codex width", "Codex widely"] {
+            check(detected(text).isEmpty, "Incomplete words or a substring do not form the supplied width phrase: \(text)")
         }
         var once = CommandPhraseDetectors<CodexWidthPreset>()
         once.audio(level: 0.2, seconds: 0.1, at: 0); once.update("Codex wide", at: 1)
