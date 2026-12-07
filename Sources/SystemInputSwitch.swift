@@ -235,7 +235,8 @@ struct SwitchInputNamedMicrophones: Codable, Equatable {
                     for name in entry.spokenNames {
                         let phrase = "\(prefix)\(connector) \(name)"
                         if seen.insert(PhraseList.key(phrase)).inserted {
-                            result.append((PhrasePattern(text: phrase, similar: false), entry.id.uuidString))
+                            result.append((PhrasePattern(text: phrase, similar: false,
+                                targetOwner: "input:" + entry.destination.joined(separator: "\n")), entry.id.uuidString))
                         }
                     }
                 }
@@ -358,15 +359,18 @@ struct SwitchInputNamedMicrophones: Codable, Equatable {
 
     // With named microphones, “Switch input” is also the opening of “Switch input to Headset”.
     // GateModel checks a bare phrase only at the recognizer's existing utterance end, as bare
-    // Unmute does; no timer is added. It must end its sentence (bar “please”/“now”), so an
-    // unknown name such as “Switch input to Studio” never falls back to the default. A complete
-    // named request at or after it in the same text supersedes it. — Claude Opus 5.5
-    static func acceptsBarePhrase(words: [String], sentenceStarts: [Int], occurrence: Range<Int>,
+    // Unmute does; no timer is added. The words after it, up to the next complete configured
+    // command (`nextCommand`, from the shared sequence), are its argument slot: anything other
+    // than “please”/“now” there is an incomplete or unknown name, such as “Switch input to
+    // Studio”, which never falls back to the default. Written punctuation no longer bounds it.
+    // Only a complete named request that overlaps it owns its words; a later, separate
+    // named request cannot erase an earlier independent bare one. — Claude Opus 5.5
+    static func acceptsBarePhrase(words: [String], nextCommand: Int?, occurrence: Range<Int>,
                                   named: [PhrasePattern]) -> Bool {
         guard occurrence.lowerBound >= 0, occurrence.upperBound <= words.count, !occurrence.isEmpty else { return false }
-        let stop = sentenceStarts.first { $0 >= occurrence.upperBound } ?? words.count
-        guard words[occurrence.upperBound..<max(stop, occurrence.upperBound)].allSatisfy({ $0 == "please" || $0 == "now" }) else { return false }
-        return !named.contains { pattern in pattern.matches(in: words).contains { $0.end > occurrence.lowerBound } }
+        let stop = min(words.count, max(occurrence.upperBound, nextCommand ?? words.count))
+        guard words[occurrence.upperBound..<stop].allSatisfy({ $0 == "please" || $0 == "now" }) else { return false }
+        return !named.contains { pattern in pattern.matches(in: words).contains { ($0.start..<$0.end).overlaps(occurrence) } }
     }
 
     // Upgrade the 3 December stock phrase once. Its prefix becomes the editable “Switch input”

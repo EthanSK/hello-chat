@@ -122,6 +122,19 @@ struct DesktopCommandResult: Equatable {
 
     init(environment: Environment = Environment()) { self.environment = environment }
     var nameLookupPending: Bool { commandNamesTask != nil }
+#if DEBUG
+    // REGRESSION-ISOLATION R10 (Astra r10 pre-reservation finding): a command regression model's
+    // teardown closes admission first, then waits here for a started name lookup and catalogue
+    // read to finish, so its loaded callback has already returned (inert) before the next row.
+    // Cancelling and nilling a reference would not stop the detached lookup. Debug only.
+    // — Claude Opus 5.5
+    func drainNameLookupForCommandFixture() async -> Bool {
+        let names = commandNamesTask, installed = catalogTask
+        _ = await names?.value
+        _ = await installed?.value
+        return names != nil || installed != nil
+    }
+#endif
 
     // History uses the current pointer. Speech first raises Home, which can cover that
     // pointer without changing the active app. Reuse the existing app-switch reveal

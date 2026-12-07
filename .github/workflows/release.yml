@@ -103,6 +103,16 @@ jobs:
           tests=$(mktemp -d "$RUNNER_TEMP/HelloChatTests.noindex.XXXXXXXX")
           trap 'rm -rf -- "$tests"' EXIT
           HELLOCHAT_BUILD_DIR="$tests" zsh scripts/test.sh
+      # Every command regression fixture at the GateModel owner, with a checked count and no
+      # skips, on a disposable profile. — Claude Opus 5.5
+      - name: Run command regression gate
+        if: ${{ !inputs.recover_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tests=$(mktemp -d "$RUNNER_TEMP/HelloChatRegressions.noindex.XXXXXXXX")
+          trap 'rm -rf -- "$tests"' EXIT
+          HELLOCHAT_BUILD_DIR="$tests" zsh scripts/test-command-regressions.sh
       - name: Build signed Apple Silicon app
         if: ${{ !inputs.recover_run_id }}
         run: zsh scripts/build.sh

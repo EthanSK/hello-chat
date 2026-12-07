@@ -42,13 +42,20 @@ import CoreAudio
         check(mac("Set volume to forty")==[.absolute(40)],"Mac absolute unchanged")
         check(player("Set Spotify volume to forty")==[.percent(40)],"Spotify absolute unchanged")
         check(player("Spotify volume normal")==[.preset(.normal)],"Normal preset unchanged")
-        for tail in ["plus 101","plus one hundred five","minus thirty point five","plus -10","minus minus ten","plus ten tomorrow","plus ten decibels"] {
-            check(mac("Set volume "+tail).isEmpty,"Reject invalid/future Mac change: "+tail)
-            check(player("Spotify volume "+tail).isEmpty,"Reject invalid/future Spotify change: "+tail)
+        for tail in ["plus 101","plus one hundred five","minus thirty point five","plus -10","minus minus ten","plus ten decibels"] {
+            check(mac("Set volume "+tail).isEmpty,"Reject invalid Mac amount, sign or unit: "+tail)
+            check(player("Spotify volume "+tail).isEmpty,"Reject invalid Spotify amount, sign or unit: "+tail)
         }
-        for text in ["Don't set volume plus ten","I said set volume minus ten","The phrase set volume plus ten","Add set volume plus ten"] {
-            check(mac(text).isEmpty,"Mention/negation does not adjust")
+        // Ethan's literal policy keeps complete signed amounts in plans, reports and negation;
+        // their sign, target and same-occurrence ownership stay exact. Stale expectations
+        // found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        for (text,amount) in [("Don't set volume plus ten",10),("I said set volume minus ten",-10),
+                              ("The phrase set volume plus ten",10),("Add set volume plus ten",10),("Set volume plus ten tomorrow",10)] {
+            var literal=OutputCommandVolumePhrase();literal.audio(level:0.2,seconds:0.1,at:0);literal.update(text,at:1,timings:nil)
+            check(literal.poll(at:1,prefixes:[output]).map(\.value)==[.relative(amount)],"The complete literal Mac change retains its sign: "+text)
+            check(literal.poll(at:2,prefixes:[output]).isEmpty,"The same literal relative amount never replays")
         }
+        check(player("Spotify volume plus ten tomorrow")==[.relative(10)],"Surrounding plan words do not veto a complete Spotify delta")
         check(mac("Spotify volume plus ten").isEmpty && player("Set volume plus ten").isEmpty,"Routes do not steal each other")
         var revised=OutputCommandVolumePhrase();revised.audio(level:0.2,seconds:0.1,at:0)
         revised.update("Set volume plus ten",at:1,timings:nil);let first=revised.poll(at:1,prefixes:[output])

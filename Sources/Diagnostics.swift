@@ -16,8 +16,29 @@ final class Diagnostics: @unchecked Sendable {
     init(directory: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/HelloChat"), limit: Int = 512 * 1024) {
         self.directory = directory; self.limit = limit
     }
+#if DEBUG
+    // REGRESSION-ISOLATION R10 (Astra r10-review): while a command regression fixture scope is open,
+    // its synthetic app.started, command.history and shortcut events stay in the owned profile's
+    // file log only and are not copied to the system-wide H Chat category, so they can't be
+    // mistaken for installed-app evidence. Decided per event at record time. Absent from Release.
+    // — Claude Opus 5.5
+    private final class SystemLogScope: @unchecked Sendable {
+        private let lock = NSLock()
+        private var suppressed = 0
+        func enter() { lock.lock(); suppressed += 1; lock.unlock() }
+        func leave() { lock.lock(); suppressed = max(0, suppressed - 1); lock.unlock() }
+        var emits: Bool { lock.lock(); defer { lock.unlock() }; return suppressed == 0 }
+    }
+    private static let systemLogScope = SystemLogScope()
+    static func beginCommandFixtureScope() { systemLogScope.enter() }
+    static func endCommandFixtureScope() { systemLogScope.leave() }
+    static var emitsSystemLog: Bool { systemLogScope.emits }
+#else
+    static var emitsSystemLog: Bool { true }
+#endif
     func record(_ event: String, numbers: [String: Double] = [:], info: [String: String] = [:]) {
         let time = Date()
+        let systemLog = Self.emitsSystemLog
         queue.async { [self] in
             var value: [String: Any] = ["time": dateFormatter.string(from: time), "event": event]
             for (key, number) in numbers where number.isFinite { value[key] = number }
@@ -28,7 +49,7 @@ final class Diagnostics: @unchecked Sendable {
             recent.append(line)
             if recent.count > 40 { recent.removeFirst(recent.count - 40) }
             recentLock.unlock()
-            logger.info("\(line, privacy: .public)")
+            if systemLog { logger.info("\(line, privacy: .public)") }
             do {
                 let fm = FileManager.default
                 try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -50,7 +71,7 @@ final class Diagnostics: @unchecked Sendable {
                 let handle = try FileHandle(forWritingTo: file)
                 defer { try? handle.close() }
                 try handle.seekToEnd(); try handle.write(contentsOf: data); try handle.write(contentsOf: Data([10]))
-            } catch { logger.error("Diagnostic file write failed: \(String(describing: type(of: error)), privacy: .public)") }
+            } catch { if systemLog { logger.error("Diagnostic file write failed: \(String(describing: type(of: error)), privacy: .public)") } }
         }
     }
     func failure(_ event: String, _ error: Error) {

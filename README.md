@@ -19,9 +19,9 @@ Hello Chat is a native macOS app that listens for both phrases with a local spee
 
 | Say | What happens |
 | --- | --- |
-| **Hello Chat** | Opens Voice in Codex. No need to turn it on first. Works after other speech, such as “I stopped the video, Hello Chat”. Clear mentions, such as “I said Hello Chat”, are ignored. |
+| **Hello Chat** | Opens Voice in Codex. No need to turn it on first. Works after other speech, such as “I stopped the video, Hello Chat”. Matching is literal, so a mention such as “I said Hello Chat” also opens Voice. |
 | **Mute Chat**, **Mute mic** / **Unmute Chat** | Sends the Voice microphone toggle once. Mute and Unmute both toggle, so repeating either reverses the previous change. |
-| **Silence Voice**, **Shush**, **Shh**, **Shut up**, **Silence Chat**, **Silent Chat**, **Mute speakers**, **Silent speaker(s)** / **Unsilence Voice**, **Unshush**, **Unshh**, **No shut up**, **Speak again**, **Unsilence Chat**, **Unsilent speaker(s)**, **Unmute speaker(s)** | Sends the Voice speaker toggle once. Silence and Unsilence both toggle. Standalone **Unmute** and **Unsilence** wait for the utterance to end, so **Unmute Chat** keeps its microphone meaning. The microphone remains independent. Shush, Unshush and their editable repeated-h spellings act immediately when addressed directly; Silence Voice appears immediately above Unsilence Voice in the Home list. |
+| **Silence Voice**, **Shush**, **Shh**, **Shut up**, **Silence Chat**, **Silent Chat**, **Mute speakers**, **Silent speaker(s)** / **Unsilence Voice**, **Unshush**, **Unshh**, **No shut up**, **Speak again**, **Unsilence Chat**, **Unsilent speaker(s)**, **Unmute speaker(s)** | Each sends one Voice speaker toggle; the microphone stays independent. Configured aliases match literally anywhere. **Unmute** waits only while a longer enabled command for another action remains possible, such as **Unmute Chat**. The remaining words complete the longer command; an incompatible word releases Unmute. A final recognition result or over 2 seconds of audio processed by the model after the last word also releases it; no wall timer. **Unsilence** and aliases for the same action act immediately. Silence Voice stays immediately above Unsilence Voice on Home. |
 | **Bye Chat** | Ends Voice, after checking Codex's End Voice control is showing. Also cancels Voice while it's opening, and ends a call you started yourself in Codex. |
 | **Pause music** / **Play music** | Each sends one hardware Play/Pause press to the current system media session. Both are toggles, so either phrase can pause or resume. H Chat does not choose or launch an app; macOS routes the key. |
 | **Call Dot** / **Hang up** | Starts or ends a call with Your dot in ChatGPT. These commands are separate from Codex Voice and meetings. Both have native Shortcuts actions and their own phrase, spelling, repeat and sound settings. |
@@ -48,7 +48,7 @@ Each Voice, video, music, app and zoom phrase has its own short sound. Wake and 
 
 Notification Replies' four controls also have distinct quiet cues, with **Sound** in each gear. Reply acknowledges acceptance, End reply a nonempty submission request, and Cancel reply discard. The notification stop cue waits for confirmed speaker cleanup. Saved sound overrides, None and the app's sound-effect volume are kept.
 
-For safe conversation about the app, call the helper **H Chat** and its End command **B Chat**. These are discussion names, not extra voice commands. The default dictionary no longer accepts the old UI-name alias or B/Be/Bee spellings as End. End commands use the same mention and negation filter as the other controls, so discussing a command is not treated as issuing it. Matching and transcript highlighting share the dictionary.
+For safe conversation about the app, call the helper **H Chat** and its End command **B Chat**. These are discussion names, not extra voice commands. The default dictionary no longer accepts the old UI-name alias or B/Be/Bee spellings as End. Every command phrase, End included, is matched literally wherever it's heard, so use these names when discussing a command. Matching and transcript highlighting share the dictionary.
 
 Speech recognition runs on your Mac, by default with the bundled Nemotron model through Core ML, using CPU and Neural Engine with GPU off. Hello Chat then drives Codex through its own Voice shortcut and End Voice control. There's no Agent Flow, proxy, server, account or API key involved in detection.
 
@@ -201,7 +201,7 @@ The menu bar has **Start listening** / **Stop listening** and the same Voice con
 
 A custom command is a phrase you say that runs a script. Add and edit them under **Custom Commands** on Home: **Add**, or the gear beside a command. Its editor lists the main phrase first, then any other phrases for the same command, then the script.
 
-- **Phrases** match the whole utterance exactly; capitalization, spaces and punctuation can differ. A phrase inside longer speech or a quoted or negated mention doesn't run it. Saying the command twice in a row still runs it once. Each phrase belongs to one command, and built-in commands keep priority.
+- **Phrases** run wherever the complete phrase is heard, including inside longer speech; capitalization, spaces and punctuation can differ. Saying a phrase twice runs its command twice. When a longer saved phrase starts with a shorter one, the longer phrase wins. Spoken words are never passed to the script. Each phrase belongs to one command, and built-in commands keep priority.
 - **Name** is shown on Home and defaults to the main phrase. The command's sound follows its name and script settings, so renaming it or changing its script, arguments or folder gives it a new sound; phrase edits keep it.
 - **Script** is the full path to a script or other program, used exactly as written: spaces are fine, and there is no shell, `~` or PATH lookup. A script needs execute permission (`chmod +x`) and a first line such as `#!/bin/bash`. Alternatively choose `/bin/bash` and add the script as the first argument. The editor checks the file before you can save.
 - H Chat runs the script directly, not in Terminal, so your shell profile isn't loaded. The script gets H Chat's own PATH; for an app opened from the Finder or at login this is normally `/usr/bin:/bin:/usr/sbin:/sbin`, without Homebrew. Use full paths for other tools, or set PATH in the script. The editor shows the PATH in use and warns when a `#!/usr/bin/env` tool isn't on it.
@@ -403,6 +403,7 @@ The app's shortcut editor can also look different between presentations. The sav
 ## Limits
 
 - It isn't speaker-locked or voice-identified: anyone the microphone can hear, including a video, can wake or end Voice.
+- Command matching is literal. A complete phrase runs wherever it's heard, including in a quotation, a negative sentence such as “don't mute chat”, or audio played from a video or call.
 - Matching leans towards waking, so it can hear a phrase nobody said, or miss one.
 - Listening always uses some CPU. Resources in Settings shows Hello Chat's share; Neural Engine use isn't measured.
 - Detection is local, but Hello Chat isn't an offline assistant: Codex Voice needs internet.

@@ -55,52 +55,31 @@ struct AppCommandCandidate: Equatable {
     }
 }
 
-// App names need a real speech boundary. ASR can briefly punctuate "open Chrome settings"
-// as two sentences while it is still revising the same utterance.
+// Known catalogue names complete immediately; unresolved names retain their existing settling
+// clock. Written stops and sentence gaps never cut a configured prefix or its app-name argument.
+// Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
 struct AppCommandDetector {
     // Pre-upgrade custom prefixes retain their implicit short form. After migration, the
     // stock Open, Show and Show me rows can each be edited or deleted independently.
     var usesEditableShortForms = false
     static let finalizationSeconds = 0.8
     static let maximumNameWords = 4
-    private static let tokenizer = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+|[.!?;\\n]+")
-    // Only polite openers may precede a prefix; everything else (negation, "I said", a wake
-    // phrase, discussion) makes it ordinary speech. Bare "open" is stricter still. "Again" is
-    // Ethan's retry after a missed command (20 November 2026 archive: "again show app codex");
-    // it is accepted before a listed prefix, never before a bare short form such as "Show Codex".
-    // Same courtesy openers as every other direct command, plus "again". Formerly its own copy,
-    // which missed "kindly"/"will"/"just" after the 3 December 2026 Show Voice incident. Bare
-    // short forms keep their deliberately narrower list below. — Claude Opus 5.5
-    private static let prefixLeftWords: Set<String> = DirectCommandSequence.polite.union(["again"])
-    private static let bareLeftWords: Set<String> = ["please", "ok", "okay", "now"]
+    // LITERAL POLICY (Ethan, 6 December 2026): an app prefix counts where it is spoken. The
+    // former opener lists (polite words, “again”, the narrower bare list), the quotation test,
+    // the direct-address recheck and the discussion-word name test are removed. The catalogue,
+    // exact known names, reserved ranges, name timing and finality still decide. A prefix plus
+    // name inside a quotation, negation or played-back speech can now open or switch to an app
+    // whose name resolves. Punctuation no longer cuts the prefix or app-name argument. — Claude Opus 5.5; GPT-6.1 Sol
     private var context: [String] = []
-    private var directContext = StandaloneWake()
 
-    // Keep the exact app owner's original distinction between a known, listed
-    // app interrupting narration and a settled short form. — GPT-6.2 Astra
+    // A revised count recheck relocates the same words; no surrounding word decides it.
     func permitsRepeat(in range: Range<Int>, original: AppCommandCandidate) -> Bool {
-        guard range.lowerBound >= 0, !range.isEmpty, range.upperBound <= context.count else { return false }
-        if original.admittedImmediately { return directContext.permitsDirectCommand(in: range, allowEmbedded: true) }
-        return settledLead(before: range.lowerBound, bare: original.bare).permitted
+        range.lowerBound >= 0 && !range.isEmpty && range.upperBound <= context.count
     }
-    private func settledLead(before start: Int, bare: Bool) -> (count: Int, permitted: Bool) {
-        let sentence = (sentenceStarts + leftBoundaries).filter { $0 <= start }.max() ?? 0
-        let left = context[max(audioBoundaries.last(where: { $0 <= start }) ?? 0, sentence)..<start]
-        return (left.count, left.allSatisfy((bare ? Self.bareLeftWords : Self.prefixLeftWords).contains)
-            && !DesktopSpeechBoundaries.introducesQuotation(words: context, before: start, sentences: sentenceStarts))
-    }
-    private var sentenceStarts: [Int] = []
-    private var leftBoundaries: [Int] = []
-    private var endBoundaries: [Int] = []
     private var wordTimings: [(word: String, start: Double, end: Double)]?
     private var quiet = 0.0
     private var audioTime: Double?
     private var heardSpeech = false
-    // Every quiet gap of at least 0.35 s, as a word index. Keeping only the latest one let a pause
-    // inside or after a request replace the pause before it, and an index past the prefix used to
-    // skip the left-context check entirely.
-    private var audioBoundaries: [Int] = []
-    private static let maximumAudioBoundaries = 64
     private var consumedAudio: [ClosedRange<Double>] = []
     private var occurrenceClock = SpeechOccurrenceTimings()
     private var consumedCount = 0
@@ -133,48 +112,29 @@ struct AppCommandDetector {
         return pendingName.range.lowerBound < nested.lowerBound && end >= nested.upperBound
     }
     private mutating func waitForName(_ range: Range<Int>, protectedEnd: Int?, bare: Bool) {
-        let directEnd = protectedEnd.flatMap { end -> Int? in
+        let measuredEnd = protectedEnd.flatMap { end -> Int? in
             let request = range.lowerBound..<end
             return occurrenceClock.hasMeasuredWords(in: request)
-                && PhraseMatcher.closeInTime(start: request.lowerBound, end: request.upperBound, tokens: context, timings: occurrenceClock.spans)
-                && directContext.permitsDirectCommand(in: request, allowEmbedded: !bare) ? end : nil
+                && PhraseMatcher.closeInTime(start: request.lowerBound, end: request.upperBound, tokens: context, timings: occurrenceClock.spans) ? end : nil
         }
-        pendingName = (range, directEnd)
+        pendingName = (range, measuredEnd)
     }
     mutating func audio(level: Double, seconds: Double, at time: Double? = nil) {
-        if let time { directContext.audio(level: level, seconds: seconds, at: time) }
-        else { directContext.audio(level: level, seconds: seconds, at: 0) }
         audioTime = time
         if level < 0.02 { quiet += seconds }
-        else {
-            if quiet >= 0.35, heardSpeech, audioBoundaries.last != context.count {
-                audioBoundaries.append(context.count)
-                if audioBoundaries.count > Self.maximumAudioBoundaries { audioBoundaries.removeFirst() }
-            }
-            heardSpeech = true; quiet = 0
-        }
+        else { heardSpeech = true; quiet = 0 }
     }
     mutating func update(_ text: String, at time: Double, timings: [(word: String, start: Double, end: Double)]? = nil, occurrenceTimings: SpeechOccurrenceTimings? = nil) {
-        directContext.update(text, at: time, timings: timings, occurrenceTimings: occurrenceTimings)
-        var words: [String] = [], starts: [Int] = []
-        let source = text.lowercased() as NSString
-        for match in Self.tokenizer.matches(in: source as String, range: NSRange(location: 0, length: source.length)) {
-            let token = source.substring(with: match.range)
-            if token.rangeOfCharacter(from: .alphanumerics) != nil { words.append(token) } else { starts.append(words.count) }
+        let words = PhraseMatcher.words(text)
+        let timingChanged = timings?.count != wordTimings?.count || zip(timings ?? [], wordTimings ?? []).contains {
+            $0.word != $1.word || $0.start != $1.start || $0.end != $1.end
         }
         occurrenceClock = (occurrenceTimings ?? .init(spans: timings ?? [])).aligned(with: words)
         wordTimings = timings
-        let left = DesktopSpeechBoundaries.indices(words: words, timings: timings, gap: 0.35)
-        let ends = DesktopSpeechBoundaries.indices(words: words, timings: timings, gap: Self.finalizationSeconds)
-        guard words != context || starts != sentenceStarts || left != leftBoundaries || ends != endBoundaries else { return }
+        guard words != context || timingChanged else { return }
         let common = zip(context, words).prefix { $0 == $1 }.count
         suppressedStarts = suppressedStarts.filter { $0 < common }
-        if !audioBoundaries.isEmpty {
-            var clamped: [Int] = []
-            for boundary in audioBoundaries.map({ min($0, common) }) where clamped.last != boundary { clamped.append(boundary) }
-            audioBoundaries = clamped
-        }
-        context = words; sentenceStarts = starts; leftBoundaries = left; endBoundaries = ends; revision += 1
+        context = words; revision += 1
     }
     // End wins over every app command heard so far in this transcript.
     mutating func consumeAll(switchPrefix: PhrasePattern, openPrefix: PhrasePattern) {
@@ -206,7 +166,7 @@ struct AppCommandDetector {
     // `reserved` lists another command's own phrases (Show voice). Words that form one of them are
     // never an app request, whether or not that command itself was accepted, so "Show voice" can't
     // become "Show" followed by an app named Voice.
-    mutating func poll(switchPrefixes: [PhrasePattern], openPrefixes: [PhrasePattern], reserved: [PhrasePattern] = [], reservedAppPrefixes: [PhrasePattern] = [], reservedSwitchPrefixes: [PhrasePattern] = [], immediateSwitchNames: @autoclosure () -> [String] = [], nameLookupPending: @autoclosure () -> Bool = false,
+    mutating func poll(switchPrefixes: [PhrasePattern], openPrefixes: [PhrasePattern], reserved: [PhrasePattern] = [], reservedAppPrefixes: [PhrasePattern] = [], reservedSwitchPrefixes: [PhrasePattern] = [], nextCommandStart: (Int) -> Int? = { _ in nil }, immediateSwitchNames: @autoclosure () -> [String] = [], nameLookupPending: @autoclosure () -> Bool = false,
                        onDecision: ((AppCommandKind, String, Evidence) -> Void)? = nil) -> [AppCommandCandidate] {
         guard heardSpeech, checkedRevision != revision || waiting else { return [] }
         checkedRevision = revision; waiting = false; pendingName = nil
@@ -215,7 +175,8 @@ struct AppCommandDetector {
         let reservedRanges = reserved.flatMap { $0.matches(in: context, timings: wordTimings, forReservation: true) }.map { $0.start..<$0.end }
         let reservedAppStarts = Set(reservedAppPrefixes.flatMap { $0.matches(in: context, timings: wordTimings, forReservation: true) }.map(\.start))
         let reservedSwitchRanges = reservedSwitchPrefixes.flatMap { $0.matches(in: context, timings: wordTimings, forReservation: true) }.map { $0.start..<$0.end }
-        for (index, prefix) in prefixes(switchPrefixes: switchPrefixes, openPrefixes: openPrefixes).enumerated() {
+        let appPrefixes = prefixes(switchPrefixes: switchPrefixes, openPrefixes: openPrefixes)
+        for (index, prefix) in appPrefixes.enumerated() {
             // The next prefix can be a word inside the previous unfinished app name.
             if holdsPendingAppName(containing: prefix.start..<prefix.end) { continue }
             if consumedUntimed.contains(index) { continue }
@@ -224,13 +185,16 @@ struct AppCommandDetector {
                 if consumedAudio.contains(where: { SpeechOccurrenceTimings.overlaps($0, range) }) { continue }
             } else if index < consumedCount { continue }
             // Ethan wants this for all apps automatically, with editable spelling overrides.
-            // An exact catalog name completes a listed app prefix without room silence. Bare
-            // Open and the direct-address/negation/mention guards keep their existing rules.
+            // An exact catalog name completes a listed full app prefix without room silence.
+            // Bare Open retains its exact-name resolution and existing settling clock.
             // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
             // “Show chat” can own bare “Show”, but not the name in “Open app Show Chat”.
             let reservedAppPrefix = reservedAppStarts.contains(prefix.start)
-            let writtenEnd = sentenceStarts.first(where: { $0 > prefix.start }) ?? context.count
-            guard prefix.end <= writtenEnd else { continue }
+            // Ethan's app-wide literal rule includes line breaks and punctuation inside a
+            // prefix or app name. Only app-name grammar/catalogue ownership and the real word
+            // clock can complete this argument; a sentence cut cannot discard it.
+            // Found by GPT-6.1 Sol. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            let scanEnd = context.count
             let show = context[prefix.start] == "show"
             let alternateStart = prefix.kind == .openApp && !prefix.bare && prefix.start + 1 < prefix.end
                 && context[prefix.end - 1] == "app" ? prefix.end - 1 : nil
@@ -245,16 +209,14 @@ struct AppCommandDetector {
             // A pause before the required name is inside the command. Silence
             // after a completed name still settles it on the original 0.8s clock.
             var measuredNameWait = 0.0
-            var nameFloor = prefix.end
             var knownNameEnd: Int?, knownAlternateEnd: Int?
-            var unfinishedName = nameStart > prefix.end && nameStart == writtenEnd
-            if nameStart < writtenEnd,
+            var unfinishedName = nameStart > prefix.end && nameStart == scanEnd
+            if nameStart < scanEnd,
                PhraseMatcher.closeInTime(start: prefix.start, end: nameStart + 1, tokens: context, timings: alignedTimings) {
-                nameFloor = nameStart + 1
                 let keys = Set(immediateSwitchNames().map(AppResolver.key))
                 let longest = keys.lazy.map(\.count).max() ?? 0
                 var heard = "", exactEnd: Int?
-                for index in nameStart..<writtenEnd {
+                for index in nameStart..<scanEnd {
                     heard += context[index]
                     if heard.count > longest { break }
                     if keys.contains(heard) { exactEnd = index + 1 }
@@ -263,17 +225,16 @@ struct AppCommandDetector {
                 if exactEnd == nil, let alternateStart {
                     // “Open app store” can mean the App Store. The alternate keeps the
                     // ordinary name-settling clock, including when its name is already known.
-                    let limit = min(writtenEnd, alternateStart + Self.maximumNameWords)
+                    let limit = min(scanEnd, alternateStart + Self.maximumNameWords)
                     if nameStart < limit {
                         for end in (nameStart + 1)...limit {
                             if let name = alternateName(through: end), keys.contains(AppResolver.key(name)),
                                PhraseMatcher.closeInTime(start: prefix.start, end: end, tokens: context, timings: alignedTimings) {
                                 knownAlternateEnd = end
-                                nameFloor = end
                             }
                         }
                     }
-                    if knownAlternateEnd == nil, let name = alternateName(through: writtenEnd) {
+                    if knownAlternateEnd == nil, let name = alternateName(through: scanEnd) {
                         let key = AppResolver.key(name)
                         unfinishedName = unfinishedName || keys.contains { $0 != key && $0.hasPrefix(key) }
                     }
@@ -281,10 +242,9 @@ struct AppCommandDetector {
                 if let end = exactEnd {
                     let range = prefix.start..<end, name = context[nameStart..<end]
                     if PhraseMatcher.closeInTime(start: prefix.start, end: end, tokens: context, timings: alignedTimings) {
-                        nameFloor = end
                         knownNameEnd = end
                         let reserved = reservedAppPrefix || reservedRanges.contains { $0.overlaps(range) } || reservedSwitchRanges.contains { $0.overlaps(prefix.start..<prefix.end) }
-                        if !prefix.bare && !reserved && directContext.permitsDirectCommand(in: range, allowEmbedded: true) {
+                        if !prefix.bare && !reserved {
                             consume(index: index, start: prefix.start, end: end)
                             result.append(.init(kind: prefix.kind, name: name.joined(separator: " "), bare: false, wordRange: range, alternateName: nil, admittedImmediately: true))
                             onDecision?(prefix.kind, "accepted_known_app_without_pause", Self.evidence(prefix: prefix.start, end: end, timings: alignedTimings))
@@ -293,19 +253,43 @@ struct AppCommandDetector {
                     }
                 }
             }
-            if unfinishedName, writtenEnd == context.count, !sentenceStarts.contains(writtenEnd),
-               PhraseMatcher.closeInTime(start: prefix.start, end: writtenEnd, tokens: context, timings: alignedTimings) {
+            // A different configured command can close this name. Inspect the whole catalogue
+            // first so command words inside an actual longer app name remain its argument.
+            // Explicit app names containing Show Chat retain their existing protected ownership.
+            // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            let nameMinimumEnd = max(nameStart + 1, knownNameEnd ?? 0)
+            // The shared registry can include a protected title after this detector's clipped
+            // text. Its next owner must never index outside the receiving argument buffer.
+            // Found by GPT-6.2 Astra; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            func nextComplete(after offset: Int) -> Int? {
+                guard let start = nextCommandStart(offset), start >= offset, start < scanEnd else { return nil }
+                return start
+            }
+            let nextAppStarts = appPrefixes.compactMap { next -> Int? in
+                guard next.start >= nameMinimumEnd,
+                      prefix.bare || !reservedAppStarts.contains(next.start) else { return nil }
+                return next.start
+            }
+            let nextReservedStarts = (reservedRanges + reservedSwitchRanges).compactMap { range in
+                range.lowerBound >= nameMinimumEnd ? range.lowerBound : nil
+            }
+            let nextCompletedStarts = nextComplete(after: nameMinimumEnd).map { [$0] } ?? []
+            let unknownCatalogueName = nameLookupPending() && knownNameEnd == nil && knownAlternateEnd == nil
+            let argumentEnd = unfinishedName || unknownCatalogueName ? scanEnd
+                : (nextAppStarts + nextReservedStarts + nextCompletedStarts).min() ?? scanEnd
+            if unfinishedName,
+               PhraseMatcher.closeInTime(start: prefix.start, end: argumentEnd, tokens: context, timings: alignedTimings) {
                 // A trailing filler or an incomplete catalog name still needs a name word.
                 // Keep it on the physical name clock through a provider reset as well.
                 let elapsed = alignedTimings?.last.flatMap { last in audioTime.map { $0 - last.end } } ?? quiet
-                let range = prefix.start..<writtenEnd
-                let audio = nameStart < writtenEnd && occurrenceClock.hasMeasuredWords(in: range)
+                let range = prefix.start..<argumentEnd
+                let audio = nameStart < argumentEnd && occurrenceClock.hasMeasuredWords(in: range)
                     ? occurrenceClock.audioRange(in: range) : nil
                 if CommandPhraseTiming.acceptsContinuationGap(elapsed) {
                     waiting = true
                     let reserved = reservedAppPrefix || reservedRanges.contains { $0.overlaps(range) }
                         || (prefix.kind == .switchApp && reservedSwitchRanges.contains { $0.overlaps(prefix.start..<prefix.end) })
-                    waitForName(range, protectedEnd: audio != nil && !reserved ? writtenEnd : nil, bare: prefix.bare)
+                    waitForName(range, protectedEnd: audio != nil && !reserved ? argumentEnd : nil, bare: prefix.bare)
                     if let audio { awaitedCatalogPrefix = (Array(context[range]), audio) }
                     continue
                 }
@@ -316,25 +300,22 @@ struct AppCommandDetector {
                     measuredNameWait = CommandPhraseTiming.maximumPhraseWordGap - Self.finalizationSeconds
                 }
             }
-            let sentenceEnd = min(writtenEnd, endBoundaries.first(where: { $0 >= nameFloor }) ?? context.count)
             let elapsed: Double
-            if let alignedTimings, sentenceEnd < context.count {
-                elapsed = alignedTimings[sentenceEnd].start - alignedTimings[sentenceEnd - 1].end
-            } else if let audioTime, let alignedTimings {
-                let last = alignedTimings[sentenceEnd - 1]
+            if let audioTime, let alignedTimings {
+                let last = alignedTimings[argumentEnd - 1]
                 // Background playback can keep RMS above the quiet threshold.
                 // Real model spans still show that the spoken request ended.
                 elapsed = last.end > last.start ? audioTime - last.end : min(quiet, audioTime - last.end)
             } else { elapsed = quiet }
-            var evidence = Self.evidence(prefix: prefix.start, end: sentenceEnd, timings: alignedTimings)
+            var evidence = Self.evidence(prefix: prefix.start, end: argumentEnd, timings: alignedTimings)
             evidence.elapsed = elapsed.isFinite ? elapsed : nil
-            if reservedAppPrefix || reservedRanges.contains(where: { $0.overlaps(prefix.start..<sentenceEnd) }) ||
+            if reservedAppPrefix ||
                (prefix.kind == .switchApp && reservedSwitchRanges.contains(where: { $0.overlaps(prefix.start..<prefix.end) })) {
                 consume(index: index, start: prefix.start, end: prefix.end)
                 onDecision?(prefix.kind, "rejected_reserved", evidence)
                 continue
             }
-            let requestEnd = sentenceEnd - (context[sentenceEnd - 1] == "please" ? 1 : 0)
+            let requestEnd = argumentEnd - (context[argumentEnd - 1] == "please" ? 1 : 0)
             var nameEnd = requestEnd
             if let knownNameEnd, case .value(_, let used) = CommandRepetition.count(in: context, after: knownNameEnd),
                knownNameEnd + used == requestEnd { nameEnd = knownNameEnd }
@@ -347,21 +328,27 @@ struct AppCommandDetector {
             // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
             // Bare Open still settles on its ordinary clock while the optional
             // catalog refresh runs. A known unfinished name already waits above.
-            let competingLookup = knownNameEnd == nil && reservedAppStarts.contains { nameStart <= $0 && $0 < writtenEnd }
-            if (!prefix.bare || unresolvedBareName || competingLookup) && nameLookupPending() {
+            let competingLookup = knownNameEnd == nil && reservedAppStarts.contains { nameStart <= $0 && $0 < argumentEnd }
+            let followingCommandNeedsCatalog = knownNameEnd == nil && nextComplete(after: nameStart + 1) != nil
+            if (!prefix.bare || unresolvedBareName || competingLookup || followingCommandNeedsCatalog) && nameLookupPending() {
                 waiting = true
-                var end = unresolvedBareName ? nameEnd : (knownNameEnd ?? sentenceEnd)
-                if competingLookup, nameStart < writtenEnd, occurrenceClock.spans.count == context.count {
+                var end = unresolvedBareName ? nameEnd : (knownNameEnd ?? argumentEnd)
+                if competingLookup, nameStart < argumentEnd, occurrenceClock.spans.count == context.count {
                     // The name lookup has yet to tell us whether a pause was inside a name.
-                    // A written stop or a gap outside the phrase limit still separates requests.
+                    // A gap outside the phrase limit still ends a possible app-name continuation.
                     let physical = occurrenceClock.spans
-                    end = ((nameStart + 1)..<writtenEnd).first { index in
+                    end = ((nameStart + 1)..<argumentEnd).first { index in
                         !CommandPhraseTiming.acceptsContinuationGap(physical[index].start - physical[index - 1].end)
-                    } ?? writtenEnd
+                    } ?? argumentEnd
                 }
                 if prefix.end < end {
-                    waitForName(prefix.start..<max(sentenceEnd, end), protectedEnd: end, bare: prefix.bare)
+                    waitForName(prefix.start..<argumentEnd, protectedEnd: end, bare: prefix.bare)
                 }
+                continue
+            }
+            if reservedRanges.contains(where: { $0.overlaps(prefix.start..<argumentEnd) }) {
+                consume(index: index, start: prefix.start, end: prefix.end)
+                onDecision?(prefix.kind, "rejected_reserved", evidence)
                 continue
             }
             if unresolvedBareName {
@@ -369,52 +356,41 @@ struct AppCommandDetector {
                 onDecision?(prefix.kind, "rejected_unknown_app_name", evidence)
                 continue
             }
-            if sentenceEnd < context.count, alignedTimings != nil, elapsed + 1e-9 < Self.finalizationSeconds {
-                consume(index: index, start: prefix.start, end: prefix.end)
-                onDecision?(prefix.kind, "rejected_no_audio_boundary", evidence)
-                continue
-            }
-            func fallback() -> (name: [String], leftWords: Int, permitsContext: Bool, permitsName: Bool) {
-                // Only context before the app opener governs it. A pause in its name cannot reset that evidence.
-                let left = settledLead(before: prefix.start, bare: prefix.bare)
-                let name = Self.trimmed(Array(context[prefix.end..<sentenceEnd]), kind: prefix.kind, show: show)
+            func fallback() -> (name: [String], permitsName: Bool) {
+                // Only the name's own size (or a trailing repeat count) is grammar here; the
+                // catalogue lookup decides whether it is a real app. — Claude Opus 5.5
+                let name = Self.trimmed(Array(context[prefix.end..<argumentEnd]), kind: prefix.kind, show: show)
                 let hasCount = name.indices.dropFirst().prefix(Self.maximumNameWords).contains { end in
                     if case .value(_, let used) = CommandRepetition.count(in: name, after: end) { return end + used == name.count }
                     return false
                 }
-                return (name, left.count, left.permitted,
-                        ((1...Self.maximumNameWords).contains(name.count) || hasCount) && !Self.isDiscussion(name))
+                return (name, (1...Self.maximumNameWords).contains(name.count) || hasCount)
             }
             guard elapsed.isFinite, elapsed + 1e-9 >= Self.finalizationSeconds else {
                 waiting = true
-                if prefix.end < sentenceEnd {
+                if prefix.end < argumentEnd {
                     var protectedEnd = knownNameEnd ?? knownAlternateEnd
                     if protectedEnd == nil, !prefix.bare, containsChatPrefix, elapsed.isFinite, elapsed >= 0 {
-                        let candidate = fallback()
-                        if candidate.permitsContext && candidate.permitsName { protectedEnd = nameEnd }
+                        if fallback().permitsName { protectedEnd = nameEnd }
                     }
-                    waitForName(prefix.start..<sentenceEnd, protectedEnd: protectedEnd, bare: prefix.bare)
+                    waitForName(prefix.start..<argumentEnd, protectedEnd: protectedEnd, bare: prefix.bare)
                 }
                 break // Still speaking: keep this occurrence pending.
             }
             let candidate = fallback(), name = candidate.name
-            evidence.leftWords = candidate.leftWords; evidence.nameWords = name.count
-            guard candidate.permitsContext else {
-                consume(index: index, start: prefix.start, end: prefix.end)
-                onDecision?(prefix.kind, "rejected_context", evidence); continue
-            }
+            evidence.nameWords = name.count
             // ASR can deliver the prefix first even after its audio clock has advanced. No name
             // at the current tail is not a rejected occurrence: a later text revision can supply
             // it. Leave it unconsumed without polling unchanged text or adding another wait.
-            if name.isEmpty, sentenceEnd == context.count { continue }
+            if name.isEmpty { continue }
             consume(index: index, start: prefix.start, end: prefix.end)
             guard candidate.permitsName else {
-                onDecision?(prefix.kind, "rejected_name_or_discussion", evidence); continue
+                onDecision?(prefix.kind, "rejected_name_length", evidence); continue
             }
             guard PhraseMatcher.closeInTime(start: prefix.start, end: nameEnd, tokens: context, timings: alignedTimings) else {
                 onDecision?(prefix.kind, "rejected_name_timing", evidence); continue
             }
-            let alternate = alternateName(through: sentenceEnd)
+            let alternate = alternateName(through: argumentEnd)
             result.append(AppCommandCandidate(kind: prefix.kind, name: name.joined(separator: " "), bare: prefix.bare, wordRange: prefix.start..<requestEnd, measuredNameWait: measuredNameWait, alternateName: alternate))
             onDecision?(prefix.kind, "accepted", evidence)
         }
@@ -430,14 +406,6 @@ struct AppCommandDetector {
             evidence.gapBefore = timings[start].start - timings[start - 1].end
         }
         return evidence
-    }
-    // "The switch app prefix works", "open app command is broken": talk about the feature.
-    private static let discussionLeads: Set<String> = ["phrase", "prefix", "command", "commands", "feature", "button", "word"]
-    private static let discussionVerbs: Set<String> = ["is", "isn", "isnt", "was", "wasn", "does", "doesn", "doesnt",
-                                                       "should", "works", "worked", "working", "fails", "failed"]
-    static func isDiscussion(_ name: [String]) -> Bool {
-        guard let first = name.first else { return false }
-        return discussionLeads.contains(first) || name.contains(where: discussionVerbs.contains)
     }
     // "Switch app to Chrome", "Open the App Store", "Open Safari please".
     // Show (Ethan, 20 November 2026: "Show me Codex", "Show Codex", "Show app Codex") keeps

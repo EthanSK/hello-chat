@@ -1,3 +1,4 @@
+// Core phrase, Voice-state and shortcut-ownership regressions with injected inputs only. — GPT-6.1 Sol
 import Foundation
 import CoreGraphics
 
@@ -65,8 +66,8 @@ import CoreGraphics
             matcher.reset()
             check(matcher.consume(text, wake: "Hello Chat", sleep: "Bye Chat", similar: true, timings: close) == command, "Natural speech timing still works")
         }
-        check(!PhraseMatcher.isStandaloneEnd("by charts", phrase: "Bye Chat", similar: true,
-            timings: [("by", 0, 0.2), ("charts", 10, 10.3)]), "Dictation stop cannot cross a long gap")
+        check(PhraseMatcher.matches(in: PhraseMatcher.words("by charts"), phrase: "Bye Chat", similar: true, ending: true,
+            timings: [("by", 0, 0.2), ("charts", 10, 10.3)]).isEmpty, "Dictation stop cannot cross a long gap")
         var joined = PhraseMatcher()
         check(joined.consume("hellochat", wake: "Hello Chat", sleep: "Bye Chat", similar: true,
             timings: [("hellochat", 0, 20)]) == nil, "Joined decoder token must not conceal a long phrase duration")
@@ -74,13 +75,30 @@ import CoreGraphics
         check(custom.consume("start voice now", wake: "Start Voice Now", sleep: "Stop Voice", timings:
             [("start", 1, 1.3), ("voice", 1.7, 2), ("now", 2.3, 2.6)]) == .wake, "Custom phrases retain natural timing")
         for phrase in ["Bye Chat", "ByteChat", "B-Y chat", "by chat, by chat", "ByteChat. Bye charts!"] {
-            check(PhraseMatcher.isStandaloneEnd(phrase, phrase: "Bye Chat", similar: true), "Standalone stop survives Agent Flow: \(phrase)")
+            check(!PhraseMatcher.matches(in: PhraseMatcher.words(phrase), phrase: "Bye Chat", similar: true, ending: true).isEmpty,
+                  "Configured End spellings use the shared literal matcher: \(phrase)")
         }
-        for phrase in ["", "ByteChat didn't dismiss it", "the app should close with ByteChat", "I said by chat", "bye chat thanks", "hello chat"] {
-            check(!PhraseMatcher.isStandaloneEnd(phrase, phrase: "Bye Chat", similar: true), "Dictated mentions remain suppressed: \(phrase)")
+        // Ethan's 6 December literal policy counts a complete End spelling even in a report,
+        // negation or quotation; the same recorded occurrence still cannot replay.
+        // Stale expectation found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        for phrase in ["ByteChat didn't dismiss it", "the app should close with ByteChat", "I said by chat",
+                       "bye chat thanks", "Don't bye chat", "The words \"bye chat\""] {
+            check(!PhraseMatcher.matches(in: PhraseMatcher.words(phrase), phrase: "Bye Chat", similar: true, ending: true).isEmpty,
+                  "A complete literal End is not vetoed by surrounding words: \(phrase)")
+            var literal = PhraseMatcher()
+            check(literal.consume(phrase, wake: "Hello Chat", sleep: "Bye Chat", similar: true) == .sleep,
+                  "The literal End occurrence reaches its configured action")
+            check(literal.consume(phrase, wake: "Hello Chat", sleep: "Bye Chat", similar: true) == nil,
+                  "An unchanged literal End occurrence never replays")
         }
-        check(!PhraseMatcher.isStandaloneEnd("ByteChat", phrase: "Bye Chat", similar: false), "Exact mode remains exact while dictating")
-        check(PhraseMatcher.isStandaloneEnd("stop listening stop listening", phrase: "Stop Listening", similar: false), "Custom repeated stop remains supported")
+        for phrase in ["", "hello chat", "bye charity", "bye"] {
+            check(PhraseMatcher.matches(in: PhraseMatcher.words(phrase), phrase: "Bye Chat", similar: true, ending: true).isEmpty,
+                  "Absent or incomplete End phrases stay unmatched: \(phrase)")
+        }
+        check(PhraseMatcher.matches(in: PhraseMatcher.words("ByteChat"), phrase: "Bye Chat", similar: false, ending: true).isEmpty,
+              "Exact mode remains exact while dictating")
+        check(PhraseMatcher.matches(in: PhraseMatcher.words("stop listening stop listening"), phrase: "Stop Listening", similar: false, ending: true).count == 2,
+              "Two distinct custom End phrases retain both occurrences")
         for phrase in ["Bye Chat", "ByeChat", "bye chad", "by chat", "bychat", "Byte Chat", "ByteChat", "B-Y Chat", "B Y Chat", "B.Y. Chat", "buy chat", "by charts", "Bye Charts", "Buy Charts", "ByteCharts", "by chats", "bye chart"] {
             var endMatcher = PhraseMatcher()
             check(endMatcher.consume(phrase, wake: "Hey Chat", sleep: "Bye Chat", similar: true) == .sleep, "Configured Bye Chat end phrase: \(phrase)")
@@ -94,8 +112,8 @@ import CoreGraphics
             var safe = PhraseMatcher()
             check(safe.consume(phrase, wake: "Hello Chat", sleep: "Bye Chat", similar: true) == nil,
                   "Discussion names never trigger either default command")
-            check(!PhraseMatcher.isStandaloneEnd(phrase, phrase: "Bye Chat", similar: true),
-                  "Discussion names are not standalone End commands")
+            check(PhraseMatcher.matches(in: PhraseMatcher.words(phrase), phrase: "Bye Chat", similar: true, ending: true).isEmpty,
+                  "Unconfigured discussion names are not literal End commands")
         }
         check(!PhraseMatcher.equivalent("Byte Chat", to: "Bye Chat", similar: false, allowEndAddressEdit: true), "Exact mode still excludes homophones")
         check(!PhraseMatcher.equivalent("Byte Chat", to: "Bye Chat", similar: true), "End homophones must not broaden wake matching")

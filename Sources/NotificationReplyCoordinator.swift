@@ -76,7 +76,11 @@ import Foundation
     // This does not turn guard/API cancellation reasons into spoken commands. — GPT-6.1 Sol
     var acceptedControl: ((NotificationReplyControl) -> Void)?
     var showPresentation: ((Presentation?) -> Void)?
-    var compositionVideo: NotificationReplyVideoHolding = NotificationReplyVideoHold()
+    // REGRESSION-ISOLATION R10 (Astra r10-review): the default hold builds
+    // DistributedReplyVideoTransport, which registers a real distributed observer at once, so a
+    // fixture's inert hold must arrive through init, before that default could exist. Production
+    // passes nothing and builds the same default as before. — Claude Opus 5.5
+    var compositionVideo: NotificationReplyVideoHolding
     var outcome: ((UUID, NotificationReplyCore.Phase, String, Bool) -> Void)?
     var currentDesktop: () -> (executable: URL, pid: Int32)? = {
         guard let app = VoiceBridge.currentApplication(), let executable = try? CodexVoiceSpeed.executable(pid: app.processIdentifier) else { return nil }
@@ -142,8 +146,10 @@ import Foundation
          sessions.values.reduce(0) { $0 + $1.spokenText.utf8.count + $1.core.draftText.utf8.count }, timer != nil)
     }
 
-    init(settings: NotificationReplySettings? = nil, directory: URL = AppPaths.support.appendingPathComponent("notification-replies-v1")) {
+    init(settings: NotificationReplySettings? = nil, directory: URL = AppPaths.support.appendingPathComponent("notification-replies-v1"),
+         compositionVideo: NotificationReplyVideoHolding? = nil) {
         self.settings = settings ?? NotificationReplySettings()
+        self.compositionVideo = compositionVideo ?? NotificationReplyVideoHold()
         files = NotificationReplyFiles(directory: directory)
         self.settings.changed = { [weak self] in self?.cancelAll("settings-changed") }
     }

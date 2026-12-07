@@ -102,7 +102,9 @@ import XCTest
         XCTAssertEqual(try entries().filter { !before.contains($0.id) && $0.action == "customScript" }.map(\.phase), [.failedBeforeDispatch, .unknown])
         await model.notificationReplies.shutdown()
     }
-    // The real listener publishes ordinary onFrame before completed custom words.
+    // The real listener publishes ordinary onFrame before completed custom words (R12: a custom
+    // route's completions are now taken inside that onFrame and queued in word order, after its
+    // bookkeeping; injected completions without a route still follow the frame — Claude Opus 5.5).
     // That consumes the general final-frame flag; a fresh quiet-final command must
     // still account for its own existing model pause, without reviving old audio.
     // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol

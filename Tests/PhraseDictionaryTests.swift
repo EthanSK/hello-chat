@@ -76,20 +76,35 @@ import Foundation
         let speaker = PhrasePattern(slot: .silencePhrase, text: "Silence speakers", similar: true, dictionaries: configured)
         check(speaker.matches(in: PhraseMatcher.words("un silence the speakers")).isEmpty, "Split un must not silence speakers")
         let unsilence = PhrasePattern(slot: .unsilencePhrase, text: "Unsilence Chat", similar: true, dictionaries: configured)
+        // Ethan's literal policy counts complete configured spellings in reports, quotations,
+        // negation and plans; it keeps word boundaries and one occurrence per recorded phrase.
+        // Stale expectations found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
         for (utterance, expected) in [("Unsilenced shot", true), ("Unsilenced chat", true),
-                                      ("Can you please unsilenced shot?", true), ("I heard an unsilenced shot", false),
-                                      ("Unsilenced shot rang out", false), ("Don't unsilenced shot", false),
-                                      ("The phrase unsilenced shot", false), ("On the silence chat", false)] {
+                                      ("Can you please unsilenced shot?", true), ("I heard an unsilenced shot", true),
+                                      ("Unsilenced shot rang out", true), ("Don't unsilenced shot", true),
+                                      ("The phrase unsilenced shot", true), ("On the silence chat", false)] {
             var restore = StandaloneWake()
             restore.audio(level: 0.2, seconds: 0.1)
             restore.update(utterance, at: 1)
             check(restore.poll(at: 1, phrase: unsilence.text, similar: true, rejectNegated: true, patterns: [unsilence]) == expected,
-                  "Recent Unsilence recognition is scoped to the intended request: " + utterance)
+                  "The configured Unsilence spelling counts wherever it occurs: " + utterance)
             check(!restore.poll(at: 2, phrase: unsilence.text, similar: true, rejectNegated: true, patterns: [unsilence]),
                   "Repeating the unchanged recognition never restores the speaker twice")
         }
         func detectedAudio(_ utterance: String, finalized: Bool, timed: Bool = false, similar: Bool = false) -> [VoiceAudioAction] {
-            VoiceAudioAction.allCases.filter { action in
+            let timings = PhraseMatcher.words(utterance).enumerated().map {
+                (word: $0.element, start: Double($0.offset) * 0.2, end: Double($0.offset) * 0.2 + 0.15)
+            }
+            // Use the same enabled owners for every channel: the complete microphone target
+            // must beat its short speaker prefix. Fixture correction found and fixed by
+            // GPT-6.1 Sol. — GPT-6.1 Sol
+            let allPatterns = VoiceAudioAction.allCases.flatMap { action in
+                action.slots.flatMap { slot in active.phrases(for: slot).map {
+                    PhrasePattern(slot: slot, text: $0, similar: similar, dictionaries: configured)
+                } }
+            }
+            let sequence = DirectCommandSequence(text: utterance, timings: timed ? timings : nil, patterns: allPatterns)
+            return VoiceAudioAction.allCases.filter { action in
                 let patterns = action.slots.flatMap { slot in
                     active.phrases(for: slot).map {
                         PhrasePattern(slot: slot, text: $0, similar: similar, dictionaries: configured)
@@ -97,12 +112,13 @@ import Foundation
                 }
                 var detector = StandaloneWake()
                 detector.audio(level: 0.2, seconds: 0.1)
-                let timings = PhraseMatcher.words(utterance).enumerated().map {
-                    (word: $0.element, start: Double($0.offset) * 0.2, end: Double($0.offset) * 0.2 + 0.15)
-                }
-                detector.update(utterance, at: 1, timings: timed ? timings : nil)
-                return detector.poll(at: 1, phrase: patterns[0].text, similar: similar,
-                                     rejectNegated: true, patterns: patterns, utteranceEnded: finalized)
+                detector.update(utterance, at: 1, timings: timed ? timings : nil, commandSequence: sequence)
+                let accepted = detector.poll(at: 1, phrase: patterns[0].text, similar: similar,
+                                             rejectNegated: true, patterns: patterns, utteranceEnded: finalized)
+                check(!detector.poll(at: 2, phrase: patterns[0].text, similar: similar,
+                                     rejectNegated: true, patterns: patterns, utteranceEnded: finalized),
+                      "The same audio-channel occurrence never dispatches twice")
+                return accepted
             }
         }
         for phrase in ["Unmute speaker", "Unmute speakers", "Unmute. Speaker", "Un-silence Chat"] {
@@ -115,11 +131,10 @@ import Foundation
         for similar in [false, true] {
             for phrase in ["Unmute speaker", "Unmute speakers", "Unsilence speakers", "Unmute the speaker",
                            "Unsilence Chat", "Unmute speaker. I can't hear you. Are you there"] {
-                // “the speaker” is a dictionary spelling, not an exact saved phrase. Keep
-                // its explicit alternate-spellings opt-out instead of manufacturing a pass.
-                // Fixture correction by GPT-6.1 Sol.
-                let expected: [VoiceAudioAction] = phrase == "Unmute the speaker" && !similar ? [] : [.unsilenceSpeakers]
-                check(detectedAudio(phrase, finalized: false, timed: true, similar: similar) == expected,
+                // With alternatives off, the independently configured literal “Unmute”
+                // still counts inside this stream; the unsupported longer dictionary
+                // spelling is not needed to make it a command. — GPT-6.1 Sol
+                check(detectedAudio(phrase, finalized: false, timed: true, similar: similar) == [.unsilenceSpeakers],
                       "A complete timed restore retains spelling mode \(similar): " + phrase)
             }
         }
@@ -142,11 +157,13 @@ import Foundation
               "A customized primary keeps its explicit phrase set")
         for phrase in ["Don't unmute speaker", "I said unmute speaker", "The phrase unmute speaker",
                        "Unmute my microphone", "Unmute the TV"] {
-            check(detectedAudio(phrase, finalized: true, timed: true).isEmpty,
-                  "Timed restore retains negation, mention and target guards: " + phrase)
+            check(detectedAudio(phrase, finalized: true, timed: true) == [.unsilenceSpeakers],
+                  "A complete literal speaker phrase counts; unconfigured tail words cannot redirect it: " + phrase)
         }
         for phrase in ["Unsilence", "Un-silence", "Unmute", "Un-mute", "Please unmute now"] {
-            check(detectedAudio(phrase, finalized: false).isEmpty, "A partial short form can still grow")
+            let pending = phrase == "Unmute" || phrase == "Un-mute"
+            check(detectedAudio(phrase, finalized: false) == (pending ? [] : [.unsilenceSpeakers]),
+                  "Only a still-viable competing microphone phrase holds the short restore: " + phrase)
             check(detectedAudio(phrase, finalized: true) == [.unsilenceSpeakers],
                   "A completed standalone short form restores speaker audio: " + phrase)
         }
@@ -159,8 +176,8 @@ import Foundation
                           "Speak again shares the existing speaker action: " + phrase)
                 }
                 for phrase in ["Don't speak again", "I said speak again", "The phrase speak again", "They speak again"] {
-                    check(detectedAudio(phrase, finalized: true, timed: timed, similar: similar).isEmpty,
-                          "Speak again keeps discussion and negation protection: " + phrase)
+                    check(detectedAudio(phrase, finalized: true, timed: timed, similar: similar) == [.unsilenceSpeakers],
+                          "Speak again counts in surrounding discussion and negation: " + phrase)
                 }
             }
         }
@@ -173,14 +190,16 @@ import Foundation
         check(detectedAudio("Mute Chat", finalized: true) == [.muteMicrophone], "Mute Chat stays on the microphone")
         check(detectedAudio("Mute speakers", finalized: true) == [.silenceSpeakers], "Mute speakers stays on the Voice output")
         for phrase in ["Don't unmute", "I said unmute", "Unmute my microphone", "Unmute the TV"] {
-            check(detectedAudio(phrase, finalized: true).isEmpty, "Bare restore does not accept negations or additional targets: " + phrase)
+            check(detectedAudio(phrase, finalized: true) == [.unsilenceSpeakers], "A finalized configured bare restore counts amid surrounding words: " + phrase)
         }
         let shortRestorePatterns = active.phrases(for: .unsilencePhrase).map {
             PhrasePattern(slot: .unsilencePhrase, text: $0, similar: false, dictionaries: configured)
         }
         var shortRestore = StandaloneWake()
         shortRestore.audio(level: 0.2, seconds: 0.1)
-        shortRestore.update("Unmute", at: 1)
+        let shortSequence = DirectCommandSequence(text: "Unmute", patterns: shortRestorePatterns + [
+            PhrasePattern(slot: .unmutePhrase, text: "Unmute chat", similar: false, dictionaries: configured)])
+        shortRestore.update("Unmute", at: 1, commandSequence: shortSequence)
         check(!shortRestore.poll(at: 1, phrase: "Unsilence Chat", similar: false, patterns: shortRestorePatterns),
               "Streaming partial waits for its existing recognition boundary")
         check(shortRestore.poll(at: 2, phrase: "Unsilence Chat", similar: false, patterns: shortRestorePatterns, utteranceEnded: true),
@@ -191,15 +210,19 @@ import Foundation
         var opposite = StandaloneWake()
         opposite.audio(level: 0.2, seconds: 0.1)
         opposite.update("On the silence chat", at: 1)
-        check(!opposite.poll(at: 1, phrase: silence.text, similar: true, rejectNegated: true, patterns: [silence]),
-              "The ambiguous recognition cannot mute the call either")
+        check(opposite.poll(at: 1, phrase: silence.text, similar: true, rejectNegated: true, patterns: [silence]),
+              "The complete Silence Chat phrase counts inside surrounding words")
+        check(!opposite.poll(at: 2, phrase: silence.text, similar: true, rejectNegated: true, patterns: [silence]),
+              "The same embedded Silence Chat occurrence never replays")
         let show = PhrasePattern(slot: .showVoicePhrase, text: "Show voice", similar: true, dictionaries: configured)
-        check(show.matches(in: PhraseMatcher.words("Show voice memos")).isEmpty, "The Voice Memos app is not the running call")
+        check(show.matches(in: PhraseMatcher.words("Show voice memos")).map { $0.start..<$0.end } == [0..<2],
+              "A literal Show Voice phrase is not vetoed by an unrelated following word")
         var weak = StandaloneWake()
         weak.audio(level: 0.2, seconds: 0.1)
         weak.update("as well. Chat.", at: 1)
         let wakePattern = PhrasePattern(slot: .wakePhrase, text: "Hello Chat", similar: true, dictionaries: configured)
-        check(!weak.poll(at: 1, phrase: wakePattern.text, similar: true, patterns: [wakePattern]), "Built-in forms preserve weak wake split filtering")
+        check(weak.poll(at: 1, phrase: wakePattern.text, similar: true, patterns: [wakePattern]), "Punctuation does not veto a complete configured wake spelling")
+        check(!weak.poll(at: 2, phrase: wakePattern.text, similar: true, patterns: [wakePattern]), "The same punctuated wake occurrence never replays")
         let overridden = PhraseDictionaries(savedByTrigger: [PhraseSlot.mutePhrase.spellingKey(for: "Mute mic"): []], active: active)
         check(PhrasePattern(slot: .mutePhrase, text: "Mute mic", similar: true, dictionaries: overridden).kind(for: "Mute Mike") == nil,
               "An explicit empty override disables built-in variants for an extra row")
@@ -237,16 +260,11 @@ import Foundation
             let otherText = otherDefault.defaultText
             let moved = PhrasePattern(slot: slot, text: otherText, similar: true, dictionaries: .init([PhraseMatcher.words(otherText).joined(): [alias]]))
             check(moved.matches(in: PhraseMatcher.words(alias)).isEmpty, "Another slot's default stays custom here")
-            // A Width preset deliberately rejects free-form continuation. Exercise its
-            // alias and primary as separate complete requests, retaining the combined
-            // sample for other commands and checking the guarded combined Width case. — GPT-6.1 Sol
-            let examples = slot.action == .codexWidth ? ["Custom lantern.", "\(slot.defaultText)."] : ["Custom lantern. \(slot.defaultText)."]
-            let highlighted = examples.flatMap { PhraseHighlights.runs(in: $0, phrase: "", similar: true, patterns: [pattern]) }
+            // Literal matching applies equally to retired Width compatibility slots: two
+            // complete occurrences keep both highlights. Stale expectation found and fixed
+            // by GPT-6.1 Sol. — GPT-6.1 Sol
+            let highlighted = PhraseHighlights.runs(in: "Custom lantern. \(slot.defaultText).", phrase: "", similar: true, patterns: [pattern])
             check(highlighted.filter { $0.kind != nil }.count == 2, "Detection and highlighting share eligible patterns")
-            if slot.action == .codexWidth {
-                let combined = PhraseHighlights.runs(in: "Custom lantern. \(slot.defaultText).", phrase: "", similar: true, patterns: [pattern])
-                check(combined.filter { $0.kind != nil }.count == 1, "A continued Width alias is not falsely highlighted as accepted")
-            }
             var detector = StandaloneWake()
             detector.audio(level: 0.2, seconds: 0.1)
             detector.update(alias, at: 1)
@@ -259,10 +277,16 @@ import Foundation
             check(!detector.poll(at: 2, phrase: pattern.text, similar: true, rejectNegated: true, ending: slot.ending, patterns: [pattern]), "One occurrence is consumed once")
             var mention = StandaloneWake()
             mention.audio(level: 0.2, seconds: 0.1); mention.update("I said custom lantern", at: 1)
-            check(!mention.poll(at: 1, phrase: pattern.text, similar: true, rejectNegated: true, patterns: [pattern]), "Dictionary does not bypass mention filtering")
+            check(mention.poll(at: 1, phrase: pattern.text, similar: true, rejectNegated: true, patterns: [pattern], utteranceEnded: finalOnly),
+                  "A complete dictionary occurrence counts in reported speech with its normal completion rule")
+            check(!mention.poll(at: 2, phrase: pattern.text, similar: true, rejectNegated: true, patterns: [pattern], utteranceEnded: finalOnly),
+                  "A reported dictionary occurrence never replays")
             var negated = StandaloneWake()
             negated.audio(level: 0.2, seconds: 0.1); negated.update("Do not custom lantern", at: 1)
-            check(!negated.poll(at: 1, phrase: pattern.text, similar: true, rejectNegated: true, patterns: [pattern]), "Dictionary does not bypass negation")
+            check(negated.poll(at: 1, phrase: pattern.text, similar: true, rejectNegated: true, patterns: [pattern], utteranceEnded: finalOnly),
+                  "A complete dictionary occurrence counts in negation with its normal completion rule")
+            check(!negated.poll(at: 2, phrase: pattern.text, similar: true, rejectNegated: true, patterns: [pattern], utteranceEnded: finalOnly),
+                  "A negated dictionary occurrence never replays")
         }
         let wake = PhrasePattern(slot: .wakePhrase, text: "Hello Chat", similar: true, dictionaries: .init(["hellochat": ["open lantern"]]))
         let end = PhrasePattern(slot: .sleepPhrase, text: "Bye Chat", similar: true, dictionaries: .init(["byechat": ["close lantern"]]))
@@ -334,8 +358,11 @@ import Foundation
         for text in ["Please shush", "Can you shush", "Shush now", "Shush please", "Shush three times", "Shut up", "Be quiet", "Be quiet please"] {
             check(detectsShush(text), "Direct Shush request: " + text)
         }
-        for text in ["I said shut up", "The phrase be quiet", "Please don’t be quiet", "Be quiet about the plan", "She said shut up", "Shut up shop", "do not shush", "don't shush", "never ever shush", "I said shush", "the word shush", "say shush", "she said please shush", "shush money", "shush later", "shushing", "shushed", "shhhhark", "Shush settings", "I can shush", "un shush"] {
-            check(!detectsShush(text), "Discussion or another word cannot silence Voice: " + text)
+        for text in ["I said shut up", "The phrase be quiet", "Please don’t be quiet", "Be quiet about the plan", "She said shut up", "Shut up shop", "do not shush", "don't shush", "never ever shush", "I said shush", "the word shush", "say shush", "she said please shush", "shush money", "shush later", "Shush settings", "I can shush"] {
+            check(detectsShush(text), "A complete configured silence spelling counts amid surrounding words: " + text)
+        }
+        for text in ["shushing", "shushed", "shhhhark", "un shush"] {
+            check(!detectsShush(text), "A nonmatching word or inverse never becomes silence: " + text)
         }
         check(PhrasePattern(slot: .silentPhrase, text: "Shush", similar: false, dictionaries: configured).kind(for: "Shhh") == nil, "Exact-only keeps aliases inactive")
         check(!PhraseSlot.unsilencePhrase.stockSpellings(for: "Unshush").contains("UnBe quiet"), "Quiet aliases never invent a restore phrase")

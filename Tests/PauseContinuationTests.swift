@@ -38,7 +38,7 @@ struct Run {
     #if !ORIGINAL_SOURCE
     var view = CommandRecognitionContext()
     var formList: [CommandRecognitionContext.Form] {
-        commands.map { .init(words: PhraseMatcher.words($0.pattern.text), takesArgument: false, allowsEmbedded: true, preservesDevicePause: true) }
+        commands.map { .init(words: PhraseMatcher.words($0.pattern.text), takesArgument: false, preservesDevicePause: true) }
     }
     func canFinish(at time: Double, commands active: Commands) -> Bool {
         active.map(\.pattern) == commands.map(\.pattern) && view.protectsHandoff(at: time, forms: formList, pause: 2)
@@ -246,16 +246,43 @@ struct PauseContinuationTests {
             t.check(run.dispatched.count == 1, "revision: a corrected fragment cannot dispatch the same audio again", "\(run.dispatched)")
         }
 
-        // MARK: Intervening words, negation, mentions and qualifications
+        // MARK: Intervening words and literal surrounding speech
         t.check(split("Switch audio and the", "Computer").dispatched.isEmpty, "intervening: words after the prefix end it")
         t.check(split("Switch audio", "Well computer").dispatched.isEmpty, "intervening: words before the name end it")
+        // Ethan's literal policy accepts the complete configured device phrase inside reports,
+        // negation and plans too. Keep its exact destination/range and physical occurrence;
+        // unrelated surrounding words do not become part of the command. Stale expectations
+        // found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
         for opening in ["Don't switch audio", "I said switch audio", "The phrase switch audio", "Say switch audio", "I want to switch audio"] {
-            t.check(split(opening, "Computer").dispatched.isEmpty && single(opening + " computer").isEmpty,
-                    "mention: “\(opening)” · pause · “Computer” stays rejected, as in one context")
+            var joined = split(opening, "Computer")
+            var whole = Run(audio)
+            let text = opening + " computer", timing = spans(text, from: 10)
+            let start = PhraseMatcher.words(opening).count - 2
+            let expected = Dispatch(output: "Computer output", range: start..<(start + 3), acrossPause: false)
+            whole.hear(text, timing)
+            t.check(joined.dispatched == [computer] && whole.dispatched == [expected],
+                    "literal: “\(opening)” · pause · “Computer” selects the exact target and command range, as in one context",
+                    "\(joined.dispatched) / \(whole.dispatched)")
+            let fragmentStart = spans(opening, from: 52.30).last!.end + 2.5
+            joined.hear("Computer.", spans("Computer", from: fragmentStart))
+            whole.hear(text + ".", timing)
+            t.check(joined.dispatched == [computer] && whole.dispatched == [expected],
+                    "literal: the same reported/negated split and whole occurrences never replay on a punctuation revision")
         }
         for ending in ["Computer is broken", "Computer later"] {
-            t.check(split("Switch audio", ending).dispatched.isEmpty && single("Switch audio " + ending).isEmpty,
-                    "mention: “Switch audio” · pause · “\(ending)” stays rejected, as in one context")
+            var joined = split("Switch audio", ending)
+            var whole = Run(audio)
+            let text = "Switch audio " + ending, timing = spans(text, from: 10)
+            let expected = Dispatch(output: "Computer output", range: 0..<3, acrossPause: false)
+            whole.hear(text, timing)
+            t.check(joined.dispatched == [computer] && whole.dispatched == [expected],
+                    "literal: “Switch audio” · pause · “\(ending)” selects Computer while leaving following prose outside the range",
+                    "\(joined.dispatched) / \(whole.dispatched)")
+            let fragmentStart = spans("Switch audio", from: 52.30).last!.end + 2.5
+            joined.hear(ending + ".", spans(ending, from: fragmentStart))
+            whole.hear(text + ".", timing)
+            t.check(joined.dispatched == [computer] && whole.dispatched == [expected],
+                    "literal: the same qualified destination occurrence never replays in either context")
         }
         do {
             let end = PhraseSlot.sleepPhrase

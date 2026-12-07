@@ -1,6 +1,10 @@
 // Ethan's “show chat <approximate title>” owns its title as data, including any
-// words that are also other commands. Reuse the common direct-address and
-// occurrence rules; never navigate from an incomplete title. — GPT-6.1 Sol
+// words that are also other commands. Reuse the common occurrence rules; never
+// navigate from an incomplete title. — GPT-6.1 Sol
+// LITERAL POLICY (6 December 2026): the registered prefix and its title are claimed
+// wherever they occur. No direct-address/mention vote and no punctuation split decides
+// it; real timing into the title, the 32-word limit, an enclosing app name and the
+// recognizer final still do. — Claude Opus 5.5
 import Foundation
 
 struct ShowChatPhrase {
@@ -30,14 +34,12 @@ struct ShowChatPhrase {
         for pattern in patterns { prefixes.append(contentsOf: pattern.matches(in: words, timings: timings)) }
         prefixes.sort { left, right in left.start == right.start ? left.end > right.end : left.start < right.start }
         guard let prefix = prefixes.first(where: { prefix in
-            detector.permitsDirectCommandPrefix(in: prefix.start..<prefix.end)
-                && (prefix.end == words.count || (!detector.sentenceStarts.contains(prefix.end)
-                    && PhraseMatcher.closeInTime(start: prefix.start, end: prefix.end + 1, tokens: words, timings: timings)))
+            (prefix.end == words.count
+                || PhraseMatcher.closeInTime(start: prefix.start, end: prefix.end + 1, tokens: words, timings: timings))
                 && (prefix.start == 0 || !isAppName(prefix.start..<prefix.end))
         }) else { return }
         protectedPrefix = prefix.start..<prefix.end
-        guard prefix.end < words.count, words.count - prefix.end <= Self.maximumTitleWords,
-              detector.permitsDirectCommand(in: prefix.start..<words.count) else { return }
+        guard prefix.end < words.count, words.count - prefix.end <= Self.maximumTitleWords else { return }
         pending = Request(query: words[prefix.end...].joined(separator: " "),
                           range: prefix.start..<words.count, prefixEnd: prefix.end)
     }
@@ -45,8 +47,8 @@ struct ShowChatPhrase {
         guard finalized, let pending, sourceWords == words,
               pending.range.lowerBound >= 0, pending.range.upperBound <= words.count else { return nil }
         let complete = PhrasePattern(text: words[pending.range].joined(separator: " "), similar: false)
-        guard detector.poll(at: time, phrase: complete.text, similar: false, rejectNegated: true,
-                            patterns: [complete], directOnly: true, utteranceEnded: true) else { return nil }
+        guard detector.poll(at: time, phrase: complete.text, similar: false,
+                            patterns: [complete], utteranceEnded: true) else { return nil }
         return pending
     }
 }

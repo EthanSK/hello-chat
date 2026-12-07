@@ -130,7 +130,10 @@ import XCTest
                 let quoted = !lead.isEmpty
                 submit(revision, offset: quoted ? 2 : 0, reset: false)
                 submit(revision, offset: quoted ? 2 : 0, reset: false)
-                XCTAssertEqual(runs, Array(repeating: action, count: quoted ? 1 : 3), revision)
+                // LITERAL POLICY (6 December 2026): a lead-in never vetoes. The revised hypothesis is the
+                // same audio occurrence, so its explicit count completes three steps in total, once,
+                // exactly as without the lead-in. — Claude Opus 5.5
+                XCTAssertEqual(runs, Array(repeating: action, count: 3), revision)
                 XCTAssertFalse(engine.hasPendingWork, revision)
                 XCTAssertTrue(effects.voiceCommands.isEmpty && effects.zoomTargets.isEmpty)
                 await model.notificationReplies.shutdown()

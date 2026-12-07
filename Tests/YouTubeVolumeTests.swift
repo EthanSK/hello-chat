@@ -18,7 +18,15 @@ private final class VolumeTransport: VideoBridgeTransport {
   }
   for n in 0...100 { check(parse("YouTube volume \(n) percent")==[n],"Numeric default") }
   for (text,n) in [("zero",0),("thirty",30),("one hundred",100)] { check(parse("YouTube volume "+text)==[n],"Existing spoken number decoder") }
-  for text in ["YouTube volume -1","YouTube volume 101","YouTube volume 2.5","YouTube volume normal","Set volume thirty","Spotify volume thirty","Don't YouTube volume thirty","I said YouTube volume thirty"] { check(parse(text).isEmpty,"No malformed, other-player or mentioned command") }
+  for text in ["YouTube volume -1","YouTube volume 101","YouTube volume 2.5","YouTube volume normal","Set volume thirty","Spotify volume thirty"] { check(parse(text).isEmpty,"Malformed absolute values and other-player prefixes stay separate") }
+  // Ethan's literal policy keeps a complete browser-volume command inside surrounding speech;
+  // this legacy Int parser still accepts absolute values only. Stale expectations found and
+  // fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+  for text in ["Don't YouTube volume thirty","I said YouTube volume thirty"] {
+   var parser=SpotifyVolumePhrase();parser.audio(level:0.2,seconds:0.1,at:0);parser.update(text,at:1,timings:nil)
+   check(parser.poll(at:1,prefixes:[pattern]).map(\.volume)==[30],"A complete literal YouTube amount stays thirty")
+   check(parser.poll(at:2,prefixes:[pattern]).isEmpty,"The same browser-volume occurrence never replays")
+  }
   for capability in [nil,[],["youtubeabsolutevolume"],["youtubeAbsoluteVolume"]] as [[String]?] {
    let transport=VolumeTransport();let bridge=VideoBridge(transport:transport,schedule:{_,_ in {} });var outcome:VideoCommandOutcome?
    bridge.setYouTubeVolume(30){outcome=$0};check(transport.posts.count==1 && transport.posts[0].action=="status","Fresh status only")

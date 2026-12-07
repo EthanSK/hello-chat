@@ -64,17 +64,21 @@ private final class FakeTimers {
 
         for command in [VideoCommand.rewindFive, .rewindTen] {
             let phrase = command.slot.defaultText
-            for (spoken, expected) in [(phrase, true), ("I should have a " + phrase, false), ("Don't " + phrase, false)] {
+            for spoken in [phrase, "I should have a " + phrase, "Don't " + phrase] {
                 var detector = VideoPhraseDetectors()
                 detector.audio(level: 0.25, seconds: 0.12)
                 detector.update(spoken, at: 1)
                 let accepted = detector.poll(at: 1, aliases: [command: [PhrasePattern(text: phrase, similar: false)]],
                                              directCommands: [.rewindFive, .rewindTen])
-                check((accepted.last?.command == command) == expected, "Rewind recognizes only a direct distance command")
+                check(accepted.map(\.command) == [command], "A complete fixed-distance phrase counts wherever it occurs")
+                check(detector.poll(at: 2, aliases: [command: [PhrasePattern(text: phrase, similar: false)]],
+                                    directCommands: [.rewindFive, .rewindTen]).isEmpty, "The same fixed-distance occurrence never seeks twice")
             }
         }
 
-        // Detection: mention, negation and occurrence rules, independent of bridge availability.
+        // Ethan's literal policy accepts configured phrases in mentions, negation and plans;
+        // unchanged recognition still owns one occurrence. Stale expectations found and fixed
+        // by GPT-6.1 Sol. — GPT-6.1 Sol
         let patterns: [VideoCommand: PhrasePattern] = [.pause: pause, .play: play]
         func detectors(_ text: String) -> VideoPhraseDetectors {
             var value = VideoPhraseDetectors()
@@ -92,10 +96,13 @@ private final class FakeTimers {
         for text in ["Don't pause the video", "Do not play the video", "I said pause the video", "The pause video phrase works",
                      "Never play the video"] {
             var prose = detectors(text)
-            check(prose.poll(at: 1, patterns: patterns).isEmpty, "Prose or negation is rejected: \(text)")
+            let command: VideoCommand = text.lowercased().contains("pause") ? .pause : .play
+            check(prose.poll(at: 1, patterns: patterns).map(\.command) == [command], "Surrounding prose never vetoes a complete playback phrase: \(text)")
+            check(prose.poll(at: 2, patterns: patterns).isEmpty, "The same playback occurrence never replays")
         }
         var futureTense = detectors("I’ll play the video later")
-        check(futureTense.poll(at: 1, patterns: patterns, directOnly: true).isEmpty, "A plan to play later is not a direct playback request")
+        check(futureTense.poll(at: 1, patterns: patterns, directOnly: true).map(\.command) == [.play], "The old direct-only option cannot veto a complete literal phrase in a plan")
+        check(futureTense.poll(at: 2, patterns: patterns, directOnly: true).isEmpty, "The planned-phrase occurrence is consumed once")
         var both = detectors("Pause the video. Play the video.")
         let accepted = both.poll(at: 1, patterns: patterns)
         check(accepted.map(\.command) == [.pause, .play] && VideoCommand.isSuperseded(.pause, at: 0, lastPlayback: 1) && !VideoCommand.isSuperseded(.play, at: 1, lastPlayback: 1),
@@ -160,8 +167,11 @@ private final class FakeTimers {
         check(mixedAccepted.map(\.command) == [.play, .pause], "The reported narration-interrupted pause reaches dispatch")
         for prose in ["I want to pause video", "I said pause video", "it just pause video", "This will play video", "The pause video command", "Don't pause video", "I’ll play video later", "I clicked pause video"] {
             var spoken = detectors(prose)
-            check(spoken.poll(at: 1, aliases: allVideo, directOnly: true, embeddedCommands: [.pause, .play]).isEmpty,
-                  "Embedded playback keeps references and plans blocked: \(prose)")
+            let command: VideoCommand = prose.lowercased().contains("pause") ? .pause : .play
+            check(spoken.poll(at: 1, aliases: allVideo, directOnly: true, embeddedCommands: [.pause, .play]).map(\.command) == [command],
+                  "Embedded playback counts the configured phrase in references and plans: \(prose)")
+            check(spoken.poll(at: 2, aliases: allVideo, directOnly: true, embeddedCommands: [.pause, .play]).isEmpty,
+                  "One embedded playback occurrence is consumed once")
         }
         var timedNarration = detectors("Some narration. Pause video trying to see")
         check(timedNarration.poll(at: 1, aliases: allVideo, directOnly: true, embeddedCommands: [.pause, .play]).map(\.command) == [.pause],

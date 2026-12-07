@@ -385,7 +385,8 @@ struct SpeakerOutputSettings: Codable, Equatable {
                 for name in Self.lines(destination.names) {
                     let phrase = "\(prefix)\(connector) \(name)"
                     if seen.insert(PhraseList.key(phrase)).inserted {
-                        result.append((PhrasePattern(text: phrase, similar: false), destination.output.trimmingCharacters(in: .whitespacesAndNewlines)))
+                        let output = destination.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                        result.append((PhrasePattern(text: phrase, similar: false, targetOwner: "speaker:" + output), output))
                     }
                 }
             }
@@ -426,16 +427,12 @@ private struct SpeakerPhraseConflicts {
                 if let indices = bySpelling[compact] { candidates.formUnion(indices) }
             }
         }
+        // LITERAL POLICY: any configured phrase inside a speaker phrase can fire on the partial
+        // hypothesis before the destination arrives, wherever it sits, so any match conflicts.
+        // The former direct-prefix exception for a bare Back/Forward alias is removed; stock
+        // “Go back” never matches “Switch back to Kitchen”. — Claude Opus 5.5
         let conflict = exactPrefixes.contains(words) || candidates.contains { index in
-            let pattern = patterns[index], matches = pattern.matches(in: words)
-            guard pattern.isBareNavigation else { return !matches.isEmpty }
-            // “Switch back to Kitchen” contains Back but cannot address navigation.
-            // Keep real leading/polite Back prefixes blocked before their destination
-            // arrives. Other commands retain their previous strict ownership.
-            // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-            var detector = StandaloneWake()
-            detector.update(phrase, at: 0)
-            return matches.contains { detector.permitsDirectCommandPrefix(in: $0.start..<$0.end) }
+            !patterns[index].matches(in: words).isEmpty
         }
         results[phrase] = conflict
         return conflict
@@ -445,15 +442,22 @@ private struct SpeakerPhraseConflicts {
 extension StandaloneWake {
     /// A physical output command owns its words even while Voice is collecting its opening.
     /// Deliver the selected output and its word range together so the app and receipt use the same match.
-    mutating func dispatchSpeaker(at time: Double, commands: [(pattern: PhrasePattern, output: String)],
+    /// LITERAL POLICY: every genuine non-overlapping request in one hypothesis is delivered in
+    /// spoken order, so a later unrelated name never erases an earlier one; the serialized
+    /// output queue still settles on the most recent destination. Nested names at one start
+    /// keep one owner (the longest). `directOnly` only builds this family's own sequence
+    /// when no shared one was supplied. — Claude Opus 5.5
+    mutating func dispatchSpeaker(at time: Double, commands: [(pattern: PhrasePattern, output: String)], utteranceEnded: Bool = false,
                                   onDecision: ((String, Double, Double) -> Void)? = nil,
                                   dispatch: (String, Range<Int>) -> Void) {
         guard let first = commands.first,
-              poll(at: time, phrase: first.pattern.text, similar: false, rejectNegated: true,
-                   patterns: commands.map(\.pattern), directOnly: true, embeddedCommand: true, onDecision: onDecision),
-              let index = acceptedPatternIndex, commands.indices.contains(index), let range = acceptedRange
+              poll(at: time, phrase: first.pattern.text, similar: false,
+                   patterns: commands.map(\.pattern), directOnly: true, collectOccurrences: true, utteranceEnded: utteranceEnded, onDecision: onDecision)
         else { return }
-        dispatch(commands[index].output, range)
+        for occurrence in occurrences {
+            guard let index = occurrence.patternIndex, commands.indices.contains(index) else { continue }
+            dispatch(commands[index].output, occurrence.words)
+        }
     }
 }
 

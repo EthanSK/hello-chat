@@ -23,7 +23,7 @@ import Foundation
             check(detector.poll(at: 1, phrase: slot.defaultText, similar: false, rejectNegated: true, ending: slot.ending, patterns: patterns), "New default row works even with alternate spellings off")
             check(!detector.poll(at: 2, phrase: slot.defaultText, similar: false, ending: slot.ending, patterns: patterns), "New default row cannot replay")
             detector.reset(); detector.audio(level: 0.2, seconds: 0.1); detector.update("I said " + text, at: 1)
-            check(!detector.poll(at: 1, phrase: slot.defaultText, similar: false, rejectNegated: true, ending: slot.ending, patterns: patterns), "New default row preserves the mention guard")
+            check(detector.poll(at: 1, phrase: slot.defaultText, similar: false, rejectNegated: true, ending: slot.ending, patterns: patterns), "A reported complete default row follows the literal rule")
         }
         check((savedDefaults.dictionary(forKey: PhraseList.defaultsKey)?["futurePhrase"] as? [String]) == ["Keep me"], "Future-build preferences survive seeding")
         check(seeded[.mutePhrase] == ["Mute mic"] && seeded[.silentPhrase] == ["Silent Chat", "Mute speakers", "Silent speakers", "Silent speaker", "Shush"], "New installs keep the former primary and mute aliases")
@@ -186,8 +186,8 @@ import Foundation
             wake.audio(level: 0.2, seconds: 0.1); wake.update(text, at: 1)
             return wake.poll(at: 1, phrase: hello.text, similar: true, patterns: [hello, lantern])
         }
-        check(wakes("Hey Lantern") && wakes("Hello chat") && !wakes("I said hey lantern") && !wakes("Hey lanterns"),
-              "An extra wake phrase wakes exactly, with the usual mention rule")
+        check(wakes("Hey Lantern") && wakes("Hello chat") && wakes("I said hey lantern") && !wakes("Hey lanterns"),
+              "An extra wake phrase matches literally but keeps its exact configured words")
         var once = StandaloneWake()
         once.audio(level: 0.2, seconds: 0.1); once.update("Hey Lantern", at: 1)
         check(once.poll(at: 1, phrase: hello.text, similar: true, patterns: [hello, lantern]), "Extra wake acts")
@@ -201,8 +201,8 @@ import Foundation
             end.audio(level: 0.2, seconds: 0.1); end.update(text, at: 1)
             return end.poll(at: 1, phrase: bye.text, similar: true, rejectNegated: true, ending: true, patterns: [bye, goodnight])
         }
-        check(goodnight.ending && ends("Goodnight chat") && !ends("Don't goodnight chat") && !ends("The goodnight chat phrase"),
-              "An extra End phrase keeps End's negation and mention rules")
+        check(goodnight.ending && ends("Goodnight chat") && ends("Don't goodnight chat") && ends("The goodnight chat phrase"),
+              "A complete extra End phrase follows the same literal rule wherever heard")
         var consumed = StandaloneWake()
         consumed.audio(level: 0.2, seconds: 0.1); consumed.update("Hello chat. Goodnight chat.", at: 1)
         consumed.cancelPending(patterns: [hello, lantern], endPatterns: [bye, goodnight])

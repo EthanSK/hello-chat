@@ -157,6 +157,34 @@ import Foundation
         let changedPatterns = [PhrasePattern(text: "ordinary words", similar: false)]
         check(efficient.runs(in: first, patterns: changedPatterns) == PhraseHighlights.runs(in: first, phrase: "", similar: false, patterns: changedPatterns),
               "Pattern changes invalidate old matches immediately")
+        // REGRESSION RW-HL (“Rewind video twenty” not highlighted). Explicit expected spans and
+        // kinds, through both the full renderer and the incremental cache, so two renderers cannot
+        // agree on the same omission. Found by GPT-6.2 Astra, Claude Fable 5.2 and Gemini 4 Neon;
+        // fixed by Claude Opus 5.5. — Claude Opus 5.5
+        let rewindPatterns = [PhraseSlot.rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase, .playVideoPhrase, .pauseVideoPhrase]
+            .map { PhrasePattern(slot: $0, text: $0.defaultText, similar: true, dictionaries: .init()) }
+        func coloured(_ text: String) -> [String] {
+            PhraseHighlights.runs(in: text, phrase: "", similar: true, patterns: rewindPatterns).filter { $0.kind != nil }.map(\.text)
+        }
+        for (text, expected) in [
+            ("Rewind video twenty", ["Rewind video twenty"]),
+            ("Rewind video 20 seconds", ["Rewind video 20 seconds"]),
+            ("Rewind video for twenty seconds", ["Rewind video for twenty seconds"]),
+            ("Rewind video 20s", ["Rewind video 20s"]),
+            ("Rewind video", ["Rewind video"]),
+            ("Rewind video five seconds", ["Rewind video five seconds"]),
+            ("Rewind video twenty play video", ["Rewind video twenty", "play video"]),
+            ("Rewind video twenty. Rewind video twenty. Play video.", ["Rewind video twenty", "Rewind video twenty", "Play video"]),
+            ("Rewind video twenty bananas", []),
+            ("Rewind video twenty minutes", []),
+            ("Rewind video 3601 seconds", []) ] {
+            let full = coloured(text)
+            check(full == expected, "RW-HL expected spans for “\(text)”: \(full)")
+            let cache = PhraseHighlights.Cache()
+            check(cache.runs(in: text, patterns: rewindPatterns).filter { $0.kind != nil }.map(\.text) == expected, "RW-HL cache agrees: \(text)")
+        }
+        check(PhraseHighlights.runs(in: "Rewind video twenty", phrase: "", similar: true, patterns: rewindPatterns).first { $0.kind != nil }?.kind == .exact,
+              "RW-HL the trigger owns the exact colour")
         print("\(checks) phrase highlight checks passed")
     }
 }

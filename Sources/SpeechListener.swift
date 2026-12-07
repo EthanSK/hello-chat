@@ -15,7 +15,6 @@ import CoreAudio
     var commandRecognitionContext: (() -> CommandRecognitionContext?)?
     var matchesCustomCommandPhrase: ((String) -> Bool)?
     var customCommandPhrases: (() -> CustomScriptPhrases?)?
-    var repeatedCustomCommandAttempt: ((String) -> CustomCommandUtterance?)?
     var onRecordedCommandUtterance: ((CustomCommandUtterance) -> Void)?
     var onUtteranceEnd: (() -> Void)?
     var onReplyRecognition: ((NotificationReplyCore.Recognition) -> Void)?
@@ -200,11 +199,51 @@ import CoreAudio
         defer { hasAlignedNativeWordTimes = false }
         onText?(text, aligned)
     }
-    func deliverCommandFrame(_ result: SpeechUpdate, usesNativeSegments: Bool = false) {
+    // REGRESSION F3-ORDER (R12; GPT-6.2 Astra r11): the built-in frame used to be delivered, and its
+    // one word-ordered start queue drained, before this frame's saved-phrase completions were even
+    // computed, so “fixture lamp pause music” could pause music before the earlier script. The
+    // completions are now offered to the frame owner during onFrame: it takes them after its own
+    // frame bookkeeping and queues each occurrence at its word (GateModel.checkStandaloneWake). They
+    // are computed exactly once, under the caller's delivery guard (Reply ownership, session and
+    // context boundary), which is evaluated when they are taken. A frame owner that does not take
+    // them (the speech check, a refused frame) still receives them right after the frame, through
+    // `observe`, as before. One decision for the live loop and the Debug fixture. — Claude Opus 5.5
+    private var frameCustoms: (() -> [CustomCommandUtterance])?
+    func takeFrameCustomCompletions() -> [CustomCommandUtterance] {
+        guard let customs = frameCustoms else { return [] }
+        frameCustoms = nil
+        return customs()
+    }
+    func deliverCommandFrame(_ result: SpeechUpdate, usesNativeSegments: Bool = false, customGrouping: Bool? = nil,
+                             recorded: Bool = false, deliverable: @escaping () -> Bool = { true }) {
         var frame = result
         if usesNativeSegments && frame.genuineFinalCount == nil { frame.genuineFinalCount = 0 }
+        let observe = recorded ? onRecordedCommandUtterance : onCompletedCommandUtterance
+        var customs: (() -> [CustomCommandUtterance])?
+        if let customGrouping, observe != nil, let matches = matchesCustomCommandPhrase {
+            customs = { [weak self] in
+                guard let self else { return [] }
+                // Always advance the custom ledgers, as before; deliver only when still owned.
+                let completed = self.completedCommandUtterances(result, usesTimedGrouping: customGrouping,
+                    usesNativeSegments: usesNativeSegments, matches: matches)
+                return deliverable() ? completed : []
+            }
+        }
+        // A recorded check delivers to its own observer after the frame, as before.
+        frameCustoms = recorded ? nil : customs
         onFrame?(frame)
+        let remaining = recorded ? customs : frameCustoms
+        frameCustoms = nil
+        if let remaining, let observe { for utterance in remaining() { observe(utterance) } }
     }
+#if DEBUG
+    // The Debug fixture's delivery guard: the same Reply-ownership and session terms as the live
+    // loop. A fixture frame has no capture sequence, so the context-boundary term is not exercised.
+    func commandFixtureDeliverable() -> () -> Bool {
+        let handlingReply = needsReplyRecognition?() == true, token = session
+        return { [weak self] in !handlingReply && self?.session == token }
+    }
+#endif
     private var customSpeech = TimedCustomSpeech()
     private var customGroup: UUID?
     func completedCommandUtterances(_ result: SpeechUpdate, usesTimedGrouping: Bool, usesNativeSegments: Bool = false, matches: (String) -> Bool) -> [CustomCommandUtterance] {
@@ -214,22 +253,41 @@ import CoreAudio
         if changedGroup {
             customSpeech = TimedCustomSpeech(); customGroup = view?.customGroup
         }
-        let repeats = repeatedCustomCommandAttempt ?? { _ in nil }
+        // R12 (Ethan's literal policy; Astra r11 F3): the whole-alias repeated-attempt precedence
+        // is gone. “Fixture lamp fixture lamp” is two complete occurrences, each run once, at any
+        // separation; only the same recorded occurrence republished is refused (its claim).
+        // — Claude Opus 5.5
+        let registry = customCommandPhrases?()
         guard usesTimedGrouping else {
-            if let completed = view?.pendingNativeCustom(), matches(completed.text) { return [completed] }
+            // R11 CUST-N1 (Astra r10p1): a native genuine final or quiet completion delivers every
+            // complete saved phrase inside it, each with its exact range, instead of only a final
+            // that is one whole saved phrase. Finality, the pre-flush count, the cross-final joins
+            // and their claims are unchanged. Without a registry the old whole delivery stays.
+            // — Claude Opus 5.5
+            func occurrences(_ utterance: CustomCommandUtterance) -> [CustomCommandUtterance] {
+                guard let registry else { return [utterance] }
+                return view?.customOccurrences(in: utterance, registry: registry) ?? registry.textOccurrences(in: utterance)
+            }
+            if let completed = view?.pendingNativeCustom() {
+                let found = occurrences(completed).filter { matches($0.text) }
+                if !found.isEmpty { return found }
+            }
             // Apple's scheduled flush may retire a native segment before the
             // speaker has finished. Only pre-flush finals have immediate authority.
             let count = result.genuineFinalCount ?? (usesNativeSegments ? 0 : result.completedCommandUtterances.count)
             var earlierCustoms: [Range<Int>] = []
-            return result.completedCommandUtterances.prefix(max(0, count)).compactMap { utterance in
-                guard let view else { return utterance }
-                let command = view.nativeFinal(utterance, registry: customCommandPhrases?(), earlierCustoms: earlierCustoms) {
-                    matches($0) || repeats($0) != nil
-                }
-                // The caller dispatches after this mapping. Keep earlier complete
-                // genuine segments in this callback separate, too.
-                if count > 1, let command, matches(command.text) || repeats(command.text) != nil { earlierCustoms.append(command.wordRange) }
-                return command
+            return result.completedCommandUtterances.prefix(max(0, count)).flatMap { utterance -> [CustomCommandUtterance] in
+                guard let view else { return occurrences(utterance) }
+                guard let command = view.nativeFinal(utterance, registry: registry, earlierCustoms: earlierCustoms,
+                                                     matches: matches) else { return [] }
+                let found = occurrences(command)
+                // The caller dispatches after this mapping. Keep earlier complete occurrences in
+                // this callback separate, too: words of a saved phrase already found here are never
+                // a later final's joined prefix. R12 (Astra r11 F3 native boundaries): only those
+                // exact ranges, not the whole earlier segment, so “fixture fan fixture” then “lamp”
+                // still joins its trailing “fixture”. — Claude Opus 5.5
+                if count > 1 { earlierCustoms += found.map(\.wordRange) }
+                return found
             }
         }
         // These providers finalize their whole hypothesis. Keep its full logical
@@ -240,11 +298,10 @@ import CoreAudio
         }
         if let text = result.text ?? (changedGroup ? view?.text : nil) {
             customSpeech.update(view?.text ?? CommandRecognitionContext.softLines(text),
-                timings: view?.spans ?? result.wordTimings, matches: matches, repeats: repeats,
-                registry: customCommandPhrases?())
+                timings: view?.spans ?? result.wordTimings, matches: matches, registry: registry)
         }
         return customSpeech.completed(through: view?.commandTime(result.audioTime) ?? result.audioTime,
-            quietFinals: completed, matches: matches, repeats: repeats)
+            quietFinals: completed, matches: matches, registry: registry)
     }
     private struct Frame {
         let buffer: AVAudioPCMBuffer
@@ -625,16 +682,14 @@ import CoreAudio
                         self.onUtteranceEnd?()
                     }
                     self.progress.processed(at: Diagnostics.now)
-                    self.deliverCommandFrame(result, usesNativeSegments: selectedModel == .appleLocal)
-                    let observeCommand = recording == nil ? self.onCompletedCommandUtterance : self.onRecordedCommandUtterance
-                    if let observeCommand, let matches = self.matchesCustomCommandPhrase {
-                        let completed = self.completedCommandUtterances(result, usesTimedGrouping: selectedModel.usesTimedCommandGrouping, usesNativeSegments: selectedModel == .appleLocal,
-                            matches: matches)
-                        if !handlingReply, self.session == token,
-                           self.contextBoundary.accepts(sequence: frame.sequence, capturedAt: frame.capturedAt) {
-                            for utterance in completed { observeCommand(utterance) }
-                        }
-                    }
+                    let frameSequence = frame.sequence, frameCapturedAt = frame.capturedAt
+                    self.deliverCommandFrame(result, usesNativeSegments: selectedModel == .appleLocal,
+                        customGrouping: selectedModel.usesTimedCommandGrouping, recorded: recording != nil,
+                        deliverable: { [weak self] in
+                            guard let self else { return false }
+                            return !handlingReply && self.session == token
+                                && self.contextBoundary.accepts(sequence: frameSequence, capturedAt: frameCapturedAt)
+                        })
                     if self.session == token {
                         self.lastCommittedCaptureAt = frame.capturedAt
                         self.handoffObservation?.signal()

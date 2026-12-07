@@ -23,8 +23,17 @@ import Foundation
         for spelling in ["ultra-fast", "ultra fast", "ultrafast"] {
             check(speeds("Set speed " + spelling).map(\.value) == [.ultrafast], "Spoken Ultra spelling: " + spelling)
         }
-        for text in ["Set speed", "Set speed ultra", "Set speed turbo", "Set speed fast tomorrow", "Don't set speed fast", "I said set speed fast", "The phrase set speed fast", "Can you add set speed fast"] {
-            check(speeds(text).isEmpty, "Incomplete/unsupported/mentioned/planned speed: " + text)
+        for text in ["Set speed", "Set speed ultra", "Set speed turbo"] {
+            check(speeds(text).isEmpty, "Incomplete or unsupported speed never becomes a value: " + text)
+        }
+        // Ethan's literal policy accepts a complete named value in surrounding speech; incomplete
+        // choices and the same occurrence's replay remain separate guards. Stale expectations
+        // found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        for text in ["Set speed fast tomorrow", "Don't set speed fast", "I said set speed fast", "The phrase set speed fast", "Can you add set speed fast"] {
+            var literal = ChatSpeedPhrase(); literal.audio(level: 0.2, seconds: 0.1, at: 0)
+            literal.update(text, at: 1, timings: nil)
+            check(literal.poll(at: 1, prefixes: [speedPrefix]).map(\.value) == [.fast], "The complete literal speed remains Fast: " + text)
+            check(literal.poll(at: 2, prefixes: [speedPrefix]).isEmpty, "The same literal speed occurrence never replays")
         }
         let customSpeed = PhrasePattern(text: "Chat pace", similar: false)
         var diagnosticSpeed = ChatSpeedPhrase(), decisions: [String] = []
@@ -45,11 +54,17 @@ import Foundation
             check(fixed.occurrences.count == (text.hasPrefix("Next") && text.hasSuffix("track") ? 2 : 1), "Cross-family occurrences remain distinct")
         }
         for text in ["I said set speed fast next track", "set speed next track", "set speed fast tomorrow next track"] {
-            let speed = ChatSpeedPhrase()
+            var speed = ChatSpeedPhrase()
             let sequence = DirectCommandSequence(text: text, patterns: [next, speedPrefix],
                 completeArguments: speed.completeArgumentRanges(in: text, timings: nil, prefixes: [speedPrefix]))
             var fixed = StandaloneWake(); fixed.audio(level: 0.2, seconds: 0.1); fixed.update(text, at: 1, commandSequence: sequence)
-            check(!fixed.poll(at: 1, phrase: next.text, similar: false, rejectNegated: true, patterns: [next], directOnly: true), "An incomplete/quoted/deferred value never creates a command boundary")
+            check(fixed.poll(at: 1, phrase: next.text, similar: false, rejectNegated: true, patterns: [next], directOnly: true),
+                  "An independent complete Next track phrase counts after quoted, planned or incomplete value words")
+            check(!fixed.poll(at: 2, phrase: next.text, similar: false, rejectNegated: true, patterns: [next], directOnly: true),
+                  "The same independent track occurrence never replays")
+            speed.audio(level: 0.2, seconds: 0.1, at: 0); speed.update(text, at: 1, timings: nil, commandSequence: sequence)
+            check(speed.poll(at: 1, prefixes: [speedPrefix]).map(\.value) == (text == "set speed next track" ? [] : [.fast]),
+                  "An incomplete speed still has no value while complete literal Fast keeps its owner")
         }
         check(speeds("Chat pace Fast", prefixes: [customSpeed]).map(\.value) == [.fast], "Shared editable prefix")
         check(speeds("Set speed Fast", prefixes: [customSpeed]).isEmpty, "Deleted speed prefix stays deleted")
@@ -88,11 +103,15 @@ import Foundation
         }
         for text in ["Spotify volume", "Spotify volume -5", "Spotify volume +5", "Spotify volume minus five",
                      "Spotify volume negative five", "Spotify volume 101", "Spotify volume one hundred five",
-                     "Spotify volume forty point five", "Spotify volume 40.5", "Spotify volume forty dollars",
-                     "Spotify volume forty tomorrow", "Spotify volume forty when I leave", "Spotify volume forty seconds",
-                     "I said Spotify volume forty", "Don’t Spotify volume forty", "The phrase Spotify volume forty",
-                     "Spotify volume forty is the setting", "Can you add Spotify volume forty"] {
-            check(detect(text).isEmpty, "Reject incomplete, invalid or discussed volume: " + text)
+                     "Spotify volume forty point five", "Spotify volume 40.5", "Spotify volume forty dollars", "Spotify volume forty seconds"] {
+            check(detect(text).isEmpty, "Reject incomplete, malformed or out-of-range absolute volume: " + text)
+        }
+        for text in ["Spotify volume forty tomorrow", "Spotify volume forty when I leave", "I said Spotify volume forty",
+                     "Don’t Spotify volume forty", "The phrase Spotify volume forty", "Spotify volume forty is the setting", "Can you add Spotify volume forty"] {
+            var literal = SpotifyVolumePhrase(); literal.audio(level: 0.2, seconds: 0.1, at: 0)
+            literal.update(text, at: 1, timings: nil)
+            check(literal.poll(at: 1, prefixes: [prefix]).map(\.volume) == [40], "A complete literal absolute value stays forty: " + text)
+            check(literal.poll(at: 2, prefixes: [prefix]).isEmpty, "The same surrounding-speech value never replays")
         }
         for text in ["Spotify volume forty", "Please Spotify volume forty", "Can you Spotify volume forty please"] {
             check(detect(text).map(\.volume) == [40], "Polite command: " + text)

@@ -30,18 +30,35 @@ import Foundation
             check(numeric("Set volume " + spoken) == [number], "Spoken numbers use the existing decoder")
         }
         for text in ["Set Spotify volume thirty", "Spotify volume thirty", "Set volume normal", "Set volume -1",
-            "Set volume one hundred five", "Set volume 101", "Set volume thirty point five", "Set volume thirty tomorrow",
-            "Don't set volume thirty", "I said set volume thirty", "Add set volume thirty", "Set volume thirty decibels"] {
-            check(numeric(text).isEmpty, "No Spotify theft, invalid values or mentioned/planned control: " + text)
+            "Set volume one hundred five", "Set volume 101", "Set volume thirty point five", "Set volume thirty decibels"] {
+            check(numeric(text).isEmpty, "Different target, malformed absolute value or unsupported unit stays invalid: " + text)
+        }
+        // Ethan's literal policy removes report/negation/plan votes, but never changes the
+        // numeric grammar or turns one occurrence into two writes. Stale expectations found
+        // and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        for text in ["Set volume thirty tomorrow", "Don't set volume thirty", "I said set volume thirty", "Add set volume thirty"] {
+            check(numeric(text) == [30], "A complete absolute value counts amid surrounding words: " + text)
+            var parser = SpotifyVolumePhrase(); parser.audio(level: 0.2, seconds: 0.1, at: 0)
+            parser.update(text, at: 1, timings: nil)
+            check(parser.poll(at: 1, prefixes: [output]).map(\.volume) == [30], "One literal volume occurrence is admitted")
+            check(parser.poll(at: 2, prefixes: [output]).isEmpty, "The same literal volume occurrence never replays")
         }
         for prefix in ["Spotify volume", "Set Spotify volume", "Set Spotify volume to"] {
             for (name, expected) in [("normal", SpotifyVolumePreset.normal), ("lower", .lowered), ("lowered", .lowered)] {
                 check(choice(prefix + " " + name) == [.preset(expected)], "Explicit Spotify preset")
             }
         }
-        for text in ["Spotify volume normal tomorrow", "Don't Spotify volume lower", "I said Spotify volume normal",
-            "Spotify volume normal is the setting", "Spotify volume normally", "Spotify volume lowest", "Set volume lower"] {
-            check(choice(text).isEmpty, "Preset context/word boundaries")
+        for text in ["Spotify volume normally", "Spotify volume lowest", "Set volume lower"] {
+            check(choice(text).isEmpty, "Preset word boundaries and command target remain exact")
+        }
+        for (text, preset) in [("Spotify volume normal tomorrow", SpotifyVolumePreset.normal), ("Don't Spotify volume lower", .lowered),
+                              ("I said Spotify volume normal", .normal), ("Spotify volume normal is the setting", .normal),
+                              ("Spotify volume lowered when I leave", .lowered)] {
+            check(choice(text) == [.preset(preset)], "A complete named preset counts amid surrounding words: " + text)
+            var parser = SpotifyCommandVolumePhrase(); parser.audio(level: 0.2, seconds: 0.1, at: 0)
+            parser.update(text, at: 1, timings: nil)
+            check(parser.poll(at: 1, prefixes: [spotify]).map(\.value) == [.preset(preset)], "The literal named preset owns its value")
+            check(parser.poll(at: 2, prefixes: [spotify]).isEmpty, "The same named preset occurrence never replays")
         }
         var revised = SpotifyCommandVolumePhrase(); revised.audio(level: 0.2, seconds: 0.1, at: 0)
         revised.update("Spotify volume thirty", at: 1, timings: nil)
@@ -50,29 +67,27 @@ import Foundation
         let b = revised.poll(at: 2, prefixes: [spotify])
         check(a.first?.id == b.first?.id && b.first?.revised == true && b.first?.value == .preset(.normal), "Numeric/preset revision shares one receipt")
         check(revised.poll(at: 3, prefixes: [spotify]).isEmpty, "No replay of unchanged value")
-        for text in ["Spotify volume normal tomorrow", "Don't Spotify volume lower", "I said Spotify volume normal", "Spotify volume lowered when I leave"] {
-            check(choice(text).isEmpty, "Named presets retain direct-address/future guards: " + text)
-        }
         let hush = PhrasePattern(slot: .silentPhrase, text: "Shush", similar: true, dictionaries: dictionaries)
-        for text in ["Shut up", "Please shut up", "Shut up now"] {
+        for text in ["Shut up", "Please shut up", "Shut up now", "Don't shut up", "I said shut up", "The words shut up",
+                     "Shut up is a spelling", "Add shut up as a spelling"] {
             var detector = StandaloneWake(); detector.audio(level: 0.2, seconds: 0.1, at: 0); detector.update(text, at: 1)
             check(detector.poll(at: 1, phrase: hush.text, similar: true, rejectNegated: true, patterns: [hush], directOnly: true), "One immediate Voice-silence spelling: " + text)
             check(!detector.poll(at: 2, phrase: hush.text, similar: true, rejectNegated: true, patterns: [hush], directOnly: true), "No duplicate silence dispatch")
         }
-        for text in ["Don't shut up", "I said shut up", "The words shut up", "Shut up is a spelling", "Unshut up", "Un shut up", "U N shut up", "Add shut up as a spelling"] {
+        for text in ["Unshut up", "Un shut up", "U N shut up"] {
             var detector = StandaloneWake(); detector.audio(level: 0.2, seconds: 0.1, at: 0); detector.update(text, at: 1)
-            check(!detector.poll(at: 1, phrase: hush.text, similar: true, rejectNegated: true, patterns: [hush], directOnly: true), "Do not execute mentioned or negated silence: " + text)
+            check(!detector.poll(at: 1, phrase: hush.text, similar: true, rejectNegated: true, patterns: [hush], directOnly: true), "An inverse spelling never executes its embedded silence phrase: " + text)
         }
         let restore = PhrasePattern(slot: .unsilencePhrase, text: "Unshush", similar: true, dictionaries: dictionaries)
-        for spelling in ["Unshush"] + PhraseSlot.unsilencePhrase.stockSpellings(for: "Unshush") {
+        for spelling in ["Unshush", "Don't unshush", "I said unshush", "The word unshush", "Unshush is a command"] + PhraseSlot.unsilencePhrase.stockSpellings(for: "Unshush") {
             var detector = StandaloneWake(); detector.audio(level: 0.2, seconds: 0.1, at: 0); detector.update(spelling, at: 1)
             check(detector.poll(at: 1, phrase: restore.text, similar: true, rejectNegated: true, patterns: [restore], directOnly: true), "Unshush is immediate: " + spelling)
             check(hush.kind(for: spelling) == nil, "Restore never becomes silence")
             check(!detector.poll(at: 2, phrase: restore.text, similar: true, rejectNegated: true, patterns: [restore], directOnly: true), "One restore occurrence")
         }
-        for text in ["Don't unshush", "I said unshush", "The word unshush", "Unshushable", "Unshush is a command"] {
+        for text in ["Unshushable", "Unshushing"] {
             var detector = StandaloneWake(); detector.audio(level: 0.2, seconds: 0.1, at: 0); detector.update(text, at: 1)
-            check(!detector.poll(at: 1, phrase: restore.text, similar: true, rejectNegated: true, patterns: [restore], directOnly: true), "No quoted/negated/ordinary restore")
+            check(!detector.poll(at: 1, phrase: restore.text, similar: true, rejectNegated: true, patterns: [restore], directOnly: true), "A longer nonmatching word never becomes restore")
         }
         let play = PhrasePattern(slot: .playVideoPhrase, text: "Play video", similar: true, dictionaries: dictionaries)
         check(play.kind(for: "Play a video") == .dictionary, "Play a video is shipped from the shared dictionary")

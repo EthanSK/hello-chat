@@ -218,15 +218,285 @@ private final class Probe {
         check(catalogArrival.poll(switchPrefixes: combined, openPrefixes: [], nameLookupPending: true).isEmpty, "A catalog lookup completing after speech keeps its candidate without guessing")
         catalogArrival.recheckNames()
         check(catalogArrival.poll(switchPrefixes: combined, openPrefixes: [], immediateSwitchNames: ["My New App"]).map(\.name) == ["my new app"], "Actual catalog completion rechecks unchanged input without another audio frame")
-        for text in ["Don't switch Safari", "I said switch app Notion", "The phrase switch Visual Studio Code", "Switch app Safari tomorrow", "Switch Live settings"] {
+
+        // R15-4: a real next command closes an app argument; punctuation and sentence guesses
+        // do not. Resolve the whole catalogue first so command words in a longer actual app
+        // name stay part of that name. All effects below are planner values only. — GPT-6.1 Sol
+        let appChainOpenPrefixes = ["Open", "Open app"].map {
+            PhrasePattern(slot: .openAppPhrase, text: $0, similar: false, dictionaries: .init())
+        }
+        let appChainSwitchPrefixes = [PhrasePattern(slot: .switchAppPhrase, text: "Switch app", similar: false, dictionaries: .init())]
+        let appChainPause = PhrasePattern(slot: .pauseMusicPhrase, text: "Pause music", similar: false, dictionaries: .init())
+        let appChainShowVoice = PhrasePattern(slot: .showVoicePhrase, text: "Show voice", similar: false, dictionaries: .init())
+        let appChainPatterns = appChainOpenPrefixes + appChainSwitchPrefixes + [appChainPause, appChainShowVoice]
+        let appChainSafari = AppCandidate(id: "fixture.safari", names: ["Safari"], url: URL(fileURLWithPath: "/fixture/Safari.app"))
+        func appChainTimings(_ text: String) -> [SpeechOccurrenceTimings.Span] {
+            PhraseMatcher.words(text).enumerated().map { index, word in
+                let start = 1 + Double(index) * 0.15
+                return (word, start, start + 0.1)
+            }
+        }
+        func pollAppChain(_ detector: inout AppCommandDetector, sequence: DirectCommandSequence,
+                          names: [String], lookupPending: Bool = false) -> [AppCommandCandidate] {
+            detector.poll(switchPrefixes: appChainSwitchPrefixes, openPrefixes: appChainOpenPrefixes,
+                reserved: [appChainShowVoice], nextCommandStart: { sequence.after($0) },
+                immediateSwitchNames: names, nameLookupPending: lookupPending)
+        }
+        for prefix in ["Open", "Open app", "Switch app"] {
+            for following in ["Pause music", "Show voice"] {
+                for appFirst in [true, false] {
+                    for separator in [" ", ". ", "\n"] {
+                        let appText = prefix + " Safari"
+                        let text = (appFirst ? [appText, following] : [following, appText]).joined(separator: separator)
+                        let timing = appChainTimings(text)
+                        let appStart = appFirst ? 0 : PhraseMatcher.words(following).count
+                        let appRange = appStart..<(appStart + PhraseMatcher.words(appText).count)
+                        let nameEnd = timing[appRange.upperBound - 1].end
+                        let sequence = DirectCommandSequence(text: text, timings: timing, patterns: appChainPatterns)
+                        var detector = AppCommandDetector(usesEditableShortForms: true)
+                        detector.audio(level: 0.2, seconds: 0.1, at: timing.last!.end)
+                        detector.update(text, at: timing.last!.end, timings: timing)
+                        let immediate = pollAppChain(&detector, sequence: sequence, names: appChainSafari.names)
+                        check(immediate.count == (prefix == "Open" ? 0 : 1),
+                              "A full known prefix remains immediate while bare Open keeps its original settle: " + text)
+                        detector.audio(level: 0, seconds: nameEnd + 0.79 - timing.last!.end, at: nameEnd + 0.79)
+                        check(pollAppChain(&detector, sequence: sequence, names: appChainSafari.names).isEmpty,
+                              "Bare Open cannot settle at .79s; already accepted full prefixes cannot replay: " + text)
+                        detector.audio(level: 0, seconds: 0.02, at: nameEnd + 0.81)
+                        let settled = pollAppChain(&detector, sequence: sequence, names: appChainSafari.names)
+                        let found = immediate + settled
+                        check(found.count == 1 && found[0].name == "safari" && found[0].wordRange == appRange
+                              && found[0].bare == (prefix == "Open")
+                              && AppCommandPlanner.decide(found[0], running: [], installed: [appChainSafari], spellings: .init()) == .open(appChainSafari),
+                              "Either command order keeps the exact app name, range and catalogue target: " + text)
+                        check(sequence.after(appRange.upperBound) == (appFirst ? appRange.upperBound : nil),
+                              "Only the actual complete next command supplies this app's boundary: " + text)
+                        detector.update(text + "!", at: nameEnd + 1, timings: timing)
+                        check(pollAppChain(&detector, sequence: sequence, names: appChainSafari.names).isEmpty,
+                              "The same app occurrence cannot replay after punctuation or another poll: " + text)
+                    }
+                }
+            }
+        }
+        for prefix in ["Open", "Open app", "Switch app"] {
+            for following in ["Pause music", "Show voice"] {
+                for separator in [" ", ". ", "\n"] {
+                    let text = prefix + " Safari" + separator + following
+                    let timing = appChainTimings(text)
+                    let sequence = DirectCommandSequence(text: text, timings: timing, patterns: appChainPatterns)
+                    var detector = AppCommandDetector(usesEditableShortForms: true)
+                    detector.audio(level: 0.2, seconds: 0.1, at: timing.last!.end)
+                    detector.update(text, at: timing.last!.end, timings: timing)
+                    detector.audio(level: 0, seconds: 0.81, at: timing.last!.end + 0.81)
+                    check(pollAppChain(&detector, sequence: sequence, names: [], lookupPending: true).isEmpty,
+                          "A cold lookup cannot consume a chained app request or guess where its name ends: " + text)
+                    detector.recheckNames()
+                    let loaded = pollAppChain(&detector, sequence: sequence, names: appChainSafari.names)
+                    check(loaded.count == 1 && loaded[0].name == "safari"
+                          && loaded[0].wordRange == 0..<PhraseMatcher.words(prefix + " Safari").count
+                          && AppCommandPlanner.decide(loaded[0], running: [], installed: [appChainSafari], spellings: .init()) == .open(appChainSafari),
+                          "The loaded catalogue completes the retained original occurrence without another audio frame: " + text)
+                    check(pollAppChain(&detector, sequence: sequence, names: appChainSafari.names).isEmpty,
+                          "Catalogue completion cannot replay the same app occurrence: " + text)
+                }
+            }
+        }
+        let appChainLong = AppCandidate(id: "fixture.safari-pause-music", names: ["Safari Pause Music"],
+            url: URL(fileURLWithPath: "/fixture/Safari Pause Music.app"))
+        for prefix in ["Open", "Open app", "Switch app"] {
+            for separator in [" ", ". ", "\n"] {
+                for trailingVoice in [false, true] {
+                    let appText = prefix + " Safari Pause Music"
+                    let text = appText + (trailingVoice ? separator + "Show voice" : "")
+                    let timing = appChainTimings(text)
+                    let sequence = DirectCommandSequence(text: text, timings: timing, patterns: appChainPatterns)
+                    var detector = AppCommandDetector(usesEditableShortForms: true)
+                    detector.audio(level: 0.2, seconds: 0.1, at: timing.last!.end)
+                    detector.update(text, at: timing.last!.end, timings: timing)
+                    detector.audio(level: 0, seconds: 0.81, at: timing.last!.end + 0.81)
+                    let found = pollAppChain(&detector, sequence: sequence, names: appChainSafari.names + appChainLong.names)
+                    check(found.count == 1 && found[0].name == "safari pause music"
+                          && found[0].wordRange == 0..<PhraseMatcher.words(appText).count
+                          && AppCommandPlanner.decide(found[0], running: [], installed: [appChainSafari, appChainLong], spellings: .init()) == .open(appChainLong),
+                          "A longer actual catalogue name owns its command words before the next-owner boundary: " + text)
+                    check(pollAppChain(&detector, sequence: sequence, names: appChainSafari.names + appChainLong.names).isEmpty,
+                          "The longer exact name is one app occurrence, never a shorter-name replay: " + text)
+                }
+            }
+        }
+        // R16: an optional catalogue refresh cannot turn a verified running name into the
+        // following command's words. Bare Open still settles on its original clock. — GPT-6.1 Sol
+        let appChainRunningSafari = AppCandidate(id: appChainSafari.id, names: appChainSafari.names, pid: 51)
+        for lookupPending in [false, true] {
+            for following in ["Pause music", "Show voice"] {
+                for separator in [" ", ". ", "\n"] {
+                    let text = "Open Safari" + separator + following
+                    let timing = appChainTimings(text)
+                    let sequence = DirectCommandSequence(text: text, timings: timing, patterns: appChainPatterns)
+                    let nameEnd = timing[1].end
+                    var detector = AppCommandDetector(usesEditableShortForms: true)
+                    detector.audio(level: 0.2, seconds: 0.1, at: timing.last!.end)
+                    detector.update(text, at: timing.last!.end, timings: timing)
+                    check(pollAppChain(&detector, sequence: sequence, names: appChainRunningSafari.names, lookupPending: lookupPending).isEmpty,
+                          "A verified running bare name keeps its .8s settle while refresh is \(lookupPending): " + text)
+                    detector.audio(level: 0, seconds: nameEnd + 0.79 - timing.last!.end, at: nameEnd + 0.79)
+                    check(pollAppChain(&detector, sequence: sequence, names: appChainRunningSafari.names, lookupPending: lookupPending).isEmpty,
+                          "An optional refresh cannot shorten the bare-name settle: " + text)
+                    detector.audio(level: 0, seconds: 0.02, at: nameEnd + 0.81)
+                    let found = pollAppChain(&detector, sequence: sequence, names: appChainRunningSafari.names, lookupPending: lookupPending)
+                    check(found.count == 1 && found[0].name == "safari" && found[0].bare && found[0].wordRange == 0..<2
+                          && AppCommandPlanner.decide(found[0], running: [appChainRunningSafari], installed: [appChainSafari], spellings: .init()) == .activate(appChainRunningSafari),
+                          "The known running target survives the following command even while refresh remains pending: " + text)
+                    detector.recheckNames()
+                    check(pollAppChain(&detector, sequence: sequence, names: appChainRunningSafari.names, lookupPending: !lookupPending).isEmpty,
+                          "A later catalogue-state change cannot replay the accepted running target: " + text)
+                }
+            }
+        }
+        for suffix in ["", " Show voice"] {
+            let text = "Open Safari Pause Music" + suffix
+            let timing = appChainTimings(text)
+            let sequence = DirectCommandSequence(text: text, timings: timing, patterns: appChainPatterns)
+            var detector = AppCommandDetector(usesEditableShortForms: true)
+            detector.audio(level: 0.2, seconds: 0.1, at: timing.last!.end)
+            detector.update(text, at: timing.last!.end, timings: timing)
+            detector.audio(level: 0, seconds: 0.81, at: timing.last!.end + 0.81)
+            let found = pollAppChain(&detector, sequence: sequence,
+                names: appChainRunningSafari.names + appChainLong.names, lookupPending: true)
+            check(found.count == 1 && found[0].name == "safari pause music" && found[0].wordRange == 0..<4
+                  && AppCommandPlanner.decide(found[0], running: [appChainRunningSafari], installed: [appChainLong], spellings: .init()) == .open(appChainLong),
+                  "The longest verified name still wins over a shorter running name during catalogue refresh: " + text)
+            check(pollAppChain(&detector, sequence: sequence,
+                names: appChainRunningSafari.names + appChainLong.names, lookupPending: false).isEmpty,
+                  "Settling the optional catalogue refresh cannot replay the longer exact name")
+        }
+
+        // R16: the shared command sequence can describe more words than an ambient app
+        // detector retains. Its producer indices are observations, not trusted array bounds;
+        // they cannot cut, index outside or replay the clipped app argument. — GPT-6.1 Sol
+        let clippedAppText = "Open Safari"
+        let fullAppContext = "Open Safari Show chat pause music"
+        let appChainTitle = PhrasePattern(slot: .showChatPhrase, text: "Show chat", similar: false, dictionaries: .init())
+        let fullAppSequence = DirectCommandSequence(text: fullAppContext, timings: appChainTimings(fullAppContext),
+            patterns: appChainPatterns + [appChainTitle])
+        check(fullAppSequence.after(2) == 4
+              && appChainTitle.matches(in: PhraseMatcher.words(fullAppContext)).map { $0.start..<$0.end } == [2..<4],
+              "The real full sequence contains Show chat and reports the later complete Pause music at word four")
+        let clippedProducers: [(label: String, next: (Int) -> Int?)] = [
+            ("full current shared sequence", { fullAppSequence.after($0) }),
+            ("no later command", { _ in nil }),
+            ("negative index", { _ in -1 }),
+            ("index before requested offset", { _ in 1 }),
+            ("index at clipped end", { _ in 2 }),
+            ("index beyond clipped end", { _ in Int.max })
+        ]
+        let clippedNameLists: [[String]] = [[], appChainRunningSafari.names]
+        for lookupPending in [false, true] {
+            for names in clippedNameLists {
+                for producer in clippedProducers {
+                    let timing = appChainTimings(clippedAppText)
+                    let end = timing.last!.end
+                    var detector = AppCommandDetector(usesEditableShortForms: true)
+                    func clippedPoll() -> [AppCommandCandidate] {
+                        detector.poll(switchPrefixes: appChainSwitchPrefixes, openPrefixes: appChainOpenPrefixes,
+                            reserved: [appChainShowVoice], reservedAppPrefixes: [appChainTitle], nextCommandStart: producer.next,
+                            immediateSwitchNames: names, nameLookupPending: lookupPending)
+                    }
+                    detector.audio(level: 0.2, seconds: 0.1, at: end)
+                    detector.update(clippedAppText, at: end, timings: timing)
+                    check(clippedPoll().isEmpty, "A clipped bare name still needs its existing settle: " + producer.label)
+                    detector.audio(level: 0, seconds: 0.79, at: end + 0.79)
+                    check(clippedPoll().isEmpty, "An invalid external boundary cannot shorten the .8s settle: " + producer.label)
+                    detector.audio(level: 0, seconds: 0.02, at: end + 0.81)
+                    let found = clippedPoll()
+                    check(found.count == 1 && found[0].name == "safari" && found[0].bare && found[0].wordRange == 0..<2
+                          && AppCommandPlanner.decide(found[0], running: [appChainRunningSafari], installed: [appChainSafari], spellings: .init()) == .activate(appChainRunningSafari),
+                          "Clipped source bounds preserve the exact target despite producer \(producer.label), pending=\(lookupPending), immediateNames=\(names.count)")
+                    detector.update(clippedAppText + ".", at: end + 1, timings: timing)
+                    detector.recheckNames()
+                    check(clippedPoll().isEmpty, "An external sequence or catalogue recheck cannot replay clipped app audio: " + producer.label)
+                }
+            }
+        }
+        for separator in [" ", ". ", "\n"] {
+            let text = "Open Safar" + separator + "Pause music"
+            let timing = appChainTimings(text)
+            let sequence = DirectCommandSequence(text: text, timings: timing, patterns: appChainPatterns)
+            var detector = AppCommandDetector(usesEditableShortForms: true)
+            detector.audio(level: 0.2, seconds: 0.1, at: timing.last!.end)
+            detector.update(text, at: timing.last!.end, timings: timing)
+            detector.audio(level: 0, seconds: 0.81, at: timing.last!.end + 0.81)
+            let found = pollAppChain(&detector, sequence: sequence, names: appChainSafari.names)
+            check(found.count == 1 && found[0].name == "safar" && found[0].bare && found[0].wordRange == 0..<2
+                  && AppCommandPlanner.decide(found[0], running: [], installed: [appChainSafari], spellings: .init()) == .ignore,
+                  "A real following command cannot turn a near bare app name into a guessed Safari target: " + text)
+        }
+        for (text, name, range) in [
+            ("Don't switch Safari", "safari", 2..<4),
+            ("I said switch app Notion", "notion", 2..<5),
+            ("The phrase switch Visual Studio Code", "visual studio code", 2..<6),
+            ("Switch app Safari tomorrow", "safari", 0..<3),
+            ("Switch Live settings", "live", 0..<2)
+        ] {
             var detector = AppCommandDetector(usesEditableShortForms: true)
             detector.audio(level: 0.2, seconds: 0.1, at: 1); detector.update(text, at: 1)
-            check(detector.poll(switchPrefixes: combined, openPrefixes: [], immediateSwitchNames: ["Safari", "Notion", "Visual Studio Code", "Live"]).isEmpty, "Generic names preserve command context guards: " + text)
+            let found = detector.poll(switchPrefixes: combined, openPrefixes: [], immediateSwitchNames: ["Safari", "Notion", "Visual Studio Code", "Live"])
+            check(found.count == 1 && found[0].name == name && found[0].wordRange == range,
+                  "Literal app phrases retain the exact known name and range amid surrounding words: " + text)
         }
         for text in ["Don't switch Chrome", "I said switch app Chrome", "The phrase switch Google Chrome", "Switch app Chrome tomorrow", "Switch Chrome settings", "Can you add switch Chrome"] {
             var d = AppCommandDetector()
             d.audio(level: 0.2, seconds: 0.1, at: 1); d.update(text, at: 1)
-            check(d.poll(switchPrefixes: combined, openPrefixes: [], immediateSwitchNames: ["Google Chrome", "Chrome"]).isEmpty, "Immediate Chrome keeps mention/negation/qualification guards: " + text)
+            let found = d.poll(switchPrefixes: combined, openPrefixes: [], immediateSwitchNames: ["Google Chrome", "Chrome"])
+            check(found.count == 1 && ["chrome", "google chrome"].contains(found[0].name),
+                  "Literal Chrome commands also match quoted, negated, reported and planned wording: " + text)
+            check(d.poll(switchPrefixes: combined, openPrefixes: [], immediateSwitchNames: ["Google Chrome", "Chrome"]).isEmpty,
+                  "The same literal Chrome occurrence cannot replay: " + text)
+        }
+        for text in ["Switch\napp Chrome", "Switch app\nChrome", "Switch. app. Chrome"] {
+            var detector = AppCommandDetector(usesEditableShortForms: true)
+            detector.audio(level: 0.2, seconds: 0.1, at: 1); detector.update(text, at: 1)
+            let found = detector.poll(switchPrefixes: combined, openPrefixes: [], immediateSwitchNames: ["Chrome"])
+            check(found.count == 1 && found[0].name == "chrome" && found[0].wordRange == 0..<3,
+                  "Punctuation and newlines cannot split a complete configured prefix and exact app name: " + text)
+            check(detector.poll(switchPrefixes: combined, openPrefixes: [], immediateSwitchNames: ["Chrome"]).isEmpty,
+                  "A punctuated app occurrence remains consumed once: " + text)
+        }
+        // Line breaks and punctuation have no sentence meaning. Real prefix/name word gaps
+        // still obey the shared two-second limit, for span and native point clocks. — GPT-6.1 Sol
+        for separator in ["\n", ". ", "; "] {
+            let text = ["Switch", "app", "Google", "Chrome"].joined(separator: separator)
+            for gapIndex in 1..<4 {
+                for gap in [1.0, 1.5, 2.0, 2.01] {
+                    for point in [false, true] {
+                        var clock = 1.0
+                        let timing: [SpeechOccurrenceTimings.Span] = PhraseMatcher.words(text).enumerated().map { index, word in
+                            if index > 0 { clock += index == gapIndex ? gap : 0.05 }
+                            let start = clock
+                            clock += point ? 0 : 0.1
+                            return (word, start, clock)
+                        }
+                        let occurrence = SpeechOccurrenceTimings(spans: timing, nativePoints: point ? Set(timing.indices) : [])
+                        var detector = AppCommandDetector(usesEditableShortForms: true)
+                        detector.audio(level: 0.2, seconds: 0.1, at: clock)
+                        detector.update(text, at: clock, timings: timing, occurrenceTimings: occurrence)
+                        var found = detector.poll(switchPrefixes: [switchPrefix], openPrefixes: [], immediateSwitchNames: ["Google Chrome"])
+                        detector.audio(level: 0, seconds: 0.9, at: clock + 0.9)
+                        found += detector.poll(switchPrefixes: [switchPrefix], openPrefixes: [], immediateSwitchNames: ["Google Chrome"])
+                        check(found.count == (gap <= 2 ? 1 : 0),
+                              "Only the real word-gap limit governs a split app phrase: gap=\(gap), index=\(gapIndex), point=\(point), separator=\(separator.debugDescription)")
+                        if let candidate = found.first {
+                            let target = AppCandidate(id: "com.google.Chrome", names: ["Google Chrome"], pid: 11)
+                            check(candidate.name == "google chrome" && candidate.wordRange == 0..<4
+                                  && AppCommandPlanner.decide(candidate, running: [target], installed: [], spellings: .init()) == .activate(target),
+                                  "A completed split app phrase retains its exact catalogue target and full range")
+                        }
+                        detector.update(text.uppercased() + "!", at: clock + 1, timings: timing, occurrenceTimings: occurrence)
+                        check(detector.poll(switchPrefixes: [switchPrefix], openPrefixes: [], immediateSwitchNames: ["Google Chrome"]).isEmpty,
+                              "Unchanged words or revised punctuation never replay a completed or expired app occurrence")
+                    }
+                }
+            }
         }
         var narration = AppCommandDetector()
         narration.audio(level: 0.2, seconds: 0.1, at: 1)
@@ -273,12 +543,19 @@ private final class Probe {
             check(heard.count == 1 && heard[0].name == "chrome", "Any unified app row resolves one app name: \(text)")
             check(detector.poll(switchPrefixes: combined, openPrefixes: []).isEmpty, "Overlapping prefixes never dispatch twice")
         }
-        for text in ["Don't switch Chrome", "I said switch to Chrome", "The switch app command is broken", "Open Chrome settings"] {
+        for (text, name, bare) in [("Don't switch Chrome", "chrome", false), ("I said switch to Chrome", "chrome", false),
+                                  ("The switch app command is broken", "command is broken", false), ("Open Chrome settings", "chrome settings", true)] {
             var detector = AppCommandDetector()
             detector.audio(level: 0.2, seconds: 0.1); detector.update(text, at: 1)
             detector.audio(level: 0, seconds: 1)
             let heard = detector.poll(switchPrefixes: combined, openPrefixes: [])
-            check(heard.isEmpty || heard.allSatisfy { AppCommandPlanner.decide($0, running: [], installed: []) == .ignore }, "App grouping preserves discussion/negation and strict bare Open")
+            check(heard.count == 1 && heard[0].name == name && heard[0].bare == bare,
+                  "Literal matching leaves app-name interpretation to the existing grammar: " + text)
+            if let candidate = heard.first {
+                let decision = AppCommandPlanner.decide(candidate, running: [], installed: [])
+                check(bare ? decision == .ignore : failureText(decision) != nil,
+                      "A parsed phrase cannot invent a target when no app resolves: " + text)
+            }
         }
         for (text, kind) in [("Switch app", AppCommandKind.switchApp), ("Open app", AppCommandKind.openApp)] {
             var detector = AppCommandDetector()
@@ -333,11 +610,37 @@ private final class Probe {
         check(heard("Open Visual Studio Code") == [command(.openApp, "visual studio code", bare: true)], "Multi-word names")
         check(heard("Switch app Chrome. Open Safari.") == [command(.switchApp, "chrome"), command(.openApp, "safari", bare: true)],
               "Two commands keep spoken order")
-        for text in ["Don't open Safari", "Don’t open Safari", "Do not switch app Chrome", "Never open app Safari", "I said switch app Chrome",
-                     "Hello chat open Safari", "We should open Safari", "Can you open Safari", "The switch app prefix works",
-                     "Switch app prefix works", "Open app command is broken", "Open the door and switch app Chrome", "Switch app",
-                     "Open app Microsoft Visual Studio Code Insiders", "Reopen Safari", "Opened Safari"] {
-            check(heard(text).isEmpty, "Negation, mention, discussion or mixed speech is ignored: \(text)")
+        // Ethan's literal policy counts configured phrases even in negated, quoted or reported
+        // speech. App-name grammar and catalogue resolution remain separate. — GPT-6.1 Sol
+        for (text, expected) in [
+            ("Don't open Safari", command(.openApp, "safari", bare: true)),
+            ("Don’t open Safari", command(.openApp, "safari", bare: true)),
+            ("Do not switch app Chrome", command(.switchApp, "chrome")),
+            ("Never open app Safari", command(.openApp, "safari", alternate: "app safari")),
+            ("I said switch app Chrome", command(.switchApp, "chrome")),
+            ("Hello chat open Safari", command(.openApp, "safari", bare: true)),
+            ("We should open Safari", command(.openApp, "safari", bare: true)),
+            ("Can you open Safari", command(.openApp, "safari", bare: true)),
+            ("\"Open Safari\"", command(.openApp, "safari", bare: true))
+        ] {
+            check(heard(text) == [expected], "A complete literal app phrase is retained wherever it is heard: \(text)")
+        }
+        let unknownThenChrome = heard("Open the door and switch app Chrome")
+        check(unknownThenChrome == [command(.openApp, "door and", bare: true), command(.switchApp, "chrome")],
+              "An unresolved literal Open request cannot suppress a later complete app command")
+        check(AppCommandPlanner.decide(unknownThenChrome[0], running: [], installed: []) == .ignore,
+              "The earlier unresolved bare app name is ignored without opening anything")
+        for (text, name, alternate) in [("The switch app prefix works", "prefix works", Optional<String>.none),
+                                       ("Switch app prefix works", "prefix works", nil),
+                                       ("Open app command is broken", "command is broken", "app command is broken")] {
+            let found = heard(text)
+            check(found == [command(alternate == nil ? .switchApp : .openApp, name, alternate: alternate)],
+                  "An unresolved full-prefix name is parsed without a discussion-word filter: \(text)")
+            check(found.allSatisfy { failureText(AppCommandPlanner.decide($0, running: [], installed: [])) != nil },
+                  "An unresolved name reports failure rather than choosing an app: \(text)")
+        }
+        for text in ["Switch app", "Open app Microsoft Visual Studio Code Insiders", "Reopen Safari", "Opened Safari"] {
+            check(heard(text).isEmpty, "Incomplete, oversized or unconfigured app grammar is not a command: \(text)")
         }
 
         // The app name settles on an audio pause, even when a model added punctuation early.
@@ -355,7 +658,7 @@ private final class Probe {
         check(settled == [command(.openApp, "chrome settings", bare: true)], "The whole utterance is the name")
         check(partial.poll(switchPrefix: switchPrefix, openPrefix: openPrefix).isEmpty, "Finalized once")
         check(heard("Switch app Chrome. Thanks", quiet: 0).isEmpty, "Punctuation alone does not finalize")
-        check(heard("Switch app Chrome", quiet: 0).isEmpty, "An open sentence waits for silence")
+        check(heard("Switch app Chrome", quiet: 0).isEmpty, "An unresolved name waits for its existing settlement interval")
 
         var timed = AppCommandDetector()
         let timings: [(word: String, start: Double, end: Double)] = [("open", 0.0, 0.3), ("safari", 0.4, 0.8)]
@@ -371,11 +674,18 @@ private final class Probe {
         punctuated.audio(level: 0.2, seconds: 0.5, at: 0.9)
         punctuated.update("Open Safari. Settings", at: 1, timings: timings + [("settings", 0.82, 1.1)])
         punctuated.audio(level: 0, seconds: 1, at: 2.1)
-        check(punctuated.poll(switchPrefix: switchPrefix, openPrefix: openPrefix).isEmpty, "Punctuation inside speech cannot open Safari")
+        let punctuatedName = punctuated.poll(switchPrefix: switchPrefix, openPrefix: openPrefix)
+        check(punctuatedName == [command(.openApp, "safari settings", bare: true)]
+              && punctuatedName.allSatisfy { AppCommandPlanner.decide($0, running: [], installed: []) == .ignore },
+              "Punctuation cannot truncate an unresolved app name into a different target")
         var separate = AppCommandDetector()
         separate.audio(level: 0.2, seconds: 0.5, at: 2)
         separate.update("Open Safari. Thanks", at: 2, timings: timings + [("thanks", 1.7, 2)])
-        check(separate.poll(switchPrefix: switchPrefix, openPrefix: openPrefix).map(\.name) == ["safari"], "An actual gap can end a prior request")
+        separate.audio(level: 0, seconds: 1, at: 3)
+        let separatedName = separate.poll(switchPrefix: switchPrefix, openPrefix: openPrefix)
+        check(separatedName == [command(.openApp, "safari thanks", bare: true)]
+              && separatedName.allSatisfy { AppCommandPlanner.decide($0, running: [], installed: []) == .ignore },
+              "An acoustic gap alone cannot truncate an unresolved app name into Safari")
         check(heard("Open GitHub Desktop App").first?.name == "github desktop app", "An installed name can end in App")
 
         // Synthetic real-audio spans reproduce the observed shape: a model can
@@ -388,35 +698,36 @@ private final class Probe {
                 return (word, start, time)
             }
         }
-        for (text, expected) in [("it picked up open Chrome", false), ("it picked up. Open Chrome", true)] {
+        for text in ["it picked up open Chrome", "it picked up. Open Chrome"] {
             let words = PhraseMatcher.words(text)
             let timing = spans(text, gaps: [words.firstIndex(of: "open")!: 0.65])
             var detector = AppCommandDetector()
             detector.audio(level: 0.2, seconds: 0.1, at: timing.last!.end)
             detector.update(text, at: 1, timings: timing)
             detector.audio(level: 0, seconds: 1, at: timing.last!.end + 1)
-            check(!detector.poll(switchPrefix: switchPrefix, openPrefix: openPrefix).isEmpty == expected,
-                  "A hesitation before a quoted app command is not a new instruction: "+text)
+            check(detector.poll(switchPrefix: switchPrefix, openPrefix: openPrefix) == [command(.openApp, "chrome", bare: true)],
+                  "The same complete literal app phrase matches with or without punctuation: "+text)
         }
-        let appText = "we discussed open Chrome and the app command open Chrome thanks"
-        let appSpans = spans(appText, gaps: [8: 0.7, 10: 0.9])
+        let appText = "we discussed switch app Chrome and the app command switch app Chrome thanks"
+        let appSpans = spans(appText)
         var noisyApp = AppCommandDetector()
         noisyApp.audio(level: 0.2, seconds: 1, at: appSpans.last!.end)
         noisyApp.update(appText, at: 1, timings: appSpans)
         var decisions: [(String, AppCommandDetector.Evidence)] = []
-        check(noisyApp.poll(switchPrefixes: [switchPrefix], openPrefixes: [openPrefix], onDecision: { decisions.append(($1, $2)) })
-              == [command(.openApp, "chrome", bare: true)],
-              "Real word gaps isolate a later Open Chrome despite background noise and no punctuation")
-        check(decisions.map(\.0) == ["rejected_context", "accepted"] && decisions.allSatisfy { $0.1.timing == "model" }
-              && decisions.map { $0.1.leftWords } == [2, 0] && decisions.map { $0.1.nameWords } == [7, 1]
-              && abs((decisions[0].1.gapBefore ?? 0) - 0.05) < 1e-6 && abs((decisions[1].1.gapBefore ?? 0) - 0.7) < 1e-6
-              && abs((decisions[1].1.elapsed ?? 0) - 0.9) < 1e-6,
-              "Diagnostics separate discussion before a prefix from a real pause, without any words")
+        let noisyAppMatches = noisyApp.poll(switchPrefixes: [switchPrefix], openPrefixes: [openPrefix],
+            immediateSwitchNames: ["Chrome"], onDecision: { decisions.append(($1, $2)) })
+        check(noisyAppMatches == [command(.switchApp, "chrome"), command(.switchApp, "chrome")]
+              && noisyAppMatches.map(\.wordRange) == [2..<5, 9..<12],
+              "Both complete literal occurrences retain their own ranges without a sentence gap")
+        check(decisions.map(\.0) == ["accepted_known_app_without_pause", "accepted_known_app_without_pause"]
+              && decisions.allSatisfy { $0.1.timing == "model" }
+              && decisions.allSatisfy { abs(($0.1.gapBefore ?? 0) - 0.05) < 1e-6 },
+              "Diagnostics retain measured timing without inferring intent from surrounding words")
         var untimed: [AppCommandDetector.Evidence] = []
         var plain = AppCommandDetector()
         plain.audio(level: 0.2, seconds: 0.1); plain.update("we discussed switch app chrome", at: 1); plain.audio(level: 0, seconds: 1)
         _ = plain.poll(switchPrefixes: [switchPrefix], openPrefixes: [openPrefix], onDecision: { untimed.append($2) })
-        check(untimed.map(\.timing) == ["none"] && untimed.first?.gapBefore == nil && untimed.first?.leftWords == 2,
+        check(untimed.map(\.timing) == ["none"] && untimed.first?.gapBefore == nil,
               "Text without model spans is labelled, never given an invented gap")
         check(noisyApp.poll(switchPrefix: switchPrefix, openPrefix: openPrefix).isEmpty, "A timed app request is consumed once")
         var noisyTail = AppCommandDetector()
@@ -425,13 +736,13 @@ private final class Probe {
         noisyTail.update("open Chrome", at: 1, timings: tailSpans)
         check(noisyTail.poll(switchPrefix: switchPrefix, openPrefix: openPrefix).count == 1,
               "The existing finalization interval uses real word end time even if RMS never becomes quiet")
-        for badSpans in [spans(appText), appSpans.map { (word: $0.word, start: $0.start, end: $0.start) }, Array(appSpans.dropLast())] {
+        for timing in [spans(appText), appSpans.map { (word: $0.word, start: $0.start, end: $0.start) }] {
             var detector = AppCommandDetector()
             detector.audio(level: 0.2, seconds: 1)
-            detector.update(appText, at: 1, timings: badSpans)
+            detector.update(appText, at: 1, timings: timing)
             detector.audio(level: 0, seconds: 1)
-            check(detector.poll(switchPrefix: switchPrefix, openPrefix: openPrefix).isEmpty,
-                  "No gap, synthetic arrival timestamps or misaligned spans cannot split discussion into commands")
+            check(detector.poll(switchPrefixes: [switchPrefix], openPrefixes: [openPrefix], immediateSwitchNames: ["Chrome"]).count == 2,
+                  "Complete known app phrases do not require a gap before either occurrence")
         }
 
         // Duplicates: one action per spoken occurrence.
@@ -465,9 +776,11 @@ private final class Probe {
         check(heardListed("Switch app Chrome") == [command(.switchApp, "chrome")], "The main phrase still works beside it")
         check(heardListed("Launch Safari") == [command(.openApp, "safari", bare: true)] &&
               heardListed("Open Safari") == [command(.openApp, "safari", bare: true)], "Each Open app phrase keeps its short form")
-        for text in ["Switch Chrome", "Bring Chrome", "Don't bring up Chrome", "I said launch app Safari"] {
-            check(heardListed(text).isEmpty, "No new short form, mention or negation: \(text)")
+        for text in ["Switch Chrome", "Bring Chrome"] {
+            check(heardListed(text).isEmpty, "An unconfigured short form cannot invent a prefix: \(text)")
         }
+        check(heardListed("Don't bring up Chrome") == [command(.switchApp, "chrome")], "A negated extra phrase remains a literal command")
+        check(heardListed("I said launch app Safari") == [command(.openApp, "safari", alternate: "app safari")], "A reported extra phrase remains a literal command")
         let switchTo = PhrasePattern(slot: .switchAppPhrase, text: "Switch app to", similar: true, dictionaries: .init())
         check(heardListed("Switch app to Chrome", switches: [switchPrefix, switchTo]) == [command(.switchApp, "chrome")],
               "Overlapping listed phrases are one spoken occurrence")
@@ -478,17 +791,18 @@ private final class Probe {
         check(revisedAlias.poll(switchPrefixes: [switchPrefix, bringUp], openPrefixes: [openPrefix]).isEmpty,
               "A revision to another listed phrase is the same occurrence")
 
-        // A pause heard after the prefix used to skip the left-context check: "the switch app chrome",
-        // a 0.5 s pause, then more words was admitted. The words before the prefix still count.
+        // Unrelated words before the prefix cannot veto a complete known app phrase, including
+        // after a partial recognition revision and a natural pause. — GPT-6.1 Sol
         var latePause = AppCommandDetector()
         latePause.audio(level: 0.2, seconds: 0.1); latePause.update("the switch app chrome", at: 1)
         latePause.audio(level: 0, seconds: 0.5); latePause.audio(level: 0.2, seconds: 0.1)
         latePause.update("the switch app chrome thanks", at: 2); latePause.audio(level: 0, seconds: 1)
         var latePauseDecision = ""
-        check(latePause.poll(switchPrefixes: [switchPrefix], openPrefixes: [openPrefix],
-                             onDecision: { _, decision, _ in latePauseDecision = decision }).isEmpty && latePauseDecision == "rejected_context",
-              "A later pause never removes the words before a prefix")
-        // Every pause is kept, so hesitating inside a request keeps the pause before it.
+        check(latePause.poll(switchPrefixes: [switchPrefix], openPrefixes: [openPrefix], immediateSwitchNames: ["Chrome"],
+                             onDecision: { _, decision, _ in latePauseDecision = decision }) == [command(.switchApp, "chrome")]
+              && latePauseDecision == "accepted_known_app_without_pause",
+              "A later revision keeps the literal command without a left-context veto")
+        // Natural pauses inside the configured prefix and name keep that same occurrence. — GPT-6.1 Sol
         var hesitant = AppCommandDetector()
         hesitant.audio(level: 0.2, seconds: 0.1); hesitant.update("we talked about it", at: 1)
         hesitant.audio(level: 0, seconds: 0.4); hesitant.audio(level: 0.2, seconds: 0.1)
@@ -496,7 +810,7 @@ private final class Probe {
         hesitant.audio(level: 0, seconds: 0.4); hesitant.audio(level: 0.2, seconds: 0.1)
         hesitant.update("we talked about it switch app chrome", at: 3); hesitant.audio(level: 0, seconds: 1)
         check(hesitant.poll(switchPrefixes: [switchPrefix], openPrefixes: [openPrefix]) == [command(.switchApp, "chrome")],
-              "A pause before the prefix still separates it from earlier discussion after a second pause")
+              "Surrounding discussion does not block a complete app command after natural pauses")
 
         // Resolution. Ethan, 14 November 2026: Switch app and Open app are interchangeable. Both bring
         // a running app forward and open an installed one that isn't running. This replaces the old
@@ -605,7 +919,7 @@ private final class Probe {
         check(decide(.openApp, "store", alternate: "app store", running: running,
                      installed: installed + [installedApp("x.score", "Score")]) == .open(appStore), "Exact App Store beats fuzzy Score")
         for name in ["safar", "door", "chrome settings", "googel chrome"] {
-            check(decide(.openApp, name, bare: true, running: running, installed: installed) == .ignore, "Bare open stays ordinary speech: \(name)")
+            check(decide(.openApp, name, bare: true, running: running, installed: installed) == .ignore, "Bare open needs an exact app name or configured alias: \(name)")
         }
         // No wrong app: a close spelling of a running app can't beat an installed app's exact name.
         let notion = AppCandidate(id: "a.notion", names: ["Notion"], pid: 30), motion = installedApp("a.motion", "Motion")
@@ -683,7 +997,8 @@ private final class Probe {
         check(InstalledAppCatalog.scan(roots: [.init(url: root, nested: true)], list: InstalledAppCatalog.listDirectory,
                                        read: InstalledAppCatalog.readBundle).map(\.id) == ["test.lantern", "test.beacon"], "Real scan")
 
-        // Zoom phrases: directional, mention and negation rejected, one action per occurrence.
+        // Complete zoom phrases match literally; incomplete words still cannot match, and the
+        // same occurrence never dispatches twice. — GPT-6.1 Sol
         let zoomPatterns: [ZoomDirection: PhrasePattern] = [
             .zoomIn: PhrasePattern(slot: .zoomInPhrase, text: "Zoom in", similar: true, dictionaries: .init()),
             .zoomOut: PhrasePattern(slot: .zoomOutPhrase, text: "Zoom out", similar: true, dictionaries: .init())]
@@ -694,27 +1009,37 @@ private final class Probe {
         }
         check(zoomHeard("Zoom in") == [.zoomIn] && zoomHeard("Zoom out please") == [.zoomOut] && zoomHeard("Can you zoom in") == [.zoomIn], "Zoom phrases")
         check(zoomHeard("Zoom in. Zoom out.") == [.zoomIn, .zoomOut], "Spoken order")
-        for text in ["Don't zoom in", "Do not zoom out", "I said zoom in", "The zoom in button", "Zoom in phrase works", "I could zoom in on that", "Zoom in on the diagram", "Zoom", "Zoom inside"] {
-            check(zoomHeard(text).isEmpty, "Not a zoom command: \(text)")
+        for (text, expected) in [("Don't zoom in", ZoomDirection.zoomIn), ("Do not zoom out", .zoomOut),
+                                 ("I said zoom in", .zoomIn), ("The zoom in button", .zoomIn),
+                                 ("Zoom in phrase works", .zoomIn), ("I could zoom in on that", .zoomIn),
+                                 ("Zoom in on the diagram", .zoomIn), ("\"Zoom out\"", .zoomOut)] {
+            check(zoomHeard(text) == [expected], "A complete zoom phrase matches within any surrounding words: \(text)")
+        }
+        for text in ["Zoom", "Zoom inside"] {
+            check(zoomHeard(text).isEmpty, "Incomplete zoom words do not form a configured phrase: \(text)")
         }
         let zoomText = "the zoom in command is not working zoom in zoom out"
         let zoomSpans = spans(zoomText, gaps: [7: 0.7, 9: 0.7])
         var noisyZoom = CommandPhraseDetectors<ZoomDirection>()
         noisyZoom.audio(level: 0.2, seconds: 1)
         noisyZoom.update(zoomText, at: 1, timings: zoomSpans)
-        check(noisyZoom.poll(at: 1, patterns: zoomPatterns, directOnly: true).map(\.command) == [.zoomIn, .zoomOut],
-              "Timed desktop boundaries isolate fresh zoom commands from earlier discussion")
+        let noisyZoomMatches = noisyZoom.poll(at: 1, patterns: zoomPatterns, directOnly: true)
+        check(noisyZoomMatches.map(\.command) == [.zoomIn, .zoomIn, .zoomOut]
+              && noisyZoomMatches.map(\.range) == [1..<3, 7..<9, 9..<11],
+              "Every distinct literal zoom occurrence keeps spoken order and its exact range")
         check(noisyZoom.poll(at: 2, patterns: zoomPatterns, directOnly: true).isEmpty, "No timed zoom replay")
-        for badSpans in [spans(zoomText), zoomSpans.map { (word: $0.word, start: $0.start, end: $0.start) }] {
+        for timing in [spans(zoomText), zoomSpans.map { (word: $0.word, start: $0.start, end: $0.start) }] {
             var detectors = CommandPhraseDetectors<ZoomDirection>()
-            detectors.audio(level: 0.2, seconds: 1); detectors.update(zoomText, at: 1, timings: badSpans)
-            check(detectors.poll(at: 1, patterns: zoomPatterns, directOnly: true).isEmpty, "Discussion needs a real word gap")
+            detectors.audio(level: 0.2, seconds: 1); detectors.update(zoomText, at: 1, timings: timing)
+            check(detectors.poll(at: 1, patterns: zoomPatterns, directOnly: true).map(\.command) == [.zoomIn, .zoomIn, .zoomOut],
+                  "Literal zoom matching needs no sentence gap with either span or native point timing")
         }
         var stillNegated = CommandPhraseDetectors<ZoomDirection>()
         let negatedText = "earlier discussion do not zoom in"
         stillNegated.audio(level: 0.2, seconds: 1)
         stillNegated.update(negatedText, at: 1, timings: spans(negatedText, gaps: [2: 0.7]))
-        check(stillNegated.poll(at: 1, patterns: zoomPatterns, directOnly: true).isEmpty, "A real gap never removes a command's own negation")
+        check(stillNegated.poll(at: 1, patterns: zoomPatterns, directOnly: true).map(\.command) == [.zoomIn],
+              "Negation words do not veto a complete literal zoom phrase")
         var zoomOnce = CommandPhraseDetectors<ZoomDirection>()
         zoomOnce.audio(level: 0.2, seconds: 0.1); zoomOnce.update("Zoom in", at: 1)
         check(zoomOnce.poll(at: 1, patterns: zoomPatterns).count == 1, "Zoom acts")
@@ -737,7 +1062,8 @@ private final class Probe {
         for text in ["Don't enlarge", "The enlarge button"] {
             var detectors = CommandPhraseDetectors<ZoomDirection>()
             detectors.audio(level: 0.2, seconds: 0.1); detectors.update(text, at: 1)
-            check(detectors.poll(at: 1, aliases: zoomAliases, directOnly: true).isEmpty, "Extra phrases keep negation and mention rules: \(text)")
+            check(detectors.poll(at: 1, aliases: zoomAliases, directOnly: true).map(\.command) == [.zoomIn],
+                  "An enabled zoom alias follows the same literal rule: \(text)")
         }
         let goodnight = PhrasePattern(slot: .sleepPhrase, text: "Goodnight chat", similar: true, dictionaries: .init())
         var aliasEnded = CommandPhraseDetectors<ZoomDirection>()

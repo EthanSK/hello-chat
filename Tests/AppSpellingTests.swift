@@ -282,17 +282,28 @@ import Foundation
               "Deleting Open removes only the Open short form")
         check(heard("Open Codex", openRows: patterns(.openAppPhrase, ["Open app"]), editable: false).commands.map(summary)
               == ["openApp codex bare=true alternate=-"], "Before the upgrade, Open app keeps its implicit short form")
-        // Ordinary language. A short form needs an exact name or spelling, keeps "the", and stays
-        // silent when nothing matches; Code, Notes and Preview are real names here.
+        // A short form still needs an exact app name or spelling and keeps "the" as name data;
+        // literal recognition cannot invent a target from unrelated words. — GPT-6.1 Sol
         for text in ["Show me the code", "Show me the notes", "Show the preview", "Show me how to do it",
                      "Show me what you found", "Show codes", "Show me Codex the file"] {
             let result = heard(text)
-            check(result.commands.count == 1 && plan(result.commands[0]) == .ignore, "Ordinary speech after Show does nothing: \(text)")
+            check(result.commands.count == 1 && plan(result.commands[0]) == .ignore, "An unresolved bare Show name does nothing: \(text)")
         }
         for text in ["Can you show me Codex", "Could you show Codex", "Don't show Codex", "Do not show app Codex",
-                     "Never show me Codex", "I said show Codex", "We should show Codex", "The show app prefix is broken",
-                     "Show app command doesn't work", "Do it again show app Codex", "Again show Codex", "Hello chat show me Codex"] {
-            check(heard(text).commands.isEmpty, "Mention, negation, discussion or context is ignored: \(text)")
+                     "Never show me Codex", "I said show Codex", "We should show Codex",
+                     "Do it again show app Codex", "Again show Codex", "Hello chat show me Codex"] {
+            let result = heard(text)
+            check(result.commands.count == 1 && result.commands[0].name == "codex" && plan(result.commands[0]) == .activate(codex),
+                  "A complete literal app phrase resolves the same exact Codex target wherever heard: \(text)")
+        }
+        for (text, name) in [("The show app prefix is broken", "prefix is broken"),
+                             ("Show app command doesn't work", "command doesn t work")] {
+            let result = heard(text)
+            check(result.commands.count == 1 && result.commands[0].name == name,
+                  "A full prefix parses its actual name words without a discussion filter: \(text)")
+            if case .failure? = result.commands.first.map({ plan($0) }) {
+                check(true, "An unresolved literal name reports failure instead of opening another app")
+            } else { check(false, "An unresolved full-prefix name must not dispatch") }
         }
         // Residual: an exact app name after Show is a request, as after Open.
         check(heard("Show notes").commands.first.map { plan($0) } == .open(notes), "Show plus an exact app name opens it")
@@ -324,7 +335,8 @@ import Foundation
         check(heard("Show Chrome").commands.first.map { plan($0) } == .activate(chrome), "Chrome still means the browser, not its Automator wrapper")
 
         // Archived recognition 34C2F75B-3CEB-40CF-802F-AE8D934DFB73, in its saved pieces. The archive has
-        // approximate times, not word spans, so the pauses between its pieces are supplied here.
+        // approximate times, not word spans. Supply the actual fixture catalogue as production does;
+        // literal matching includes complete commands inside the retained explanation. — GPT-6.1 Sol
         var archive = AppCommandDetector(usesEditableShortForms: true)
         var archiveDecisions: [String] = []
         func archivePoll(_ text: String, at time: Double) -> [String] {
@@ -333,21 +345,22 @@ import Foundation
             archive.update(text, at: time)
             archive.audio(level: 0, seconds: 1)
             return archive.poll(switchPrefixes: switches, openPrefixes: opens, reserved: showVoice,
+                                immediateSwitchNames: everything.flatMap { $0.names + afterUpgrade.spellings(for: $0.id) },
                                 onDecision: { _, decision, _ in archiveDecisions.append(decision) }).map(summary)
         }
         let first = "for most people black peppercorns are totally safe show codex"
-        check(archivePoll(first, at: 1).isEmpty && archiveDecisions == ["rejected_context"],
-              "Archive 1: show codex joined to the assistant's sentence without a recorded pause is not a request")
+        check(archivePoll(first, at: 1) == ["openApp codex bare=true alternate=-"] && archiveDecisions == ["accepted"],
+              "Archive 1: complete Show Codex counts literally without requiring a sentence pause")
         let second = first + " show codex"
         check(archivePoll(second, at: 2) == ["openApp codex bare=true alternate=-"] && archiveDecisions == ["accepted"],
               "Archive 2: a separate show codex is a request")
         let third = second + " again show app codex? Why isn't that working? All these commands should be default variations that need to be set for me in H chat send that to that open app codecs oh a codex needs to be a spelling of the app bro you got rid of all the spellings from before get it to look at open to have opus also find what was missed and add it all back all the useful stuff we had on the first time when when he added it and I liked it cause so much is now gone"
-        check(archivePoll(third, at: 3) == ["openApp codex bare=false alternate=app codex"]
-              && archiveDecisions == ["accepted", "rejected_context", "rejected_context"],
-              "Archive 3: again show app codex is a request; open app codecs and open to have opus inside the explanation are not")
+        check(archivePoll(third, at: 3) == ["openApp codex bare=false alternate=-", "openApp codecs bare=false alternate=-"]
+              && archiveDecisions == ["accepted_known_app_without_pause", "accepted_known_app_without_pause", "rejected_name_length"],
+              "Archive 3: both complete catalogue-backed phrases count; an oversized unresolved name still does not")
         let fourth = third + " open app codecs"
-        check(archivePoll(fourth, at: 4) == ["openApp codecs bare=false alternate=app codecs"] && archiveDecisions == ["accepted"],
-              "Archive 4: open app codecs said on its own is a request")
+        check(archivePoll(fourth, at: 4) == ["openApp codecs bare=false alternate=-"] && archiveDecisions == ["accepted_known_app_without_pause"],
+              "Archive 4: a distinct later Open app codecs occurrence acts once without replaying earlier phrases")
         let codecs = heard("Open app codecs").commands[0]
         check(plan(codecs) == .activate(codex), "Codecs names Codex after the upgrade")
         check(plan(codecs, spellings: beforeUpgrade) == .activate(codex), "His saved Codec already reached Codex by a close spelling")

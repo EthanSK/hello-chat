@@ -131,9 +131,10 @@ import Foundation
                 check(detector.poll(at: 1, phrase: pattern.text, similar: true, rejectNegated: true, patterns: [pattern], directOnly: true), "Shipped navigation/media form: " + text)
                 check(!detector.poll(at: 2, phrase: pattern.text, similar: true, rejectNegated: true, patterns: [pattern], directOnly: true), "One admitted occurrence")
             }
+            // LITERAL POLICY (Ethan, 6 December 2026): formerly NEXT-N1/BACK-N1/FWD-N1. — Claude Opus 5.5
             for text in ["Don't " + slot.defaultText, "I said " + slot.defaultText, "The command " + slot.defaultText, slot.defaultText + " tomorrow"] {
                 var detector = StandaloneWake(); detector.audio(level: 0.2, seconds: 0.1); detector.update(text, at: 1)
-                check(!detector.poll(at: 1, phrase: pattern.text, similar: true, rejectNegated: true, patterns: [pattern], directOnly: true), "Mention/negation/future control cannot dispatch")
+                check(detector.poll(at: 1, phrase: pattern.text, similar: true, rejectNegated: true, patterns: [pattern], directOnly: true), "LITERAL: mention, negation or a plan no longer refuses: " + text)
             }
         }
         let navConfig = PhraseConfiguration(rows: [.backPhrase: ["Go back"], .forwardPhrase: ["Go forward"]])
@@ -168,19 +169,24 @@ import Foundation
                          "do not um " + pattern.text, "the command um " + pattern.text,
                          "when I say um " + pattern.text, "um " + pattern.text + " home you can continue",
                          "um " + pattern.text + " tomorrow"] {
-                check(!heard(text), "Hesitation preserves ordinary-speech and mention boundaries: " + text)
-                check(!heard(text, gapBeforeHesitation: true), "A timed gap cannot turn the same mention into navigation: " + text)
-                check(!heard(text, gapAfterHesitation: true), "A gap after the hesitation cannot erase the mention: " + text)
+                check(heard(text), "LITERAL: navigation counts in any sentence: " + text)
+                check(heard(text, gapBeforeHesitation: true), "LITERAL: with a timed gap before the hesitation: " + text)
+                check(heard(text, gapAfterHesitation: true), "LITERAL: with a gap after the hesitation: " + text)
             }
             check(heard("um " + pattern.text, gapBeforeHesitation: true), "The real hesitation has no post-keyword wait")
             check(heard("um " + pattern.text, gapAfterHesitation: true), "A direct hesitation can include a real speech gap")
         }
-        for text in ["Back", "Forward", "Forth", "Navigate back", "Navigate forward", "Go back home you can continue", "Go forward with the plan"] {
+        for text in ["Back", "Forward", "Forth", "Navigate back", "Navigate forward"] {
             for pattern in navPatterns {
                 var detector = StandaloneWake(); detector.audio(level: 0.2, seconds: 0.1); detector.update(text, at: 1)
                 check(!detector.poll(at: 1, phrase: pattern.text, similar: true, rejectNegated: true,
-                      patterns: [pattern], directOnly: true), "Stock navigation requires go and a direct request: " + text)
+                      patterns: [pattern], directOnly: true), "Stock navigation requires its complete go phrase: " + text)
             }
+        }
+        for (text, index) in [("Go back home you can continue", 0), ("Go forward with the plan", 1)] {
+            var detector = StandaloneWake(); detector.audio(level: 0.2, seconds: 0.1); detector.update(text, at: 1)
+            check(detector.poll(at: 1, phrase: navPatterns[index].text, similar: true, rejectNegated: true,
+                  patterns: [navPatterns[index]], directOnly: true), "LITERAL: following words no longer refuse: " + text)
         }
         let migrationSuite = "HChatNavigationMigration-" + UUID().uuidString
         let navigationDefaults = UserDefaults(suiteName: migrationSuite)!
@@ -239,14 +245,16 @@ import Foundation
         for text in ["I said go back, go forward", "don't go back, go forward", "please don't go back, go forth", "go back with the plan, go forward"] {
             var detector = CommandPhraseDetectors<HistoryNavigation.Direction>(); detector.audio(level: 0.2, seconds: 0.1)
             detector.update(text, at: 1)
-            check(detector.poll(at: 1, aliases: sharedPatterns, directOnly: true).isEmpty, "A comma or command word cannot erase quoted, negated or qualified speech: \(text)")
+            check(detector.poll(at: 1, aliases: sharedPatterns, directOnly: true).map(\.command) == [.back, .forward],
+                  "LITERAL: both navigation phrases count in quoted, negated or qualified speech: \(text)")
         }
         for text in ["I said go back go forward", "I said um go back uh go forward", "the command um go back go forward"] {
             let words = PhraseMatcher.words(text), firstGo = PhraseMatcher.words(text).firstIndex(of: "go")!
             let spans = words.enumerated().map { (word: $0.element, start: Double($0.offset) * 0.1 + ($0.offset >= firstGo ? 1 : 0), end: Double($0.offset) * 0.1 + 0.08 + ($0.offset >= firstGo ? 1 : 0)) }
             var detector = CommandPhraseDetectors<HistoryNavigation.Direction>(); detector.audio(level: 0.2, seconds: 0.1)
             detector.update(text, at: 1, timings: spans)
-            check(detector.poll(at: 1, aliases: sharedPatterns, directOnly: true).isEmpty, "A rejected quoted first command cannot authorize a later command across a gap")
+            check(detector.poll(at: 1, aliases: sharedPatterns, directOnly: true).map(\.command) == [.back, .forward],
+                  "LITERAL: both occurrences count in spoken order across a gap: \(text)")
         }
         for text in ["um go back uh go forward", "uh that looks right go forward", "I said um go forward", "don't uh go forward"] {
             let words = PhraseMatcher.words(text)
@@ -255,7 +263,7 @@ import Foundation
             var detector = CommandPhraseDetectors<HistoryNavigation.Direction>(); detector.audio(level: 0.2, seconds: 0.1)
             detector.update(text, at: 1, timings: spans)
             let got = detector.poll(at: 1, aliases: sharedPatterns, directOnly: true).map(\.command)
-            check(got.contains(.forward) == (!text.hasPrefix("I said") && !text.hasPrefix("don't")), "A real gap separates unrelated hesitation but preserves quoted/negated navigation")
+            check(got.contains(.forward), "LITERAL: forward counts after a hesitation, quotation or negation: \(text)")
         }
         let sequenceSlots: [PhraseSlot] = [.nextTrackPhrase, .showVoicePhrase, .showTranscriptionPhrase, .pauseMusicPhrase, .playMusicPhrase, .zoomInPhrase, .zoomOutPhrase, .rewindVideoPhrase, .callDotPhrase, .hangUpDotPhrase]
         let sequencePatterns = sequenceSlots.map { PhrasePattern(slot: $0, text: $0.defaultText, similar: false, dictionaries: .init()) } + navPatterns
@@ -265,9 +273,9 @@ import Foundation
         for text in ["Say next, um go forward", "Say next, go forward", "I said um go forward"] {
             var detector = CommandPhraseDetectors<PhraseSlot>(); detector.audio(level: 0.2, seconds: 0.1)
             detector.update(text, at: 1)
-            let expected: [PhraseSlot] = text.hasPrefix("I") ? [] : [.nextTrackPhrase, .forwardPhrase]
+            let expected: [PhraseSlot] = text.hasPrefix("I") ? [.forwardPhrase] : [.nextTrackPhrase, .forwardPhrase]
             check(detector.poll(at: 1, aliases: customSequence, directOnly: true).map(\.command) == expected,
-                  "A validated custom phrase cannot poison later hesitation or erase an actual quotation")
+                  "LITERAL: a custom phrase and a quoted navigation phrase each count where spoken")
         }
         for slot in sequenceSlots {
             let pattern = sequencePatterns.first { $0.text == slot.defaultText }!

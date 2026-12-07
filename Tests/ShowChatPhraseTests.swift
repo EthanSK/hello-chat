@@ -1,4 +1,4 @@
-// Actual direct-address/occurrence parser; no app, audio or navigation. — GPT-6.1 Sol
+// Actual literal-prefix/title-ownership parser; no app, audio or navigation. — GPT-6.1 Sol
 import Foundation
 
 @main enum ShowChatPhraseTests {
@@ -27,10 +27,23 @@ import Foundation
         let request = stream.poll(finalized: true, at: 3, words: PhraseMatcher.words("Show chat mute chat"))
         check(request?.query == "mute chat" && request?.range == 0..<4 && request?.prefixEnd == 2, "Final full title and receipt range")
         check(stream.poll(finalized: true, at: 4, words: PhraseMatcher.words("Show chat mute chat")) == nil, "Duplicate final never navigates twice")
-        for text in ["Don’t show chat Soundcore", "I said show chat Soundcore", "Add show chat Soundcore", "If I say show chat Soundcore", "Tell it to add show chat"] {
+        // Ethan's literal policy keeps the configured prefix wherever it occurs, while the
+        // following title remains data and still needs a final. Stale expectation found and
+        // fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        for text in ["Don’t show chat Soundcore", "I said show chat Soundcore", "Add show chat Soundcore", "If I say show chat Soundcore"] {
             var d = detector(text)
-            check(!d.protectsCommands && d.poll(finalized: true, at: 2, words: PhraseMatcher.words(text)) == nil, "Mention/negation: \(text)")
+            let words = PhraseMatcher.words(text)
+            let prefix = patterns[0].matches(in: words)[0]
+            check(d.protectsCommands && d.poll(finalized: false, at: 2, words: words) == nil,
+                  "An embedded literal prefix owns its unfinished title: \(text)")
+            let result = d.poll(finalized: true, at: 2, words: words)
+            check(result?.query == "soundcore" && result?.range == prefix.start..<words.count && result?.prefixEnd == prefix.end,
+                  "Surrounding words do not veto the exact title/range: \(text)")
+            check(d.poll(finalized: true, at: 3, words: words) == nil, "The same embedded title never navigates twice")
         }
+        var incompleteMention = detector("Tell it to add show chat")
+        check(incompleteMention.protectsCommands && incompleteMention.poll(finalized: true, at: 2,
+              words: PhraseMatcher.words("Tell it to add show chat")) == nil, "A literal prefix with no title owns data but never navigates")
         for name in ["bye chat", "shut up", "play video", "set volume thirty", "show voice", "model bar three times"] {
             let text = "Please show chat " + name
             var d = detector(text)

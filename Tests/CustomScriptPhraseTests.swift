@@ -74,13 +74,19 @@ import Foundation
         }
         let separate = try CustomScriptPhrases(entries: [.init(name: "Complete aliases fixture",
             phrases: ["red", "green", "red green"], executable: "/usr/bin/true", arguments: nil, workingDirectory: nil)])
-        var distinct = TimedCustomSpeech()
+        // R12 CUST-R12 (Ethan: a longer complete command owns its shorter prefix; no 0.72 s cut):
+        // a 0.9 s gap fits the articulation rule, so the longer saved phrase owns both words. Past
+        // the rule (2.5 s) the two complete phrases stay separate. Formerly ["red", "green"] at
+        // 0.9 s. UNRUN. — Claude Opus 5.5
         let distinctWords = ["ordinary", "red", "green", "talk"]
-        let distinctTimes = zip(distinctWords, [0.1, 1.1, 2.1, 3.1]).map { (word: $0.0, start: $0.1, end: $0.1 + 0.1) }
         let matchesSeparate = { separate.command(for: $0) != nil }
-        distinct.update(distinctWords.joined(separator: " "), timings: distinctTimes, matches: matchesSeparate, registry: separate)
-        precondition(distinct.completed(through: 8, quietFinals: [], matches: matchesSeparate).map(\.text) == ["red", "green"],
-            "Complete commands remain separate even when their combination is another saved phrase")
+        for (gap, expected) in [(0.9, ["red green"]), (2.5, ["red", "green"])] {
+            var distinct = TimedCustomSpeech()
+            let distinctTimes = zip(distinctWords, [0.1, 1.1, 1.2 + gap, 2.2 + gap]).map { (word: $0.0, start: $0.1, end: $0.1 + 0.1) }
+            distinct.update(distinctWords.joined(separator: " "), timings: distinctTimes, matches: matchesSeparate, registry: separate)
+            precondition(distinct.completed(through: 10, quietFinals: [], matches: matchesSeparate).map(\.text) == expected,
+                "The longer complete key owns its prefix only while its own words fit: \(gap)")
+        }
         var timed = TimedCustomSpeech()
         let first = [("fingerbot", 0.5, 1.1)]
         timed.update("Fingerbot", timings: first)
@@ -109,21 +115,27 @@ import Foundation
         modelClock.update("Test finger bot. This is different.", timings: decoded)
         let accepted = modelClock.completed(through: 8, quietFinals: []).filter { config.command(for: $0.text) != nil }
         precondition(accepted == [CustomCommandUtterance("finger bot", wordRange: 1..<3)])
+        // LITERAL POLICY (R11, with the saved registry as production passes it): reported, negated
+        // and quoted speech, a phrase followed by more words and a phrase before a pause each run
+        // the saved command once, at its exact range. Formerly negatives. — Claude Opus 5.5
+        let literalMatches: (String) -> Bool = { config.command(for: $0) != nil }
         for lead in ["I said", "Don't"] {
             var quoted = TimedCustomSpeech()
             let words = PhraseMatcher.words(lead)
             let spans = words.enumerated().map { i, word in (word, Double(i) * 0.2, Double(i + 1) * 0.2) }
-            quoted.update(lead + ". Fingerbot.", timings: spans + [("fingerbot", 3.0, 3.6)])
-            precondition(quoted.completed(through: 6, quietFinals: []).allSatisfy { config.command(for: $0.text) == nil })
+            quoted.update(lead + ". Fingerbot.", timings: spans + [("fingerbot", 3.0, 3.6)], registry: config)
+            precondition(quoted.completed(through: 6, quietFinals: [], matches: literalMatches)
+                == [CustomCommandUtterance("fingerbot", wordRange: 2..<3)], lead)
         }
         var mentionedAcrossPause = TimedCustomSpeech()
-        mentionedAcrossPause.update("Fingerbot was mentioned", timings: first + [("was", 1.95, 2.1), ("mentioned", 2.1, 2.5)])
-        precondition(mentionedAcrossPause.completed(through: 5, quietFinals: []).allSatisfy { config.command(for: $0.text) == nil })
+        mentionedAcrossPause.update("Fingerbot was mentioned", timings: first + [("was", 1.95, 2.1), ("mentioned", 2.1, 2.5)], registry: config)
+        precondition(mentionedAcrossPause.completed(through: 5, quietFinals: [], matches: literalMatches) == [CustomCommandUtterance("fingerbot")])
         var extended = TimedCustomSpeech()
-        extended.update("Fingerbot", timings: first)
-        precondition(extended.completed(through: 2.0, quietFinals: []).isEmpty)
-        extended.update("Fingerbot works", timings: first + [("works", 1.25, 1.6)])
-        precondition(extended.completed(through: 4.0, quietFinals: []).allSatisfy { config.command(for: $0.text) == nil })
+        extended.update("Fingerbot", timings: first, registry: config)
+        precondition(extended.completed(through: 2.0, quietFinals: [], matches: literalMatches).isEmpty)
+        extended.update("Fingerbot works", timings: first + [("works", 1.25, 1.6)], registry: config)
+        precondition(extended.completed(through: 4.0, quietFinals: [], matches: literalMatches) == [CustomCommandUtterance("fingerbot")])
+        precondition(extended.completed(through: 6.0, quietFinals: [.init("Fingerbot works")], matches: literalMatches).isEmpty, "Once only")
         var unaligned = TimedCustomSpeech()
         unaligned.update("Fingerbot", timings: [("fingerbot", 0.5, 0.5)])
         precondition(unaligned.completed(through: 4.0, quietFinals: []).isEmpty)
@@ -143,18 +155,18 @@ import Foundation
         timedWhole.update("Finger bot", timings: split, matches: matches)
         precondition(timedWhole.completed(through: 7, quietFinals: [], matches: matches).isEmpty)
         precondition(timedWhole.completed(through: 8, quietFinals: [final], matches: matches).isEmpty)
-        let repeats: (String) -> CustomCommandUtterance? = { config.repeatedAttempt(in: $0) }
+        // R12 CUST-R12: the removed repeated-attempt rule read each of these as ONE attempt (the last
+        // alias). Every complete alias is now its own occurrence. UNRUN. — Claude Opus 5.5
         let merged = "Finger but finger bought"
-        let lastTry = CustomCommandUtterance("finger bought", wordRange: 2..<4)
-        precondition(repeats(merged) == lastTry)
-        precondition(repeats("Finger pot Fingerbot") == .init("fingerbot", wordRange: 2..<3))
-        precondition(repeats("Finger pot. Finger board.") == .init("finger board", wordRange: 2..<4))
-        for mention in ["I said finger but finger bought", "Finger pot finger pot works", "Finger. Pot. Finger pot", "Finger pot hello chat"] {
-            precondition(repeats(mention) == nil, mention)
-        }
+        func scanned(_ text: String) -> [Range<Int>] { config.textOccurrences(in: .init(text)).map(\.wordRange) }
+        precondition(scanned(merged) == [0..<2, 2..<4])
+        precondition(scanned("Finger pot Fingerbot") == [0..<2, 2..<3])
+        precondition(scanned("Finger pot. Finger board.") == [0..<2, 2..<4])
+        precondition(scanned("I said finger but finger bought") == [2..<4, 4..<6])
+        precondition(scanned("Finger pot hello chat") == [0..<2])
         let other = CustomScriptPhrases.Command(name: "Different", phrases: ["Blue lamp"], executable: "/usr/bin/true", arguments: nil, workingDirectory: nil)
         let multi = try CustomScriptPhrases(entries: config.entries + [other])
-        precondition(multi.repeatedAttempt(in: "Finger pot blue lamp") == nil)
+        precondition(multi.textOccurrences(in: .init("Finger pot blue lamp")).map(\.text) == ["finger pot", "blue lamp"])
         // Ethan's 4 December “Codex height full codex height tall”: the first command ran and the
         // second, later in the same recognition context, never did. — Claude Opus 5.5
         let multiMatches: (String) -> Bool = { multi.command(for: $0) != nil }
@@ -178,38 +190,204 @@ import Foundation
         precondition(afterFallback.completed(through: 5.6, quietFinals: [], matches: multiMatches) == [.init("blue lamp", wordRange: 2..<4)],
                      "A quiet-final command no longer silences the next one")
         precondition(afterFallback.completed(through: 6.0, quietFinals: [.init("Finger bot blue lamp")], matches: multiMatches).isEmpty)
+        // LITERAL POLICY (R11): the later complete saved phrase runs at its exact range, whatever
+        // words precede it; the earlier command never runs twice. Formerly negatives. — Claude Opus 5.5
         for extra in ["Finger bot I said blue lamp", "Finger bot don't blue lamp"] {
             var mention = TimedCustomSpeech()
             let words = PhraseMatcher.words(extra)
             let spans = words.enumerated().map { index, word in (word, 0.1 + Double(index) * 0.3, 0.35 + Double(index) * 0.3) }
-            mention.update("Finger bot", timings: Array(spans.prefix(2)), matches: multiMatches)
-            precondition(mention.completed(through: 3, quietFinals: [], matches: multiMatches).count == 1)
-            mention.update(extra, timings: spans, matches: multiMatches)
-            precondition(mention.completed(through: 4, quietFinals: [.init(extra)], matches: multiMatches).isEmpty, "Only an exact later command runs: " + extra)
+            mention.update("Finger bot", timings: Array(spans.prefix(2)), matches: multiMatches, registry: multi)
+            precondition(mention.completed(through: 3, quietFinals: [], matches: multiMatches, registry: multi).count == 1)
+            mention.update(extra, timings: spans, matches: multiMatches, registry: multi)
+            precondition(mention.completed(through: 4, quietFinals: [.init(extra)], matches: multiMatches, registry: multi)
+                == [.init("blue lamp", wordRange: 4..<6)], "The later saved phrase runs once: " + extra)
+            precondition(mention.completed(through: 5, quietFinals: [.init(extra)], matches: multiMatches, registry: multi).isEmpty, extra)
         }
+        // R12 CUST-R12: “Finger but finger bought” in the production registry path is two runs, each
+        // once; the republished quiet final replays neither. Formerly one (the last alias). UNRUN.
         var repeatFinal = TimedCustomSpeech()
         let spans = [("finger", 0.1, 0.4), ("but", 0.4, 0.8), ("finger", 1.0, 1.3), ("bought", 1.3, 1.7)]
-        repeatFinal.update(merged, timings: spans, matches: matches, repeats: repeats)
+        repeatFinal.update(merged, timings: spans, matches: matches, registry: config)
         let copied = [CustomCommandUtterance(merged)]
-        precondition(repeatFinal.completed(through: 3.8, quietFinals: copied, matches: matches, repeats: repeats) == [lastTry])
-        precondition(repeatFinal.completed(through: 4.2, quietFinals: copied, matches: matches, repeats: repeats).isEmpty)
+        precondition(repeatFinal.completed(through: 3.8, quietFinals: copied, matches: matches, registry: config)
+            == [.init("finger but", wordRange: 0..<2), .init("finger bought", wordRange: 2..<4)])
+        precondition(repeatFinal.completed(through: 4.2, quietFinals: copied, matches: matches, registry: config).isEmpty)
         var laterSpeech = TimedCustomSpeech()
-        laterSpeech.update("Finger pot", timings: [("finger", 0.1, 0.5), ("pot", 0.5, 0.8)], matches: matches, repeats: repeats)
-        precondition(laterSpeech.completed(through: 3, quietFinals: [.init("Finger pot")], matches: matches, repeats: repeats).count == 1)
+        laterSpeech.update("Finger pot", timings: [("finger", 0.1, 0.5), ("pot", 0.5, 0.8)], matches: matches, registry: config)
+        precondition(laterSpeech.completed(through: 3, quietFinals: [.init("Finger pot")], matches: matches, registry: config).count == 1)
+        // R12: no sentence veto on the quiet-final clock exception. “Finger. Bot.” is the saved
+        // phrase's words; it runs once at its final, alone (formerly refused) and inside speech.
         var separateSentences = TimedCustomSpeech()
         separateSentences.update("Finger. Bot.", timings: split)
-        precondition(separateSentences.completed(through: 5, quietFinals: [.init("Finger. Bot.")], matches: matches).isEmpty)
+        precondition(separateSentences.completed(through: 5, quietFinals: [.init("Finger. Bot.")], matches: matches) == [.init("Finger. Bot.")])
+        precondition(separateSentences.completed(through: 6, quietFinals: [.init("Finger. Bot.")], matches: matches).isEmpty)
+        var stopInside = TimedCustomSpeech()
+        let stopSpans = [("so", 0.1, 0.3), ("finger", 0.4, 0.6), ("bot", 0.7, 0.9), ("please", 1.0, 1.2)]
+        stopInside.update("So finger. Bot. Please", timings: stopSpans, matches: matches, registry: config)
+        precondition(stopInside.completed(through: 4, quietFinals: [], matches: matches, registry: config) == [.init("finger bot", wordRange: 1..<3)])
+        try ledgerRepairs()
         var alreadyEmitted = TimedCustomSpeech()
         alreadyEmitted.update("Fingerbot", timings: first)
         precondition(alreadyEmitted.completed(through: 4, quietFinals: [], matches: matches).count == 1)
         precondition(alreadyEmitted.completed(through: 5, quietFinals: [.init("Fingerbot")], matches: matches).isEmpty)
+        // LITERAL POLICY (R11): a complete saved phrase followed by other words runs. Formerly a negative.
         var continuation = TimedCustomSpeech()
         let clause = [("finger", 0.2, 0.4), ("but", 0.4, 0.6), ("i", 1.5, 1.6), ("paused", 1.6, 1.9)]
-        continuation.update("Finger but I paused", timings: clause)
-        precondition(continuation.completed(through: 5, quietFinals: [.init("Finger but I paused")], matches: matches).isEmpty)
+        continuation.update("Finger but I paused", timings: clause, matches: matches, registry: config)
+        precondition(continuation.completed(through: 5, quietFinals: [.init("Finger but I paused")], matches: matches, registry: config)
+            == [.init("finger but", wordRange: 0..<2)])
+        try literalOccurrences()
         try editorDrafts(in: directory)
         try scriptChecksAndLiteralLaunches(in: directory)
         print("Custom phrases: exact forms, mentions, collisions, duplicate finals, editor drafts, script checks and fixture processes passed")
+    }
+
+    // R11 CUST-N1 (Astra r10p1 custom occurrence acceptance): the complete saved phrases inside
+    // longer speech, each at its exact range, through the registry scan and TimedCustomSpeech's
+    // production registry path. Synthetic aliases only; no script runs. UNRUN. — Claude Opus 5.5
+    static func literalOccurrences() throws {
+        func command(_ name: String, _ phrases: [String]) -> CustomScriptPhrases.Command {
+            .init(name: name, phrases: phrases, executable: "/usr/bin/true", arguments: nil, workingDirectory: nil)
+        }
+        let registry = try CustomScriptPhrases(entries: [command("Lamp", ["Fixture lamp"]),
+            command("Bright", ["Fixture lamp bright"]), command("Fan", ["Fixture fan", "Fixture fans"])])
+        func found(_ text: String, fits: @escaping (Range<Int>) -> Bool = { _ in true }) -> [String] {
+            registry.occurrences(in: PhraseMatcher.words(text), fits: fits)
+                .map { "\($0.range.lowerBound)..<\($0.range.upperBound) \($0.command.name)" }
+        }
+        // command(for:) keeps its exact whole-key meaning for settings and conflicts.
+        precondition(registry.command(for: "Well fixture lamp please") == nil && registry.command(for: "fixture-lamp")?.name == "Lamp")
+        precondition(found("Well fixture lamp please") == ["1..<3 Lamp"], "Leading and trailing words")
+        precondition(found("Fixture lamp then fixture fan") == ["0..<2 Lamp", "3..<5 Fan"], "Two different commands, in order")
+        precondition(found("Fixture lamp fixture fans") == ["0..<2 Lamp", "2..<4 Fan"], "Adjacent different commands")
+        precondition(found("Now fixture lamp bright") == ["1..<4 Bright"], "The longest exact key owns its words")
+        precondition(found("Now fixture lamp") == ["1..<3 Lamp"], "The shorter key when nothing longer follows")
+        // R12 CUST-R12: only the longer key's own timing decides (formerly a 0.72 s group gap
+        // after the shorter key gave it ownership even when the longer key fit). UNRUN.
+        precondition(found("Now fixture lamp bright", fits: { $0 != 1..<4 }) == ["1..<3 Lamp"],
+                     "A longer key whose own words do not fit leaves the shorter complete key")
+        for partial in ["Fixture", "Well fixture", "Fixture lam please", "Fixturelamps please", "Lamp fixture", "Bright fixture"] {
+            precondition(found(partial).isEmpty, "No guessed, clipped, partial or substring phrase: " + partial)
+        }
+        // R12 CUST-R12: two distinct adjacent occurrences are two, with or without a gap; two
+        // aliases of one command likewise. Formerly one attempt over the whole run. UNRUN.
+        precondition(found("So fixture lamp fixture lamp") == ["1..<3 Lamp", "3..<5 Lamp"],
+                     "Two adjacent occurrences of one command are two")
+        precondition(found("Fixture fan fixture fans") == ["0..<2 Fan", "2..<4 Fan"], "Two aliases of one command are two")
+        precondition(found("Fixture lamp fixture lamp bright") == ["0..<2 Lamp", "2..<5 Bright"],
+                     "A later longer command owns only its own words")
+        let words = PhraseMatcher.words("Fixture lamp bright")
+        precondition(registry.occurrences(in: words, fits: { $0 != 0..<3 }).map(\.range) == [0..<2],
+                     "A longer key whose words do not fit the timing rule never owns them")
+        precondition(registry.textOccurrences(in: .init("Well fixture lamp please", wordRange: 5..<9))
+            == [.init("fixture lamp", wordRange: 6..<8)], "Text-only occurrences keep the delivered offset")
+
+        let matches: (String) -> Bool = { registry.command(for: $0) != nil }
+        // Timed, in longer speech; then the same recording revised and republished; then a
+        // genuinely new occurrence later in the same context.
+        var literal = TimedCustomSpeech()
+        let opening = [("well", 0.1, 0.3), ("fixture", 0.4, 0.6), ("lamp", 0.7, 0.9), ("please", 1.0, 1.2)]
+        literal.update("Well fixture lamp please", timings: opening, matches: matches, registry: registry)
+        precondition(literal.completed(through: 2.8, quietFinals: [], matches: matches, registry: registry).isEmpty, "Quiet finality holds")
+        precondition(literal.completed(through: 3.0, quietFinals: [], matches: matches, registry: registry)
+            == [.init("fixture lamp", wordRange: 1..<3)])
+        literal.update("Well, fixture lamp. Please", timings: opening, matches: matches, registry: registry)
+        precondition(literal.completed(through: 3.5, quietFinals: [.init("Well, fixture lamp. Please")], matches: matches, registry: registry).isEmpty,
+                     "The same revised recording is admitted once")
+        let again = opening + [("fixture", 4.0, 4.2), ("lamp", 4.3, 4.5)]
+        literal.update("Well fixture lamp please fixture lamp", timings: again, matches: matches, registry: registry)
+        precondition(literal.completed(through: 6.6, quietFinals: [], matches: matches, registry: registry)
+            == [.init("fixture lamp", wordRange: 4..<6)], "A genuinely new occurrence runs")
+        // A partial prefix waits; the longer saved phrase owns it once it arrives.
+        var longer = TimedCustomSpeech()
+        let start = [("now", 0.1, 0.2), ("fixture", 0.3, 0.5), ("lamp", 0.6, 0.8)]
+        longer.update("Now fixture lamp", timings: start, matches: matches, registry: registry)
+        precondition(longer.completed(through: 2.0, quietFinals: [], matches: matches, registry: registry).isEmpty)
+        longer.update("Now fixture lamp bright please", timings: start + [("bright", 1.0, 1.2), ("please", 1.3, 1.5)],
+                      matches: matches, registry: registry)
+        precondition(longer.completed(through: 3.3, quietFinals: [], matches: matches, registry: registry)
+            == [.init("fixture lamp bright", wordRange: 1..<4)], "The shorter prefix command never runs")
+        // Two different commands, and an adjacent repeated alias, in one timed context.
+        var pair = TimedCustomSpeech()
+        let both = [("fixture", 0.1, 0.3), ("lamp", 0.4, 0.6), ("fixture", 0.7, 0.9), ("lamp", 1.0, 1.2),
+                    ("then", 1.3, 1.5), ("fixture", 1.6, 1.8), ("fans", 1.9, 2.1)]
+        pair.update("Fixture lamp fixture lamp then fixture fans", timings: both, matches: matches, registry: registry)
+        precondition(pair.completed(through: 4.2, quietFinals: [], matches: matches, registry: registry)
+            == [.init("fixture lamp", wordRange: 0..<2), .init("fixture lamp", wordRange: 2..<4), .init("fixture fans", wordRange: 5..<7)],
+            "R12: the adjacent repeat is its own run (formerly folded into one)")
+        precondition(pair.completed(through: 9, quietFinals: [.init("Fixture lamp fixture lamp then fixture fans")],
+                                    matches: matches, registry: registry).isEmpty, "Neither runs twice")
+        // Measured 1.5 s inside the phrase counts; 2.5 s does not.
+        let gapCases: [(Double, [CustomCommandUtterance])] = [(1.5, [.init("fixture lamp", wordRange: 1..<3)]), (2.5, [])]
+        for (gap, expected) in gapCases {
+            var paused = TimedCustomSpeech()
+            let spans = [("well", 0.1, 0.3), ("fixture", 0.4, 0.6), ("lamp", 0.6 + gap, 0.8 + gap), ("please", 0.9 + gap, 1.1 + gap)]
+            paused.update("Well fixture lamp please", timings: spans, matches: matches, registry: registry)
+            precondition(paused.completed(through: 10, quietFinals: [], matches: matches, registry: registry) == expected, "Internal gap \(gap)")
+        }
+        // No aligned word clock: the quiet final's complete phrases count as text, once.
+        var untimed = TimedCustomSpeech()
+        untimed.update("Well fixture lamp please", timings: nil, matches: matches, registry: registry)
+        let final = CustomCommandUtterance("Well fixture lamp please")
+        precondition(untimed.completed(through: 1, quietFinals: [final], matches: matches, registry: registry)
+            == [.init("fixture lamp", wordRange: 1..<3)])
+        precondition(untimed.completed(through: 2, quietFinals: [final], matches: matches, registry: registry).isEmpty)
+    }
+
+    // REGRESSION CUST-R12 / CUST-LEDGER (R12; Ethan's literal policy, GPT-6.2 Astra r11 F3): two
+    // distinct occurrences at any separation, identical replay, a written stop inside a whole
+    // timed phrase, and the three ledger repairs (latest-clock hasTimings, no context-ending
+    // fallback, the audio ledger across an edited prefix). Synthetic aliases only. UNRUN.
+    // — Claude Opus 5.5
+    static func ledgerRepairs() throws {
+        let registry = try CustomScriptPhrases(entries: [
+            .init(name: "Lamp", phrases: ["Fixture lamp"], executable: "/usr/bin/true", arguments: nil, workingDirectory: nil),
+            .init(name: "Fan", phrases: ["Fixture fan"], executable: "/usr/bin/true", arguments: nil, workingDirectory: nil)])
+        let matches: (String) -> Bool = { registry.command(for: $0) != nil }
+        let lamp = CustomCommandUtterance("fixture lamp", wordRange: 0..<2), again = CustomCommandUtterance("fixture lamp", wordRange: 2..<4)
+        for gap in [0, 0.71, 0.72, 1, 2] {
+            var twice = TimedCustomSpeech()
+            let spans = [("fixture", 0.1, 0.3), ("lamp", 0.4, 0.6), ("fixture", 0.6 + gap, 0.8 + gap), ("lamp", 0.9 + gap, 1.1 + gap)]
+            twice.update("Fixture lamp fixture lamp", timings: spans, matches: matches, registry: registry)
+            precondition(twice.completed(through: 10, quietFinals: [], matches: matches, registry: registry) == [lamp, again],
+                         "Two distinct occurrences, \(gap) s apart, are two runs")
+            twice.update("Fixture lamp, fixture lamp.", timings: spans, matches: matches, registry: registry)
+            precondition(twice.completed(through: 11, quietFinals: [.init("Fixture lamp, fixture lamp.")], matches: matches,
+                                         registry: registry).isEmpty, "The same recording republished replays neither: \(gap)")
+        }
+        // A written stop inside a whole timed saved phrase no longer splits it.
+        var stopped = TimedCustomSpeech()
+        stopped.update("Fixture. Lamp.", timings: [("fixture", 0.1, 0.3), ("lamp", 0.4, 0.6)], matches: matches, registry: registry)
+        precondition(stopped.completed(through: 3, quietFinals: [], matches: matches, registry: registry) == [lamp])
+        // A measured partial, then an unaligned surrounding final: the text path now runs it once.
+        var unaligned = TimedCustomSpeech()
+        unaligned.update("Well fixture lamp", timings: [("well", 0.1, 0.2), ("fixture", 0.3, 0.5), ("lamp", 0.6, 0.8)],
+                         matches: matches, registry: registry)
+        unaligned.update("Well fixture lamp please", timings: nil, matches: matches, registry: registry)
+        let surrounding = CustomCommandUtterance("Well fixture lamp please")
+        precondition(unaligned.completed(through: 5, quietFinals: [surrounding], matches: matches, registry: registry)
+            == [.init("fixture lamp", wordRange: 1..<3)], "Formerly nothing ran")
+        precondition(unaligned.completed(through: 6, quietFinals: [surrounding], matches: matches, registry: registry).isEmpty)
+        // An untimed fallback no longer ends the context; an edited prefix without a clock stays refused.
+        var untimed = TimedCustomSpeech()
+        precondition(untimed.completed(through: 1, quietFinals: [.init("Fixture lamp")], matches: matches, registry: registry)
+            == [.init("Fixture lamp")])
+        precondition(untimed.completed(through: 2, quietFinals: [.init("Fixture lamp then fixture fan")], matches: matches, registry: registry)
+            == [.init("fixture fan", wordRange: 3..<5)], "Formerly the first fallback ended the context")
+        precondition(untimed.completed(through: 3, quietFinals: [.init("So fixture lamp then fixture fan")], matches: matches,
+                                       registry: registry).isEmpty, "A shifted re-final without a clock is not a new occurrence")
+        // A shrinking editable prefix: the audio ledger resumes after the audio already run.
+        var shrinking = TimedCustomSpeech()
+        shrinking.update("Um so fixture lamp", timings: [("um", 0.1, 0.2), ("so", 0.3, 0.4), ("fixture", 0.5, 0.7), ("lamp", 0.8, 1.0)],
+                         matches: matches, registry: registry)
+        precondition(shrinking.completed(through: 3.1, quietFinals: [], matches: matches, registry: registry)
+            == [.init("fixture lamp", wordRange: 2..<4)])
+        shrinking.update("So fixture lamp fixture fan", timings: [("so", 0.3, 0.4), ("fixture", 0.5, 0.7), ("lamp", 0.8, 1.0),
+                                                                  ("fixture", 1.5, 1.7), ("fan", 1.8, 2.0)], matches: matches, registry: registry)
+        precondition(shrinking.completed(through: 4.1, quietFinals: [], matches: matches, registry: registry)
+            == [.init("fixture fan", wordRange: 3..<5)], "Formerly the old word index skipped it")
+        precondition(shrinking.completed(through: 9, quietFinals: [.init("So fixture lamp fixture fan")], matches: matches,
+                                         registry: registry).isEmpty, "Neither replays")
     }
 
     // Home's editor rows become the same saved schema. Untouched fields keep their exact saved
