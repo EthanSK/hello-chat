@@ -44,6 +44,34 @@ enum VoiceAudioAction: String, CaseIterable, Hashable {
         return snapshot.microphone.map { $0 == .muted }
     }
 }
+// OI-187, Ethan 7 December 2026: “Mute Chat” and “Unmute Chat” set BOTH Codex Voice channels.
+// Each channel is read first and changed only when it differs. This is the spoken owner of the
+// Voice audio phrases: detectors, receipts and repeats use it. The four single-channel cases keep
+// their VoiceAudioAction raw keys and their one-toggle Sent policy. The two Chat cases use their
+// slot raw values as receipt keys, so HomeCommand, titles and cue owners stay derived from the
+// slot. VoiceAudioAction remains the single-channel transport and has no Chat case, so a Chat
+// request can never fall through a controlsSpeakers Boolean. — Claude Opus 5.5
+enum VoiceAudioPhrase: String, CaseIterable, Hashable {
+    case muteMicrophone, unmuteMicrophone, silenceSpeakers, unsilenceSpeakers
+    case muteChat = "muteChatPhrase", unmuteChat = "unmuteChatPhrase"
+    var channel: VoiceAudioAction? { VoiceAudioAction(rawValue: rawValue) }
+    // The muted state both channels should end in; nil for a single-channel toggle.
+    var chatTargetMuted: Bool? {
+        switch self {
+        case .muteChat: return true
+        case .unmuteChat: return false
+        case .muteMicrophone, .unmuteMicrophone, .silenceSpeakers, .unsilenceSpeakers: return nil
+        }
+    }
+    // The phrase fields that request this action, in detection order.
+    var slots: [PhraseSlot] {
+        switch self {
+        case .muteChat: return [.muteChatPhrase]
+        case .unmuteChat: return [.unmuteChatPhrase]
+        case .muteMicrophone, .unmuteMicrophone, .silenceSpeakers, .unsilenceSpeakers: return channel?.slots ?? []
+        }
+    }
+}
 // Ethan's “set speed” uses the same three names as Codex's native Speed menu. — GPT-6.1 Sol
 enum CodexSpeed: String, Codable, CaseIterable {
     case standard = "Standard", fast = "Fast", ultrafast = "Ultrafast"
@@ -66,6 +94,8 @@ struct MicrophoneOwnership {
 // Voice, browser, music and desktop fields retain their own display groups.
 enum PhraseSlot: String, CaseIterable, Identifiable {
     case wakePhrase, sleepPhrase, mutePhrase, unmutePhrase, silentPhrase, silencePhrase, unsilencePhrase
+    // OI-187: the combined Chat commands follow the four single-channel rows. — Claude Opus 5.5
+    case muteChatPhrase, unmuteChatPhrase
     case pauseVideoPhrase, playVideoPhrase, rewindVideoPhrase, rewindFivePhrase, rewindTenPhrase
     case pauseMusicPhrase, playMusicPhrase, spotifyVolumePhrase, outputVolumePhrase, youtubeVolumePhrase, nextTrackPhrase
     case callDotPhrase, hangUpDotPhrase
@@ -80,6 +110,8 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .silentPhrase: return "Silent phrase"
         case .silencePhrase: return "Silence phrase"
         case .unsilencePhrase: return "Unsilence phrase"
+        case .muteChatPhrase: return "Mute Chat phrase"
+        case .unmuteChatPhrase: return "Unmute Chat phrase"
         case .pauseVideoPhrase: return "Pause video phrase"
         case .playVideoPhrase: return "Play video phrase"
         case .rewindVideoPhrase: return "Rewind video phrase"
@@ -126,8 +158,12 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         switch self {
         case .wakePhrase: return "Hello Chat"
         case .sleepPhrase: return "Bye Chat"
-        case .mutePhrase: return "Mute Chat"
-        case .unmutePhrase: return "Unmute Chat"
+        // OI-187: the shipped Chat words now name the combined command. The microphone-only
+        // rows keep their saved keys and take their established “mic” words. — Claude Opus 5.5
+        case .mutePhrase: return "Mute mic"
+        case .unmutePhrase: return "Unmute mic"
+        case .muteChatPhrase: return "Mute Chat"
+        case .unmuteChatPhrase: return "Unmute Chat"
         case .silentPhrase: return "Silence Voice"
         case .silencePhrase: return "Silence Chat"
         case .unsilencePhrase: return "Unsilence Voice"
@@ -247,8 +283,12 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         var rows: [Self: [String: [String]]] = [
             .wakePhrase: ["Hey Chat": ["Hey Chad", "Hay Chat", "Hey Chatt"], "Start chat": ["Start chatt", "Start the chat"]],
             .sleepPhrase: ["Goodbye Chat": ["Good buy Chat", "Goodbye Chatt", "Goodbye Charts"], "End chat": ["End chatt", "End the chat"]],
-            .mutePhrase: ["Mute Chat": ["Mute Chatt"], "Mute mic": ["Mute Mike", "Mute the mic", "Mute microphone"]],
-            .unmutePhrase: ["Unmute Chat": ["Unmute Chatt", "Unmute mic", "Unmute Mike", "Unmute the mic", "Unmute microphone"]],
+            // OI-187: Chat forms belong to the combined owner; mic forms stay with the microphone.
+            // PhraseList.upgradeChatAudioCommands moves saved rows the same way. — Claude Opus 5.5
+            .mutePhrase: ["Mute mic": ["Mute Mike", "Mute the mic", "Mute microphone"]],
+            .unmutePhrase: ["Unmute mic": ["Unmute Mike", "Unmute the mic", "Unmute microphone"]],
+            .muteChatPhrase: ["Mute Chat": ["Mute Chatt"]],
+            .unmuteChatPhrase: ["Unmute Chat": ["Unmute Chatt"]],
             .silentPhrase: ["Silent Chat": ["Silent Chatt"], "Mute speakers": ["Mute the speakers", "Mute speaker", "Mute the speaker"],
                             "Silent speakers": ["Silent the speakers"], "Silent speaker": ["Silent the speaker"],
                             // Keep “shush” and its repeated-h transcriptions in one editable dictionary,
@@ -339,6 +379,8 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .unmutePhrase: return .unmuteMicrophone
         case .silentPhrase, .silencePhrase: return .silenceSpeakers
         case .unsilencePhrase: return .unsilenceSpeakers
+        case .muteChatPhrase: return .muteChat
+        case .unmuteChatPhrase: return .unmuteChat
         case .pauseVideoPhrase: return .pauseVideo
         case .playVideoPhrase: return .playVideo
         case .rewindVideoPhrase: return .rewind
@@ -374,6 +416,7 @@ enum CodexWidthPreset: String, CaseIterable {
 
 enum PhraseAction: String, CaseIterable {
     case wake, end, muteMicrophone, unmuteMicrophone, silenceSpeakers, unsilenceSpeakers, pauseVideo, playVideo, rewind, rewindFive, rewindTen, mediaPlayPause, spotifyVolume, outputVolume, youtubeVolume, nextTrack, back, forward, callDot, hangUpDot, app, switchInput, zoomIn, zoomOut, showVoice, setSpeed, showTranscription, codexWidth, showChat
+    case muteChat, unmuteChat // OI-187 combined microphone and speaker commands. — Claude Opus 5.5
     // Former “brackets Codex” scope stays on the microphone/speed rows. Ethan's
     // 28 November exact Voice titles already name call playback/start/end. — GPT-6.1 Sol
     var settingsTitle: String {
@@ -384,6 +427,9 @@ enum PhraseAction: String, CaseIterable {
         case .unmuteMicrophone: return "Unmute microphone (Codex Voice)"
         case .silenceSpeakers: return "Silence Voice"
         case .unsilenceSpeakers: return "Unsilence Voice"
+        // Ethan's own command names (OI-187). — Claude Opus 5.5
+        case .muteChat: return "Mute Chat"
+        case .unmuteChat: return "Unmute Chat"
         case .pauseVideo: return "Pause video"
         case .playVideo: return "Play video"
         case .rewind: return "Rewind video"
@@ -577,7 +623,12 @@ enum PhraseList {
     static let defaultsKey = "phraseAliases"
     static let editableShortFormsKey = "appShortFormsAreEditable"
     // Store each batch once. A deleted row stays deleted when a later version adds defaults.
-    static func seedDefaults(in defaults: UserDefaults, conflictsWithSpeaker: (PhrasePattern) -> Bool = { _ in false }) {
+    // Returns the Chat audio split's refused pairs (OI-187) so the caller can log them;
+    // existing callers ignore it. — Claude Opus 5.5
+    @discardableResult
+    static func seedDefaults(in defaults: UserDefaults, customPhrases: [String]? = [], conflictsWithSpeaker: (PhrasePattern) -> Bool = { _ in false }) -> [String] {
+        // First, while saved microphone values still carry the previous build's meaning.
+        let refused = upgradeChatAudioCommands(in: defaults, customPhrases: customPhrases, conflictsWithSpeaker: conflictsWithSpeaker)
         upgradeVoiceNames(in: defaults, conflictsWithSpeaker: conflictsWithSpeaker)
         upgradeNavigationNames(in: defaults, conflictsWithSpeaker: conflictsWithSpeaker)
         let batches: [(key: String, additions: [(PhraseSlot, [String])])] = [
@@ -595,7 +646,7 @@ enum PhraseList {
                 (.silencePhrase, ["Silence speakers", "Silence speaker"]),
                 (.unsilencePhrase, ["Unsilent speakers", "Unsilent speaker", "Unsilence speakers", "Unsilence speaker"])]),
             // Ethan's "un-silence" and "unmute" restore Codex Voice speaker audio.
-            // "Unmute Chat" still belongs to the microphone. — GPT-6.2 Sol
+            // “Unmute Chat” now has a separate combined owner. — GPT-6.2 Sol
             ("codexVoiceSpeakerRestorePhrases20261124", [
                 (.unsilencePhrase, ["Unmute speakers", "Unmute speaker", "Unsilence", "Unmute"])]),
             // Ethan, 20 November 2026: "Show app Codex", "Show Codex", "Show me Codex". Keep each prefix editable.
@@ -645,6 +696,298 @@ enum PhraseList {
             }
             defaults.set(true, forKey: batch.key)
         }
+        return refused
+    }
+    // OI-187 (Ethan, 7 December 2026): “Mute Chat” and “Unmute Chat” now set BOTH Voice channels
+    // and own new slots. The microphone-only slots keep their saved keys, sounds and repeat
+    // choices, and now default to “Mute mic” / “Unmute mic”. One pass per pair, before anything
+    // reads the changed defaults:
+    // - Established Chat forms (the shipped Chat text and its stock chat/chad/Chatt spellings)
+    //   move from the microphone owner to the Chat owner with their Chat spellings. A microphone
+    //   owner without a Chat form leaves the Chat command empty: a deleted trigger is never
+    //   recreated.
+    // - Microphone forms (mic, Mike, the mic, microphone) and unknown user spellings stay with the
+    //   microphone owner. A moved primary becomes “Mute mic” / “Unmute mic” when such a form was
+    //   in use (or the old stock batch was still due) and no other command owns those words, else
+    //   the first unknown spelling, else empty.
+    // - Dictionary keys are re-keyed for the changed default text. Unknown preference keys,
+    //   explicit empty lists, edited primaries and every other slot are untouched.
+    // - Explicit off choices (disabled, singular only, repeat off, sound off) carry to the Chat
+    //   command, because it receives the former command's own words.
+    // - When a speaker destination or an earlier row would claim a moved Chat form, the pair is
+    //   refused: the microphone keeps its exact previous rows and spellings, Chat stays empty and
+    //   the pair is returned for the caller to log.
+    // Preserve explicit Chat edits, including empty rows. A saved primary alone cannot prove
+    // companion writes finished. See PhraseListTests, “Chat audio split”. — Claude Opus 5.5, Codex
+    static let chatAudioMigrationKey = "chatAudioCommands20261207"
+    struct ChatAudioSplit {
+        let microphone: PhraseSlot, chat: PhraseSlot
+        let previousDefault: String
+        let pendingStockBatch: String?
+        // Literal FeedbackSounds cue keys; FeedbackSoundTests checks them against PhraseSlot.cue.
+        let microphoneCue: String, chatCue: String
+    }
+    static let chatAudioSplits = [
+        ChatAudioSplit(microphone: .mutePhrase, chat: .muteChatPhrase, previousDefault: "Mute Chat",
+                       pendingStockBatch: "mutePhraseDefaults20261118", microphoneCue: "MicrophoneMuted", chatCue: "ChatMuted"),
+        ChatAudioSplit(microphone: .unmutePhrase, chat: .unmuteChatPhrase, previousDefault: "Unmute Chat",
+                       pendingStockBatch: nil, microphoneCue: "MicrophoneUnmuted", chatCue: "ChatUnmuted")]
+    // Keep only the changed trigger and spelling rows in the existing migration marker while
+    // applying the split. On an interrupted launch, reconstruct the original rows IN MEMORY for
+    // entries that still equal our projection. Other edits and newly registered owners are read
+    // afresh. No domain replacement, replay of unrelated preferences or second settings store.
+    private struct ChatRows {
+        typealias Rows = [String: [String]]
+        var primaries: [String: String] = [:], aliases: Rows, dictionaries: Rows
+        init(_ defaults: UserDefaults) {
+            for split in chatAudioSplits {
+                for slot in [split.microphone, split.chat] {
+                    primaries[slot.rawValue] = defaults.string(forKey: slot.rawValue)
+                }
+            }
+            aliases = defaults.dictionary(forKey: defaultsKey) as? Rows ?? [:]
+            dictionaries = defaults.dictionary(forKey: "phraseDictionaries") as? Rows ?? [:]
+        }
+        var snapshot: Rows {
+            var rows = primaries.mapValues { [$0] }
+            for split in chatAudioSplits {
+                for name in [split.microphone.rawValue, split.chat.rawValue] {
+                    rows["alias." + name] = aliases[name]
+                    for (id, list) in dictionaries where id == name || id.hasPrefix(name + ":") {
+                        rows["list." + id] = list
+                    }
+                }
+            }
+            return rows
+        }
+        mutating func recover(_ pending: [String: Rows]) {
+            guard let old = pending["from"], let new = pending["to"] else { return }
+            let live = snapshot
+            for id in Set(old.keys).union(new.keys) where live[id] == new[id] {
+                let components = id.split(separator: ".", maxSplits: 1).map(String.init)
+                guard let name = components.last, chatAudioSplits.contains(where: { split in
+                    [split.microphone.rawValue, split.chat.rawValue].contains { name == $0 || name.hasPrefix($0 + ":") }
+                }) else { continue }
+                if id == "alias." + name { aliases[name] = old[id] }
+                else if id == "list." + name { dictionaries[name] = old[id] }
+                else if id == name { primaries[name] = old[id]?.first }
+            }
+        }
+    }
+    private static func upgradeChatAudioCommands(in defaults: UserDefaults, customPhrases: [String]?,
+                                                  conflictsWithSpeaker: (PhrasePattern) -> Bool) -> [String] {
+        let state = defaults.object(forKey: chatAudioMigrationKey)
+        guard state as? Bool != true else { return [] }
+        let live = ChatRows(defaults)
+        var original = live
+        if let pending = state as? [String: ChatRows.Rows] { original.recover(pending) }
+        var result = original
+        var dictionaries = original.dictionaries
+        let originalAvailability = CommandAvailability.load(from: defaults), originalPlurals = CommandPlurals.load(from: defaults)
+        var availability = originalAvailability, plurals = originalPlurals
+        var refused: [String] = [], inherited: [String: Any] = [:]
+        for split in chatAudioSplits {
+            let mic = split.microphone, chat = split.chat, oldDefault = split.previousDefault
+            let chatKeys = Set(([chat.defaultText] + chat.stockSpellings(for: chat.defaultText)).map(key))
+            let micKeys = Set(([mic.defaultText] + mic.stockSpellings(for: mic.defaultText)).map(key))
+            let existingChat = original.primaries[chat.rawValue]
+            let oldAliases = original.aliases[mic.rawValue] ?? []
+            let existingAliases = original.aliases[chat.rawValue]
+            // A newer, explicitly edited or cleared Chat primary wins. A lone stock primary can
+            // also be a cut between the earlier seed's primary and its companion writes.
+            let editedChat = existingChat.map { !chatKeys.contains(key($0)) } ?? false
+            let implicitMic = editedChat && original.primaries[mic.rawValue] == nil && oldAliases.isEmpty &&
+                dictionaries[mic.rawValue] == nil && dictionaries[mic.rawValue + ":" + key(mic.defaultText)] == nil
+            let oldPrimary = original.primaries[mic.rawValue] ?? (implicitMic ? mic.defaultText : oldDefault)
+            // The previous build keyed the bare slot to its Chat default text.
+            let previous = result, previousLists = dictionaries
+            let bare = dictionaries.removeValue(forKey: mic.rawValue)
+            let oldMicKey = mic.rawValue + ":" + key(mic.defaultText)
+            // If the earlier writer got as far as the new dictionary, that bare list already
+            // belongs to the mic. A second re-key would orphan its explicit (even empty) list.
+            let alreadyRekeyed = existingChat != nil && !chatKeys.contains(key(oldPrimary))
+                && dictionaries[oldMicKey] == nil && (dictionaries[chat.rawValue] != nil
+                    || !(bare ?? []).contains { chatKeys.contains(key($0)) })
+            let oldChatDefaultEntries = alreadyRekeyed ? nil : bare
+            let oldMicDefaultEntries = alreadyRekeyed ? bare : dictionaries.removeValue(forKey: oldMicKey)
+            func oldEntries(_ text: String) -> [String]? {
+                if key(text) == key(oldDefault) { return oldChatDefaultEntries }
+                if key(text) == key(mic.defaultText) { return oldMicDefaultEntries }
+                return dictionaries[mic.rawValue + ":" + key(text)]
+            }
+            // The previous build's stock forms of its Chat default, including Unmute's mic forms.
+            let oldDefaultStock = chat.stockSpellings(for: chat.defaultText)
+                + (mic == .unmutePhrase ? [mic.defaultText] + mic.stockSpellings(for: mic.defaultText) : [])
+            func oldEffective(_ text: String) -> [String] {
+                oldEntries(text) ?? (key(text) == key(oldDefault) ? oldDefaultStock : mic.stockSpellings(for: text))
+            }
+            let oldRows = ([oldPrimary] + oldAliases).filter { !key($0).isEmpty }
+            var moved = oldRows.filter { chatKeys.contains(key($0)) }
+            // Earlier unjournaled seed may have written both primaries but left the old bare
+            // Chat dictionary and the now-promoted duplicate mic alias behind.
+            if let existingChat, chat.isDefault(existingChat), mic.isDefault(oldPrimary), moved.isEmpty,
+               dictionaries[chat.rawValue] == nil,
+               oldChatDefaultEntries?.contains(where: { chatKeys.contains(key($0)) }) == true {
+                moved = [existingChat]
+            }
+            let kept = oldAliases.filter { !key($0).isEmpty && !chatKeys.contains(key($0)) }
+            let primaryMoved = chatKeys.contains(key(oldPrimary))
+
+            // Resolve the other owners without our candidate first. Inserting the proposed
+            // exact trigger first would hide their effective spellings, including plurals.
+            var rows = Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.map { slot in
+                (slot, [result.primaries[slot.rawValue] ?? slot.savedValue(in: defaults)] + (result.aliases[slot.rawValue] ?? []))
+            })
+            rows[mic] = []
+            rows[chat] = []
+            let others = PhraseConfiguration(rows: rows)
+            let literals = customPhrases ?? []
+            let effective = PhraseDictionaries(savedByTrigger: previousLists, active: others,
+                                               plurals: originalPlurals, literalPhrases: literals)
+            var claims = Set(literals.map(key))
+            for slot in PhraseSlot.allCases where !slot.isRetiredWindowPreset {
+                for phrase in others.phrases(for: slot) {
+                    let id = slot.isDefault(phrase) ? key(phrase) : slot.spellingKey(for: phrase)
+                    claims.insert(key(phrase))
+                    claims.formUnion((effective[id] ?? slot.stockSpellings(for: phrase)).map(key))
+                }
+            }
+            func claimedElsewhere(_ text: String, for slot: PhraseSlot) -> Bool {
+                customPhrases == nil || claims.contains(key(text)) || PluralForms.appears(text, inAny: literals)
+                    || conflictsWithSpeaker(PhrasePattern(slot: slot, text: text, similar: false, dictionaries: .init()))
+            }
+            // Read before any per-row list moves: the previous build's microphone forms in use.
+            let micFormInUse = kept.contains { micKeys.contains(key($0)) }
+                || oldRows.flatMap(oldEffective).contains { micKeys.contains(key($0)) }
+                || (split.pendingStockBatch.map { !defaults.bool(forKey: $0) } ?? false) && key(oldPrimary) == key(oldDefault)
+            // Chat owner: the moved rows in order, with only their Chat spellings.
+            var extras: [String] = [], explicitSource = false
+            for text in moved {
+                guard let explicit = oldEntries(text) else { continue }
+                explicitSource = true
+                let id = chat.spellingKey(for: text)
+                if dictionaries[id] == nil { dictionaries[id] = explicit.filter { chatKeys.contains(key($0)) } }
+                extras += explicit.filter { !key($0).isEmpty && !chatKeys.contains(key($0)) }
+                if key(text) != key(oldDefault) { dictionaries[mic.rawValue + ":" + key(text)] = nil }
+            }
+            let chatPrimary = existingChat ?? moved.first ?? ""
+            result.primaries[chat.rawValue] = chatPrimary
+            var seenChat = Set(([chatPrimary] + (existingAliases ?? [])).map(key))
+            if !editedChat && existingAliases != [] {
+                let additions = moved.filter { seenChat.insert(key($0)).inserted }
+                if !additions.isEmpty { result.aliases[chat.rawValue] = (existingAliases ?? []) + additions }
+            }
+            var primary = primaryMoved ? "" : oldPrimary
+            var micAliases = kept
+            let unknown = extras.filter { !micKeys.contains(key($0)) }
+            if primaryMoved {
+                if micFormInUse && !claimedElsewhere(mic.defaultText, for: mic) { primary = mic.defaultText }
+                else if let first = unknown.first(where: { !claimedElsewhere($0, for: mic) }) { primary = first }
+            }
+            // Promote, never duplicate, an existing exact row.
+            if (primary != oldPrimary || existingChat != nil && mic.isDefault(primary)), !key(primary).isEmpty { micAliases.removeAll { key($0) == key(primary) } }
+            if !implicitMic { result.primaries[mic.rawValue] = primary }
+            // Re-key: the previous mic-default list is now the bare key; a dormant Chat list keeps
+            // its text-specific key on the microphone owner.
+            if let oldMicDefaultEntries { dictionaries[mic.rawValue] = oldMicDefaultEntries }
+            if let oldChatDefaultEntries, !moved.contains(where: { key($0) == key(oldDefault) }) {
+                dictionaries[mic.rawValue + ":" + key(oldDefault)] = oldChatDefaultEntries
+            }
+            // Mic forms and unknown spellings from a moved explicit list stay with the microphone.
+            let destination: String? = !key(primary).isEmpty ? primary
+                : (micAliases.first(where: { key($0) == key(mic.defaultText) }) ?? micAliases.first)
+            if explicitSource, let destination {
+                let destinationKey = mic.spellingKey(for: destination)
+                let wasRow = oldRows.contains { key($0) == key(destination) }
+                let savedList = dictionaries[destinationKey]
+                var list = savedList ?? (wasRow ? mic.stockSpellings(for: destination) : [])
+                var seen = Set((list + [primary] + micAliases).map(key))
+                for entry in extras where seen.insert(key(entry)).inserted {
+                    if savedList != nil { micAliases.append(entry) } else { list.append(entry) }
+                }
+                dictionaries[destinationKey] = list
+            } else if explicitSource {
+                // A deliberately blank microphone primary must stay blank.
+                micAliases += extras
+            }
+            if micAliases != oldAliases { result.aliases[mic.rawValue] = micAliases.isEmpty ? nil : micAliases }
+            // Validate what will actually be active, including hydrated defaults, plurals
+            // and alternate forms, against the pre-existing claims. An exact new primary
+            // may otherwise silently suppress a different owner's saved spelling.
+            rows[mic] = [primary] + micAliases
+            rows[chat] = [chatPrimary] + (result.aliases[chat.rawValue] ?? [])
+            let projected = PhraseConfiguration(rows: rows)
+            var projectedPlurals = plurals
+            if let command = HomeCommand.containing(chat), plurals.disabledIDs.contains(mic.rawValue) {
+                projectedPlurals.setEnabled(false, for: command)
+            }
+            // A newly promoted mic primary may add stock variants the old configuration
+            // never had. Withhold conflicting additions without rewriting a saved list.
+            if primaryMoved, mic.isDefault(primary), dictionaries[mic.rawValue] == nil {
+                let stock = mic.stockSpellings(for: primary)
+                let safe = stock.filter { !claimedElsewhere($0, for: mic) }
+                if stock != safe { dictionaries[mic.rawValue] = safe }
+            }
+            let forms = PhraseDictionaries(savedByTrigger: dictionaries, active: projected,
+                                           plurals: projectedPlurals, literalPhrases: literals)
+            let conflict = moved.contains { text in
+                guard projected.phrases(for: chat).contains(where: { key($0) == key(text) }) else { return !editedChat }
+                let id = chat.isDefault(text) ? key(text) : chat.spellingKey(for: text)
+                let list = dictionaries[chat.spellingKey(for: text)] ?? chat.stockSpellings(for: text)
+                return ([text] + list + (forms[id] ?? [])).contains { claimedElsewhere($0, for: chat) }
+            } || extras.contains { claimedElsewhere($0, for: mic) }
+            if conflict {
+                result = previous
+                dictionaries = previousLists
+                dictionaries[mic.rawValue] = nil
+                dictionaries[oldMicKey] = nil
+                // Keep the previous microphone behaviour exactly; the Chat command starts empty.
+                refused.append(chat.rawValue)
+                result.primaries[mic.rawValue] = oldPrimary
+                result.primaries[chat.rawValue] = existingChat ?? ""
+                let hasOldDefaultRow = oldRows.contains(where: { key($0) == key(oldDefault) })
+                let previousForms = oldChatDefaultEntries ?? (hasOldDefaultRow ? oldDefaultStock : nil)
+                if let previousForms { dictionaries[mic.rawValue + ":" + key(oldDefault)] = previousForms }
+                if let oldMicDefaultEntries { dictionaries[mic.rawValue] = oldMicDefaultEntries }
+                continue
+            }
+            // The former command's explicit off choices also apply to its own moved words.
+            if let command = HomeCommand.containing(chat) {
+                if availability.disabledIDs.contains(mic.rawValue) { availability.setEnabled(false, for: command) }
+            }
+            plurals = projectedPlurals
+            let repeatKey = CommandRepetition.preferencePrefix + chat.rawValue
+            if defaults.object(forKey: repeatKey) == nil,
+               defaults.object(forKey: CommandRepetition.preferencePrefix + mic.rawValue) as? Bool == false {
+                inherited[repeatKey] = false
+            }
+            let cueKey = "commandSound." + split.chatCue
+            if defaults.object(forKey: cueKey) == nil, defaults.string(forKey: "commandSound." + split.microphoneCue) == "off" {
+                inherited[cueKey] = "off"
+            }
+        }
+        result.dictionaries = dictionaries
+        let old = original.snapshot, projected = result.snapshot
+        let changed = Set(old.keys).union(projected.keys).filter { old[$0] != projected[$0] }
+        defaults.set(["from": old.filter { changed.contains($0.key) },
+                      "to": projected.filter { changed.contains($0.key) }], forKey: chatAudioMigrationKey)
+        // Inherit opt-outs first. They are additive and independently idempotent. Never use a
+        // partially saved Chat primary as a completion marker. — Codex, OI-187
+        if availability != originalAvailability { availability.save(to: defaults) }
+        if plurals != originalPlurals { plurals.save(to: defaults) }
+        for id in inherited.keys.sorted() { defaults.set(inherited[id], forKey: id) }
+        if live.aliases != result.aliases { defaults.set(result.aliases, forKey: defaultsKey) }
+        if live.dictionaries != dictionaries { defaults.set(dictionaries, forKey: "phraseDictionaries") }
+        for split in chatAudioSplits {
+            for slot in [split.microphone, split.chat] where live.primaries[slot.rawValue] != result.primaries[slot.rawValue] {
+                defaults.set(result.primaries[slot.rawValue], forKey: slot.rawValue)
+            }
+        }
+        // An unreadable registry is a temporary missing ownership proof. Keep the projection
+        // record for a later verified read, rather than permanently treating our blank rows as
+        // deliberate user deletions. Explicit divergent edits still win during recovery.
+        if customPhrases != nil { defaults.set(true, forKey: chatAudioMigrationKey) }
+        return refused
     }
     // Ethan now requires “go” before Back/Forward, with “go forth” as a spelling.
     // Upgrade only factory primaries and their old factory alternatives. Explicit custom
@@ -767,7 +1110,11 @@ enum PhraseList {
     }
     // Blank rows stay visible while editing but aren't saved. Unknown keys from another build are kept.
     static func encode(_ rows: [PhraseSlot: [String]], preserving saved: Any?) -> [String: [String]] {
-        var result = (saved as? [String: [String]] ?? [:]).filter { key, _ in PhraseSlot(rawValue: key) == nil }
+        // Subsequent stock batches also pass through here. Keep explicit empty arrays
+        // distinct from absent rows, including those saved before the Chat split.
+        var result = (saved as? [String: [String]] ?? [:]).filter { key, list in
+            PhraseSlot(rawValue: key) == nil || list.isEmpty
+        }
         for (slot, texts) in rows {
             let kept = texts.filter { !key($0).isEmpty }
             if !kept.isEmpty { result[slot.rawValue] = kept }
@@ -1046,7 +1393,7 @@ struct PhrasePattern: Equatable {
     func matches(in tokens: [String], timings: [(word: String, start: Double, end: Double)]? = nil, forReservation: Bool = false,
                  commandContinuation: (Range<Int>) -> Bool = { _ in false }, startingAt: Int = 0) -> [(start: Int, end: Int)] {
         if !customArgumentKeys.isEmpty && customArgumentKeys.contains(tokens.joined()) { return [] }
-        let blockSplitUn = slot.map { [.muteMicrophone, .silenceSpeakers, .pauseVideo].contains($0.action) } ?? false
+        let blockSplitUn = slot.map { [.muteMicrophone, .silenceSpeakers, .pauseVideo, .muteChat].contains($0.action) } ?? false
         let rewindBoundaries = slot == .rewindVideoPhrase ? DesktopSpeechBoundaries.indices(words: tokens, timings: timings, gap: DesktopSpeechBoundaries.commandGapSeconds) : []
         func rewindWords(after prefix: Int) -> [String] {
             RewindDuration.commandWords(tokens, after: prefix, boundaries: rewindBoundaries)
@@ -1338,10 +1685,14 @@ enum DesktopSpeechBoundaries {
 
 struct PhraseMatcher {
     enum MatchKind: String { case exact, dictionary, fuzzy }
-    static let mutePhrase = PhraseSlot.mutePhrase.defaultText.lowercased(), unmutePhrase = PhraseSlot.unmutePhrase.defaultText.lowercased()
+    // OI-187: “mute chat” / “unmute chat” keep their generated chat/chad forms, which now follow
+    // the combined Chat owner's text. The microphone-only defaults are listed separately so the
+    // split “un mute mic” guard and highlight class still cover them. — Claude Opus 5.5
+    static let mutePhrase = PhraseSlot.muteChatPhrase.defaultText.lowercased(), unmutePhrase = PhraseSlot.unmuteChatPhrase.defaultText.lowercased()
+    static let muteMicrophonePhrase = PhraseSlot.mutePhrase.defaultText.lowercased(), unmuteMicrophonePhrase = PhraseSlot.unmutePhrase.defaultText.lowercased()
     static let silentPhrase = PhraseSlot.silentPhrase.defaultText.lowercased(), silencePhrase = PhraseSlot.silencePhrase.defaultText.lowercased(), unsilencePhrase = PhraseSlot.unsilencePhrase.defaultText.lowercased()
     static let microphonePhrases = [mutePhrase]
-    static let controlPhrases = [mutePhrase, unmutePhrase, silentPhrase, silencePhrase, unsilencePhrase]
+    static let controlPhrases = [mutePhrase, unmutePhrase, muteMicrophonePhrase, unmuteMicrophonePhrase, silentPhrase, silencePhrase, unsilencePhrase]
     // Ethan's natural "pause the video" / "play video". Verbs stay directional: "play" never
     // matches pause, and only the listed determiners may sit between the verb and "video".
     static let pauseVideoPhrase = PhraseSlot.pauseVideoPhrase.defaultText.lowercased(), playVideoPhrase = PhraseSlot.playVideoPhrase.defaultText.lowercased()

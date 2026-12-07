@@ -308,6 +308,10 @@ struct VoiceBridge {
         var endLabel: String?
         var ambiguousEnd = false
         var ambiguousAudio = false
+        // OI-187 per-channel evidence for the passive Chat read: a second control, or contrary
+        // labels on one control. The aggregate flag above keeps its old meaning. — Claude Opus 5.5
+        var ambiguousMicrophone = false
+        var ambiguousOutput = false
         var complete = false
         var nodes = 0
         var timeouts = 0
@@ -430,7 +434,9 @@ struct VoiceBridge {
                 ancestors.append((role, label))
                 let scope = CodexCallControlScope.classify(ancestors)
                 if scope != .unknown { controlScopes[key] = scope; return scope }
-                current = read(kAXParentAttribute, node) as! AXUIElement?
+                guard let parent = read(kAXParentAttribute, node) else { break }
+                guard CFGetTypeID(parent) == AXUIElementGetTypeID() else { fail("parent_type"); break }
+                current = parent as! AXUIElement
             }
             controlScopes[key] = .unknown
             return .unknown
@@ -452,11 +458,13 @@ struct VoiceBridge {
                         result.windowReady = true
                     }
                     if let state = MicrophoneState.accessibilityLabel(label) {
-                        if let prior = result.microphoneButton, !CFEqual(prior, element) { result.ambiguousAudio = true }
+                        if let prior = result.microphoneButton, !CFEqual(prior, element) { result.ambiguousAudio = true; result.ambiguousMicrophone = true }
+                        else if result.microphoneButton != nil, result.microphone != state { result.ambiguousMicrophone = true }
                         result.microphone = state; result.microphoneButton = element
                     }
                     if let muted = outputMuteState(label: label) {
-                        if let prior = result.outputButton, !CFEqual(prior, element) { result.ambiguousAudio = true }
+                        if let prior = result.outputButton, !CFEqual(prior, element) { result.ambiguousAudio = true; result.ambiguousOutput = true }
+                        else if result.outputButton != nil, result.outputMuted != muted { result.ambiguousOutput = true }
                         result.outputMuted = muted; result.outputButton = element
                     }
                     if isEndVoiceLabel(label) {
@@ -541,6 +549,120 @@ struct VoiceBridge {
             return fresh
         }
         return result
+    }
+
+    // OI-187: one passive read of BOTH Codex Voice audio channels for Mute Chat / Unmute Chat.
+    // The same collector as every Voice read, with its AXEnhancedUserInterface write disabled
+    // (including the one stale-element rescan, which reuses this environment) and a deadline
+    // capped by the caller's remaining action budget. It needs a complete scan with one exact
+    // Voice-scoped End control. Each channel is then projected on its own: a missing, duplicate,
+    // contradictory, disabled, hidden or wrong-role control leaves only that channel unknown.
+    // Main Voice labels sound “speakers”, floating Voice labels it “voice chat”; both label the
+    // microphone. An “Unmute …” label means that channel is muted now. Nothing is pressed,
+    // focused, activated or cached: identities are compared with CFEqual on fresh reads only.
+    // Owning tests: Tests/CodexDiscoveryTests.swift (passive Chat audio read). — Claude Opus 5.5
+    struct ControlIdentity: Hashable {
+        let element: AXUIElement
+        static func == (lhs: Self, rhs: Self) -> Bool { CFEqual(lhs.element, rhs.element) }
+        func hash(into hasher: inout Hasher) { hasher.combine(CFHash(element)) }
+    }
+    struct CallAudioState: Equatable {
+        var microphoneMuted: Bool?
+        var speakersMuted: Bool?
+        var microphoneControl: ControlIdentity?
+        var speakerControl: ControlIdentity?
+        var surfaceControl: ControlIdentity?
+        var endControl: ControlIdentity?
+        var endAvailable = false
+        var failure = ""
+    }
+    static func callAudioState(_ pid: pid_t?, budget: TimeInterval, environment: ControlReadEnvironment = .init()) -> CallAudioState {
+        var e = environment
+        let clock = e.now, attribute = e.attribute, timeout = e.timeout, buttons = e.buttons
+        let deadline = clock().addingTimeInterval(max(0, min(budget, 2)))
+        e.enableUI = { _ in } // Passive, including every stale-element rescan.
+        // Cap every IPC, including native search hits and final metadata, by the SAME budget.
+        e.timeout = { node, requested in
+            let left = deadline.timeIntervalSince(clock())
+            if left > 0 { timeout(node, min(requested, Float(left))) }
+        }
+        e.attribute = { name, node in
+            let left = deadline.timeIntervalSince(clock())
+            guard left > 0 else { return (.cannotComplete, nil) }
+            timeout(node, Float(min(0.04, left)))
+            let result = attribute(name, node)
+            return clock() < deadline ? result : (.cannotComplete, nil)
+        }
+        e.buttons = { node, limit in
+            let left = deadline.timeIntervalSince(clock())
+            guard left > 0 else { return (.cannotComplete, nil) }
+            timeout(node, Float(min(0.12, left)))
+            let result = buttons(node, limit)
+            return clock() < deadline ? result : (.cannotComplete, nil)
+        }
+        let controls = voiceControls(pid, requireOutput: true, requireUniqueEnd: true, environment: e, deadline: deadline)
+        var state = CallAudioState(failure: controls.failure)
+        guard pid != nil, clock() < deadline, controls.complete, !controls.ambiguousEnd, let end = controls.end else {
+            if state.failure.isEmpty { state.failure = controls.ambiguousEnd ? "ambiguous_end" : "end_unavailable" }
+            return state
+        }
+        func metadata(_ element: AXUIElement) -> String? {
+            let role = e.attribute(kAXRoleAttribute, element)
+            guard role.0 == .success, let name = role.1 as? String, isVoiceControlRole(name) else { return nil }
+            let enabled = e.attribute(kAXEnabledAttribute, element)
+            guard enabled.0 == .success, let enabledNumber = enabled.1 as? NSNumber,
+                  enabledNumber.doubleValue == 1 else { return nil }
+            let hidden = e.attribute("AXHidden", element)
+            switch hidden.0 {
+            case .success:
+                guard let hiddenNumber = hidden.1 as? NSNumber, hiddenNumber.doubleValue == 0 else { return nil }
+            case .attributeUnsupported, .noValue: break // Optional only; an IPC failure is never permission.
+            default: return nil
+            }
+            return clock() < deadline ? name : nil
+        }
+        func surface(_ element: AXUIElement) -> ControlIdentity? {
+            var node = element, visited = Set<ControlIdentity>()
+            for _ in 0..<96 {
+                guard clock() < deadline, visited.insert(ControlIdentity(element: node)).inserted else { return nil }
+                let role = e.attribute(kAXRoleAttribute, node)
+                guard role.0 == .success, let name = role.1 as? String else { return nil }
+                if [kAXWindowRole, "AXDialog"].contains(name) { return ControlIdentity(element: node) }
+                if name == kAXApplicationRole { return nil } // No unscoped application-wide combination.
+                if name == kAXGroupRole {
+                    let title = e.attribute(kAXTitleAttribute, node), description = e.attribute(kAXDescriptionAttribute, node)
+                    if (title.1 as? String) == "Call controls" || (description.1 as? String) == "Call controls" { return nil }
+                }
+                let parent = e.attribute(kAXParentAttribute, node)
+                guard parent.0 == .success, let value = parent.1, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+                node = value as! AXUIElement
+            }
+            return nil
+        }
+        guard metadata(end) != nil, let owner = surface(end),
+              controls.microphoneButton.map({ !CFEqual($0, end) }) ?? true,
+              controls.outputButton.map({ !CFEqual($0, end) }) ?? true else { state.failure = "end_owner_unreadable"; return state }
+        state.endAvailable = true; state.endControl = ControlIdentity(element: end); state.surfaceControl = owner
+        func usable(_ element: AXUIElement?, muted: Bool) -> ControlIdentity? {
+            guard let element, !CFEqual(element, end), let role = metadata(element), surface(element) == owner else { return nil }
+            let value = e.attribute(kAXValueAttribute, element)
+            if value.0 == .success {
+                guard let number = value.1 as? NSNumber, number.doubleValue == 0 || number.doubleValue == 1,
+                      (number.intValue == 1) == muted else { return nil }
+            } else if role == kAXCheckBoxRole || ![.attributeUnsupported, .noValue].contains(value.0) { return nil }
+            return clock() < deadline ? ControlIdentity(element: element) : nil
+        }
+        let sameControl = controls.microphoneButton.flatMap { microphone in controls.outputButton.map { CFEqual(microphone, $0) } } == true
+        if !sameControl, !controls.ambiguousMicrophone, let microphone = controls.microphone,
+           let control = usable(controls.microphoneButton, muted: microphone == .muted) {
+            state.microphoneMuted = microphone == .muted; state.microphoneControl = control
+        }
+        if !sameControl, !controls.ambiguousOutput, let muted = controls.outputMuted,
+           let control = usable(controls.outputButton, muted: muted) {
+            state.speakersMuted = muted; state.speakerControl = control
+        }
+        guard clock() < deadline else { return CallAudioState(failure: "deadline") }
+        return state
     }
 
     static func attribute(_ name: String, _ element: AXUIElement) -> CFTypeRef? {

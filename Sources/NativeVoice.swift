@@ -64,6 +64,12 @@ import Foundation
         var prepareReuse: ((Int32) async throws -> ReuseTarget?)? = nil
         var currentCall: (() async -> VoicePeerReceipt)? = nil
         var physicalInput: () -> [UInt32] = CodexChatSpeed.physicalInputCounters
+        // OI-187 passive reads of both Voice audio channels; nil refuses Mute Chat / Unmute Chat.
+        // The async read is the bounded discovery and readback. The sync recheck runs inside
+        // VoiceBridge.post's beforePost, off the main actor, after key preparation. Fixtures get
+        // no host fallback. — Claude Opus 5.5
+        var readCallAudio: ((TimeInterval) async -> VoiceCallAudioReading)? = nil
+        var recheckCallAudio: ((TimeInterval) -> VoiceCallAudioReading)? = nil
         static var live: Self {
             Self(snapshot: {
                     await Task.detached(priority: .utility) {
@@ -121,7 +127,11 @@ import Foundation
                     }.value
                  }, audioTargetPID: { VoiceBridge.currentApplication()?.processIdentifier },
                  prepareReuse: { pid in try await CodexChatSpeed.prepareVoiceReuse(pid: pid) },
-                 currentCall: { await Task.detached { VoicePeerControl.localStatus() }.value })
+                 currentCall: { await Task.detached { VoicePeerControl.localStatus() }.value },
+                 readCallAudio: { budget in
+                    await Task.detached(priority: .userInitiated) { VoiceCallAudioReading.live(budget: budget) }.value
+                 },
+                 recheckCallAudio: { budget in VoiceCallAudioReading.live(budget: budget) })
             // Ethan clarified that Ultrafast must be set AFTER launch through Model Bar,
             // preserving model and reasoning. The former temporary fixed-model preset
             // also failed its live-call defaults restoration on the M1. Do not change
@@ -502,6 +512,214 @@ import Foundation
         throw BridgeError.message("Couldn't confirm Codex Voice. Check Voice in Codex.")
     }
 
+    // OI-187 (Ethan, 7 December 2026): Mute Chat / Unmute Chat put BOTH channels of the current
+    // Voice call in one muted state. Unlike setAudio's single explicit toggle, this reads first.
+    // - The request is frozen at admission (call, physical input, time). A missing, different or
+    //   newer call refuses before any key; a later call is never adopted.
+    // - Reads, never keys, retry with a short backoff under one horizon. Keys must also land
+    //   before the original first-dispatch deadline captured here, so didDispatch cannot extend it.
+    // - Each mismatched readable channel gets at most ONE guarded process-targeted key pair. Its
+    //   beforePost re-reads after key preparation and requires the same process, launch, call,
+    //   control and channel state, unchanged physical input, an interactive desktop, a live
+    //   permit and the deadline. Both channels are read again after every key.
+    // - A possible key leaves a marker for that call and channel until a fresh read shows its
+    //   expected state or another call is proven active. While it is unresolved, no key is sent
+    //   on that channel, for this or an opposite request. Contrary labels, timeouts, a new
+    //   direction and cancellation are not proof that a key failed. GateModel adds the journal's
+    //   per-channel restart evidence through the existing locked journal.
+    // - A channel someone else changes is left as it is; nothing compensates. Unknown state is
+    //   never toggled. setMicrophone(.muted), routing and AX presses are never used.
+    // Confirmed needs a final fresh same-call read with both channels in the requested state; a
+    // no-op counts. Owning tests: Tests/NativeVoiceTests.swift (combined Chat audio). — Claude Opus 5.5
+    private(set) var unresolvedChatAudio: [String: VoiceChatAudioPending] = [:]
+    func setChatAudio(_ intent: VoiceChatAudioIntent, permission: SpokenDispatchPermission?,
+                      persistence: VoiceChatAudioPersistence? = nil, horizon: TimeInterval = 3) async -> VoiceChatAudioOutcome {
+        typealias Outcome = VoiceChatAudioOutcome
+        let target = intent.targetMuted
+        let order: [VoiceCallAudioChannel] = target ? [.microphone, .speakers] : [.speakers, .microphone]
+        func refuse(_ reason: Outcome.Reason) -> Outcome {
+            Outcome(targetMuted: target, phase: .notRun, reason: reason)
+        }
+        do { try checkStartAllowed() }
+        catch is CancellationError { return refuse(.cancelled) }
+        catch { return refuse(.desktopUnavailable) }
+        guard let read = transport.readCallAudio, let recheck = transport.recheckCallAudio,
+              let guarded = transport.guardedShortcut, let persistence else { return refuse(.unsupported) }
+        guard let permission, permission.permits() else { return refuse(.expired) }
+        guard let call = intent.call?.lowercased(), !call.isEmpty else { return refuse(.noCall) }
+        guard transport.physicalInput() == intent.input else { return refuse(.input) }
+        // Preserve the original deadline through BOTH posts and their readbacks. didDispatch may
+        // relax a scheduler permit; it must not grant this operation a new horizon. — GPT-6.1 Sol
+        let deadline = min(transport.now() + max(0, horizon), permission.deadline ?? .infinity)
+        let cancellation = SpokenDispatchPermission(expires: nil, clock: transport.now)
+        let currentInput = transport.physicalInput, session = transport.startSession, clock = transport.now
+        var bound: VoiceCallAudioReading?, owner: VoiceCallAudioReading?, latest: VoiceCallAudioReading?
+        var known: [VoiceCallAudioChannel: (AnyHashable, Bool)] = [:]
+        var pending: [VoiceCallAudioChannel: Bool] = [:]
+        var posted: [VoiceCallAudioChannel] = [], changed = Set<VoiceCallAudioChannel>()
+        var stop: Outcome.Reason?, message: String?, reads = 0
+        let backoff: [TimeInterval] = [0.05, 0.1, 0.15, 0.25, 0.4]
+        while stop == nil && transport.now() < deadline {
+            let reading = await read(min(0.12, deadline - transport.now()))
+            reads += 1
+            latest = nil // Never keep a previous success when the newest read or guard fails.
+            guard transport.now() < deadline else { stop = .expired; latest = nil; break }
+            guard !Task.isCancelled, !detachedForQuit else { stop = .cancelled; cancellation.invalidate(); break }
+            guard transport.physicalInput() == intent.input else { stop = .input; break }
+            guard transport.startSession() == .interactive else { stop = .desktopUnavailable; break }
+            latest = nil // A failed/partial latest sample cannot retain an old success.
+            var acted = false
+            if reading.identified {
+                guard reading.call == call else { stop = .callChanged; break }
+                guard let started = reading.startedAtMilliseconds,
+                      Double(started) <= intent.admittedAt.timeIntervalSince1970 * 1000 else { stop = .tooNew; break }
+                if let bound { guard reading.sameCall(as: bound) else { stop = .callChanged; break } }
+                else { bound = reading }
+                if reading.hasOwner {
+                    if let owner { guard reading.sameOwner(as: owner) else { stop = .controlChanged; break } }
+                    else { owner = reading }
+                    latest = reading
+                    do {
+                        // This is the unique verified active call, not a guessed latest session.
+                        pending = try persistence.read(call)
+                        unresolvedChatAudio = unresolvedChatAudio.filter { $0.key.hasPrefix(call + "|") }
+                    } catch { stop = .keyFailed; message = error.localizedDescription; break }
+                    for channel in order {
+                        let key = call + "|" + channel.rawValue
+                        guard let state = reading.muted(channel), let control = reading.control(channel) else { continue }
+                        if let prior = known[channel] {
+                            guard prior.0 == control else { changed.insert(channel); stop = .controlChanged; break }
+                            if prior.1 != state && pending[channel] != state {
+                                changed.insert(channel); stop = .controlChanged; break
+                            }
+                        }
+                        known[channel] = (control, state)
+                        if let witness = unresolvedChatAudio[key],
+                           witness.control != control || witness.surface != reading.surfaceControl || witness.end != reading.endControl {
+                            // A replacement control is not delivery proof, even if its label matches.
+                            changed.insert(channel); stop = .controlChanged; break
+                        }
+                        if let expected = pending[channel] ?? unresolvedChatAudio[key]?.target {
+                            pending[channel] = expected
+                            guard state == expected else { continue } // Even an opposite matching request waits.
+                            do { try persistence.resolve(call, channel, expected) }
+                            catch { stop = .keyFailed; message = error.localizedDescription; break }
+                            pending[channel] = nil; unresolvedChatAudio[key] = nil
+                        }
+                        guard state != target, !posted.contains(channel), !acted else { continue }
+                        guard permission.permits(), transport.now() < deadline else { stop = .expired; break }
+                        // Before ANY possible key, save exact channel uncertainty in the existing
+                        // journal. A definite beforePost refusal clears only this reservation.
+                        do { try persistence.record(call, channel, target) }
+                        catch { stop = .keyFailed; message = error.localizedDescription; break }
+                        pending[channel] = target
+                        unresolvedChatAudio[key] = .init(target: target, control: control,
+                            surface: reading.surfaceControl, end: reading.endControl)
+                        let attempt = ChatAudioPostAttempt(), coherent = reading
+                        do {
+                            try await withTaskCancellationHandler(operation: {
+                                try await guarded(channel.command, reading.pid!) {
+                                    try cancellation.check(); try permission.check()
+                                    guard clock() < deadline else { throw ChatAudioRefusal.expired }
+                                    guard session() == .interactive else { throw ChatAudioRefusal.desktop }
+                                    guard currentInput() == intent.input else { throw ChatAudioRefusal.input }
+                                    let fresh = recheck(min(0.12, deadline - clock()))
+                                    guard clock() < deadline else { throw ChatAudioRefusal.expired }
+                                    guard fresh.sameCall(as: coherent) else { throw ChatAudioRefusal.callChanged }
+                                    guard fresh.sameOwner(as: coherent) else { throw ChatAudioRefusal.stateChanged }
+                                    for priorChannel in VoiceCallAudioChannel.allCases {
+                                        if let priorState = coherent.muted(priorChannel), let priorControl = coherent.control(priorChannel) {
+                                            guard fresh.muted(priorChannel) == priorState,
+                                                  fresh.control(priorChannel) == priorControl else { throw ChatAudioRefusal.stateChanged }
+                                        }
+                                    }
+                                    try cancellation.check(); try permission.check()
+                                    guard session() == .interactive else { throw ChatAudioRefusal.desktop }
+                                    guard currentInput() == intent.input else { throw ChatAudioRefusal.input }
+                                    guard clock() < deadline else { throw ChatAudioRefusal.expired }
+                                    attempt.markPassed()
+                                }
+                            }, onCancel: { cancellation.invalidate() })
+                            // A sender returning without its promised guard is uncertain, never a retry.
+                            posted.append(channel); acted = true
+                        } catch {
+                            if attempt.passed { posted.append(channel); acted = true }
+                            else {
+                                latest = nil // The event-edge read invalidated the earlier snapshot.
+                                do { try persistence.resolve(call, channel, target) }
+                                catch { message = error.localizedDescription; stop = .keyFailed }
+                                pending[channel] = nil; unresolvedChatAudio[key] = nil
+                                if stop == nil {
+                                    switch error {
+                                    case ChatAudioRefusal.stateChanged: changed.insert(channel); stop = .controlChanged
+                                    case ChatAudioRefusal.callChanged: stop = .callChanged
+                                    case ChatAudioRefusal.input: stop = .input
+                                    case ChatAudioRefusal.desktop: stop = .desktopUnavailable
+                                    case ChatAudioRefusal.expired: stop = .expired
+                                    case is CancellationError: stop = .cancelled
+                                    default: stop = .keyFailed; message = error.localizedDescription
+                                    }
+                                }
+                            }
+                        }
+                        break // Always re-read BOTH channels after a possible post.
+                    }
+                }
+            }
+            let complete = latest.map { sample in order.allSatisfy {
+                sample.muted($0) == target && sample.control($0) != nil && pending[$0] == nil && !changed.contains($0)
+            } } == true
+            if complete && !acted {
+                // Journal reads/resolution can block. Re-read after that work, including the
+                // no-key case, so a newer manual change cannot inherit a stale success.
+                guard transport.now() < deadline else { stop = .expired; latest = nil; break }
+                let final = await read(min(0.12, deadline - transport.now()))
+                reads += 1
+                latest = nil
+                guard transport.now() < deadline else { stop = .expired; break }
+                guard !Task.isCancelled, !detachedForQuit else { stop = .cancelled; break }
+                guard permission.permits() else { stop = .cancelled; break }
+                guard transport.physicalInput() == intent.input else { stop = .input; break }
+                guard transport.startSession() == .interactive else { stop = .desktopUnavailable; break }
+                guard final.identified, final.hasOwner else { stop = .unreadable; break }
+                guard let owner, final.sameCall(as: owner) else { stop = .callChanged; break }
+                guard final.sameOwner(as: owner) else { stop = .controlChanged; break }
+                latest = final
+                for channel in order {
+                    guard final.muted(channel) != nil, final.control(channel) != nil else { stop = .unreadable; continue }
+                    if let previous = known[channel], final.control(channel) != previous.0 {
+                        changed.insert(channel); stop = .controlChanged
+                    } else if final.muted(channel) != target { stop = .controlChanged }
+                }
+                break
+            }
+            guard stop == nil, transport.now() < deadline else { break }
+            do { try await transport.wait(min(acted ? 0.01 : backoff[min(reads - 1, backoff.count - 1)], deadline - transport.now())) }
+            catch { stop = .cancelled; cancellation.invalidate() }
+        }
+        if transport.now() >= deadline { stop = stop ?? .expired; latest = nil }
+        var results: [VoiceCallAudioChannel: Outcome.Channel] = [:]
+        for channel in order {
+            if changed.contains(channel) { results[channel] = .changedExternally }
+            else if pending[channel] != nil { results[channel] = posted.contains(channel) ? .unconfirmed : .earlierUnconfirmed }
+            else if let sample = latest, let state = sample.muted(channel), sample.control(channel) != nil {
+                results[channel] = state == target ? (posted.contains(channel) ? .changed : .matched)
+                    : (posted.contains(channel) ? .unconfirmed : .notSent)
+            } else { results[channel] = .unreadable }
+        }
+        let confirmed = stop == nil && latest?.hasOwner == true && order.allSatisfy { results[$0] == .matched || results[$0] == .changed }
+        let partial = results.values.contains { $0 == .matched || $0 == .changed || $0 == .earlierUnconfirmed }
+        let phase: Outcome.Phase = confirmed ? .confirmed : ((!posted.isEmpty || partial) ? .unconfirmed : .notRun)
+        let reason = confirmed ? nil : (stop ?? (bound == nil ? .noCall : .unreadable))
+        diagnostics?.record("voice.chat_audio.finished", numbers: ["reads": Double(reads), "keys": Double(posted.count)],
+            info: ["phase": phase.rawValue, "reason": reason?.rawValue ?? "none", "target": target ? "muted" : "unmuted"])
+        return Outcome(targetMuted: target, phase: phase, reason: reason, channels: results, posts: posted, message: message)
+    }
+    func chatAudioIntent(targetMuted: Bool, call: String?, spokenAt: Double) -> VoiceChatAudioIntent {
+        VoiceChatAudioIntent(targetMuted: targetMuted, call: call?.lowercased(), input: transport.physicalInput(),
+                             admittedAt: Date(timeIntervalSince1970: spokenAt))
+    }
+
     // Normal H Chat Quit stops our control work, not the Codex conversation.
     // Set this before cancelling a pending start: its cancellation handler must
     // not interpret quitting as an explicit request to end a late-opened call.
@@ -747,4 +965,143 @@ import Foundation
         diagnostics?.record("voice.controls.checked", numbers: ["ms": (Diagnostics.now - starting) * 1000, "nodes": Double(state.scanNodes), "timeouts": Double(state.scanTimeouts), "depth": Double(state.scanDepth)], info: ["pid": state.pid.map(String.init) ?? "unknown", "scan_failure": state.scanFailure, "complete": String(state.controlsComplete), "microphone": state.microphone?.rawValue ?? "unknown", "output_muted": state.outputMuted.map(String.init) ?? "unknown", "end_available": String(state.endControlAvailable), "input_running": String(state.inputRunning), "saved_voice_active": state.savedVoiceActive.map(String.init) ?? "unknown", "session": transport.startSession().rawValue])
         return state
     }
+}
+
+// MARK: OI-187 combined Mute Chat / Unmute Chat — Claude Opus 5.5
+
+enum VoiceCallAudioChannel: String, CaseIterable {
+    case microphone, speakers
+    var command: String { self == .microphone ? VoiceBridge.muteCommand : VoiceBridge.outputMuteCommand }
+    var name: String { self == .microphone ? "microphone" : "sound" }
+}
+
+// One passive read of the current call's two audio channels. `call` is the lowercased
+// "thread:session" of the one active ledger call; nil fields are unknown, never a state.
+struct VoiceCallAudioReading: Equatable {
+    var call: String? = nil
+    var pid: Int32? = nil
+    var launch: Date? = nil
+    var startedAtMilliseconds: Int64? = nil
+    var microphoneMuted: Bool? = nil
+    var speakersMuted: Bool? = nil
+    var microphoneControl: AnyHashable? = nil
+    var speakerControl: AnyHashable? = nil
+    var surfaceControl: AnyHashable? = nil
+    var endControl: AnyHashable? = nil
+    var failure = ""
+    func muted(_ channel: VoiceCallAudioChannel) -> Bool? { channel == .microphone ? microphoneMuted : speakersMuted }
+    func control(_ channel: VoiceCallAudioChannel) -> AnyHashable? { channel == .microphone ? microphoneControl : speakerControl }
+    var identified: Bool { call != nil && pid != nil && launch != nil && startedAtMilliseconds != nil }
+    var hasOwner: Bool { surfaceControl != nil && endControl != nil }
+    func sameCall(as other: Self) -> Bool {
+        identified && other.identified && call == other.call && pid == other.pid && launch == other.launch
+            && startedAtMilliseconds == other.startedAtMilliseconds
+    }
+    func sameOwner(as other: Self) -> Bool {
+        sameCall(as: other) && hasOwner && other.hasOwner && surfaceControl == other.surfaceControl && endControl == other.endControl
+    }
+
+    // VoicePeerControl.localStatus's own rule (the same unique ledger call before and after one
+    // control pass, in the same process), with that one pass supplying both channels, then the
+    // same process lifetime again afterwards. Runs off the main actor. No host fallback.
+    static func live(budget: TimeInterval) -> Self {
+        var environment = VoicePeerControl.LocalStatusEnvironment()
+        let lookup = environment.application
+        var application: VoicePeerControl.LocalStatusEnvironment.Application?
+        var audio = VoiceBridge.CallAudioState()
+        environment.application = { application = lookup(); return application }
+        environment.snapshot = {
+            audio = VoiceBridge.callAudioState(application?.pid, budget: budget)
+            return VoiceSnapshot(pid: application?.pid, inputRunning: false, recorderRunning: false,
+                                 microphone: audio.microphoneMuted.map { $0 ? .muted : .listening },
+                                 outputMuted: audio.speakersMuted, accessibilityAllowed: AXIsProcessTrusted(),
+                                 endControlAvailable: audio.endAvailable, controlsComplete: audio.failure.isEmpty,
+                                 scanFailure: audio.failure)
+        }
+        let receipt = VoicePeerControl.localStatus(environment: environment)
+        guard receipt.status == .active, let call = receipt.call, let application, call.pid == application.pid,
+              let now = lookup(), now.pid == application.pid, now.launch == application.launch else {
+            return Self(failure: receipt.status == .active ? "process_changed" : "call_" + receipt.status.rawValue)
+        }
+        return Self(call: (call.thread.uuidString + ":" + call.session.uuidString).lowercased(), pid: call.pid,
+                    launch: application.launch, startedAtMilliseconds: receipt.startedAtMilliseconds,
+                    microphoneMuted: audio.microphoneMuted, speakersMuted: audio.speakersMuted,
+                    microphoneControl: audio.microphoneControl.map(AnyHashable.init),
+                    speakerControl: audio.speakerControl.map(AnyHashable.init),
+                    surfaceControl: audio.surfaceControl.map(AnyHashable.init), endControl: audio.endControl.map(AnyHashable.init), failure: audio.failure)
+    }
+}
+
+// Frozen when the scheduler accepts the spoken request, before any Voice work.
+struct VoiceChatAudioIntent: Equatable {
+    let targetMuted: Bool
+    let call: String?
+    let input: [UInt32]
+    let admittedAt: Date
+}
+
+struct VoiceChatAudioOutcome: Equatable {
+    enum Phase: String { case confirmed, unconfirmed, notRun }
+    enum Channel: String { case matched, changed, unreadable, changedExternally, unconfirmed, earlierUnconfirmed, notSent }
+    enum Reason: String {
+        case cancelled, desktopUnavailable, unsupported, expired, noCall, callChanged, tooNew
+        case input, keyFailed, unreadable, controlChanged
+    }
+    var targetMuted: Bool
+    var phase: Phase
+    var reason: Reason?
+    var channels: [VoiceCallAudioChannel: Channel] = [:]
+    var posts: [VoiceCallAudioChannel] = []
+    var message: String? = nil
+    // Last Command detail. Drafts by Claude Opus 5.5, pending the product-copy review.
+    var detail: String? {
+        var parts: [String] = []
+        switch reason {
+        case .desktopUnavailable: parts.append("The Mac desktop wasn’t available.")
+        case .unsupported: parts.append("Couldn’t read Voice controls in Codex.")
+        case .expired: parts.append("The request expired before H Chat could change Voice.")
+        case .noCall: parts.append("Couldn’t identify the current Voice call.")
+        case .callChanged: parts.append("The Voice call changed, so H Chat stopped.")
+        case .controlChanged: parts.append("The Voice controls changed, so H Chat stopped.")
+        case .tooNew: parts.append("That Voice call started after you spoke, so H Chat left it as it is.")
+        case .input: parts.append("Stopped because you typed or clicked.")
+        case .keyFailed: parts.append(message ?? "Couldn’t send the Voice shortcut.")
+        case .cancelled, .unreadable, nil: break
+        }
+        for channel in VoiceCallAudioChannel.allCases {
+            let name = channel.name
+            switch channels[channel] {
+            case .matched: parts.append("The \(name) was already \(targetMuted ? "muted" : "on").")
+            case .changed: parts.append("The \(name) is now \(targetMuted ? "muted" : "on").")
+            case .unreadable: parts.append("Couldn’t read the \(name) control.")
+            case .changedExternally: parts.append("The \(name) changed in Codex, so H Chat left it as it is.")
+            case .unconfirmed: parts.append("Sent the \(name) shortcut. Couldn’t confirm the change in Codex.")
+            case .earlierUnconfirmed: parts.append("An earlier \(name) change is still unconfirmed, so H Chat didn’t send another.")
+            case .notSent, nil: break
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+}
+
+private enum ChatAudioRefusal: Error { case expired, desktop, input, callChanged, stateChanged }
+private final class ChatAudioPostAttempt: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func markPassed() { lock.lock(); value = true; lock.unlock() }
+    var passed: Bool { lock.lock(); defer { lock.unlock() }; return value }
+}
+
+// These are narrow injected persistence ports, backed by SpokenCommandJournal in GateModel.
+// No live/shared default exists; isolated fixtures supply inert functions. — GPT-6.1 Sol
+struct VoiceChatAudioPersistence {
+    var read: (String) throws -> [VoiceCallAudioChannel: Bool]
+    var record: (String, VoiceCallAudioChannel, Bool) throws -> Void
+    var resolve: (String, VoiceCallAudioChannel, Bool) throws -> Void
+}
+struct VoiceChatAudioPending {
+    let target: Bool
+    let control: AnyHashable
+    let surface: AnyHashable?
+    let end: AnyHashable?
 }

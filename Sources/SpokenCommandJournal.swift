@@ -18,6 +18,10 @@ struct SpokenCommandJournal {
         var requestedCount: Int?
         var completedCount: Int?
         var updatedAt: Double?
+        // OI187: delivery uncertainty belongs to this exact call/channel, not the ordinary
+        // three-minute command-history window. A matching fresh read or proven call replacement
+        // clears it; time, another direction and history pressure never do. — GPT-6.1 Sol
+        var pendingChatAudio: [String: Bool]?
     }
     enum Permission { case run(UUID), covered }
     let directory: URL
@@ -35,9 +39,11 @@ struct SpokenCommandJournal {
         if FileManager.default.fileExists(atPath: file.path) {
             entries = try JSONDecoder().decode([Entry].self, from: Data(contentsOf: file))
         }
-        entries.removeAll { max($0.at, $0.updatedAt ?? $0.at) < now() - 180 }
+        entries.removeAll { ($0.pendingChatAudio?.isEmpty ?? true) && max($0.at, $0.updatedAt ?? $0.at) < now() - 180 }
         let result = body(&entries)
-        try JSONEncoder().encode(entries.suffix(256)).write(to: file, options: .atomic)
+        let pending = entries.filter { $0.pendingChatAudio?.isEmpty == false }
+        let ordinary = entries.filter { $0.pendingChatAudio?.isEmpty != false }.suffix(max(0, 256 - pending.count))
+        try JSONEncoder().encode((Array(ordinary) + pending).sorted { $0.at < $1.at }).write(to: file, options: .atomic)
         return result
     }
     // "at" is the time of the spoken words when word timings are available, not the
@@ -89,6 +95,43 @@ struct SpokenCommandJournal {
             entries[i].updatedAt = now()
             return true
         }) ?? false
+    }
+    // Called only after the native owner proves this unique active call. Retire another call's
+    // witnesses, then return independent expected states. Conflicting evidence refuses all posts.
+    func pendingChatAudio(forVerifiedCall session: String) throws -> [String: Bool] {
+        let result: [String: Bool]? = try transaction { entries in
+            var pending: [String: Bool] = [:]
+            for i in entries.indices {
+                if entries[i].session != session { entries[i].pendingChatAudio = nil; continue }
+                for (channel, target) in entries[i].pendingChatAudio ?? [:] {
+                    guard ["microphone", "speakers"].contains(channel), pending[channel] == nil || pending[channel] == target else { return nil }
+                    pending[channel] = target
+                }
+            }
+            return pending
+        }
+        guard let result else { throw POSIXError(.EIO) }
+        return result
+    }
+    func recordChatAudio(_ id: UUID, session: String, channel: String, target: Bool) throws {
+        guard ["microphone", "speakers"].contains(channel) else { throw POSIXError(.EINVAL) }
+        let saved: Bool = try transaction { entries in
+            guard let i = entries.firstIndex(where: { $0.id == id && $0.session == session &&
+                  ["muteChatPhrase", "unmuteChatPhrase"].contains($0.action) }),
+                  !entries.contains(where: { $0.pendingChatAudio?[channel] != nil && $0.session == session }) else { return false }
+            entries[i].pendingChatAudio = (entries[i].pendingChatAudio ?? [:]).merging([channel: target]) { _, new in new }
+            entries[i].updatedAt = now()
+            return true
+        }
+        guard saved else { throw POSIXError(.EIO) }
+    }
+    func resolveChatAudio(session: String, channel: String, observed: Bool) throws {
+        try transaction { entries in
+            for i in entries.indices where entries[i].session == session && entries[i].pendingChatAudio?[channel] == observed {
+                entries[i].pendingChatAudio?[channel] = nil
+                if entries[i].pendingChatAudio?.isEmpty == true { entries[i].pendingChatAudio = nil }
+            }
+        }
     }
     // Intersect with the real user speech frames on either side. Two plausible actions,
     // an unidentified call or a previous claim from another utterance are never a match.

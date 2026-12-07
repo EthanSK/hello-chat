@@ -1209,6 +1209,7 @@ import Foundation
             try await temporaryVoiceDefaults(executable: URL(fileURLWithPath: cli))
             try await warmVoiceDefaults(executable: URL(fileURLWithPath: cli))
         }
+        await CombinedChatAudioTests.run()
         print("Passed native Voice transport checks including stale closed-call and active-call cleanup. No desktop events or real calls sent.")
     }
 
@@ -1580,5 +1581,470 @@ import Foundation
         let timedOut = try String(contentsOf: file, encoding: .utf8)
         precondition(timedOut == after)
         print("Passed isolated native Codex launch-default writes, session boundary, rollback, crash recovery and manual override checks")
+    }
+}
+
+// OI187: Ethan's combined Chat commands request two explicit states. These tests
+// use only synthetic identities, fake time and in-memory persistence; every raw
+// shortcut/activation/launch/start/end port traps. They do not exercise AX, HID,
+// recording, audio routes, a desktop, GateModel or a journal on disk. Existing
+// raw-four no-read/no-activation tests above are deliberately unchanged.
+// Test coverage authored by GPT-6.1 Sol. Native UI and journal-restart checks
+// belong to their separate owners; these are fake-transport checks only.
+@MainActor private enum CombinedChatAudioTests {
+    private enum PostMode: Equatable { case apply, appliedMissingReceipt, unappliedMissingReceipt }
+    private struct Readback {
+        let afterPosts: Int
+        let value: VoiceCallAudioReading
+    }
+    @MainActor private final class Fixture {
+        let admittedCall = "00000000-0000-0000-0000-000000000101:00000000-0000-0000-0000-000000000102"
+        var current = VoiceCallAudioReading()
+        var clock: TimeInterval = 0
+        var input: [UInt32] = [101, 103, 107]
+        var desktop = DesktopSessionState.interactive
+        var asyncReads = 0, rechecks = 0
+        var reads: [Readback] = [], posts: [VoiceCallAudioChannel] = []
+        var guards: [VoiceCallAudioChannel] = []
+        var pending: [String: [VoiceCallAudioChannel: Bool]] = [:]
+        var persistenceEvents: [String] = []
+        var modes: [VoiceCallAudioChannel: PostMode] = [:]
+        var beforeRead: ((Fixture, Int) -> VoiceCallAudioReading?)?
+        var beforeGuard: ((Fixture, VoiceCallAudioChannel) -> Void)?
+        var activeTarget = false
+        var activePermission: SpokenDispatchPermission?
+        var persistenceEnabled = true
+        var beforePersistenceRead: ((Fixture) -> Void)?
+        var suspendRead = false, suspendPost = false
+        var readSuspended: (() -> Void)?, postSuspended: (() -> Void)?
+        var heldRead: CheckedContinuation<Void, Never>?, heldPost: CheckedContinuation<Void, Never>?
+        private var storedNative: NativeVoice?
+
+        init(microphone: Bool?, speakers: Bool?, surface: String = "main") {
+            current = VoiceCallAudioReading(call: admittedCall, pid: 123,
+                launch: Date(timeIntervalSince1970: 100), startedAtMilliseconds: 100_000,
+                microphoneMuted: microphone, speakersMuted: speakers,
+                microphoneControl: AnyHashable("fixture.\(surface).microphone"),
+                speakerControl: AnyHashable("fixture.\(surface).speakers"))
+            current.surfaceControl = AnyHashable("fixture.\(surface).surface")
+            current.endControl = AnyHashable("fixture.\(surface).end")
+        }
+        var native: NativeVoice {
+            if let storedNative { return storedNative }
+            let value = NativeVoice(transport: .init(
+                snapshot: { fatalError("Combined Chat must use the injected dual-channel reader") },
+                send: { _, _ in fatalError("Combined Chat cannot use an unguarded shortcut") },
+                activate: { _ in fatalError("Combined Chat cannot activate an app") },
+                requestEnd: { fatalError("Combined Chat cannot end a call") },
+                retryEnd: { _ in fatalError("Combined Chat cannot retry End") },
+                launch: { fatalError("Combined Chat cannot launch an app") },
+                unmute: { _ in fatalError("Combined Chat cannot press an AX unmute control") },
+                startSession: { self.desktop }, now: { self.clock },
+                wait: { amount in
+                    precondition(amount > 0)
+                    self.clock += amount // No sleep or wall-clock wait.
+                },
+                guardedShortcut: { command, pid, check in
+                    let channel: VoiceCallAudioChannel
+                    if command == VoiceBridge.muteCommand { channel = .microphone }
+                    else if command == VoiceBridge.outputMuteCommand { channel = .speakers }
+                    else { fatalError("No other command is allowed in this fixture") }
+                    precondition(pid == 123, "No replacement process may receive the prepared key")
+                    self.guards.append(channel)
+                    self.beforeGuard?(self, channel)
+                    try check() // The actual owner supplies its last-moment guard.
+                    precondition(self.pending[self.admittedCall]?[channel] == self.activeTarget,
+                                 "A durable in-memory reservation must precede a possible key")
+                    if !self.posts.isEmpty {
+                        precondition(self.reads.contains { $0.afterPosts == self.posts.count },
+                                     "Both-channel readback must occur before another key")
+                    }
+                    self.posts.append(channel)
+                    let mode = self.modes[channel] ?? .apply
+                    if mode != .unappliedMissingReceipt {
+                        guard let old = self.current.muted(channel) else {
+                            fatalError("An unreadable channel must never reach even a fake toggle")
+                        }
+                        self.setMuted(channel, !old)
+                    }
+                    if self.suspendPost {
+                        self.suspendPost = false
+                        await withCheckedContinuation { continuation in
+                            self.heldPost = continuation; self.postSuspended?()
+                        }
+                    }
+                    if mode != .apply { throw BridgeError.message("Synthetic possible key; receipt unavailable") }
+                },
+                audioTargetPID: { fatalError("Combined Chat must use the bound reading's PID") },
+                prepareNewVoiceSpeed: { _, _ in fatalError("No speed/defaults work") },
+                finishLaunchDefaults: { _, _ in fatalError("No defaults work") },
+                prepareReuse: { _ in fatalError("No chat navigation") },
+                currentCall: { fatalError("The injected dual-channel read owns call identity") },
+                physicalInput: { self.input },
+                readCallAudio: { _ in
+                    self.asyncReads += 1
+                    precondition(self.asyncReads <= 128, "A fake request must settle or return within its bounded read budget")
+                    if self.suspendRead {
+                        self.suspendRead = false
+                        await withCheckedContinuation { continuation in
+                            self.heldRead = continuation; self.readSuspended?()
+                        }
+                    }
+                    let reading = self.beforeRead?(self, self.asyncReads) ?? self.current
+                    self.reads.append(Readback(afterPosts: self.posts.count, value: reading))
+                    return reading
+                },
+                recheckCallAudio: { _ in self.rechecks += 1; return self.current }), diagnostics: nil)
+            storedNative = value
+            return value
+        }
+        var persistence: VoiceChatAudioPersistence {
+            .init(read: { call in
+                precondition(self.reads.last?.value.call == call, "Persistence is read only after a fresh exact call")
+                self.persistenceEvents.append("read:\(call)")
+                self.beforePersistenceRead?(self)
+                return self.pending[call] ?? [:]
+            }, record: { call, channel, expected in
+                precondition(self.pending[call]?[channel] == nil, "An unresolved channel cannot acquire a second key")
+                self.pending[call, default: [:]][channel] = expected
+                self.persistenceEvents.append("record:\(channel.rawValue):\(expected)")
+            }, resolve: { call, channel, expected in
+                if self.pending[call]?[channel] == expected { self.pending[call]?[channel] = nil }
+                self.persistenceEvents.append("resolve:\(channel.rawValue):\(expected)")
+            })
+        }
+        func setMuted(_ channel: VoiceCallAudioChannel, _ value: Bool?) {
+            if channel == .microphone { current.microphoneMuted = value } else { current.speakersMuted = value }
+        }
+        func setControl(_ channel: VoiceCallAudioChannel, _ value: AnyHashable?) {
+            if channel == .microphone { current.microphoneControl = value } else { current.speakerControl = value }
+        }
+        func perform(_ target: Bool, expiresAfter: TimeInterval = 1) async -> VoiceChatAudioOutcome {
+            activeTarget = target
+            let permission = SpokenDispatchPermission(expires: clock + expiresAfter, clock: { self.clock })
+            activePermission = permission
+            let intent = VoiceChatAudioIntent(targetMuted: target, call: admittedCall, input: input,
+                                              admittedAt: Date(timeIntervalSince1970: 200))
+            return await native.setChatAudio(intent, permission: permission,
+                persistence: persistenceEnabled ? persistence : nil, horizon: 0.8)
+        }
+        func assertReadback(after oldPostCount: Int, complete: Bool = true) {
+            for index in oldPostCount..<posts.count {
+                precondition(reads.contains { item in
+                    item.afterPosts == index + 1 && (!complete || (item.value.microphoneMuted != nil && item.value.speakersMuted != nil))
+                }, "Every possible key needs a new both-channel read before confirmation")
+            }
+        }
+        func releaseMemory() {
+            precondition(heldRead == nil && heldPost == nil, "No synthetic continuation may escape a case")
+            beforeRead = nil; beforeGuard = nil; beforePersistenceRead = nil; readSuspended = nil; postSuspended = nil
+            activePermission = nil; storedNative = nil // Break only local fixture captures; no owner cleanup/End call.
+        }
+    }
+
+    static func run() async {
+        let counts = [await testChatAudioAllInitialStates(), await testChatAudioUnreadableAndRecovery(),
+                      await testChatAudioIdentityAndBeforePostRaces(), await testChatAudioPostReadbackOwnership(),
+                      await testChatAudioExpiryAndCancellation(), await testChatAudioPossibleKeysAndOppositeRequests(),
+                      await testChatAudioMissingPersistence()]
+        let total = counts.reduce(0, +)
+        precondition(total == 87, "Every declared combined-Chat case must execute")
+        print("Passed \(total) combined Chat fake-transport cases with injected time and no live ports")
+    }
+
+    private static func testChatAudioAllInitialStates() async -> Int {
+        var cases = 0
+        for surface in ["main", "floating"] {
+            for target in [false, true] {
+                for microphone in [false, true] {
+                    for speakers in [false, true] {
+                        let fixture = Fixture(microphone: microphone, speakers: speakers, surface: surface)
+                        defer { fixture.releaseMemory() }
+                        let outcome = await fixture.perform(target)
+                        let order: [VoiceCallAudioChannel] = target ? [.microphone, .speakers] : [.speakers, .microphone]
+                        let expected = order.filter { ($0 == .microphone ? microphone : speakers) != target }
+                        precondition(outcome.phase == .confirmed && outcome.posts == expected && fixture.posts == expected,
+                                     "\(surface): only mismatched channels receive one guarded key in the safe order")
+                        precondition(fixture.current.microphoneMuted == target && fixture.current.speakersMuted == target)
+                        fixture.assertReadback(after: 0)
+                        let count = fixture.posts.count
+                        let repeated = await fixture.perform(target)
+                        precondition(repeated.phase == .confirmed && repeated.posts.isEmpty && fixture.posts.count == count,
+                                     "An already matching repeated directional request posts nothing")
+                        cases += 1
+                    }
+                }
+            }
+        }
+        return cases
+    }
+
+    private static func testChatAudioUnreadableAndRecovery() async -> Int {
+        var cases = 0
+        for transient in ["unidentified", "states", "controls"] {
+            let fixture = Fixture(microphone: false, speakers: false)
+            defer { fixture.releaseMemory() }
+            fixture.beforeRead = { value, index in
+                guard index == 1 else { return nil }
+                if transient == "unidentified" { return VoiceCallAudioReading(failure: "Synthetic transient discovery") }
+                var reading = value.current
+                if transient == "states" { reading.microphoneMuted = nil; reading.speakersMuted = nil }
+                else { reading.microphoneControl = nil; reading.speakerControl = nil }
+                return reading
+            }
+            let outcome = await fixture.perform(true)
+            precondition(outcome.phase == .confirmed && fixture.posts == [.microphone, .speakers] && fixture.asyncReads > 1)
+            fixture.assertReadback(after: 0)
+            cases += 1
+        }
+        for target in [false, true] {
+            for unknown in VoiceCallAudioChannel.allCases {
+                let known: VoiceCallAudioChannel = unknown == .microphone ? .speakers : .microphone
+                let partial = Fixture(microphone: !target, speakers: !target)
+                defer { partial.releaseMemory() }
+                partial.setMuted(unknown, nil)
+                let outcome = await partial.perform(target)
+                precondition(outcome.phase != .confirmed && partial.posts == [known], "Unknown state never receives a key")
+                precondition(outcome.posts == [known] && outcome.channels[unknown] != .changed)
+                precondition(partial.pending[partial.admittedCall]?[known] == nil,
+                             "The known channel has a genuine expected-state readback even if the final partial read expires")
+                partial.assertReadback(after: 0, complete: false)
+                cases += 1
+                let noControl = Fixture(microphone: target, speakers: target)
+                defer { noControl.releaseMemory() }
+                noControl.setControl(unknown, nil)
+                let unverified = await noControl.perform(target)
+                precondition(unverified.phase != .confirmed && noControl.posts.isEmpty,
+                             "Matching bits without a fresh real control identity cannot confirm Chat")
+                cases += 1
+            }
+            for ownerField in ["surface", "end"] {
+                let noOwner = Fixture(microphone: target, speakers: target)
+                defer { noOwner.releaseMemory() }
+                if ownerField == "surface" { noOwner.current.surfaceControl = nil }
+                else { noOwner.current.endControl = nil }
+                let outcome = await noOwner.perform(target)
+                precondition(outcome.phase != .confirmed && noOwner.posts.isEmpty,
+                             "A channel label without its exact call surface/End owner is not confirmation")
+                cases += 1
+            }
+        }
+        return cases
+    }
+
+    private static func testChatAudioIdentityAndBeforePostRaces() async -> Int {
+        var cases = 0
+        for target in [false, true] {
+            for admission in ["different-call", "newer-call"] {
+                let fixture = Fixture(microphone: !target, speakers: target)
+                defer { fixture.releaseMemory() }
+                if admission == "different-call" { fixture.current.call = "synthetic-replacement-call" }
+                else { fixture.current.startedAtMilliseconds = 201_000 }
+                let outcome = await fixture.perform(target)
+                precondition(outcome.phase != .confirmed && fixture.posts.isEmpty)
+                cases += 1
+            }
+            for race in ["call", "pid", "launch", "call-start", "surface", "end", "posted-control", "other-control", "other-state", "physical-input"] {
+                let first: VoiceCallAudioChannel = target ? .microphone : .speakers
+                let other: VoiceCallAudioChannel = first == .microphone ? .speakers : .microphone
+                let fixture = Fixture(microphone: target, speakers: target)
+                defer { fixture.releaseMemory() }
+                fixture.setMuted(first, !target)
+                fixture.beforeGuard = { value, channel in
+                    precondition(channel == first)
+                    switch race {
+                    case "call": value.current.call = "synthetic-replacement-call"
+                    case "pid": value.current.pid = 124
+                    case "launch": value.current.launch = Date(timeIntervalSince1970: 101)
+                    case "call-start": value.current.startedAtMilliseconds = 100_001
+                    case "surface": value.current.surfaceControl = AnyHashable("synthetic-replaced-surface")
+                    case "end": value.current.endControl = AnyHashable("synthetic-replaced-end")
+                    case "posted-control": value.setControl(first, AnyHashable("synthetic-replaced-control"))
+                    case "other-control": value.setControl(other, AnyHashable("synthetic-replaced-other-control"))
+                    case "other-state": value.setMuted(other, !target)
+                    case "physical-input": value.input[0] += 1
+                    default: preconditionFailure("Unowned race")
+                    }
+                }
+                let outcome = await fixture.perform(target)
+                precondition(outcome.phase != .confirmed && fixture.posts.isEmpty,
+                             "\(race): a changed call/control/input snapshot cannot authorize the prepared key or a compensating key")
+                cases += 1
+            }
+        }
+        for target in [false, true] {
+            for fault in ["input", "state", "permission", "control"] {
+                let fixture = Fixture(microphone: target, speakers: target)
+                defer { fixture.releaseMemory() }
+                fixture.beforePersistenceRead = { value in
+                    value.beforePersistenceRead = nil
+                    if fault == "input" { value.input[0] += 1 }
+                    else if fault == "state" { value.current.speakersMuted = !target }
+                    else if fault == "permission" { value.activePermission?.invalidate() }
+                    else { value.current.speakerControl = nil }
+                }
+                let outcome = await fixture.perform(target)
+                precondition(outcome.phase != .confirmed && fixture.posts.isEmpty,
+                             "A manual change during journal I/O cannot inherit a no-key success")
+                cases += 1
+            }
+        }
+        return cases
+    }
+
+    private static func testChatAudioPostReadbackOwnership() async -> Int {
+        var cases = 0
+        for target in [false, true] {
+            let first: VoiceCallAudioChannel = target ? .microphone : .speakers
+            let other: VoiceCallAudioChannel = first == .microphone ? .speakers : .microphone
+            for fault in ["replacement", "missing-control", "surface", "end", "other-unreadable"] {
+                let fixture = Fixture(microphone: target, speakers: target)
+                defer { fixture.releaseMemory() }
+                fixture.setMuted(first, !target)
+                fixture.beforeRead = { value, _ in
+                    guard !value.posts.isEmpty else { return nil }
+                    switch fault {
+                    case "replacement": value.setControl(first, AnyHashable("synthetic-post-key-replacement"))
+                    case "missing-control": value.setControl(first, nil)
+                    case "surface": value.current.surfaceControl = AnyHashable("synthetic-post-key-surface")
+                    case "end": value.current.endControl = AnyHashable("synthetic-post-key-end")
+                    case "other-unreadable": value.setMuted(other, nil); value.setControl(other, nil)
+                    default: preconditionFailure("Unowned readback fault")
+                    }
+                    return nil
+                }
+                let outcome = await fixture.perform(target)
+                precondition(outcome.phase != .confirmed && fixture.posts == [first],
+                             "\(fault): replacement/missing/finally unreadable controls cannot verify a key or trigger a retry")
+                fixture.assertReadback(after: 0, complete: false)
+                cases += 1
+            }
+        }
+        return cases
+    }
+
+    private static func testChatAudioExpiryAndCancellation() async -> Int {
+        var cases = 0
+        for boundary in ["already-expired", "during-read", "before-post", "invalidated", "locked-before-post"] {
+            let fixture = Fixture(microphone: false, speakers: true)
+            defer { fixture.releaseMemory() }
+            if boundary == "during-read" { fixture.beforeRead = { value, _ in value.clock = 2; return nil } }
+            if boundary == "before-post" { fixture.beforeGuard = { value, _ in value.clock = 2 } }
+            if boundary == "invalidated" { fixture.beforeGuard = { value, _ in value.activePermission?.invalidate() } }
+            if boundary == "locked-before-post" { fixture.beforeGuard = { value, _ in value.desktop = .locked } }
+            let outcome = await fixture.perform(true, expiresAfter: boundary == "already-expired" ? -1 : 1)
+            precondition(outcome.phase != .confirmed && fixture.posts.isEmpty, "\(boundary): no first effect after the original boundary")
+            cases += 1
+        }
+        let betweenPosts = Fixture(microphone: false, speakers: false)
+        defer { betweenPosts.releaseMemory() }
+        betweenPosts.beforeRead = { value, _ in
+            if value.posts.count == 1 {
+                value.activePermission?.didDispatch() // Scheduler relaxation is not a new operation deadline.
+                value.clock = 0.03
+            }
+            return nil
+        }
+        let expiredSecond = await betweenPosts.perform(true, expiresAfter: 0.02)
+        precondition(expiredSecond.phase != .confirmed && betweenPosts.posts == [.microphone],
+                     "The original deadline still blocks the second key after didDispatch relaxes the permit")
+        cases += 1
+        let cancelled = Fixture(microphone: false, speakers: true)
+        defer { cancelled.releaseMemory() }
+        let beforeStart = Task { @MainActor in await cancelled.perform(true) }
+        beforeStart.cancel()
+        let beforeOutcome = await beforeStart.value
+        precondition(beforeOutcome.phase != .confirmed && cancelled.posts.isEmpty && cancelled.asyncReads == 0)
+        cases += 1
+        for boundary in ["read", "possible-post"] {
+            let fixture = Fixture(microphone: false, speakers: true)
+            defer { fixture.releaseMemory() }
+            fixture.modes[.microphone] = .unappliedMissingReceipt
+            var worker: Task<VoiceChatAudioOutcome, Never>?
+            await withCheckedContinuation { (signal: CheckedContinuation<Void, Never>) in
+                var signalled = false
+                func signalOnce() {
+                    guard !signalled else { return }
+                    signalled = true; signal.resume()
+                }
+                if boundary == "read" {
+                    fixture.suspendRead = true; fixture.readSuspended = { signalOnce() }
+                } else {
+                    fixture.suspendPost = true; fixture.postSuspended = { signalOnce() }
+                }
+                worker = Task { @MainActor in
+                    let result = await fixture.perform(true)
+                    signalOnce() // An unexpected early refusal fails below rather than hanging this test.
+                    return result
+                }
+            }
+            guard let worker else { preconditionFailure("Synthetic task was not created") }
+            worker.cancel()
+            if boundary == "read" {
+                guard let held = fixture.heldRead else { preconditionFailure("Owner returned before the synthetic read gate") }
+                held.resume(); fixture.heldRead = nil
+            } else {
+                guard let held = fixture.heldPost else { preconditionFailure("Owner returned before the synthetic possible-post gate") }
+                held.resume(); fixture.heldPost = nil
+            }
+            let outcome = await worker.value
+            precondition(outcome.phase != .confirmed && fixture.posts == (boundary == "read" ? [] : [.microphone]))
+            if boundary == "possible-post" {
+                precondition(fixture.pending[fixture.admittedCall]?[.microphone] == true,
+                             "Cancellation cannot erase a possible key's durable pending state")
+                fixture.modes[.microphone] = .apply
+                let opposite = await fixture.perform(false)
+                precondition(opposite.phase != .confirmed && fixture.posts == [.microphone, .speakers],
+                             "After cancellation the pending microphone cannot be inverted by the opposite request")
+            }
+            cases += 1
+        }
+        return cases
+    }
+
+    private static func testChatAudioPossibleKeysAndOppositeRequests() async -> Int {
+        var cases = 0
+        for target in [false, true] {
+            let first: VoiceCallAudioChannel = target ? .microphone : .speakers
+            let other: VoiceCallAudioChannel = first == .microphone ? .speakers : .microphone
+            for applied in [false, true] {
+                let fixture = Fixture(microphone: target, speakers: target)
+                defer { fixture.releaseMemory() }
+                fixture.setMuted(first, !target)
+                fixture.modes[first] = applied ? .appliedMissingReceipt : .unappliedMissingReceipt
+                let outcome = await fixture.perform(target)
+                precondition(fixture.posts == [first], "Missing receipt is never permission for a retry")
+                fixture.assertReadback(after: 0)
+                if applied {
+                    precondition(outcome.phase == .confirmed, "Fresh same-control desired readback can verify an uncertain post")
+                    fixture.assertReadback(after: 0)
+                    let repeated = await fixture.perform(target)
+                    precondition(repeated.phase == .confirmed && fixture.posts == [first])
+                } else {
+                    precondition(outcome.phase != .confirmed && fixture.pending[fixture.admittedCall]?[first] == target)
+                    _ = await fixture.perform(target)
+                    precondition(fixture.posts == [first], "Repeated same direction cannot resend a pending channel")
+                    fixture.modes[first] = .apply
+                    let opposite = await fixture.perform(!target)
+                    precondition(fixture.posts == [first, other] && opposite.phase != .confirmed,
+                                 "The other channel may apply, but contrary state cannot resolve or invert the pending channel")
+                    fixture.setMuted(first, target) // A later genuine expected read resolves the earlier witness.
+                    let resolved = await fixture.perform(!target)
+                    precondition(resolved.phase == .confirmed && fixture.posts == [first, other, first],
+                                 "Only positive resolution permits a later explicit opposite key")
+                }
+                cases += 1
+            }
+        }
+        return cases
+    }
+
+    private static func testChatAudioMissingPersistence() async -> Int {
+        let fixture = Fixture(microphone: false, speakers: true)
+        defer { fixture.releaseMemory() }
+        fixture.persistenceEnabled = false
+        let outcome = await fixture.perform(true)
+        precondition(outcome.phase != .confirmed && fixture.posts.isEmpty, "Nil persistence cannot fall back to a shared live store")
+        return 1
     }
 }

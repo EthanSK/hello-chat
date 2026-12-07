@@ -88,7 +88,9 @@ import XCTest
     func testZoomAndOtherCountOwnersRecheckRevisedMentions() async throws {
         let rows = [
             ("Hello Chat", "wakePhrase"), ("Bye Chat", "sleepPhrase"),
-            ("Mute Chat", "muteMicrophone"), ("Unmute Chat", "unmuteMicrophone"),
+            // OI-187: the Chat words own the combined command; the mic words keep the microphone.
+            ("Mute Chat", "muteChatPhrase"), ("Unmute Chat", "unmuteChatPhrase"),
+            ("Mute mic", "muteMicrophone"), ("Unmute mic", "unmuteMicrophone"),
             ("Shut up", "silenceSpeakers"), ("Silence Voice", "silenceSpeakers"),
             ("Speak again", "unsilenceSpeakers"), ("Unsilence Voice", "unsilenceSpeakers"),
             ("Switch audio computer", "speakerOutput"), ("Switch input Scarlett", "switchInputPhrase"),

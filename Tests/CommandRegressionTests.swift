@@ -89,7 +89,7 @@ enum RegressionSpeech {
     // GateModel's reservation key for a case's slot.
     static func actionKey(_ slot: String) -> String {
         guard let phrase = PhraseSlot(rawValue: slot) else { return slot }
-        if let audio = VoiceAudioAction.allCases.first(where: { $0.slots.contains(phrase) }) { return audio.rawValue }
+        if let audio = VoiceAudioPhrase.allCases.first(where: { $0.slots.contains(phrase) }) { return audio.rawValue }
         if phrase == .switchAppPhrase || phrase == .openAppPhrase { return "app" }
         return phrase.rawValue
     }
@@ -116,7 +116,8 @@ struct RegressionPipeline {
     let owners: RegressionOwners
     var end = StandaloneWake(), wake = StandaloneWake(), next = StandaloneWake(), music = StandaloneWake()
     var showVoice = StandaloneWake(), transcription = StandaloneWake()
-    var audio = Dictionary(uniqueKeysWithValues: VoiceAudioAction.allCases.map { ($0, StandaloneWake()) })
+    // OI-187: every spoken Voice audio owner, including the combined Mute Chat / Unmute Chat.
+    var audio = Dictionary(uniqueKeysWithValues: VoiceAudioPhrase.allCases.map { ($0, StandaloneWake()) })
     var video = VideoPhraseDetectors()
     var history = CommandPhraseDetectors<RegressionPair>(), dot = CommandPhraseDetectors<RegressionPair>(), zoom = CommandPhraseDetectors<RegressionPair>()
     var credits: [Double] = []
@@ -126,7 +127,7 @@ struct RegressionPipeline {
         end.audio(level: level, seconds: seconds, at: time); wake.audio(level: level, seconds: seconds, at: time)
         next.audio(level: level, seconds: seconds, at: time); music.audio(level: level, seconds: seconds, at: time)
         showVoice.audio(level: level, seconds: seconds, at: time); transcription.audio(level: level, seconds: seconds, at: time)
-        for action in VoiceAudioAction.allCases { audio[action, default: StandaloneWake()].audio(level: level, seconds: seconds, at: time) }
+        for action in VoiceAudioPhrase.allCases { audio[action, default: StandaloneWake()].audio(level: level, seconds: seconds, at: time) }
         video.audio(level: level, seconds: seconds, at: time); history.audio(level: level, seconds: seconds, at: time)
         dot.audio(level: level, seconds: seconds, at: time); zoom.audio(level: level, seconds: seconds, at: time)
     }
@@ -137,7 +138,7 @@ struct RegressionPipeline {
         let clock = timings.map { SpeechOccurrenceTimings(spans: $0) }
         end.update(text, at: time, timings: timings, commandSequence: sequence, occurrenceTimings: clock)
         wake.update(text, at: time, timings: timings, commandSequence: sequence, occurrenceTimings: clock)
-        for action in VoiceAudioAction.allCases { audio[action, default: StandaloneWake()].update(text, at: time, timings: timings, commandSequence: sequence, occurrenceTimings: clock) }
+        for action in VoiceAudioPhrase.allCases { audio[action, default: StandaloneWake()].update(text, at: time, timings: timings, commandSequence: sequence, occurrenceTimings: clock) }
         video.update(text, at: time, timings: timings, commandSequence: sequence, occurrenceTimings: clock)
         zoom.update(text, at: time, timings: timings, commandSequence: sequence, occurrenceTimings: clock)
         music.update(text, at: time, timings: timings, commandSequence: sequence, occurrenceTimings: clock)
@@ -156,7 +157,7 @@ struct RegressionPipeline {
         if let first = endPatterns.first,
            end.poll(at: time, phrase: first.text, similar: first.similar, rejectNegated: true, ending: true, patterns: endPatterns, utteranceEnded: ended),
            let range = end.acceptedRange {
-            for action in VoiceAudioAction.allCases {
+            for action in VoiceAudioPhrase.allCases {
                 let entries = action.slots.flatMap { owners.of($0) }
                 if !entries.isEmpty { audio[action, default: StandaloneWake()].cancelPending(patterns: entries, endPatterns: endPatterns) }
             }
@@ -223,8 +224,8 @@ struct RegressionPipeline {
             consumedWake(by: [slot]); out.append((slot.rawValue, accepted.range))
         }
         // Every occurrence of every Voice audio action, in spoken order, as GateModel now reserves.
-        var actions: [(action: VoiceAudioAction, range: Range<Int>)] = []
-        for action in VoiceAudioAction.allCases {
+        var actions: [(action: VoiceAudioPhrase, range: Range<Int>)] = []
+        for action in VoiceAudioPhrase.allCases {
             let entries = action.slots.flatMap { owners.of($0) }
             guard let first = entries.first,
                   audio[action, default: StandaloneWake()].poll(at: time, phrase: first.text, similar: true,
@@ -258,7 +259,7 @@ struct RegressionPipeline {
     static let pureActions: Set<String> = Set([PhraseSlot.wakePhrase, .sleepPhrase, .pauseVideoPhrase, .playVideoPhrase,
         .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase, .pauseMusicPhrase, .playMusicPhrase, .nextTrackPhrase,
         .backPhrase, .forwardPhrase, .callDotPhrase, .hangUpDotPhrase, .showVoicePhrase, .showTranscriptionPhrase,
-        .zoomInPhrase, .zoomOutPhrase].map(\.rawValue) + VoiceAudioAction.allCases.map(\.rawValue))
+        .zoomInPhrase, .zoomOutPhrase].map(\.rawValue) + VoiceAudioPhrase.allCases.map(\.rawValue))
     static let knownActions: Set<String> = Set(PhraseSlot.allCases.filter { !$0.isRetiredWindowPreset }.map { RegressionSpeech.actionKey($0.rawValue) })
         .union(["customScript", "speakerOutput"])
 

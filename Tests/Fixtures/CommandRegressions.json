@@ -172,16 +172,17 @@
     },
     {
       "id": "MIC-01",
-      "slot": "mutePhrase",
+      "slot": "muteChatPhrase",
       "polarity": "positive",
       "text": "Mute Chat",
       "highlight": [
         "Mute Chat"
       ],
+      "note": "OI-187 2026-12-07: Mute Chat is now the combined command (formerly microphone only).",
       "expect": {
         "owner": "fixed",
         "dispatch": [
-          "muteMicrophone"
+          "muteChatPhrase"
         ],
         "ranges": [
           "0..<2"
@@ -199,6 +200,7 @@
       "tags": [
         "alias"
       ],
+      "note": "OI-187 2026-12-07: Mute mic is now the microphone command's main phrase.",
       "expect": {
         "owner": "fixed",
         "dispatch": [
@@ -211,17 +213,17 @@
     },
     {
       "id": "MIC-N1",
-      "slot": "mutePhrase",
+      "slot": "muteChatPhrase",
       "polarity": "positive",
       "text": "Don't mute chat",
       "highlight": [
         "mute chat"
       ],
-      "note": "LITERAL 2026-12-06: formerly negative (negated).",
+      "note": "LITERAL 2026-12-06: formerly negative (negated). OI-187: now the combined command.",
       "expect": {
         "owner": "fixed",
         "dispatch": [
-          "muteMicrophone"
+          "muteChatPhrase"
         ],
         "ranges": [
           "2..<4"
@@ -230,15 +232,15 @@
     },
     {
       "id": "MIC-N2",
-      "slot": "mutePhrase",
+      "slot": "muteChatPhrase",
       "polarity": "positive",
       "incident": true,
       "text": "mute chat should mute both channels",
-      "note": "LITERAL 2026-12-06: formerly negative (describes the command).",
+      "note": "LITERAL 2026-12-06: formerly negative (describes the command). OI-187 2026-12-07: the combined command now owns these words; the later bare 'mute' is not a command.",
       "expect": {
         "owner": "fixed",
         "dispatch": [
-          "muteMicrophone"
+          "muteChatPhrase"
         ],
         "ranges": [
           "0..<2"
@@ -247,9 +249,22 @@
     },
     {
       "id": "MIC-N3",
-      "slot": "mutePhrase",
+      "slot": "muteChatPhrase",
       "polarity": "negative",
       "text": "Mute | | chat",
+      "note": "OI-187 2026-12-07: re-slotted to the combined command that now owns Mute Chat.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "refusal": "the phrase's words are farther apart than the 2 s phrase limit"
+      }
+    },
+    {
+      "id": "MIC-N4",
+      "slot": "mutePhrase",
+      "polarity": "negative",
+      "text": "Mute | | mic",
+      "note": "OI-187 2026-12-07: the microphone command's own split-phrase refusal.",
       "expect": {
         "owner": "fixed",
         "dispatch": [],
@@ -258,12 +273,69 @@
     },
     {
       "id": "UNMIC-01",
-      "slot": "unmutePhrase",
+      "slot": "unmuteChatPhrase",
       "polarity": "positive",
       "text": "Unmute Chat",
       "highlight": [
         "Unmute Chat"
       ],
+      "note": "OI-187 2026-12-07: Unmute Chat is now the combined command (formerly microphone only).",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "unmuteChatPhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "UNMIC-N1",
+      "slot": "unmuteChatPhrase",
+      "polarity": "positive",
+      "text": "I said unmute chat",
+      "highlight": [
+        "unmute chat"
+      ],
+      "note": "LITERAL 2026-12-06: formerly negative (reported speech). The longer Unmute Chat owns the bare Unmute inside it. OI-187: now the combined command.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "unmuteChatPhrase"
+        ],
+        "ranges": [
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "UNMIC-N2",
+      "slot": "unmuteChatPhrase",
+      "polarity": "negative",
+      "text": "Unmute | | chat",
+      "final": true,
+      "note": "LITERAL: split beyond the phrase limit, Unmute Chat is incomplete; the bare Unmute still counts as itself at the final. OI-187: re-slotted to the combined command.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "unsilenceSpeakers"
+        ],
+        "ranges": [
+          "0..<1"
+        ],
+        "refusal": "the phrase's words are farther apart than the 2 s phrase limit"
+      }
+    },
+    {
+      "id": "UNMIC-02",
+      "slot": "unmutePhrase",
+      "polarity": "positive",
+      "text": "Unmute mic",
+      "highlight": [
+        "Unmute mic"
+      ],
+      "note": "OI-187 2026-12-07: Unmute mic is now the microphone command's main phrase and owns the bare Unmute inside it.",
       "expect": {
         "owner": "fixed",
         "dispatch": [
@@ -275,31 +347,12 @@
       }
     },
     {
-      "id": "UNMIC-N1",
-      "slot": "unmutePhrase",
-      "polarity": "positive",
-      "text": "I said unmute chat",
-      "highlight": [
-        "unmute chat"
-      ],
-      "note": "LITERAL 2026-12-06: formerly negative (reported speech). The longer Unmute Chat owns the bare Unmute inside it.",
-      "expect": {
-        "owner": "fixed",
-        "dispatch": [
-          "unmuteMicrophone"
-        ],
-        "ranges": [
-          "2..<4"
-        ]
-      }
-    },
-    {
-      "id": "UNMIC-N2",
+      "id": "UNMIC-N3",
       "slot": "unmutePhrase",
       "polarity": "negative",
-      "text": "Unmute | | chat",
+      "text": "Unmute | | mic",
       "final": true,
-      "note": "LITERAL: split beyond the phrase limit, Unmute Chat is incomplete; the bare Unmute still counts as itself at the final.",
+      "note": "OI-187 2026-12-07: split beyond the phrase limit, Unmute mic is incomplete; the bare Unmute still counts as itself at the final.",
       "expect": {
         "owner": "fixed",
         "dispatch": [
@@ -490,11 +543,11 @@
       "polarity": "negative",
       "text": "Unmute Chat",
       "final": true,
-      "note": "LITERAL ownership: the longer complete Unmute Chat owns its bare Unmute prefix, so only the microphone action runs.",
+      "note": "LITERAL ownership: the longer complete Unmute Chat owns its bare Unmute prefix, so only that command runs (OI-187: the combined command, formerly the microphone).",
       "expect": {
         "owner": "fixed",
         "dispatch": [
-          "unmuteMicrophone"
+          "unmuteChatPhrase"
         ],
         "ranges": [
           "0..<2"
@@ -803,7 +856,7 @@
           "rewindVideoPhrase:20",
           "rewindVideoPhrase:20",
           "playVideoPhrase",
-          "muteMicrophone"
+          "muteChatPhrase"
         ],
         "ranges": [
           "0..<3",
@@ -1614,14 +1667,14 @@
     },
     {
       "id": "ORD-03",
-      "slot": "mutePhrase",
+      "slot": "muteChatPhrase",
       "polarity": "positive",
       "text": "Mute chat next track",
-      "note": "R9 start order: a Voice audio reservation before a later control (formerly after every other family).",
+      "note": "R9 start order: a Voice audio reservation before a later control (formerly after every other family). OI-187: the combined command.",
       "expect": {
         "owner": "fixed",
         "dispatch": [
-          "muteMicrophone",
+          "muteChatPhrase",
           "nextTrackPhrase"
         ],
         "ranges": [
@@ -1639,7 +1692,7 @@
         "owner": "fixed",
         "dispatch": [
           "nextTrackPhrase",
-          "muteMicrophone"
+          "muteChatPhrase"
         ],
         "ranges": [
           "0..<2",
@@ -1669,15 +1722,51 @@
     },
     {
       "id": "ORD-06",
-      "slot": "mutePhrase",
+      "slot": "muteChatPhrase",
       "polarity": "positive",
       "text": "Mute chat | mute chat",
-      "note": "R9: a repeated single-channel action, each real occurrence once, in order.",
+      "note": "R9: a repeated Voice audio action, each real occurrence once, in order. OI-187: the combined command.",
       "expect": {
         "owner": "fixed",
         "dispatch": [
-          "muteMicrophone",
-          "muteMicrophone"
+          "muteChatPhrase",
+          "muteChatPhrase"
+        ],
+        "ranges": [
+          "0..<2",
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "CHAT-ADJ-01",
+      "slot": "muteChatPhrase",
+      "polarity": "positive",
+      "text": "Mute chat unmute mic",
+      "note": "OI-187 2026-12-07: adjacent distinct requests each start once, in spoken order: the combined command, then the microphone-only command.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "muteChatPhrase",
+          "unmuteMicrophone"
+        ],
+        "ranges": [
+          "0..<2",
+          "2..<4"
+        ]
+      }
+    },
+    {
+      "id": "CHAT-OPP-01",
+      "slot": "unmuteChatPhrase",
+      "polarity": "positive",
+      "text": "Mute chat | unmute chat",
+      "note": "OI-187 2026-12-07: opposite combined requests are separate occurrences, each admitted once, in order.",
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "muteChatPhrase",
+          "unmuteChatPhrase"
         ],
         "ranges": [
           "0..<2",

@@ -66,7 +66,7 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
         var checks = 0
         func check(_ condition: Bool, _ message: String) { precondition(condition, message); checks += 1 }
         typealias Cue = FeedbackSounds.Cue
-        let commandCues: Set<Cue> = [.silent, .videoPaused, .videoPlayed, .rewind, .rewindFive, .rewindTen, .musicPause, .musicPlay, .spotifyVolume, .outputVolume, .youtubeVolume, .nextTrack, .back, .forward, .callDot, .hangUpDot, .switchApp, .openApp, .switchInput, .zoomIn, .zoomOut, .showVoice, .showChat, .showTranscription, .codexWidthHalf, .codexWide, .setSpeed, .customScript, .speakerOutput]
+        let commandCues: Set<Cue> = [.silent, .videoPaused, .videoPlayed, .rewind, .rewindFive, .rewindTen, .musicPause, .musicPlay, .spotifyVolume, .outputVolume, .youtubeVolume, .nextTrack, .back, .forward, .callDot, .hangUpDot, .switchApp, .openApp, .switchInput, .zoomIn, .zoomOut, .showVoice, .showChat, .showTranscription, .codexWidthHalf, .codexWide, .setSpeed, .customScript, .speakerOutput, .chatMuted, .chatUnmuted]
 
         // Each phrase slot owns a distinct sound, including the two ways to silence speakers.
         let slotCues = Set(PhraseSlot.allCases.map(\.cue))
@@ -94,8 +94,16 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
         check(VoiceAudioAction.allCases.map { $0.slots.map(\.cue) } ==
               [[.microphoneMuted], [.microphoneUnmuted], [.silent, .speakersMuted], [.speakersUnmuted]],
               "Audio wording picks its own confirmed-state sound")
-        check(Set(VoiceAudioAction.allCases.flatMap(\.slots)) == Set(PhraseSlot.voiceSlots).subtracting([.wakePhrase, .sleepPhrase]),
+        // OI-187: the combined Chat commands own their own sounds; the four channel sounds are unchanged.
+        check(VoiceAudioPhrase.allCases.map { $0.slots.map(\.cue) } ==
+              [[.microphoneMuted], [.microphoneUnmuted], [.silent, .speakersMuted], [.speakersUnmuted], [.chatMuted], [.chatUnmuted]],
+              "Mute Chat and Unmute Chat have their own sounds")
+        check(Set(VoiceAudioPhrase.allCases.flatMap(\.slots)) == Set(PhraseSlot.voiceSlots).subtracting([.wakePhrase, .sleepPhrase]),
               "Audio actions cover exactly the audio phrase fields")
+        check(PhraseList.chatAudioSplits.allSatisfy { $0.microphone.cue.rawValue == $0.microphoneCue && $0.chat.cue.rawValue == $0.chatCue },
+              "The settings split carries a sound-off choice between the right saved sound keys")
+        check(PhraseSlot.muteChatPhrase.soundTitle == "Mute Chat" && PhraseSlot.unmuteChatPhrase.soundTitle == "Unmute Chat",
+              "Sound previews name the combined commands")
         check(VideoCommand.allCases.map(\.slot.cue) == [.videoPaused, .videoPlayed, .rewindFive, .rewindTen, .rewind], "Video commands")
         check([AppCommandKind.switchApp, .openApp].map(\.slot.cue) == [.switchApp, .openApp], "App commands")
         check(ZoomDirection.allCases.map(\.slot.cue) == [.zoomIn, .zoomOut], "Zoom commands")

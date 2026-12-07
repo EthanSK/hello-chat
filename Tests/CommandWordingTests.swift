@@ -13,7 +13,7 @@ import Foundation
             let extra = PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))
             return .init(rows: Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.map { ($0, [$0.savedValue(in: defaults)] + (extra[$0] ?? [])) }))
         }
-        func actions(_ text: String, similar: Bool) -> [PhraseAction] {
+        func actions(_ text: String, similar: Bool, final: Bool = false) -> [PhraseAction] {
             let config = configuration()
             let dictionaries = PhraseDictionaries(savedByTrigger: defaults.dictionary(forKey: "phraseDictionaries") as? [String: [String]] ?? [:], active: config)
             let allPatterns = PhraseAction.allCases.flatMap { action in
@@ -25,7 +25,7 @@ import Foundation
                 var detector = StandaloneWake()
                 detector.audio(level: 0.2, seconds: 0.1)
                 detector.update(text, at: 1, commandSequence: DirectCommandSequence(text: text, patterns: allPatterns))
-                return detector.poll(at: 1, phrase: first.text, similar: similar, rejectNegated: true, patterns: patterns)
+                return detector.poll(at: 1, phrase: first.text, similar: similar, rejectNegated: true, patterns: patterns, utteranceEnded: final)
             }
         }
         PhraseList.seedDefaults(in: defaults)
@@ -51,7 +51,66 @@ import Foundation
             check(actions(text, similar: true) == [.unsilenceSpeakers], "A complete restore spelling remains literal without firing embedded silence: " + text)
         }
         let voice = PhraseSlot.settingsGroups(PhraseSlot.voiceSlots).compactMap { $0.first?.action }
-        check(voice == [.wake, .end, .muteMicrophone, .unmuteMicrophone, .silenceSpeakers, .unsilenceSpeakers], "The pair is adjacent; other rows retain relative order")
+        check(voice == [.wake, .end, .muteMicrophone, .unmuteMicrophone, .silenceSpeakers, .unsilenceSpeakers, .muteChat, .unmuteChat],
+              "The pair is adjacent; other rows retain relative order; OI-187's combined Chat rows follow the four single-channel rows")
+        // OI-187: the shipped Chat words own the combined command; mic words stay single-channel;
+        // bare Unmute stays the speaker restore. Literal matching, fresh install. — Claude Opus 5.5
+        for similar in [false, true] {
+            check(actions("Mute Chat", similar: similar) == [.muteChat], "Mute Chat is the combined command")
+            check(actions("Unmute Chat", similar: similar) == [.unmuteChat], "Unmute Chat is the combined command and owns the bare Unmute inside it")
+            check(actions("Mute mic", similar: similar) == [.muteMicrophone], "Mute mic stays microphone-only")
+            check(actions("Unmute mic", similar: similar) == [.unmuteMicrophone], "Unmute mic stays microphone-only")
+            check(actions("Unmute", similar: similar).isEmpty, "An unfinished bare Unmute still awaits its optional target")
+            check(actions("Unmute", similar: similar, final: true) == [.unsilenceSpeakers], "Final bare Unmute keeps its speaker restore")
+            check(actions("Please mute chat now", similar: similar) == [.muteChat], "Literal anywhere")
+        }
+        check(actions("Muted chad", similar: true) == [.muteChat] && actions("Mute Chatt", similar: true) == [.muteChat],
+              "Generated and stock Chat spellings follow the Chat owner")
+        check(actions("Mute Mike", similar: true) == [.muteMicrophone] && actions("Unmute the mic", similar: true) == [.unmuteMicrophone],
+              "Stock mic spellings stay with the microphone owner")
+        check(actions("Un mute chat", similar: true) == [.unmuteChat], "A split un-prefix never runs the embedded Mute Chat")
+        check(actions("Mute chat and unmute mic", similar: true) == [.unmuteMicrophone, .muteChat], "Adjacent distinct requests are each detected")
+        check(PhraseAction.muteChat.settingsTitle == "Mute Chat" && PhraseAction.unmuteChat.settingsTitle == "Unmute Chat"
+              && PhraseAction.muteMicrophone.settingsTitle == "Mute microphone (Codex Voice)", "Distinct command titles")
+        check(VoiceAudioPhrase.allCases.map(\.slots) == [[.mutePhrase], [.unmutePhrase], [.silentPhrase, .silencePhrase], [.unsilencePhrase],
+                                                         [.muteChatPhrase], [.unmuteChatPhrase]]
+              && VoiceAudioPhrase.muteChat.channel == nil && VoiceAudioPhrase.unmuteChat.channel == nil
+              && VoiceAudioPhrase.allCases.filter { $0.channel != nil }.map(\.rawValue) == VoiceAudioAction.allCases.map(\.rawValue),
+              "Chat owners never fall through to a single-channel toggle; the four raw keys are unchanged")
+        check(HomeCommand.forAction("muteChatPhrase")?.id == "muteChatPhrase" && HomeCommand.forAction("muteMicrophone")?.id == "mutePhrase",
+              "Receipt keys map to their own Home commands")
+        // A possible Chat key is independent durable channel evidence, not an expiring
+        // whole-command flag. These private files never contact the app or Voice. — GPT-6.1 Sol
+        let journalDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("HChatChatJournal." + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: journalDirectory) }
+        var journalTime = 1_000.0
+        var journal = SpokenCommandJournal(directory: journalDirectory)
+        journal.now = { journalTime }
+        if case .run(let earlier) = try! journal.begin("muteChatPhrase", target: "", session: "t:s", at: journalTime) {
+            check((try! journal.pendingChatAudio(forVerifiedCall: "t:s")).isEmpty, "Admission without a possible key is not delivery uncertainty")
+            try! journal.recordChatAudio(earlier, session: "t:s", channel: "microphone", target: true)
+            try! journal.recordChatAudio(earlier, session: "t:s", channel: "speakers", target: true)
+            journal.finish(earlier, .unknown)
+            journalTime += 600
+            for _ in 0..<300 { _ = try! journal.begin("pauseMusicPhrase", target: "", session: nil, at: journalTime) }
+            var restarted = SpokenCommandJournal(directory: journalDirectory)
+            restarted.now = { journalTime }
+            check(try! restarted.pendingChatAudio(forVerifiedCall: "t:s") == ["microphone": true, "speakers": true],
+                  "Restart,180-second age and256-entry pressure cannot erase either uncertain channel")
+            try! restarted.resolveChatAudio(session: "t:s", channel: "microphone", observed: false)
+            check(try! restarted.pendingChatAudio(forVerifiedCall: "t:s")["microphone"] == true,
+                  "A contrary label matching an opposite request is not delivery evidence")
+            try! restarted.resolveChatAudio(session: "t:s", channel: "microphone", observed: true)
+            check(try! restarted.pendingChatAudio(forVerifiedCall: "t:s") == ["speakers": true], "Matching evidence resolves only its own channel")
+            if case .run(let next) = try! restarted.begin("unmuteChatPhrase", target: "", session: "t:s", at: journalTime) {
+                do { try restarted.recordChatAudio(next, session: "t:s", channel: "speakers", target: false); check(false, "Unresolved speaker forbids an opposite possible post") }
+                catch { checks += 1 }
+                try! restarted.recordChatAudio(next, session: "t:s", channel: "microphone", target: false)
+                check(try! restarted.pendingChatAudio(forVerifiedCall: "t:s") == ["microphone": false, "speakers": true],
+                      "The two independent channel expectations retain their exact direction")
+            }
+            check((try! restarted.pendingChatAudio(forVerifiedCall: "new:call")).isEmpty, "Only a positively verified different active call retires old witnesses")
+        } else { check(false, "Journal begins a Chat receipt") }
         let home = HomeCommand.all.compactMap { $0.slots.first?.action }
         check(HomeCommand.all.prefix(3).flatMap(\.slots) == [.wakePhrase, .sleepPhrase, .showVoicePhrase], "Start Voice Phrase is first, then End and Show Voice")
         check(Array(home.suffix(2)) == [.callDot, .hangUpDot], "Dot's commands appear lower on Home")

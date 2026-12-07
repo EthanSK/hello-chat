@@ -401,11 +401,11 @@ extension GateModel {
     // discount, cached wait or new deadline is introduced. — GPT-6.1 Sol
     private func acceptedFinalizationWait(_ action: String, range: Range<Int>) -> Double {
         if action == "speakerOutput" { return speakerOutputDetector.finalizationWait(over: range) }
-        if let audio = VoiceAudioAction(rawValue: action) {
+        if let audio = VoiceAudioPhrase(rawValue: action) {
             return audioPhraseDetectors[audio]?.finalizationWait(over: range) ?? 0
         }
         guard let slot = PhraseSlot(rawValue: action) else { return 0 }
-        if let audio = VoiceAudioAction.allCases.first(where: { $0.slots.contains(slot) }) {
+        if let audio = VoiceAudioPhrase.allCases.first(where: { $0.slots.contains(slot) }) {
             return audioPhraseDetectors[audio]?.finalizationWait(over: range) ?? 0
         }
         if let video = VideoCommand.allCases.first(where: { $0.slot == slot }) {
@@ -436,6 +436,7 @@ extension GateModel {
                                revisionCheck: ((Range<Int>) -> Bool)? = nil,
                                onReserved: (UUID) -> Void = { _ in },
                                onAccepted: (UUID) -> Void = { _ in },
+                               onAcceptedAt: (UUID, Double) -> Void = { _, _ in },
                                repeatAction: @escaping (UUID) -> Void) -> UUID? {
         guard let range, commandContext.permitsNewOccurrence(in: range, allowsFreshCount: repeatCounts != false) else { return nil }
         // R9 value-owner claims also cover F2's fixed-to-fixed revisions: the same recorded
@@ -508,7 +509,7 @@ extension GateModel {
                                           info: ["receipt": id.uuidString, "command": title, "result": "Heard", "summary": action == "customScript" ? "Custom command · Heard" : summary])
                 var reserving = true
                 var check = revisionCheck
-                if let voice = VoiceAudioAction(rawValue: action) {
+                if let voice = VoiceAudioPhrase(rawValue: action) {
                     // Short Shush and longer Silence Voice have different rules.
                     // A newer refused alias must never change this receipt's policy.
                     let accepted = audioPhraseDetectors[voice]?.admitted
@@ -525,6 +526,7 @@ extension GateModel {
                         commandFixtureIsolation?.schedulerAdmissions.append((action, root))
 #endif
                         onAccepted(root)
+                        onAcceptedAt(root, spokenAt)
                     }) { [weak self] step in
 #if DEBUG
                     if let self, let fixture = self.commandFixtureDispatch {
@@ -575,19 +577,29 @@ extension GateModel {
             voiceTask = Task { await openVoice(trigger: "Repeated wake", context: context, receipt: receipt) }
         }
     }
-    private func repeatAudio(_ action: VoiceAudioAction, receipt: UUID) {
+    private func repeatAudio(_ action: VoiceAudioPhrase, receipt: UUID, chatIntent: VoiceChatAudioIntent? = nil) {
         Task { @MainActor in
             // The original handler may still be finishing another channel in the same transcript.
             // Await its real completion, without a timer or competing Voice operation. — GPT-6.1 Sol
             let previous = voiceTask
             await previous?.value
             guard !quitting, repetitions.shouldRun(receipt) else { finishCommand(receipt, .superseded); return }
+            // OI-187: a queued or repeated Chat step stays in the Voice owner and reads first. It
+            // never maps to the manual single-toggle shortcut. — Claude Opus 5.5
+            if action.chatTargetMuted != nil, let slot = action.slots.first {
+                let batch = VoiceAudioBatch()
+                batch.reserved = [(action, slot, receipt, chatIntent)]
+                batch.started = true
+                startVoiceAudio(batch)
+                return
+            }
             let shortcut: HChatShortcutAction
             switch action {
             case .muteMicrophone: shortcut = .muteMicrophone
             case .unmuteMicrophone: shortcut = .unmuteMicrophone
             case .silenceSpeakers: shortcut = .silenceSpeakers
             case .unsilenceSpeakers: shortcut = .unsilenceSpeakers
+            case .muteChat, .unmuteChat: finishCommand(receipt, .failedBeforeDispatch); return
             }
             let permission = repetitions.dispatchPermission(for: receipt)
             do { _ = try await performShortcut(shortcut, playFeedback: false, beforeRemoteDispatch: {
@@ -888,6 +900,13 @@ extension GateModel {
     }
     @Published var unsilencePhrase = PhraseSlot.unsilencePhrase.savedValue() {
         didSet { UserDefaults.standard.set(unsilencePhrase, forKey: "unsilencePhrase"); updatePhrases() }
+    }
+    // OI-187 combined Chat commands. — Claude Opus 5.5
+    @Published var muteChatPhrase = PhraseSlot.muteChatPhrase.savedValue() {
+        didSet { UserDefaults.standard.set(muteChatPhrase, forKey: PhraseSlot.muteChatPhrase.rawValue); updatePhrases() }
+    }
+    @Published var unmuteChatPhrase = PhraseSlot.unmuteChatPhrase.savedValue() {
+        didSet { UserDefaults.standard.set(unmuteChatPhrase, forKey: PhraseSlot.unmuteChatPhrase.rawValue); updatePhrases() }
     }
     @Published var pauseVideoPhrase = PhraseSlot.pauseVideoPhrase.savedValue() {
         didSet { UserDefaults.standard.set(pauseVideoPhrase, forKey: "pauseVideoPhrase"); updatePhrases() }
@@ -1536,7 +1555,7 @@ extension GateModel {
         PhraseSlot.allCases.flatMap { patterns(for: $0) } + activeSwitchInputCommands.map(\.pattern) + activeSpeakerCommands.map(\.pattern)
     }
     // Every phrase for an audio action, with the section that owns it, so the cue follows the match.
-    private func patterns(for action: VoiceAudioAction) -> [(slot: PhraseSlot, pattern: PhrasePattern)] {
+    private func patterns(for action: VoiceAudioPhrase) -> [(slot: PhraseSlot, pattern: PhrasePattern)] {
         action.slots.flatMap { slot in patterns(for: slot).map { (slot, $0) } }
     }
     private var spokenWakePhrase: String { phraseConfiguration.phrases(for: .wakePhrase).first ?? wakePhrase }
@@ -1599,6 +1618,8 @@ extension GateModel {
         case .silentPhrase: return \.silentPhrase
         case .silencePhrase: return \.silencePhrase
         case .unsilencePhrase: return \.unsilencePhrase
+        case .muteChatPhrase: return \.muteChatPhrase
+        case .unmuteChatPhrase: return \.unmuteChatPhrase
         case .pauseVideoPhrase: return \.pauseVideoPhrase
         case .rewindVideoPhrase: return \.rewindVideoPhrase
         case .rewindFivePhrase: return \.rewindFivePhrase
@@ -1627,7 +1648,7 @@ extension GateModel {
         case .zoomOutPhrase: return \.zoomOutPhrase
         }
     }
-    var controlPhrases: [String] { VoiceAudioAction.allCases.flatMap { $0.slots.flatMap { patterns(for: $0).map(\.text) } } }
+    var controlPhrases: [String] { VoiceAudioPhrase.allCases.flatMap { $0.slots.flatMap { patterns(for: $0).map(\.text) } } }
     @Published var similarPhrases = UserDefaults.standard.object(forKey: "similarPhrases") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(similarPhrases, forKey: "similarPhrases"); updatePhrases()
@@ -1674,7 +1695,7 @@ extension GateModel {
     // the call; FinalizedEndSpelling remains a separate exact-final exception. — Claude Opus 5.5
     private var endPhrase = StandaloneWake()
     private var standaloneWake = StandaloneWake()
-    private var audioPhraseDetectors = Dictionary(uniqueKeysWithValues: VoiceAudioAction.allCases.map { ($0, StandaloneWake()) }) // One occurrence counter per directional action; the two silence aliases share one.
+    private var audioPhraseDetectors = Dictionary(uniqueKeysWithValues: VoiceAudioPhrase.allCases.map { ($0, StandaloneWake()) }) // One occurrence counter per directional action; the two silence aliases share one. OI-187 adds the two Chat owners.
     private lazy var archive = TranscriptArchive(onError: { [weak self] error in
         Diagnostics.shared.failure("transcript.write.failed", error)
         Task { @MainActor [weak self] in self?.archiveError = "Could not save transcript: \(error.localizedDescription)" }
@@ -1799,10 +1820,25 @@ extension GateModel {
         // Before the phrase batches, so a fresh install can't look like a 3 December upgrade.
         // Settings only; the live input route is never read or changed. — Claude Opus 5.5
         SwitchInputNamedMicrophones.upgradeStockHeadsetPhrase(in: .standard)
-        PhraseList.seedDefaults(in: .standard) { [speakerOutputSettings] pattern in
+        // Read only the existing validated custom-command file on this constructor's established
+        // profile path. A malformed/unreadable registry is unknown ownership, never empty.
+        let migrationCustomPhrases = (try? CustomScriptPhrases.load())?.entries.flatMap(\.phrases)
+        let refusedChatSplits = PhraseList.seedDefaults(in: .standard, customPhrases: migrationCustomPhrases, conflictsWithSpeaker: { [speakerOutputSettings] pattern in
             speakerOutputSettings.conflictingPhrase(with: [pattern]) != nil
+        })
+        // OI187 upgrade opt-outs apply in this process, before any patterns can be compiled.
+        // Saving them on disk alone would temporarily enable a disabled command. — GPT-6.1 Sol
+        commandAvailability = CommandAvailability.load()
+        commandPlurals = CommandPlurals.load()
+        // OI-187: a refused Chat split keeps the old microphone rows; report it, never words.
+        for slot in refusedChatSplits {
+            Diagnostics.shared.record("settings.chat_audio_split.refused", info: ["slot": slot, "reason": "existing_owner"])
         }
         // Publish the stock name upgrade in this launch as well as in persisted settings.
+        mutePhrase = PhraseSlot.mutePhrase.savedValue()
+        unmutePhrase = PhraseSlot.unmutePhrase.savedValue()
+        muteChatPhrase = PhraseSlot.muteChatPhrase.savedValue()
+        unmuteChatPhrase = PhraseSlot.unmuteChatPhrase.savedValue()
         silentPhrase = PhraseSlot.silentPhrase.savedValue()
         unsilencePhrase = PhraseSlot.unsilencePhrase.savedValue()
         backPhrase = PhraseSlot.backPhrase.savedValue()
@@ -2155,7 +2191,7 @@ extension GateModel {
                 }
                 self.receiptSession = state.presence == .active ? state.callIdentifier?.lowercased() : nil
                 if self.speechCallScope.observe(self.receiptSession, known: state.presence == .inactive || self.receiptSession != nil) {
-                    for action in VoiceAudioAction.allCases {
+                    for action in VoiceAudioPhrase.allCases {
                         self.repetitions.cancelPending(command: self.repetitionKey(action.rawValue))
                     }
                 }
@@ -2961,7 +2997,7 @@ extension GateModel {
         outputVolumeRequests.values.forEach { $0.valid = false }; outputVolumeRequests.removeAll()
         youtubeVolumeRequests.values.forEach { $0.valid = false }; youtubeVolumeRequests.removeAll()
         finalValueFrame = false
-        for action in VoiceAudioAction.allCases { audioPhraseDetectors[action] = StandaloneWake() }
+        for action in VoiceAudioPhrase.allCases { audioPhraseDetectors[action] = StandaloneWake() }
         videoPhraseDetectors.reset()
         zoomPhraseDetectors.reset()
         musicPhraseDetector.reset()
@@ -3773,7 +3809,7 @@ extension GateModel {
     private var latestCommandLevel = 0.0
     private func updateCommandAudio(level: Double, seconds: Double, at audioTime: Double) {
         standaloneWake.audio(level: level, seconds: seconds, at: audioTime)
-        for action in VoiceAudioAction.allCases { audioPhraseDetectors[action, default: StandaloneWake()].audio(level: level, seconds: seconds, at: audioTime) }
+        for action in VoiceAudioPhrase.allCases { audioPhraseDetectors[action, default: StandaloneWake()].audio(level: level, seconds: seconds, at: audioTime) }
         videoPhraseDetectors.audio(level: level, seconds: seconds, at: audioTime)
         zoomPhraseDetectors.audio(level: level, seconds: seconds, at: audioTime)
         musicPhraseDetector.audio(level: level, seconds: seconds, at: audioTime)
@@ -3895,7 +3931,7 @@ extension GateModel {
         // microphone ownership must not pause H Chat's existing recognizer.
         let ambientSequence = commandSequence
         standaloneWake.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
-        for action in VoiceAudioAction.allCases { audioPhraseDetectors[action, default: StandaloneWake()].update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings) }
+        for action in VoiceAudioPhrase.allCases { audioPhraseDetectors[action, default: StandaloneWake()].update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings) }
         videoPhraseDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         zoomPhraseDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         musicPhraseDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
@@ -3942,6 +3978,7 @@ extension GateModel {
             // Values have a separate revision owner. Bare input and chat titles
             // are sealed when finalized. Retired commands have no live owner.
             case .mutePhrase, .unmutePhrase, .silentPhrase, .silencePhrase, .unsilencePhrase,
+                 .muteChatPhrase, .unmuteChatPhrase,
                  .switchAppPhrase, .openAppPhrase, .showChatPhrase, .spotifyVolumePhrase,
                  .outputVolumePhrase, .youtubeVolumePhrase, .setSpeedPhrase, .codexWidePhrase,
                  .codexWidthHalfPhrase: return false
@@ -4005,7 +4042,7 @@ extension GateModel {
             // Unchanged End priority: a Show Chat request heard in this frame is still requested
             // before End cancels pending work, exactly as when it ran at the top. — Claude Opus 5.5
             if let showChatRequest { requestShowChat(showChatRequest) }
-            for action in VoiceAudioAction.allCases {
+            for action in VoiceAudioPhrase.allCases {
                 let entries = patterns(for: action).map(\.pattern)
                 if !entries.isEmpty { audioPhraseDetectors[action, default: StandaloneWake()].cancelPending(patterns: entries, endPatterns: endPatterns) }
             } // An explicit End wins over audio commands in the same transcript.
@@ -4376,7 +4413,7 @@ extension GateModel {
         // LITERAL POLICY: every genuine occurrence of each Voice audio action runs in spoken order
         // across actions, so “mute chat … unmute chat … mute chat” ends muted. Formerly only the
         // first occurrence per action (acceptedRange) ran and later ones were consumed. — Claude Opus 5.5
-        let actions = VoiceAudioAction.allCases.flatMap { action -> [(action: VoiceAudioAction, position: Int, slot: PhraseSlot, range: Range<Int>)] in
+        let actions = VoiceAudioPhrase.allCases.flatMap { action -> [(action: VoiceAudioPhrase, position: Int, slot: PhraseSlot, range: Range<Int>)] in
             let entries = patterns(for: action)
             guard let first = entries.first,
                   audioPhraseDetectors[action, default: StandaloneWake()].poll(at: Diagnostics.now, phrase: first.pattern.text, similar: similarPhrases, patterns: entries.map(\.pattern),
@@ -4386,7 +4423,7 @@ extension GateModel {
                             info: ["action": action.rawValue, "decision": decision])
                     }),
                   let detector = audioPhraseDetectors[action] else { return [] }
-            return detector.occurrences.compactMap { occurrence -> (action: VoiceAudioAction, position: Int, slot: PhraseSlot, range: Range<Int>)? in
+            return detector.occurrences.compactMap { occurrence -> (action: VoiceAudioPhrase, position: Int, slot: PhraseSlot, range: Range<Int>)? in
                 guard let index = occurrence.patternIndex, entries.indices.contains(index) else { return nil }
                 return (action, occurrence.words.lowerBound, entries[index].slot, occurrence.words)
             }
@@ -4419,9 +4456,16 @@ extension GateModel {
                             repeatAction: { [weak self] id in self?.repeatAudio(item.action, receipt: id) })
                         return
                     }
+                    // OI-187: a Chat request freezes its call and physical input when the scheduler
+                    // accepts it, before any asynchronous Voice work. — Claude Opus 5.5
+                    var intent: VoiceChatAudioIntent?
                     guard let id = reserveSpeech(item.action.rawValue, range: item.range,
-                        repeatAction: { [weak self] id in self?.repeatAudio(item.action, receipt: id) }) else { return }
-                    audio.reserved.append((item.action, item.slot, id))
+                        onAcceptedAt: { [weak self] _, spokenAt in
+                            guard let self, let target = item.action.chatTargetMuted else { return }
+                            intent = self.voice.chatAudioIntent(targetMuted: target, call: self.receiptSession, spokenAt: spokenAt)
+                        },
+                        repeatAction: { [weak self] id in self?.repeatAudio(item.action, receipt: id, chatIntent: intent) }) else { return }
+                    audio.reserved.append((item.action, item.slot, id, intent))
                     if !audio.started {
                         audio.started = true
                         startVoiceAudio(audio)
@@ -4470,7 +4514,39 @@ extension GateModel {
     // by the single Voice task once it runs. — Claude Opus 5.5
     private final class VoiceAudioBatch {
         var started = false
-        var reserved: [(VoiceAudioAction, PhraseSlot, UUID)] = []
+        var reserved: [(VoiceAudioPhrase, PhraseSlot, UUID, VoiceChatAudioIntent?)] = []
+    }
+    // The scheduler's retained callback and batch carry one immutable intent, so another sixteen
+    // commands cannot evict a queued request's call/time binding. — GPT-6.1 Sol
+    // One combined Chat step inside the single Voice owner task. One start cue for the root's first
+    // step only, at the attempt edge before discovery (root's claimStart replaces this after the
+    // feedback merge); never per channel, on refusal before the attempt, or on a repeat.
+    private func runChatAudio(_ action: VoiceAudioPhrase, slot: PhraseSlot, id: UUID, permission: SpokenDispatchPermission,
+                              frozenIntent: VoiceChatAudioIntent?) async {
+        guard let target = action.chatTargetMuted else { return }
+        let root = repetitions.root(for: id) ?? id
+        let intent = frozenIntent
+            ?? VoiceChatAudioIntent(targetMuted: target, call: nil, input: [], admittedAt: .distantPast)
+        if repetitions.isFirst(id) { feedback.play(slot.cue) }
+        let journal = receipts
+        let persistence = VoiceChatAudioPersistence(read: { call in
+            let values = try journal.pendingChatAudio(forVerifiedCall: call)
+            return Dictionary(uniqueKeysWithValues: values.compactMap { key, value in
+                VoiceCallAudioChannel(rawValue: key).map { ($0, value) }
+            })
+        }, record: { call, channel, target in
+            try journal.recordChatAudio(root, session: call, channel: channel.rawValue, target: target)
+        }, resolve: { call, channel, observed in
+            try journal.resolveChatAudio(session: call, channel: channel.rawValue, observed: observed)
+        })
+        let outcome = await voice.setChatAudio(intent, permission: permission, persistence: persistence)
+        switch outcome.phase {
+        case .confirmed: finishCommand(id, .confirmed, detail: outcome.detail)
+        case .unconfirmed: finishCommand(id, .unknown, detail: outcome.detail)
+        case .notRun: finishCommand(id, outcome.reason == .cancelled ? .superseded : .failedBeforeDispatch, detail: outcome.detail)
+        }
+        if outcome.phase == .confirmed { error = nil; showListening() }
+        lastEvent = slot.settingsTitle + (outcome.phase == .confirmed ? " confirmed." : outcome.phase == .unconfirmed ? " result unconfirmed." : " couldn’t run.")
     }
     // The former inline Voice audio task, unchanged except that it reads the batch. Only called
     // with at least one real reserved step (G1 above). — Claude Opus 5.5
@@ -4483,27 +4559,36 @@ extension GateModel {
             let token = generation
             voiceTask = Task {
                 defer {
-                    for (_, _, id) in audio.reserved { finishCommand(id, .unknown) }
+                    for (_, _, id, _) in audio.reserved { finishCommand(id, .unknown) }
                     if generation == token { busy = false; voiceTask = nil; refreshShortcutNotice() }
                 }
                 do {
-                    for (action, slot, id) in audio.reserved { // A delayed transcript can contain both channels or opposite commands; apply them in spoken order.
+                    for (action, slot, id, intent) in audio.reserved { // A delayed transcript can contain both channels or opposite commands; apply them in spoken order.
                         guard repetitions.shouldRun(id), let permission = repetitions.dispatchPermission(for: id) else {
                             finishCommand(id, .superseded); continue
                         }
                         Diagnostics.shared.record("voice.audio.requested", info: ["action": action.rawValue, "phrase_slot": slot.rawValue])
                         if commandFixtureRefuses(action.rawValue) { finishCommand(id, .failedBeforeDispatch); continue }
+                        // OI-187: the combined Chat request reads first and reports what it saw.
+                        // It never uses the single-toggle path below or Spotify's phrase hooks.
+                        if action.chatTargetMuted != nil {
+                            await runChatAudio(action, slot: slot, id: id, permission: permission, frozenIntent: intent)
+                            guard generation == token else { return }
+                            try Task.checkCancellation()
+                            continue
+                        }
+                        guard let channel = action.channel else { continue }
                         let spotifyCall = spotifyVolume.callEpoch
-                        let sent = try await voice.setAudio(action, beforeShortcut: { try permission.check() }, onRecognized: { self.feedback.play(.microphoneDetected) })
+                        let sent = try await voice.setAudio(channel, beforeShortcut: { try permission.check() }, onRecognized: { self.feedback.play(.microphoneDetected) })
                         guard generation == token else { return }
                         guard sent else { finishCommand(id, .failedBeforeDispatch); continue }
                         finishCommand(id, .submitted)
                         error = nil
-                        if action.controlsSpeakers { spotifyVolume.outputPhraseSent(action.targetMuted, in: spotifyCall) }
-                        else { spotifyVolume.microphonePhraseSent(action.targetMuted, in: spotifyCall) }
+                        if channel.controlsSpeakers { spotifyVolume.outputPhraseSent(channel.targetMuted, in: spotifyCall) }
+                        else { spotifyVolume.microphonePhraseSent(channel.targetMuted, in: spotifyCall) }
                         feedback.play(slot.cue) // Acknowledge dispatch; the native mute state remains unknown.
                         showListening()
-                        lastEvent = action.shortcutSentMessage
+                        lastEvent = channel.shortcutSentMessage
                     }
                 } catch is CancellationError {
                     return

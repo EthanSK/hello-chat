@@ -154,6 +154,10 @@ import Darwin
             }
             let callKey = thread.uuidString.lowercased() + ":" + session.uuidString.lowercased()
             let claim = arguments[8] == "claim"
+            // OI-187: a combined Chat request can be partly applied while its receipt is missing or
+            // failed. Only H Chat's own read-first owner may act on it, so a claim is answered as
+            // a check and never grants a fallback. — Claude Opus 5.5
+            let fallbackAllowed = claim && VoiceAudioPhrase(rawValue: action)?.chatTargetMuted == nil
             if claim {
                 let current = VoicePeerControl.localStatus()
                 guard current.status == .active, current.call?.thread == thread, current.call?.session == session
@@ -161,7 +165,7 @@ import Darwin
             }
             do {
                 print(try SpokenCommandJournal.shared.decide(action: action, target: target, session: callKey,
-                    frame: frame, from: from, through: through, allowFallback: claim))
+                    frame: frame, from: from, through: through, allowFallback: fallbackAllowed))
             } catch { print("journalUnavailable"); exit(1) }
             return
         }
@@ -1359,6 +1363,9 @@ private extension PhraseSlot {
         case .unmutePhrase: return "Turns the microphone back on in the current Codex Voice call."
         case .silentPhrase, .silencePhrase: return "Mutes the sound coming from the current Codex Voice call. Other Mac audio isn’t changed."
         case .unsilencePhrase: return "Turns sound back on in the current Codex Voice call."
+        // OI-187 drafts by Claude Opus 5.5, pending the Sonnet tooltip pass.
+        case .muteChatPhrase: return "Mutes both the microphone and the sound in the current Codex Voice call. Each is checked first, so one that’s already muted stays as it is. Other Mac audio isn’t changed."
+        case .unmuteChatPhrase: return "Turns the microphone and the sound back on in the current Codex Voice call. Each is checked first, so one that’s already on stays as it is."
         case .pauseVideoPhrase: return "Pauses the browser video through Agent Flow."
         case .playVideoPhrase: return "Resumes the browser video through Agent Flow."
         case .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase: return "Jumps back in the browser video through Agent Flow. Say a phrase followed by a number of seconds."

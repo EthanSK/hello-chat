@@ -810,7 +810,8 @@ import XCTest
         await settle()
         for _ in 0..<2 { XCTAssertTrue(model.commandFixtureFrame(mixed, timings: mixedSpans, finalized: true)) }
         await settle()
-        check("mixed", expected: ["muteMicrophone", "nextTrackPhrase"])
+        // OI-187: “Mute chat” is now the combined command's own receipt key.
+        check("mixed", expected: ["muteChatPhrase", "nextTrackPhrase"])
         if model.busy { problems.append("mixed: busy was left set") }
         // 2. Two back-to-back frames of one turn: the second adds a different audio action.
         let first = "Mute chat", second = "Mute chat silence chat"
@@ -818,7 +819,7 @@ import XCTest
         XCTAssertTrue(model.commandFixtureFrame(second, timings: Self.spans(second)))
         XCTAssertTrue(model.commandFixtureFrame(second, timings: Self.spans(second), finalized: true))
         await settle()
-        check("same turn", expected: ["muteMicrophone", "nextTrackPhrase", "muteMicrophone", "silenceSpeakers"])
+        check("same turn", expected: ["muteChatPhrase", "nextTrackPhrase", "muteChatPhrase", "silenceSpeakers"])
         if model.busy { problems.append("same turn: busy was left set") }
         // 3. Expired admission: the frame's live deadline has already passed.
         let expired = "Unmute chat"
@@ -826,14 +827,14 @@ import XCTest
         XCTAssertTrue(model.commandFixtureFrame(expired, reset: true, timings: Self.spans(expired), finalized: true,
             capturedAt: now - 30, inputAudioTime: Self.spans(expired).last?.end, liveDeadline: now - 20))
         await settle()
-        check("expired", expected: ["muteMicrophone", "nextTrackPhrase", "muteMicrophone", "silenceSpeakers"])
+        check("expired", expected: ["muteChatPhrase", "nextTrackPhrase", "muteChatPhrase", "silenceSpeakers"])
         if model.busy { problems.append("expired: busy was left set") }
         // 4. Busy discard: the occurrence is consumed, never queued, and starts nothing.
         if !model.commandFixtureBusy(true) { problems.append("busy could not be held on the armed model") }
         let held = "Silence chat"
         XCTAssertTrue(model.commandFixtureFrame(held, reset: true, timings: Self.spans(held), finalized: true))
         await settle()
-        check("busy", expected: ["muteMicrophone", "nextTrackPhrase", "muteMicrophone", "silenceSpeakers"])
+        check("busy", expected: ["muteChatPhrase", "nextTrackPhrase", "muteChatPhrase", "silenceSpeakers"])
         _ = model.commandFixtureBusy(false)
         let teardown = await teardownProblems(row, runs: runs)
         problems += teardown.problems

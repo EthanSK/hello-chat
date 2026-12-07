@@ -91,20 +91,21 @@ import Foundation
             check(!restore.poll(at: 2, phrase: unsilence.text, similar: true, rejectNegated: true, patterns: [unsilence]),
                   "Repeating the unchanged recognition never restores the speaker twice")
         }
-        func detectedAudio(_ utterance: String, finalized: Bool, timed: Bool = false, similar: Bool = false) -> [VoiceAudioAction] {
+        // OI-187: every spoken audio owner, including the combined Mute Chat / Unmute Chat.
+        func detectedAudio(_ utterance: String, finalized: Bool, timed: Bool = false, similar: Bool = false) -> [VoiceAudioPhrase] {
             let timings = PhraseMatcher.words(utterance).enumerated().map {
                 (word: $0.element, start: Double($0.offset) * 0.2, end: Double($0.offset) * 0.2 + 0.15)
             }
             // Use the same enabled owners for every channel: the complete microphone target
             // must beat its short speaker prefix. Fixture correction found and fixed by
             // GPT-6.1 Sol. — GPT-6.1 Sol
-            let allPatterns = VoiceAudioAction.allCases.flatMap { action in
+            let allPatterns = VoiceAudioPhrase.allCases.flatMap { action in
                 action.slots.flatMap { slot in active.phrases(for: slot).map {
                     PhrasePattern(slot: slot, text: $0, similar: similar, dictionaries: configured)
                 } }
             }
             let sequence = DirectCommandSequence(text: utterance, timings: timed ? timings : nil, patterns: allPatterns)
-            return VoiceAudioAction.allCases.filter { action in
+            return VoiceAudioPhrase.allCases.filter { action in
                 let patterns = action.slots.flatMap { slot in
                     active.phrases(for: slot).map {
                         PhrasePattern(slot: slot, text: $0, similar: similar, dictionaries: configured)
@@ -185,9 +186,11 @@ import Foundation
             check(detectedAudio(phrase, finalized: false, timed: true, similar: true) == [.unsilenceSpeakers],
                   "Existing un-shut-up spellings still win over the embedded mute phrase: " + phrase)
         }
-        check(detectedAudio("Unmute Chat", finalized: true) == [.unmuteMicrophone], "Unmute Chat stays on the microphone")
-        check(detectedAudio("Unmute. Chat", finalized: true) == [.unmuteMicrophone], "Punctuation does not redirect microphone restore")
-        check(detectedAudio("Mute Chat", finalized: true) == [.muteMicrophone], "Mute Chat stays on the microphone")
+        check(detectedAudio("Unmute Chat", finalized: true) == [.unmuteChat], "Unmute Chat is the combined command and owns its bare Unmute")
+        check(detectedAudio("Unmute. Chat", finalized: true) == [.unmuteChat], "Punctuation does not redirect the combined restore")
+        check(detectedAudio("Mute Chat", finalized: true) == [.muteChat], "Mute Chat is the combined command")
+        check(detectedAudio("Mute mic", finalized: true) == [.muteMicrophone] && detectedAudio("Unmute mic", finalized: true) == [.unmuteMicrophone],
+              "The mic phrases stay microphone-only")
         check(detectedAudio("Mute speakers", finalized: true) == [.silenceSpeakers], "Mute speakers stays on the Voice output")
         for phrase in ["Don't unmute", "I said unmute", "Unmute my microphone", "Unmute the TV"] {
             check(detectedAudio(phrase, finalized: true) == [.unsilenceSpeakers], "A finalized configured bare restore counts amid surrounding words: " + phrase)
@@ -198,7 +201,7 @@ import Foundation
         var shortRestore = StandaloneWake()
         shortRestore.audio(level: 0.2, seconds: 0.1)
         let shortSequence = DirectCommandSequence(text: "Unmute", patterns: shortRestorePatterns + [
-            PhrasePattern(slot: .unmutePhrase, text: "Unmute chat", similar: false, dictionaries: configured)])
+            PhrasePattern(slot: .unmuteChatPhrase, text: "Unmute chat", similar: false, dictionaries: configured)])
         shortRestore.update("Unmute", at: 1, commandSequence: shortSequence)
         check(!shortRestore.poll(at: 1, phrase: "Unsilence Chat", similar: false, patterns: shortRestorePatterns),
               "Streaming partial waits for its existing recognition boundary")

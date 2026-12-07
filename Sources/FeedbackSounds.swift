@@ -81,6 +81,10 @@ extension AVAudioPlayer: FeedbackPlayback {}
         case switchApp = "SwitchApp", openApp = "OpenApp", zoomIn = "ZoomIn", zoomOut = "ZoomOut", showVoice = "ShowVoice", showTranscription = "ShowTranscription"
         case showChat = "ShowChat"
         case switchInput = "SwitchInput"
+        // OI-187: the combined Chat commands own new cue identities and preference keys, so a
+        // microphone-only sound choice is never shared. Assets come from
+        // scripts/make-feedback-sounds.py. — Claude Opus 5.5
+        case chatMuted = "ChatMuted", chatUnmuted = "ChatUnmuted"
     }
     // Bundled non-slot defaults stay typed. Named custom actions instead own
     // stable recipes in CustomCommandSound.Store; the old CustomScript asset
@@ -261,6 +265,8 @@ extension PhraseSlot {
         case .silentPhrase: return .silent
         case .silencePhrase: return .speakersMuted
         case .unsilencePhrase: return .speakersUnmuted
+        case .muteChatPhrase: return .chatMuted
+        case .unmuteChatPhrase: return .chatUnmuted
         case .pauseVideoPhrase: return .videoPaused
         case .playVideoPhrase: return .videoPlayed
         case .rewindVideoPhrase: return .rewind
@@ -292,7 +298,7 @@ extension PhraseSlot {
     var soundTitle: String {
         // The phrase editor groups these together; keep their existing sound choices distinct.
         switch self {
-        case .mutePhrase, .unmutePhrase, .unsilencePhrase: return action.settingsTitle
+        case .mutePhrase, .unmutePhrase, .unsilencePhrase, .muteChatPhrase, .unmuteChatPhrase: return action.settingsTitle
         case .silentPhrase: return "Silent (Codex Voice speakers)"
         case .silencePhrase: return "Silence (Codex Voice speakers)"
         default: break

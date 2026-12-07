@@ -3,13 +3,22 @@
 // Pure inputs and a disposable defaults suite only: no microphone, Voice call or key event.
 import Foundation
 
+// Capture real write boundaries in this one UUID suite only. No host settings or crash needed.
+private final class RecordingPhraseDefaults: UserDefaults {
+    var observeWrite: (() -> Void)?
+    override func set(_ value: Any?, forKey key: String) {
+        super.set(value, forKey: key)
+        observeWrite?()
+    }
+}
+
 @main enum PhraseListTests {
     static func main() {
         var checks = 0
         func check(_ condition: Bool, _ message: String) { precondition(condition, message); checks += 1 }
 
         let suite = "HelloChat-PhraseDefaults-\(UUID().uuidString)"
-        let savedDefaults = UserDefaults(suiteName: suite)!
+        let savedDefaults = RecordingPhraseDefaults(suiteName: suite)!
         defer { savedDefaults.removePersistentDomain(forName: suite) }
         savedDefaults.set(["switchAppPhrase": ["Jump to"], "openAppPhrase": ["Launch app"], "futurePhrase": ["Keep me"]], forKey: PhraseList.defaultsKey)
         PhraseList.seedDefaults(in: savedDefaults)
@@ -26,19 +35,22 @@ import Foundation
             check(detector.poll(at: 1, phrase: slot.defaultText, similar: false, rejectNegated: true, ending: slot.ending, patterns: patterns), "A reported complete default row follows the literal rule")
         }
         check((savedDefaults.dictionary(forKey: PhraseList.defaultsKey)?["futurePhrase"] as? [String]) == ["Keep me"], "Future-build preferences survive seeding")
-        check(seeded[.mutePhrase] == ["Mute mic"] && seeded[.silentPhrase] == ["Silent Chat", "Mute speakers", "Silent speakers", "Silent speaker", "Shush"], "New installs keep the former primary and mute aliases")
+        // OI-187: Mute Chat is now its own combined command; the microphone row's stock text is Mute mic.
+        check(seeded[.mutePhrase] == nil && savedDefaults.string(forKey: "mutePhrase") == "Mute mic"
+              && savedDefaults.string(forKey: "muteChatPhrase") == "Mute Chat"
+              && seeded[.silentPhrase] == ["Silent Chat", "Mute speakers", "Silent speakers", "Silent speaker", "Shush"], "New installs keep the mute aliases; Mute Chat has its own row")
         check(PhraseAction.allCases.filter { $0.settingsTitle.hasSuffix(" (Codex Voice)") } == [.muteMicrophone, .unmuteMicrophone, .setSpeed], "Microphone and speed keep their scope; the renamed Voice rows use Ethan's exact titles")
         let configuration = PhraseConfiguration(rows: Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.map {
             ($0, [$0.savedValue(in: savedDefaults)] + (seeded[$0] ?? []))
         }))
-        for (utterance, expected) in [("mute mic", VoiceAudioAction.muteMicrophone), ("mute speakers", .silenceSpeakers),
+        for (utterance, expected) in [("mute mic", VoiceAudioPhrase.muteMicrophone), ("mute speakers", .silenceSpeakers),
                                       ("Silent speakers", .silenceSpeakers), ("Silent speaker", .silenceSpeakers),
                                       ("Silence speakers", .silenceSpeakers), ("Silence speaker", .silenceSpeakers),
                                       ("Unsilent speakers", .unsilenceSpeakers), ("Unsilent speaker", .unsilenceSpeakers),
                                       ("Unsilence speakers", .unsilenceSpeakers), ("Unsilence speaker", .unsilenceSpeakers),
-                                      ("mute chat", .muteMicrophone), ("silent chat", .silenceSpeakers), ("silence chat", .silenceSpeakers)] {
+                                      ("mute chat", .muteChat), ("silent chat", .silenceSpeakers), ("silence chat", .silenceSpeakers)] {
             for similar in [false, true] {
-                let actions = VoiceAudioAction.allCases.filter { action in
+                let actions = VoiceAudioPhrase.allCases.filter { action in
                     let patterns = action.slots.flatMap { slot in configuration.phrases(for: slot).map {
                         PhrasePattern(slot: slot, text: $0, similar: similar, dictionaries: .init())
                     } }
@@ -63,6 +75,8 @@ import Foundation
         PhraseList.seedDefaults(in: savedDefaults)
         let upgraded = PhraseList.decode(savedDefaults.object(forKey: PhraseList.defaultsKey))
         check(upgraded[.zoomInPhrase] == ["Mute-mic"] && upgraded[.silentPhrase] == ["Silent Chat", "Mute speakers", "Silent speakers", "Silent speaker", "Shush"] && upgraded[.wakePhrase] == ["Start chat"] && upgraded[.mutePhrase] == nil, "Upgrade respects existing ownership and deleted old defaults")
+        check(savedDefaults.string(forKey: "mutePhrase") == "" && savedDefaults.string(forKey: "muteChatPhrase") == "Mute Chat",
+              "The new microphone stock text never takes a phrase another command owns")
         savedDefaults.set(["zoomInPhrase": ["Mute-mic"]], forKey: PhraseList.defaultsKey)
         PhraseList.seedDefaults(in: savedDefaults)
         check(PhraseList.decode(savedDefaults.object(forKey: PhraseList.defaultsKey))[.silentPhrase] == nil, "Removed mute alias stays removed")
@@ -78,6 +92,8 @@ import Foundation
         PhraseList.seedDefaults(in: savedDefaults)
         let speakerUpgrade = PhraseList.decode(savedDefaults.object(forKey: PhraseList.defaultsKey))
         check(speakerUpgrade[.unmutePhrase] == ["Unmute"], "Do not take over a saved microphone unmute alias")
+        check(savedDefaults.string(forKey: "unmutePhrase") == "Unmute mic" && savedDefaults.string(forKey: "unmuteChatPhrase") == "Unmute Chat",
+              "The old Unmute Chat spellings included Unmute mic, so the microphone keeps it as its row")
         check(speakerUpgrade[.unsilencePhrase]?.first == "Restore Voice audio"
               && speakerUpgrade[.unsilencePhrase]?.contains("Unmute") == false
               && speakerUpgrade[.unsilencePhrase]?.contains("Unmute speaker") == true,
@@ -103,6 +119,225 @@ import Foundation
               && settingsGroups.contains([.pauseMusicPhrase]) && settingsGroups.contains([.playMusicPhrase])
               && settingsGroups.contains([.rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase]),
               "Speaker silence and rewind share their own panels, while Play and Pause music have separate panels")
+
+        // Chat audio split (OI-187): Mute Chat / Unmute Chat move to the combined command once,
+        // before any other seed; microphone forms and unknown spellings stay. — Claude Opus 5.5
+        func spellings() -> [String: [String]] { savedDefaults.dictionary(forKey: "phraseDictionaries") as? [String: [String]] ?? [:] }
+        func domain() -> NSDictionary { NSDictionary(dictionary: savedDefaults.persistentDomain(forName: suite) ?? [:]) }
+        savedDefaults.removePersistentDomain(forName: suite)
+        check(PhraseList.seedDefaults(in: savedDefaults).isEmpty, "A fresh install has nothing to refuse")
+        let fresh = PhraseList.decode(savedDefaults.object(forKey: PhraseList.defaultsKey))
+        check(savedDefaults.string(forKey: "mutePhrase") == "Mute mic" && savedDefaults.string(forKey: "unmutePhrase") == "Unmute mic"
+              && savedDefaults.string(forKey: "muteChatPhrase") == "Mute Chat" && savedDefaults.string(forKey: "unmuteChatPhrase") == "Unmute Chat"
+              && [PhraseSlot.mutePhrase, .unmutePhrase, .muteChatPhrase, .unmuteChatPhrase].allSatisfy { fresh[$0] == nil }
+              && !spellings().keys.contains { $0.hasPrefix("mute") || $0.hasPrefix("unmute") }
+              && savedDefaults.bool(forKey: PhraseList.chatAudioMigrationKey),
+              "Fresh install: mic rows for the microphone, Chat rows for the combined command, no duplicate rows or saved stock lists")
+        let freshDomain = domain()
+        check(PhraseList.seedDefaults(in: savedDefaults).isEmpty && domain() == freshDomain, "A fresh install's second launch changes nothing")
+
+        // An established 1240-style setup: stock Mute Chat with an added Mute mic row, and an
+        // explicit Unmute Chat list that mixes Chat, mic and unknown spellings.
+        savedDefaults.removePersistentDomain(forName: suite)
+        for flag in ["phraseDefaults20261115", "voiceStartEndAliases20261122", "mutePhraseDefaults20261118"] { savedDefaults.set(true, forKey: flag) }
+        savedDefaults.set(["mutePhrase": ["Mute mic"], "futurePhrase": ["Keep me"]], forKey: PhraseList.defaultsKey)
+        savedDefaults.set(["unmutePhrase": ["Unmute Chatt", "Unmute mic", "Unmute Mike", "Unmute moot"], "futureKey": ["Keep"]], forKey: "phraseDictionaries")
+        check(PhraseList.seedDefaults(in: savedDefaults).isEmpty, "Nothing to refuse")
+        let established = PhraseList.decode(savedDefaults.object(forKey: PhraseList.defaultsKey))
+        check(savedDefaults.string(forKey: "mutePhrase") == "Mute mic" && established[.mutePhrase] == nil
+              && savedDefaults.string(forKey: "muteChatPhrase") == "Mute Chat" && established[.muteChatPhrase] == nil,
+              "Mute Chat moves; the existing Mute mic row becomes the microphone row, not a duplicate")
+        check(savedDefaults.string(forKey: "unmutePhrase") == "Unmute mic" && savedDefaults.string(forKey: "unmuteChatPhrase") == "Unmute Chat"
+              && spellings()["unmuteChatPhrase"] == ["Unmute Chatt"] && spellings()["unmutePhrase"] == ["Unmute Mike", "Unmute moot"],
+              "A mixed explicit list splits: Chat spellings move; mic and unknown spellings stay with the microphone")
+        check((savedDefaults.dictionary(forKey: PhraseList.defaultsKey)?["futurePhrase"] as? [String]) == ["Keep me"] && spellings()["futureKey"] == ["Keep"],
+              "Unknown preference keys survive the split")
+        let establishedDomain = domain()
+        check(PhraseList.seedDefaults(in: savedDefaults).isEmpty && domain() == establishedDomain, "The split runs once; a second launch changes nothing")
+
+        // Custom rows and explicit off choices.
+        savedDefaults.removePersistentDomain(forName: suite)
+        savedDefaults.set("Quiet mic", forKey: "mutePhrase")
+        savedDefaults.set(["mutePhrase": ["Mute Chat", "Mute chad", "Hush mic"]], forKey: PhraseList.defaultsKey)
+        savedDefaults.set(["mutePhrase"], forKey: CommandAvailability.preferenceKey)
+        savedDefaults.set(["mutePhrase"], forKey: CommandPlurals.preferenceKey)
+        savedDefaults.set(false, forKey: CommandRepetition.preferencePrefix + "mutePhrase")
+        savedDefaults.set("off", forKey: "commandSound.MicrophoneMuted")
+        PhraseList.seedDefaults(in: savedDefaults)
+        let custom = PhraseList.decode(savedDefaults.object(forKey: PhraseList.defaultsKey))
+        check(savedDefaults.string(forKey: "mutePhrase") == "Quiet mic" && custom[.mutePhrase] == ["Hush mic"]
+              && savedDefaults.string(forKey: "muteChatPhrase") == "Mute Chat" && custom[.muteChatPhrase] == ["Mute chad"],
+              "A custom microphone row stays; only Chat forms move, in their order")
+        check(Set(savedDefaults.stringArray(forKey: CommandAvailability.preferenceKey) ?? []) == ["mutePhrase", "muteChatPhrase"]
+              && Set(savedDefaults.stringArray(forKey: CommandPlurals.preferenceKey) ?? []) == ["mutePhrase", "muteChatPhrase"]
+              && savedDefaults.object(forKey: CommandRepetition.preferencePrefix + "muteChatPhrase") as? Bool == false
+              && savedDefaults.string(forKey: "commandSound.ChatMuted") == "off"
+              && savedDefaults.object(forKey: CommandRepetition.preferencePrefix + "unmuteChatPhrase") == nil
+              && savedDefaults.object(forKey: "commandSound.ChatUnmuted") == nil,
+              "Off choices carry to the command that receives the moved words; nothing else gains one")
+
+        // A cleared microphone row: its deleted words are not recreated anywhere.
+        savedDefaults.removePersistentDomain(forName: suite)
+        savedDefaults.set("", forKey: "mutePhrase")
+        PhraseList.seedDefaults(in: savedDefaults)
+        check(savedDefaults.string(forKey: "mutePhrase") == "" && savedDefaults.string(forKey: "muteChatPhrase") == ""
+              && PhraseList.decode(savedDefaults.object(forKey: PhraseList.defaultsKey))[.muteChatPhrase] == nil,
+              "An explicit empty microphone row stays empty, and Mute Chat starts empty")
+
+        // A speaker destination would claim Mute Chat: refuse that pair and keep the old microphone words.
+        savedDefaults.removePersistentDomain(forName: suite)
+        savedDefaults.set(true, forKey: "mutePhraseDefaults20261118")
+        let refusedSplits = PhraseList.seedDefaults(in: savedDefaults, conflictsWithSpeaker: { $0.text == "Mute Chat" })
+        check(refusedSplits == ["muteChatPhrase"] && savedDefaults.string(forKey: "mutePhrase") == "Mute Chat"
+              && savedDefaults.string(forKey: "muteChatPhrase") == ""
+              && spellings()["mutePhrase:mutechat"]?.contains("Mute Chatt") == true
+              && savedDefaults.string(forKey: "unmuteChatPhrase") == "Unmute Chat",
+              "A refused pair keeps the microphone's Mute Chat words and spellings; the other pair still splits")
+        check(PhraseList.seedDefaults(in: savedDefaults).isEmpty, "A refused pair is reported once")
+
+        // A later build already saved its own Chat row: that pair is left alone.
+        savedDefaults.removePersistentDomain(forName: suite)
+        savedDefaults.set("Hush both", forKey: "muteChatPhrase")
+        PhraseList.seedDefaults(in: savedDefaults)
+        check(savedDefaults.string(forKey: "muteChatPhrase") == "Hush both" && savedDefaults.object(forKey: "mutePhrase") == nil
+              && savedDefaults.string(forKey: "unmuteChatPhrase") == "Unmute Chat",
+              "An existing Chat row skips its own pair only")
+
+        // OI-187 restart contract. Cut after every observed write, including both primary
+        // writes and the earlier shared dictionary write. Every restart must converge exactly.
+        savedDefaults.removePersistentDomain(forName: suite)
+        let aliasKey = PhraseList.defaultsKey, dictKey = "phraseDictionaries"
+        let marker = PhraseList.chatAudioMigrationKey
+        let before: [String: Any] = [
+            "mutePhraseDefaults20261118": true, "mutePhrase": "Mute Chat",
+            aliasKey: ["mutePhrase": ["Mute mic", "Mute chad", "Hush my mic"], "futureRow": ["Future"]],
+            dictKey: ["mutePhrase": ["Mute Chatt", "Mute extra"], "mutePhrase:mutemic": [String](),
+                      "unmutePhrase": ["Unmute mic", "Unmute chad", "Unmute special"], "unknown": ["Other"]],
+            CommandAvailability.preferenceKey: ["mutePhrase", "futureAction"], CommandPlurals.preferenceKey: ["unmutePhrase"],
+            "repeatCount.mutePhrase": false, "repeatCount.unmutePhrase": false, "repeatCount.unmuteChatPhrase": true,
+            "commandSound.MicrophoneMuted": "off", "commandSound.MicrophoneUnmuted": "off",
+            "commandSound.ChatUnmuted": "chosen", "soundEffectsVolume": 0.37, "futureKey": 37
+        ]
+        savedDefaults.setPersistentDomain(before, forName: suite)
+        var cuts: [[String: Any]] = []
+        savedDefaults.observeWrite = { [weak savedDefaults] in
+            guard let state = savedDefaults?.persistentDomain(forName: suite), state[marker] is [String: Any] else { return }
+            cuts.append(state)
+        }
+        PhraseList.seedDefaults(in: savedDefaults)
+        savedDefaults.observeWrite = nil
+        let reference = domain()
+        check(cuts.count >= 9 && cuts.first?["mutePhrase"] as? String == "Mute Chat"
+              && cuts.last?["unmuteChatPhrase"] as? String == "Unmute Chat", "Real projected writes were observed through the last primary")
+        check(spellings()["mutePhrase"] == [] && spellings()["muteChatPhrase"] == ["Mute Chatt"]
+              && spellings()["unmutePhrase"] == ["Unmute special"] && spellings()["unmuteChatPhrase"] == ["Unmute chad"],
+              "An empty microphone dictionary stays empty, and mixed explicit lists keep their owners")
+        check(PhraseList.decode(savedDefaults.object(forKey: aliasKey))[.mutePhrase] == ["Hush my mic", "Mute extra"]
+              && savedDefaults.string(forKey: "commandSound.ChatUnmuted") == "chosen"
+              && savedDefaults.bool(forKey: "repeatCount.unmuteChatPhrase")
+              && savedDefaults.double(forKey: "soundEffectsVolume") == 0.37 && savedDefaults.integer(forKey: "futureKey") == 37,
+              "Explicit Chat overrides, exact aliases, gain and unrelated settings survive")
+        check(!CommandAvailability.load(from: savedDefaults).isEnabled(PhraseSlot.muteChatPhrase)
+              && !CommandPlurals.load(from: savedDefaults).isEnabled(PhraseSlot.unmuteChatPhrase),
+              "The first post-seed projection honors disabled and singular-only choices")
+        for (index, cut) in cuts.enumerated() {
+            savedDefaults.setPersistentDomain(cut, forName: suite)
+            check(PhraseList.seedDefaults(in: savedDefaults).isEmpty && domain() == reference,
+                  "An interruption after projected write \(index) converges to the exact same domain")
+        }
+        savedDefaults.setPersistentDomain(cuts.last!, forName: suite)
+        savedDefaults.set("Quiet both", forKey: "muteChatPhrase")
+        savedDefaults.set("newChoice", forKey: "commandSound.ChatMuted")
+        var editedLists = spellings()
+        editedLists["muteChatPhrase"] = []
+        editedLists["futureEdit"] = ["Keep"]
+        savedDefaults.set(editedLists, forKey: dictKey)
+        PhraseList.seedDefaults(in: savedDefaults)
+        check(savedDefaults.string(forKey: "muteChatPhrase") == "Quiet both" && spellings()["muteChatPhrase"] == []
+              && spellings()["futureEdit"] == ["Keep"] && savedDefaults.string(forKey: "commandSound.ChatMuted") == "newChoice",
+              "A later explicit primary, empty dictionary, sound and unrelated list survive resume")
+        savedDefaults.setPersistentDomain(cuts.last!, forName: suite)
+        check(PhraseList.seedDefaults(in: savedDefaults, customPhrases: ["Please mute chad now"]) == ["muteChatPhrase"]
+              && savedDefaults.string(forKey: "muteChatPhrase") == "" && savedDefaults.string(forKey: "mutePhrase") == "Mute Chat",
+              "Recompute against a new script owner after interruption, instead of finishing an unsafe projection")
+        savedDefaults.setPersistentDomain(before, forName: suite)
+        savedDefaults.set("Mute Chat", forKey: "muteChatPhrase")
+        PhraseList.seedDefaults(in: savedDefaults)
+        check(domain() == reference, "An unjournaled Chat primary alone cannot suppress companion writes")
+        savedDefaults.setPersistentDomain(before, forName: suite)
+        savedDefaults.set("Mute Chat", forKey: "muteChatPhrase")
+        savedDefaults.set("Mute mic", forKey: "mutePhrase")
+        savedDefaults.set(["mutePhrase": ["Mute mic"]], forKey: aliasKey)
+        PhraseList.seedDefaults(in: savedDefaults)
+        check(spellings()["muteChatPhrase"] == ["Mute Chatt"] && spellings()["mutePhrase"] == []
+              && PhraseList.decode(savedDefaults.object(forKey: aliasKey))[.mutePhrase] == ["Mute extra"],
+              "Both old unjournaled primary writes do not lose the old dictionary or duplicate the microphone alias")
+        savedDefaults.removePersistentDomain(forName: suite)
+        savedDefaults.set(["zoomInPhrase": ["Mute Chatt"]], forKey: dictKey)
+        check(PhraseList.seedDefaults(in: savedDefaults) == ["muteChatPhrase"]
+              && savedDefaults.string(forKey: "muteChatPhrase") == "" && spellings()["zoomInPhrase"] == ["Mute Chatt"],
+              "A competing spelling cannot lose to the new combined owner")
+        savedDefaults.removePersistentDomain(forName: suite)
+        check(PhraseList.seedDefaults(in: savedDefaults, customPhrases: ["mutechat", "Unmute mic"]).contains("muteChatPhrase")
+              && savedDefaults.string(forKey: "unmutePhrase") == "", "Compact script names and microphone promotions keep their script owner")
+        savedDefaults.removePersistentDomain(forName: suite)
+        check(PhraseList.seedDefaults(in: savedDefaults, customPhrases: nil).count == 2
+              && savedDefaults.string(forKey: "unmuteChatPhrase") == "", "Unreadable scripts never authorize a combined trigger")
+        check(!savedDefaults.bool(forKey: marker), "Unknown registry ownership does not complete the migration")
+        _ = PhraseList.seedDefaults(in: savedDefaults, customPhrases: [])
+        check(savedDefaults.bool(forKey: marker) && savedDefaults.string(forKey: "unmuteChatPhrase") == "Unmute Chat",
+              "A later validated registry completes only the retained projection, without mistaking it for a user deletion")
+        savedDefaults.removePersistentDomain(forName: suite)
+        check(PhraseList.seedDefaults(in: savedDefaults) { $0.text == "Unmute Chatt" } == ["unmuteChatPhrase"],
+              "A speaker conflict with an effective spelling is checked before moving a trigger")
+
+        savedDefaults.removePersistentDomain(forName: suite)
+        savedDefaults.set("Mute Chat", forKey: "muteChatPhrase")
+        savedDefaults.set("Mute mic", forKey: "mutePhrase")
+        savedDefaults.set(["mutePhrase": [String](), "muteChatPhrase": ["Mute both please"]], forKey: dictKey)
+        savedDefaults.set(["mutePhrase"], forKey: CommandAvailability.preferenceKey)
+        PhraseList.seedDefaults(in: savedDefaults)
+        check(spellings()["mutePhrase"] == [] && spellings()["muteChatPhrase"] == ["Mute both please"]
+              && !CommandAvailability.load(from: savedDefaults).isEnabled(PhraseSlot.muteChatPhrase),
+              "An interrupted legacy writer after dictionary commit keeps edited Chat and explicit empty mic lists and finishes opt-outs")
+        savedDefaults.removePersistentDomain(forName: suite)
+        savedDefaults.set("Mute Chatt", forKey: "zoomInPhrase")
+        check(PhraseList.seedDefaults(in: savedDefaults) == ["muteChatPhrase"]
+              && savedDefaults.string(forKey: "zoomInPhrase") == "Mute Chatt", "Exact rows also own words withheld by projected spellings")
+        savedDefaults.removePersistentDomain(forName: suite)
+        savedDefaults.set(["zoomOutPhrase": ["Mute Mike"]], forKey: dictKey)
+        PhraseList.seedDefaults(in: savedDefaults)
+        check(savedDefaults.string(forKey: "mutePhrase") == "Mute mic" && spellings()["mutePhrase"]?.contains("Mute Mike") == false
+              && spellings()["zoomOutPhrase"] == ["Mute Mike"], "New mic stock spellings cannot steal another effective spelling")
+        savedDefaults.removePersistentDomain(forName: suite)
+        savedDefaults.set("", forKey: "mutePhrase")
+        savedDefaults.set(["mutePhrase": ["Mute Chat", "Mute mic"]], forKey: aliasKey)
+        savedDefaults.set(["mutePhrase": [String](), "mutePhrase:mutemic": [String]()], forKey: dictKey)
+        PhraseList.seedDefaults(in: savedDefaults)
+        check(savedDefaults.string(forKey: "mutePhrase") == "" && spellings()["mutePhrase"] == []
+              && spellings()["muteChatPhrase"] == [] && PhraseList.decode(savedDefaults.object(forKey: aliasKey))[.mutePhrase] == ["Mute mic"],
+              "A cleared microphone primary stays blank even with a live mic alias, two explicit empty lists and a Chat alias")
+        savedDefaults.removePersistentDomain(forName: suite)
+        savedDefaults.set(["muteChatPhrase": [String](), "mutePhrase": [String](), "futureEmpty": [String]()], forKey: aliasKey)
+        savedDefaults.set("", forKey: "muteChatPhrase")
+        savedDefaults.set(["mutePhrase"], forKey: CommandAvailability.preferenceKey)
+        PhraseList.seedDefaults(in: savedDefaults)
+        let savedArrays = savedDefaults.dictionary(forKey: aliasKey) as? [String: [String]]
+        check(savedArrays?["muteChatPhrase"] == [] && savedArrays?["mutePhrase"] == [] && savedArrays?["futureEmpty"] == []
+              && savedDefaults.string(forKey: "muteChatPhrase") == "" && !CommandAvailability.load(from: savedDefaults).isEnabled(PhraseSlot.muteChatPhrase),
+              "Empty saved rows and unknown arrays survive later seed batches, and a saved Chat primary cannot skip an opt-out")
+        savedDefaults.removePersistentDomain(forName: suite)
+        savedDefaults.set(["mutePhrase": ["Mute Chad"]], forKey: aliasKey)
+        savedDefaults.set("My normal microphone", forKey: "mutePhrase")
+        savedDefaults.set(["mutePhrase:mutechad": ["Stop hearing me", "Mute Chatt"]], forKey: dictKey)
+        PhraseList.seedDefaults(in: savedDefaults)
+        check(savedDefaults.string(forKey: "mutePhrase") == "My normal microphone"
+              && savedDefaults.string(forKey: "muteChatPhrase") == "Mute Chad"
+              && spellings()["muteChatPhrase:mutechad"] == ["Mute Chatt"]
+              && spellings()["mutePhrase:mynormalmicrophone"] == ["Stop hearing me"],
+              "Moving a non-default Chat alias preserves the mic primary and re-keys only the matching spellings")
+
+        print("Checked \(cuts.count) interrupted Chat migration write boundaries")
 
         // Slash entry: trimmed pieces, empty pieces ignored, applied only at submit or focus loss.
         check(PhraseList.pieces("Open app / Switch app") == ["Open app", "Switch app"], "Typed example becomes two phrases")
@@ -166,7 +401,7 @@ import Foundation
         check(samePrimary.issue(.sleepPhrase, row: 0) == .conflict(.wakePhrase) && samePrimary.phrases(for: .sleepPhrase).isEmpty,
               "Matching main phrases keep the earlier rule: End is off until they differ")
         let extraClash = rows([.mutePhrase: ["Hush"], .unmutePhrase: ["hush"]])
-        check(extraClash.issue(.unmutePhrase, row: 1) == .conflict(.mutePhrase) && extraClash.phrases(for: .unmutePhrase) == ["Unmute Chat"],
+        check(extraClash.issue(.unmutePhrase, row: 1) == .conflict(.mutePhrase) && extraClash.phrases(for: .unmutePhrase) == ["Unmute mic"],
               "Opposite commands never share a phrase")
         let shared = rows([.silencePhrase: [PhraseSlot.silentPhrase.defaultText], .switchAppPhrase: ["Open app"], .wakePhrase: ["Hello chat"]])
         check(shared.issue(.silencePhrase, row: 1) == .duplicate(.silentPhrase) && shared.issue(.switchAppPhrase, row: 1) == .duplicate(.openAppPhrase)

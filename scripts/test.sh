@@ -111,7 +111,10 @@ swiftc -swift-version 5 -parse-as-library Sources/InputAudioLevel.swift Sources/
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/VoiceBridge.swift Sources/Diagnostics.swift Sources/SpotifyVolumeSession.swift Sources/VoiceCallMonitor.swift Sources/VoiceObserverRegistration.swift Sources/VoicePeerPriority.swift Sources/VoicePeerMailbox.swift Sources/VoiceChatReuse.swift Sources/CodexChatSpeed.swift Sources/CodexVoiceDraft.swift Sources/ModelBarVoiceSpeed.swift Sources/CodexConfigClient.swift Sources/CodexVoiceSpeed.swift Sources/NativeVoice.swift Tests/NativeVoiceTests.swift -o "$build_dir/NativeVoiceTests" -framework AppKit -framework ApplicationServices -framework CoreAudio -lsqlite3
 # Keep the real configuration protocol's diagnostics in the fixture's home.
 mkdir -p "$build_dir/native-test-home"
-CFFIXED_USER_HOME="${build_dir:A}/native-test-home" "$build_dir/NativeVoiceTests"
+CFFIXED_USER_HOME="${build_dir:A}/native-test-home" "$build_dir/NativeVoiceTests" | tee "$build_dir/NativeVoiceTests.log"
+# The owner's exact case-count assertion is the single expected-count source. Require its
+# actual run stamp too: a call accidentally nested in an optional helper must fail publication.
+grep -Eq '^Passed [1-9][0-9]* combined Chat fake-transport cases with injected time and no live ports$' "$build_dir/NativeVoiceTests.log"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/InputAudioLevel.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Sources/MicrophoneInputs.swift Sources/MicrophoneCapture.swift Sources/DockMonitor.swift Sources/ResourceUsage.swift Tests/InputPolicyTests.swift -o "$build_dir/InputPolicyTests" -framework AppKit -framework ApplicationServices -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework IOKit
 "$build_dir/InputPolicyTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/InputAudioLevel.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Sources/MicrophoneInputs.swift Sources/SystemInputSwitch.swift Sources/MicrophoneCapture.swift Sources/DockMonitor.swift Sources/ResourceUsage.swift Tests/InputSwitchTests.swift -o "$build_dir/InputSwitchTests" -framework AppKit -framework ApplicationServices -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework IOKit
@@ -200,7 +203,8 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/Command
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Tests/AppPathsTests.swift -o "$build_dir/AppPathsTests"
 "$build_dir/AppPathsTests"
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/Diagnostics.swift Sources/VoiceBridge.swift Tests/CodexDiscoveryTests.swift -o "$build_dir/CodexDiscoveryTests" -framework AppKit -framework ApplicationServices -framework CoreAudio
-"$build_dir/CodexDiscoveryTests"
+"$build_dir/CodexDiscoveryTests" | tee "$build_dir/CodexDiscoveryTests.log"
+grep -Eq '^Passed [1-9][0-9]* passive Chat audio collector fixtures; every AX/app port was injected and no UI write ran$' "$build_dir/CodexDiscoveryTests.log"
 python3 scripts/test-transcript-backup.py
 python3 scripts/test-release.py
 python3 scripts/test-command-test-product.py
