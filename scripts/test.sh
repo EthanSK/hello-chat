@@ -204,6 +204,7 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/Command
 python3 scripts/test-transcript-backup.py
 python3 scripts/test-release.py
 python3 scripts/test-command-test-product.py
+python3 scripts/test-speaker-owner-regressions.py
 python3 scripts/test-fetch-speech-models.py
 python3 scripts/test-prepare-site.py
 swiftc -swift-version 5 -parse-as-library Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/UpdateSafety.swift Tests/UpdateSafetyTests.swift -o "$build_dir/UpdateSafetyTests" -framework ApplicationServices

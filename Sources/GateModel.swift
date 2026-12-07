@@ -17,6 +17,20 @@ final class ShortcutDispatchRecord: @unchecked Sendable {
 }
 
 #if DEBUG
+// OI199 actual-owner witness: one constructor-validated execution mode may exercise only the
+// speaker queue with its required injected selector. Every other action stays at the sink, and
+// no armed or unarmed fixture can fall back to the native selector. Not a setting or global flag.
+// Owning tests: CommandRegressionIntegrationTests.testSpeakerOwner*. — GPT-6.1 Sol
+enum CommandFixtureExecution {
+    case sink
+    case speakerOutputOwner(select: @Sendable (String, SpeakerDestinationCommand?, Double?) async -> SpeakerSwitchOutcome)
+
+    func ownsSpeakerOutput(_ action: String) -> Bool {
+        guard case .speakerOutputOwner = self else { return false }
+        return action == HomeCommand.speakerOutput.id
+    }
+}
+
 // REGRESSION-ISOLATION: the no-live-capture, no-live-effect boundary of one command regression
 // model (Tests/AgentControlIntegration/CommandRegressionIntegrationTests.swift). It is armed on
 // that instance only, after its dispatch sink and before any frame, enable or phrase change, so
@@ -59,6 +73,7 @@ final class CommandFixtureIsolation { // Main-actor use only, through its GateMo
     // Starts are recorded whether or not sound effects are on. — Claude Opus 5.5
     fileprivate(set) var lifecycle: [(event: String, action: String, root: UUID)] = []
     fileprivate(set) var startCues: [(action: String, cue: String?, root: UUID)] = []
+    fileprivate(set) var speakerOwnerInvocations = 0
 }
 #endif
 
@@ -135,11 +150,13 @@ struct CommandFixtureDependencies {
 }
 
 extension GateModel {
-    // nil (nothing constructed) when the process environment no longer validates as the very
-    // profile the construction token was issued for.
+    // nil (nothing constructed) for an absent token or when the process environment no longer
+    // validates as the profile the token was issued for. Optionality permits the negative witness;
+    // it never supplies a default construction or execution mode. — Claude Opus 5.5; GPT-6.1 Sol
     static func commandFixture(_ dependencies: CommandFixtureDependencies,
-                               construction: CommandFixtureConstruction) -> GateModel? {
-        guard let current = try? CommandFixtureProfile.validate(requireFreshReceipt: false),
+                               construction: CommandFixtureConstruction?) -> GateModel? {
+        guard let construction,
+              let current = try? CommandFixtureProfile.validate(requireFreshReceipt: false),
               current == construction.profile, current.derivedPathsOutsideProfile().isEmpty else { return nil }
         var owners = GateModelOwners()
         owners.voiceCalls = dependencies.voiceCalls
@@ -589,9 +606,10 @@ extension GateModel {
                         self?.beginSpokenAttempt(root, cue: startCue)
                     }) { [weak self] step in
 #if DEBUG
-                    if let self, let fixture = self.commandFixtureDispatch {
-                        // The inert sink replaces every owner, including owner-started queues, so the
-                        // same frozen start runs here before the sink reports a result.
+                    if let self, let fixture = self.commandFixtureDispatch, self.commandFixtureUsesSink(for: action) {
+                        // All actions retain the inert sink except the constructor's explicit speaker
+                        // owner capability. Its real queue transfers and starts each participant.
+                        // — Claude Opus 5.5; GPT-6.1 Sol
                         guard self.transferSpeech(step) else { return }
                         self.commandFixtureIsolation?.lifecycle.append(("sink", action, id))
                         fixture(action, target, id)
@@ -613,7 +631,7 @@ extension GateModel {
                     finishCommand(id, .failedBeforeDispatch, detail: "Use a repeat count from 1 to 100.")
                 }
 #if DEBUG
-                if commandFixtureDispatch != nil { return nil } // The isolated sink owns the first dispatch too.
+                if commandFixtureUsesSink(for: action) { return nil } // The sink also owns its first dispatch.
 #endif
                 // The caller runs a returned step immediately, so it starts here, once. An owner with
                 // its own queue or work edge (app, output, Voice audio, saved command) claims it there.
@@ -1802,6 +1820,7 @@ extension GateModel {
             let isolation = fixture.isolation
             isolation.armedAtConstruction = true
             commandFixtureDispatch = fixture.sink
+            commandFixtureExecution = fixture.execution
             commandFixtureIsolation = isolation
             // Astra r10 pre-reservation finding: the output-volume handler reads the device before
             // reserveSpeech, so the denied read is installed here, on the constructor path, not later.
@@ -2365,7 +2384,12 @@ extension GateModel {
         guard !quitting else { finishCommand(receipt, .superseded); return }
         guard let id = receipt ?? reserveSpeech("speakerOutput", target: output.lowercased(), range: range, startsAtOwner: true,
             repeatAction: { [weak self] id in self?.requestSpeakerOutput(output, range: range, receipt: id) }) else { return }
-        if commandFixtureRefuses("speakerOutput") { finishCommand(id, .failedBeforeDispatch); return } // R10 effect edge.
+#if DEBUG
+        let speakerOwner = commandFixtureIsolation != nil && commandFixtureExecution.ownsSpeakerOutput(HomeCommand.speakerOutput.id)
+#else
+        let speakerOwner = false
+#endif
+        if !speakerOwner, commandFixtureRefuses("speakerOutput") { finishCommand(id, .failedBeforeDispatch); return } // R10 effect edge.
         guard !switchingSpeakerOutput || speakerOutputTask != nil else {
             finishCommand(id, .failedBeforeDispatch, detail: "Another output command is still running.")
             return
@@ -2404,7 +2428,7 @@ extension GateModel {
                 let destination = speakerOutputSettings.destinations.first { $0.output.trimmingCharacters(in: .whitespacesAndNewlines) == request.output }?.id.uuidString ?? "unknown"
                 Diagnostics.shared.record("speaker.output.requested", info: ["receipt": first, "destination": destination])
                 let expires = admitted.compactMap { repetitions.dispatchDeadline(for: $0) }.max()
-                let outcome = await Task.detached { SpeakerOutput.select(request.output, command: request.command, dispatchBefore: expires) }.value
+                let outcome = await selectSpeakerOutputForOwner(request.output, command: request.command, dispatchBefore: expires)
                 for receipt in speakerQueue.finished() { finishCommand(receipt, outcome.phase, detail: outcome.message) }
                 Diagnostics.shared.record("speaker.output.completed", numbers: ["elapsed_ms": (Diagnostics.now - started) * 1000],
                                           info: ["verified": String(outcome.verified), "receipt": first, "destination": destination])
@@ -2413,6 +2437,26 @@ extension GateModel {
             speakerOutputTask = nil
             switchingSpeakerOutput = false
         }
+    }
+    // The same queue reaches this final effect edge in production and owner fixtures. A fixture
+    // must hold its validated typed capability; a missing mode/boundary is a counted refusal, never
+    // native routing, a helper process or a configured script. The ordinary Release edge is unchanged.
+    // — GPT-6.1 Sol
+    private func selectSpeakerOutputForOwner(_ output: String, command: SpeakerDestinationCommand?,
+                                             dispatchBefore: Double?) async -> SpeakerSwitchOutcome {
+#if DEBUG
+        if commandFixtureDispatch != nil || commandFixtureIsolation != nil {
+            guard let isolation = commandFixtureIsolation,
+                  case .speakerOutputOwner(let select) = commandFixtureExecution else {
+                if let isolation = commandFixtureIsolation { isolation.refusedEffects.append("speakerOutput.selector") }
+                else { commandFixtureUnarmedEdges += 1 }
+                return .failure("Fixture speaker selector refused.", beforeDispatch: true)
+            }
+            isolation.speakerOwnerInvocations += 1
+            return await select(output, command, dispatchBefore)
+        }
+#endif
+        return await Task.detached { SpeakerOutput.select(output, command: command, dispatchBefore: dispatchBefore) }.value
     }
     // Agent actions and speech share the existing output transaction indicator;
     // a control script cannot race a spoken route change. — GPT-6.1 Sol
@@ -4667,6 +4711,13 @@ extension GateModel {
     // Stop before any real catalogue lookup or navigation in a disposable profile.
     var commandFixtureRefuseChat: (() -> Void)?
     private var commandFixtureDispatch: ((String, String, UUID) -> Void)?
+    private var commandFixtureExecution = CommandFixtureExecution.sink
+    // An execution mode is useful only on the constructor-armed instance. Every noncanonical
+    // action, future action and post-construction sink retains the original inert path. — GPT-6.1 Sol
+    private func commandFixtureUsesSink(for action: String) -> Bool {
+        guard commandFixtureDispatch != nil else { return false }
+        return commandFixtureIsolation == nil || !commandFixtureExecution.ownsSpeakerOutput(action)
+    }
     func recordCommandFixtureDispatch(_ sink: @escaping (String, String, UUID) -> Void) -> Bool {
         guard hasCommandFixtureHome else { return false }
         commandFixtureDispatch = sink

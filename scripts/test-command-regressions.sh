@@ -33,6 +33,9 @@ build_dir="${HELLOCHAT_BUILD_DIR:-$PWD/.build.noindex}"
 mkdir -p "$build_dir"
 inventory="$PWD/Tests/Fixtures/CommandRegressions.json"
 total=$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["cases"]))' "$inventory")
+# Snapshot before the one shared build. The separate six-method child refuses
+# any source drift instead of rebuilding or broadening its selection. — GPT-6.1 Sol
+speaker_owner_source_pins="$(python3 -I scripts/speaker-owner-regressions.py snapshot-sources)"
 swift build --build-tests --scratch-path "$build_dir" --jobs 3
 bin_path="$(swift build --show-bin-path --scratch-path "$build_dir")"
 bin_path="${bin_path:A}"
@@ -113,3 +116,9 @@ json.dump(data, open(sys.argv[2], "w"))' "$receipt" "$broken" "$mutation"
 done
 rm -f -- "$broken"
 echo "Command regression gate: all $total fixtures, the Reply, the Show Chat title and the Voice audio batch method executed at the armed GateModel owner"
+# Keep the maintained four-method gate above separate. Only its validated code
+# product is reused; the speaker-owner runner creates its own fresh profile.
+# Its receipt/selector oracle is scripts/speaker-owner-regressions.py. — GPT-6.1 Sol
+speaker_owner_guard="$profile/speaker-owner-source-pins.json"
+print -r -- "$speaker_owner_source_pins" > "$speaker_owner_guard"
+zsh scripts/test-speaker-owner-regressions.sh "$bin_path" "$speaker_owner_guard"
