@@ -123,6 +123,12 @@ enum CommandRepetition {
         let requested: Int
         let completed: Int
         let outcome: Outcome?
+        var reopened = false
+    }
+    struct Attempt {
+        let action: String
+        let spokenAt: Double
+        let startedAt: Double
     }
     private final class Record {
         let id: UUID
@@ -143,6 +149,14 @@ enum CommandRepetition {
         let requiresTimes: Bool
         let valueArgument: Bool
         let run: (UUID) -> Void
+        // OI194/OI199: the owner's start, frozen with run (matched cue, label and spoken time),
+        // so a delayed first step never reparses the transcript. Called once by claimStart.
+        var start: (UUID) -> Void = { _ in }
+        // History is exported by speech time, but Last Command follows the actual first start.
+        // Keep both on the existing root through revisions and history rotation. — GPT-6.2 Astra
+        var spokenAt: Double?
+        var startedAt: Double?
+        var transferredStep: UUID?
         var requested: Int
         var completed = 0
         var activeStep: UUID?
@@ -177,6 +191,38 @@ enum CommandRepetition {
     func contains(_ id: UUID) -> Bool { records.contains { $0.id == id } }
     func root(for step: UUID) -> UUID? { steps[step]?.id }
     func isFirst(_ step: UUID) -> Bool { steps[step].map { $0.firstStep == step } ?? true }
+    // OI194/OI199 (Ethan, 6–7 December 2026): Last Command shows an accepted action when H Chat
+    // starts trying it, and its cue plays then, “while the user is waiting for the result”. One
+    // start per spoken root: true once, only for a mapped first step that is active, unstopped and
+    // still permitted, and it runs the root's frozen start. Unlike isFirst, an unknown ID, a repeat
+    // or value-revision step, and a root cancelled or expired before transfer never start. This is
+    // not didDispatch: capture-age expiry still ends only at the first real effect. Owning tests:
+    // CommandRepetitionTests (start claims), CommandRegressionIntegrationTests (lifecycle per
+    // root). UNRUN. — Claude Opus 5.5
+    @discardableResult func claimStart(_ step: UUID) -> Bool {
+        guard let record = steps[step], record.firstStep == step, record.startedAt == nil, shouldRun(step) else { return false }
+        record.startedAt = Date().timeIntervalSince1970
+        record.start(record.id)
+        return true
+    }
+    func attemptStarted(root: UUID) -> Bool { records.contains { $0.id == root && $0.startedAt != nil } }
+    func attempt(root: UUID) -> Attempt? {
+        guard let record = records.first(where: { $0.id == root }), let action = record.revisionOwner,
+              let spoken = record.spokenAt, let started = record.startedAt else { return nil }
+        return Attempt(action: action, spokenAt: spoken, startedAt: started)
+    }
+
+    // A first claim is required, not advisory. A repeat or corrected amount shares that start
+    // but owns a new step. Recheck the original deadline after the synchronous cue and history
+    // work, without marking any physical effect sent. Found and fixed by GPT-6.2 Astra.
+    func transfer(_ step: UUID) -> Bool {
+        guard let record = steps[step], record.transferredStep != step, shouldRun(step) else { return false }
+        record.transferredStep = step
+        if record.firstStep == step {
+            guard claimStart(step) else { return false }
+        } else if record.startedAt == nil { return false }
+        return shouldRun(step)
+    }
     // App identity is resolved before its first dispatch, so a numeric app name wins over a count.
     func setArgumentRange(_ range: Range<Int>, for step: UUID) -> Bool {
         guard let record = steps[step], record.firstStep == step, record.completed == 0 else { return false }
@@ -283,7 +329,8 @@ enum CommandRepetition {
                                  valueArgument: Bool = false,
                                  discard: Bool = false, command: String? = nil, revisionOwner: String? = nil,
                                  revisionCheck: ((Range<Int>) -> Bool)? = nil, sealedArgument: Bool = false, serialGroup: String? = nil, firstDispatchBefore: Double? = nil,
-                                 onAccepted: (UUID) -> Void = { _ in }, run: @escaping (UUID) -> Void) -> UUID? {
+                                 spokenAt: Double? = nil, onAccepted: (UUID) -> Void = { _ in }, onStart: @escaping (UUID) -> Void = { _ in },
+                                 run: @escaping (UUID) -> Void) -> UUID? {
         guard !records.contains(where: { $0.id == id }), range.lowerBound >= 0,
               range.upperBound <= words.count, !range.isEmpty else { return nil }
         // Keep all requested actions in spoken order; a later request cannot silently turn
@@ -298,6 +345,8 @@ enum CommandRepetition {
         let record = Record(id: id, command: command, serialGroup: serialGroup, words: Array(words[range]), range: range, audio: audio,
                             repeats: repeats, requiresTimes: requiresTimes, valueArgument: valueArgument, requested: requested, run: run)
         record.dispatchPermission = .init(expires: firstDispatchBefore, clock: clock)
+        record.start = onStart
+        record.spokenAt = spokenAt
         record.revisionOwner = revisionOwner ?? command
         record.revisionCheck = revisionCheck
         // Keep punctuation evidence with the receipt even if a delayed catalog
@@ -454,7 +503,11 @@ enum CommandRepetition {
         guard record.published != progress else { return }
         if outcome == nil, let old = record.published, old.outcome == nil,
            old.requested == progress.requested, progress.completed % 10 != 0 { return }
+        // Reopening an already-finished request changes presentation, not its cue or identity.
+        // Keep this transition out of progress equality, or advance() would publish it twice.
+        var update = progress
+        update.reopened = outcome == nil && record.published?.outcome != nil && record.completed < record.requested
         record.published = progress
-        onProgress(progress)
+        onProgress(update)
     }
 }

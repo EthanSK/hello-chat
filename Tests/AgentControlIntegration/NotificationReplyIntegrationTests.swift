@@ -151,10 +151,11 @@ import SwiftUI
         let model = GateModel(enableSpotifyControl: false)
         model.openHome = {}; model.bringHomeForward = false
         XCTAssertTrue(model.commandFixtureFrame("", reset: true))
+        let priorMessage = model.lastCommandMessage, priorDetail = model.lastCommandDetail
         XCTAssertTrue(model.commandFixtureFrame("So yeah, I got volume plus fifteen", finalized: true,
             capturedAt: Diagnostics.now, liveDeadline: Diagnostics.now + 2))
-        XCTAssertEqual(model.lastCommandMessage, "Volume · Not run")
-        XCTAssertTrue(model.lastCommandDetail?.contains("That change wasn’t run.") == true)
+        XCTAssertEqual(model.lastCommandMessage, priorMessage)
+        XCTAssertEqual(model.lastCommandDetail, priorDetail)
         XCTAssertEqual(model.lastEvent, "", "No command receipt or action was manufactured")
         await model.notificationReplies.shutdown()
     }
@@ -634,7 +635,7 @@ import SwiftUI
         for supported in [false, true] {
             let f = try fixture(), event = UUID(), m = f.coordinator
             var finalizations: [Double] = [], cues: [NotificationReplyControl] = []
-            m.acceptedControl = { cues.append($0) }
+            m.acceptedControl = { control, _ in cues.append(control) }
             m.finalizeRecognition = { finalizations.append($0) }
             m.openOrigin = { _, _ in XCTFail("Stopping speech must not navigate"); return false }
             let initial = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
@@ -652,7 +653,9 @@ import SwiftUI
             let result = try m.status(event: event, instance: m.instance)
             XCTAssertEqual(result["phase"] as? String, supported ? "cancelled" : "announcing")
             XCTAssertEqual(result["reason"] as? String, supported ? "user-stop-speaking" : "")
-            XCTAssertTrue(cues.isEmpty, "A stop cue must wait for actual cleanup")
+            // OI194 (supersedes the 2026-12 cleanup-time cue): Stop cues once at genuine core
+            // acceptance, like Reply/End/Cancel; an unsupported partial stop is not accepted.
+            XCTAssertEqual(cues, supported ? [.stop] : [], "Stop cues once when genuinely accepted")
             if supported {
                 let cleanup = try m.cancel(event: event, instance: m.instance, reason: "native-owner-cleanup")
                 XCTAssertEqual(cleanup["phase"] as? String, "cancelled")
@@ -678,19 +681,25 @@ import SwiftUI
     func testNotificationControlCuesStayOnceAndDoNotTurnCancellationIntoACommand() async throws {
         let f = try fixture(), event = UUID(), m = f.coordinator
         var cues: [NotificationReplyControl] = []
-        m.acceptedControl = { cues.append($0) }
+        m.acceptedControl = { control, _ in cues.append(control) }
         _ = try await prepare(f, event: event)
         try finish(f, event: event)
         XCTAssertEqual(cues, [.reply, .end], "One final batch retains both accepted controls")
+        let replyAttempt = try XCTUnwrap(m.controlAttempt(event: event, control: .reply))
+        let endAttempt = try XCTUnwrap(m.controlAttempt(event: event, control: .end))
+        XCTAssertNotEqual(replyAttempt.id, endAttempt.id, "Reply and End share transport, not a display receipt")
+        XCTAssertEqual(replyAttempt.event, event); XCTAssertEqual(endAttempt.event, event)
+        XCTAssertLessThanOrEqual(replyAttempt.startedAt, endAttempt.startedAt)
         _ = try m.status(event: event, instance: m.instance)
         m.interrupted("cancel-reply")
         XCTAssertEqual(cues, [.reply, .end], "A later guard cannot manufacture the Cancel phrase")
+        XCTAssertEqual(m.controlAttempt(event: event, control: .end), endAttempt, "Later phases keep the control's original identity and start time")
         XCTAssertEqual(f.calls.count, 0)
         await m.shutdown()
 
         let cancel = try fixture(), cancelEvent = UUID(), c = cancel.coordinator
         var cancelCues: [NotificationReplyControl] = []
-        c.acceptedControl = { cancelCues.append($0) }
+        c.acceptedControl = { control, _ in cancelCues.append(control) }
         _ = try await prepare(cancel, event: cancelEvent)
         cancel.clock.time = 100.1
         _ = try c.audioStarted(event: cancelEvent, instance: c.instance, uptime: 100.1, wall: cancel.clock.wallBase + 100.1)
@@ -711,7 +720,9 @@ import SwiftUI
         for boundary in ["unknown", "expired", "newer-attempt", "voice-active"] {
             let f = try fixture(), event = UUID(), m = f.coordinator
             var cues: [NotificationReplyControl] = []
-            m.acceptedControl = { cues.append($0) }
+            var cleanup: [(UUID, Bool?)] = []
+            m.acceptedControl = { control, _ in cues.append(control) }
+            m.commandOutcome = { attempt, _, _, released in cleanup.append((attempt.id, released)) }
             _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
                 spokenText: "Fixture notification ready.", manualFinish: true, stopSpeaking: true)
             f.clock.time = 100.1
@@ -719,14 +730,20 @@ import SwiftUI
             f.clock.time = 101
             m.recognized(.init(batch: UUID(), text: "Shut up", words: [
                 .init(text: "shut", start: 100.5, end: 100.65), .init(text: "up", start: 100.7, end: 100.85)], stableWords: 2))
-            XCTAssertTrue(cues.isEmpty)
+            XCTAssertEqual(cues, [.stop], "The genuinely accepted control cues at start, before cleanup")
+            let stopAttempt = try XCTUnwrap(m.controlAttempt(event: event, control: .stop))
+            XCTAssertNil(cleanup.last?.1, "Acceptance does not confirm cleanup")
             if boundary == "newer-attempt" { _ = try await prepare(f, event: UUID()) }
             if boundary == "voice-active" { m.currentReadiness = { .voiceActive } }
             let expires = boundary == "expired" ? f.clock.wallBase + f.clock.time - 1 : .infinity
             _ = try await m.mediaReleased(event: event, instance: m.instance, released: boundary != "unknown", expiresAt: expires)
-            XCTAssertTrue(cues.isEmpty, boundary)
+            XCTAssertEqual(cues, [.stop], boundary)
+            if boundary == "unknown" {
+                XCTAssertEqual(cleanup.last?.0, stopAttempt.id)
+                XCTAssertEqual(cleanup.last?.1, false, "An acknowledged failure remains unconfirmed cleanup")
+            }
             _ = try await m.mediaReleased(event: event, instance: m.instance, released: true)
-            XCTAssertTrue(cues.isEmpty, "An old/uncertain first acknowledgement is never retried as a cue")
+            XCTAssertEqual(cues, [.stop], "Cleanup never requests a second start cue")
             XCTAssertEqual(f.calls.count, 0)
             await m.shutdown()
         }
@@ -1360,10 +1377,13 @@ import SwiftUI
         let f = try fixture(coordinator: model.notificationReplies), event = UUID()
         defer { try? FileManager.default.removeItem(at: f.root) }
         try await composing(f, event: event, visual: true)
-        XCTAssertEqual(model.lastCommandMessage, "Notification reply · Listening to your reply")
+        XCTAssertEqual(model.lastCommandMessage, NotificationReplyControl.reply.title + " · Listening to your reply")
         XCTAssertTrue(model.notificationReplies.canUseSpokenReply(event: event))
+        let attempt = try XCTUnwrap(model.notificationReplies.controlAttempt(event: event, control: .reply))
         model.notificationReplies.beginTyping(event: event)
-        XCTAssertEqual(model.lastCommandMessage, "Notification reply · Type reply")
+        XCTAssertEqual(model.lastCommandMessage, NotificationReplyControl.reply.title + " · Type reply")
+        XCTAssertEqual(model.notificationReplies.controlAttempt(event: event, control: .reply), attempt,
+            "Changing to typing keeps the original accepted Reply and does not start another command")
         XCTAssertFalse(model.notificationReplies.canUseSpokenReply(event: event))
         await model.notificationReplies.shutdown()
     }

@@ -92,10 +92,10 @@ import XCTest
     // can be counted per reservation (a repeated step reuses its reservation's read).
     private final class Runs {
         var values: [String] = []
-        var reservations: [(action: String, id: UUID)] = []
+        var reservations: [(action: String, target: String, id: UUID)] = []
         func record(_ action: String, _ target: String, _ id: UUID) {
             values.append(target.isEmpty ? action : action + ":" + target)
-            if !reservations.contains(where: { $0.action == action && $0.id == id }) { reservations.append((action, id)) }
+            if !reservations.contains(where: { $0.action == action && $0.id == id }) { reservations.append((action, target, id)) }
         }
         func reservationCount(_ action: String) -> Int { reservations.filter { $0.action == action }.count }
     }
@@ -209,8 +209,8 @@ import XCTest
         let cues = directory.appendingPathComponent("cues", isDirectory: true)   // Never created: no cue file is read.
         let feedback = FeedbackSounds(locate: { cues.appendingPathComponent($0.rawValue + ".wav") },
             createPlayer: { Player($0.deletingPathExtension().lastPathComponent, ledger: ledger) },
-            createCustomPlayer: { _ in Player("custom", ledger: ledger) },
-            resolveCustom: { _ in 1 },
+            createCustomPlayer: { _ in ledger.deny("cue.generated.player"); throw Denied(name: "cue.generated.player") },
+            resolveCustom: { _ in ledger.deny("cue.generated.resolve"); throw Denied(name: "cue.generated.resolve") },
             defaults: .standard, record: { _, _, _ in })
         var transport = NativeVoice.Transport(snapshot: {
             VoiceSnapshot(pid: nil, inputRunning: false, recorderRunning: false, microphone: nil, accessibilityAllowed: true)
@@ -320,6 +320,10 @@ import XCTest
         var teardownDismissals = 0   // R11: measured expected nil dismissals, two per row through the GateModel receiver.
         // R12 G1: Voice audio task creations and refused shortcut-setup lookups (both must stay 0).
         var voiceAudioTaskLaunches = 0, refusedShortcutLookups = 0
+        // OI194/OI199: spoken roots started, distinct roots at the sink, bundled-cue requests made
+        // by those starts and the fake bundled players that actually started. Saved-command rows
+        // explicitly choose a static asset here; generated Tasks are refused at construction.
+        var startedRoots = 0, sinkRoots = 0, staticCueRequests = 0, staticCues = 0
         static func + (a: Measured, b: Measured) -> Measured {
             Measured(listenerStarts: a.listenerStarts + b.listenerStarts, unarmedEdges: a.unarmedEdges + b.unarmedEdges,
                      defaultDenials: a.defaultDenials + b.defaultDenials, refusedEffects: a.refusedEffects + b.refusedEffects,
@@ -329,7 +333,9 @@ import XCTest
                      refusedCaptureStarts: a.refusedCaptureStarts + b.refusedCaptureStarts, syntheticCues: a.syntheticCues + b.syntheticCues,
                      teardownDismissals: a.teardownDismissals + b.teardownDismissals,
                      voiceAudioTaskLaunches: a.voiceAudioTaskLaunches + b.voiceAudioTaskLaunches,
-                     refusedShortcutLookups: a.refusedShortcutLookups + b.refusedShortcutLookups)
+                     refusedShortcutLookups: a.refusedShortcutLookups + b.refusedShortcutLookups,
+                     startedRoots: a.startedRoots + b.startedRoots, sinkRoots: a.sinkRoots + b.sinkRoots,
+                     staticCueRequests: a.staticCueRequests + b.staticCueRequests, staticCues: a.staticCues + b.staticCues)
         }
         var receiptFields: [String: Int] {
             ["listenerStarts": listenerStarts, "unarmedEdges": unarmedEdges, "defaultDenials": defaultDenials,
@@ -337,7 +343,8 @@ import XCTest
              "rejectedFrames": rejectedFrames, "teardownResidue": teardownResidue, "outputVolumeReads": outputVolumeReads,
              "inputCounterReads": inputCounterReads, "refusedCaptureStarts": refusedCaptureStarts, "syntheticCues": syntheticCues,
              "teardownDismissals": teardownDismissals, "voiceAudioTaskLaunches": voiceAudioTaskLaunches,
-             "refusedShortcutLookups": refusedShortcutLookups]
+             "refusedShortcutLookups": refusedShortcutLookups, "startedRoots": startedRoots, "sinkRoots": sinkRoots,
+             "staticCueRequests": staticCueRequests, "staticCues": staticCues]
         }
     }
     private func measure(_ row: Row, allowedObservers: Set<String> = []) -> Measured {
@@ -354,6 +361,10 @@ import XCTest
         counters.inputCounterReads = reads.filter { $0 == "physicalInputCounters" }.count
         counters.refusedCaptureStarts = row.boundary.refusedCaptureStarts
         counters.syntheticCues = row.ledger.cues.count
+        counters.startedRoots = row.boundary.lifecycle.filter { $0.event == "start" }.count
+        counters.sinkRoots = Set(row.boundary.lifecycle.filter { $0.event == "sink" }.map { $0.root }).count
+        counters.staticCueRequests = row.boundary.startCues.filter { $0.cue != nil }.count
+        counters.staticCues = row.ledger.cues.count
         counters.teardownDismissals = row.boundary.teardownDismissals
         counters.voiceAudioTaskLaunches = row.boundary.voiceAudioTaskLaunches
         counters.refusedShortcutLookups = row.boundary.refusedShortcutLookups
@@ -420,6 +431,61 @@ import XCTest
         problems += boundaryProblems(row, runs: runs, allowedObservers: allowedObservers).map { "after teardown: " + $0 }
         return (problems, residue.count)
     }
+    // OI194/OI199 owner assertion over one row's recorded lifecycle: every root that reached the
+    // sink started exactly once, before its first sink dispatch, with its matched cue owner, and no
+    // root started without reaching the sink. Pure, so the main method also proves it refuses a
+    // wrong matched cue and a missing start. UNRUN. — Claude Opus 5.5
+    private static func lifecycleProblems(events: [(event: String, action: String, root: UUID)],
+                                          cues: [(action: String, cue: String?, root: UUID)], slot: String,
+                                          customCues: [UUID: String] = [:]) -> [String] {
+        var problems: [String] = []
+        let starts = events.filter { $0.event == "start" }.map { $0.root }
+        let sinks = Set(events.filter { $0.event == "sink" }.map { $0.root })
+        if Set(starts).count != starts.count { problems.append("a spoken root started more than once") }
+        if Set(starts) != sinks { problems.append("\(starts.count) started roots for \(sinks.count) sink roots") }
+        for root in sinks {
+            let start = events.firstIndex { $0.event == "start" && $0.root == root }
+            let cue = events.firstIndex { $0.event == "cue" && $0.root == root }
+            let sink = events.firstIndex { $0.event == "sink" && $0.root == root }
+            let lastSink = events.lastIndex { $0.event == "sink" && $0.root == root }
+            let terminal = events.lastIndex { $0.event == "terminal" && $0.root == root }
+            guard let start, let cue, let sink, let lastSink, let terminal,
+                  start < cue, cue < sink, lastSink < terminal else {
+                problems.append("a root did not follow start → cue → sink → terminal"); continue
+            }
+            let owner = events[start].action
+            if events.contains(where: { $0.root == root && $0.action != owner }) {
+                problems.append("a root changed action between start, cue, sink and terminal")
+            }
+            let matches = cues.filter { $0.root == root }
+            if matches.count != 1 || matches.first?.action != owner {
+                problems.append("a cue did not belong to its exact started root and action")
+            }
+            if owner == "customScript", matches.first?.cue != customCues[root] {
+                problems.append("a saved command used another command's cue owner")
+            }
+        }
+        if cues.count != starts.count { problems.append("\(cues.count) cue owners for \(starts.count) starts") }
+        if Set(cues.map(\.root)) != Set(starts) { problems.append("cue roots differ from started roots") }
+        for entry in cues where !(entry.cue.map { cueAllowed(action: entry.action, slot: slot, cue: $0) } ?? false) {
+            problems.append("\(entry.action) started with cue \(entry.cue ?? "none")")
+        }
+        return problems
+    }
+    // The cue owner expected for a started action, from the slot→cue owner itself. Where the action
+    // key loses the distinction (Voice speaker spellings, Switch versus Open app) the row's own slot
+    // is exact when it owns that action; otherwise one of that action's slots.
+    private static func cueAllowed(action: String, slot: String, cue: String) -> Bool {
+        if let own = PhraseSlot(rawValue: action) { return cue == own.cue.rawValue }
+        if action == "speakerOutput" { return cue == FeedbackSounds.DedicatedCommand.speakerOutput.rawValue }
+        if action == "customScript" { return cue.hasPrefix("customScript.Fixture regression ") }
+        let owners: [PhraseSlot]
+        if let audio = VoiceAudioAction(rawValue: action) { owners = audio.slots }
+        else if action == "app" { owners = [.switchAppPhrase, .openAppPhrase] }
+        else { return false }
+        if let rowSlot = PhraseSlot(rawValue: slot), owners.contains(rowSlot) { return cue == rowSlot.cue.rawValue }
+        return owners.contains { $0.cue.rawValue == cue }
+    }
     private func writeReceipt(_ fields: [String: Int], to url: URL) throws {
         try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]).write(to: url, options: .withoutOverwriting)
     }
@@ -442,6 +508,25 @@ import XCTest
             if row.boundary.armedAtConstruction { armed += 1 }
             totals = totals + counters
         }
+        // OI194 mutation proofs at the owner assertion: the same checker must accept one correct
+        // root and refuse a wrong cue, missing start, wrong Voice spelling, wrong root and
+        // cross-action reuse of the same root. — Claude Opus 5.5; GPT-6.1 Sol
+        let root = UUID(), pause = PhraseSlot.pauseVideoPhrase.rawValue
+        let good: [(event: String, action: String, root: UUID)] = [("start", pause, root), ("cue", pause, root), ("sink", pause, root), ("terminal", pause, root)]
+        let goodCue: [(action: String, cue: String?, root: UUID)] = [(pause, PhraseSlot.pauseVideoPhrase.cue.rawValue, root)]
+        if !Self.lifecycleProblems(events: good, cues: goodCue, slot: pause).isEmpty { failures.append("the lifecycle checker refused a correct root") }
+        let silence = VoiceAudioAction.silenceSpeakers.rawValue
+        let mutations = [
+            Self.lifecycleProblems(events: good, cues: [(pause, PhraseSlot.playVideoPhrase.cue.rawValue, root)], slot: pause),
+            Self.lifecycleProblems(events: [("sink", pause, root)], cues: [], slot: pause),
+            Self.lifecycleProblems(events: [("start", silence, root), ("cue", silence, root), ("sink", silence, root), ("terminal", silence, root)],
+                                   cues: [(silence, PhraseSlot.silentPhrase.cue.rawValue, root)], slot: PhraseSlot.silencePhrase.rawValue),
+            Self.lifecycleProblems(events: good, cues: [(pause, PhraseSlot.pauseVideoPhrase.cue.rawValue, UUID())], slot: pause),
+            Self.lifecycleProblems(events: [("start", pause, root), ("cue", pause, root),
+                                            ("sink", PhraseSlot.playVideoPhrase.rawValue, root),
+                                            ("terminal", PhraseSlot.playVideoPhrase.rawValue, root)], cues: goodCue, slot: pause)]
+        let refusedMutations = mutations.filter { !$0.isEmpty }.count
+        if refusedMutations != mutations.count { failures.append("the lifecycle checker accepted \(mutations.count - refusedMutations) broken roots") }
         for failure in failures { XCTFail(failure) }
         print("CommandRegressionIntegration: executed \(executed) of \(inventory.cases.count) cases at the GateModel owner, \(failures.count) failures")
         // The gate script checks this receipt; a skipped, partial or failing run writes none. Every
@@ -449,6 +534,7 @@ import XCTest
         if failures.isEmpty, executed == inventory.cases.count, armed == executed {
             var receipt = totals.receiptFields
             receipt["executed"] = executed; receipt["total"] = inventory.cases.count; receipt["armedAtConstruction"] = armed
+            receipt["lifecycleMutationsRefused"] = refusedMutations
             try writeReceipt(receipt, to: profile.receipt)
         }
     }
@@ -458,6 +544,10 @@ import XCTest
         let disabledSlots = (item.setup?.disabled ?? []).map { PhraseSlot(rawValue: $0) }
         let disabledIDs = Set(disabledSlots.compactMap { $0.flatMap { HomeCommand.containing($0)?.id } })
         let row = try makeRow(item.id, profile: profile, disabledCommands: disabledIDs) { action, target, id in runs.record(action, target, id) }
+        // OI194: cues are enabled only for this row's fake players, after both cue factories, the
+        // custom resolver and the recorder were bound at construction; the next row's owned
+        // preferences reset it before its own construction. No audio device is reached.
+        UserDefaults.standard.set(true, forKey: "soundEffects")
         let model = row.model, engine = row.engine
         var problems = boundaryProblems(row, runs: runs)
         if disabledSlots.contains(where: { $0.flatMap { HomeCommand.containing($0) } == nil }) {
@@ -484,6 +574,7 @@ import XCTest
         // exact sound identity (the reservation target), never a wildcard.
         let savedPhrases: [[String]] = ((item.setup?.custom).map { [$0] } ?? []) + (item.setup?.customCommands ?? [])
         var customTargets: [String] = []
+        var customControls: [String: String] = [:]
         if !savedPhrases.isEmpty {
             // A never-run synthetic script inside the row directory only satisfies the editor's file
             // checks; isolation is the sink plus the refused customScript edge, not this file.
@@ -495,6 +586,12 @@ import XCTest
                     phrases: phrases, executable: script.path, arguments: [], workingDirectory: nil)
                 try model.saveCustomCommand(command, at: nil, replacing: try XCTUnwrap(model.customCommands))
                 customTargets.append(try command.soundIdentity.key())
+                customControls[try command.soundIdentity.key()] = command.soundIdentity.control
+                // The wide matrix owns an explicit static override, so no generated Task can
+                // outlive its row or preference reset. Generated defaults have separate drained
+                // fake-player tests in CustomCommandFeedbackTests. — GPT-6.1 Sol
+                UserDefaults.standard.set(FeedbackSounds.Cue.customScript.rawValue,
+                    forKey: FeedbackSounds.preferenceKey(command.soundIdentity.control))
             }
         }
         let customGrouping: Bool? = item.customRoute == "native" ? false : item.customRoute == "timed" ? true : nil
@@ -592,6 +689,17 @@ import XCTest
             if engine.hasPendingWork { problems.append("repeat steps still pending") }
             let expected = expect.dispatch.map(resolved).flatMap { Array(repeating: $0, count: expect.repeats ?? 1) }
             if !Self.matches(expected, settled) { problems.append("dispatch expected \(expected), got \(settled)") }
+            // OI194/OI199: admitted → started → cue requested → sink → outcome, by root.
+            let expectedCustom = Dictionary(uniqueKeysWithValues: runs.reservations.compactMap { entry in
+                customControls[entry.target].map { (entry.id, $0) }
+            })
+            problems += Self.lifecycleProblems(events: row.boundary.lifecycle, cues: row.boundary.startCues,
+                slot: item.slot, customCues: expectedCustom)
+            let requested = row.boundary.startCues.compactMap { $0.cue }
+                .map { $0.hasPrefix("customScript.") ? FeedbackSounds.Cue.customScript.rawValue
+                    : FeedbackSounds.DedicatedCommand(rawValue: $0)?.cue.rawValue ?? $0 }
+            let played = row.ledger.cues
+            if played != requested { problems.append("bundled cues played \(played) for start requests \(requested)") }
             if let target = item.refusedTarget {
                 let journalURL = row.directory.appendingPathComponent("CommandReceipts/recent.json")
                 let entries = try JSONDecoder().decode([SpokenCommandJournal.Entry].self, from: Data(contentsOf: journalURL))

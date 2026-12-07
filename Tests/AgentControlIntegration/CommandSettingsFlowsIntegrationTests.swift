@@ -8,6 +8,35 @@ import XCTest
 @testable import HelloChat
 
 @MainActor final class CustomCommandsIntegrationTests: XCTestCase {
+    // Render the actual shared picker and command sheet against private preferences. Rendering
+    // cannot preview audio, save a command or write an inherited legacy choice. — GPT-6.1 Sol
+    func testCustomCommandSoundEditorRendersDraftWithoutSavingOrPreviewing() async throws {
+        let home = try isolatedHome()
+        let suite = "HChatCustomSoundEditor-" + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let script = try fixture("sound render fixture.sh", in: home.appendingPathComponent("Fixture Sound Scripts"), "#!/bin/bash\nexit 0\n")
+        let command = CustomScriptPhrases.Command(name: "Sound fixture", phrases: ["Fixture sound"], executable: script, arguments: nil, workingDirectory: nil)
+        let legacyKey = FeedbackSounds.preferenceKey(command.soundIdentity.control)
+        preferences.set("CustomScript", forKey: legacyKey)
+        let before = try XCTUnwrap(preferences.persistentDomain(forName: suite)) as NSDictionary
+        let commandsBefore = try? Data(contentsOf: CustomScriptPhrases.file)
+        var previews = 0, saves = 0
+        try await capture(CustomCommandEditor(command: command, soundDefaults: preferences,
+            previewSound: { _ in previews += 1 }, previewCustom: { _ in previews += 1; return Task {} },
+            save: { _ in saves += 1 }), name: "custom-editor-sound-legacy", height: 950)
+        for value in ["default", "off", "Wake", "CustomScript", "NotificationReplyAccepted", "SpeakerOutput"] {
+            try await capture(CommandSoundPicker(control: command.soundIdentity.control, title: "Sound", defaultCue: nil,
+                draft: .constant(value), hasGeneratedDefault: true, previewDefault: { previews += 1 },
+                defaults: preferences, preview: { _ in previews += 1 }).padding(), name: "custom-sound-" + value, width: 480, height: 100)
+        }
+        XCTAssertEqual(previews, 0, "Rendering cannot invoke Preview")
+        XCTAssertEqual(saves, 0, "Rendering cannot invoke Done")
+        XCTAssertEqual(try XCTUnwrap(preferences.persistentDomain(forName: suite)) as NSDictionary, before)
+        XCTAssertEqual(try? Data(contentsOf: CustomScriptPhrases.file), commandsBefore)
+        XCTAssertNil(preferences.object(forKey: FeedbackSounds.preferenceKey(try command.soundIdentity.preferenceControl())), "Opening the editor cannot migrate the old per-name preference")
+    }
+
     func testUnsupportedModelCannotBeSelectedOrMistakenForADownload() async throws {
         _ = try isolatedHome()
         let previous = UserDefaults.standard.object(forKey: "speechModel")

@@ -23,6 +23,10 @@
 # exact: teardown dismissals 2 x inventory rows (main), 2 (Show Chat title), 0 through GateModel's
 # receiver plus 2 at the Reply method's own probe, and zero Voice audio task launches and zero
 # shortcut-setup lookups everywhere. UNRUN; not cleared for execution. — Claude Opus 5.5
+#
+# OI194/OI199 (same four methods): the main receipt also proves one start per sink root, one fake
+# bundled-cue play per start request and three refused owner-checker mutations; the broken-input
+# loop adds a removed start, an extra cue and a missing mutation count. UNRUN. — Claude Opus 5.5
 set -euo pipefail
 cd "${0:A:h:h}"
 build_dir="${HELLOCHAT_BUILD_DIR:-$PWD/.build.noindex}"
@@ -91,6 +95,11 @@ zero = ("listenerStarts", "unarmedEdges", "defaultDenials", "refusedEffects", "u
 def clean(receipt): return all(receipt[key] == 0 for key in zero)
 ok = n > 0 and main["executed"] == main["total"] == main["armedAtConstruction"] == n \
     and clean(main) and main["refusedCaptureStarts"] >= 3 * n and main["teardownDismissals"] == 2 * n
+# OI194/OI199: every sink root started once (and none without the sink), each bundled start cue
+# reached exactly one fake player, and the owner checker refused all five broken roots.
+ok = ok and main["startedRoots"] == main["sinkRoots"] > 0 \
+    and main["staticCues"] == main["staticCueRequests"] > 0 \
+    and main["syntheticCues"] == main["staticCues"] and main["lifecycleMutationsRefused"] == 5
 ok = ok and reply["executed"] == reply["armedAtConstruction"] == 1 and clean(reply) \
     and reply["admitted"] == reply["relays"] == reply["opens"] == 0 \
     and reply["outputVolumeReads"] == reply["inputCounterReads"] == 0 \
@@ -108,7 +117,9 @@ python3 -I -c "$validator" "$receipt" "$reply_receipt" "$title_receipt" "$batch_
 # main receipt (one launched Voice audio task; one missing teardown-dismissal key). Inside the
 # private profile only; a validator that accepts either one fails the gate. — Claude Opus 5.5
 broken="$profile/broken-receipt.json"
-for mutation in 'data["voiceAudioTaskLaunches"] = 1' 'del data["teardownDismissals"]'; do
+for mutation in 'data["voiceAudioTaskLaunches"] = 1' 'del data["teardownDismissals"]' \
+                'data["startedRoots"] = data["sinkRoots"] - 1' 'data["staticCues"] = data["staticCueRequests"] + 1' \
+                'del data["lifecycleMutationsRefused"]'; do
   python3 -I -c 'import json, sys
 data = json.load(open(sys.argv[1])); exec(sys.argv[3])
 json.dump(data, open(sys.argv[2], "w"))' "$receipt" "$broken" "$mutation"

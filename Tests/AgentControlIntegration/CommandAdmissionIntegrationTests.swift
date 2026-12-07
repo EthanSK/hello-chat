@@ -20,15 +20,18 @@ import XCTest
         var buttons: [Int64] = []
         var cues: [String] = []
         var mediaPairs = 0
+        var onMediaPair: (() -> Void)?
         var voiceCommands: [String] = []
         var allowTarget = true
+        var hasTarget = true
         var zoomTargets: [pid_t] = []
         var zoomPID: pid_t = 117
         var switchAfterZoom = false
         var homeShows = 0
         var events: [String] = []
     }
-    private func model(_ effects: Effects, allowAudio: Bool = false, repetitions: RepeatedCommands? = nil) throws -> GateModel {
+    private func model(_ effects: Effects, allowAudio: Bool = false, repetitions: RepeatedCommands? = nil,
+                       journal: SpokenCommandJournal? = nil) throws -> GateModel {
         guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
               home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
@@ -37,7 +40,9 @@ import XCTest
         UserDefaults.standard.set(0.4, forKey: "soundEffectsVolume")
         UserDefaults.standard.removeObject(forKey: "disabledCommands")
         let feedback = FeedbackSounds(locate: { URL(fileURLWithPath: "/fixture/" + $0.rawValue) },
-            createPlayer: { url in Player { effects.cues.append(url.lastPathComponent) } }, record: { _, _, _ in })
+            createPlayer: { url in Player { effects.cues.append(url.lastPathComponent) } },
+            createCustomPlayer: { _ in Player { XCTFail("Unexpected custom cue") } },
+            resolveCustom: { _ in throw CancellationError() }, record: { _, _, _ in })
         // Even an unexpected Wake/End/audio match must stay inside inert ports.
         // New mixed-command fixtures must never use NativeVoice.live. — GPT-6.1 Sol
         let native = NativeVoice(transport: .init(snapshot: {
@@ -50,17 +55,17 @@ import XCTest
             activate: { _ in XCTFail("No activation"); throw CancellationError() },
             requestEnd: { XCTFail("No real End"); throw CancellationError() },
             startSession: { .interactive }, audioTargetPID: { allowAudio ? 123 : nil }, physicalInput: { [0] }))
-        let model = GateModel(enableSpotifyControl: false, voice: native, feedback: feedback, repetitions: repetitions)
-        model.openHome = { effects.homeShows += 1; effects.events.append("Home") }
-        model.bringHomeForward = false
-        let pid = try XCTUnwrap(NSWorkspace.shared.frontmostApplication?.processIdentifier)
+        let pid: pid_t = 6101
         let target = AppCandidate(id: "fixture.active", names: ["Fixture"], url: nil, pid: pid)
         var environment = DesktopCommands.Environment()
         environment.session = { .interactive }; environment.running = { [target] }; environment.isFrontmost = { _ in true }
         environment.reveal = { _ in effects.allowTarget }
+        environment.frontmostName = { "Fixture" }
+        environment.installed = { [] }
+        environment.verify = { _ in false }
         environment.activate = { _ in XCTFail("No activation"); return false }
         environment.open = { _ in XCTFail("No launch"); return false }
-        environment.zoom.frontmost = { effects.zoomPID }
+        environment.zoom.frontmost = { effects.hasTarget ? effects.zoomPID : nil }
         environment.zoom.session = { .interactive }
         environment.zoom.accessibilityTrusted = { true }
         environment.zoom.currentFlags = { [] }
@@ -72,8 +77,18 @@ import XCTest
         environment.mediaNextTrack = MediaPlayPauseShortcut(session: { .interactive }, accessibilityTrusted: { true },
             makeEvents: MediaPlayPauseShortcut.nextTrackEvents, post: { _ in effects.mediaPairs += 1 })
         environment.mediaPlayPause = MediaPlayPauseShortcut(session: { .interactive }, accessibilityTrusted: { true },
-            post: { _ in effects.mediaPairs += 1 })
-        model.desktopCommands = DesktopCommands(environment: environment)
+            post: { _ in effects.mediaPairs += 1; effects.onMediaPair?() })
+        var owners = GateModelOwners()
+        owners.frontmostPID = { effects.hasTarget ? pid : nil }
+        owners.physicalInputCounters = { [0] }
+        owners.desktopState = { .interactive }
+        owners.accessibilityTrusted = { true }
+        owners.codexApplicationPID = { allowAudio ? 123 : nil }
+        owners.receipts = journal
+        owners.desktopCommands = DesktopCommands(environment: environment)
+        let model = GateModel(enableSpotifyControl: false, voice: native, feedback: feedback, repetitions: repetitions, owners: owners)
+        model.openHome = { effects.homeShows += 1; effects.events.append("Home") }
+        model.bringHomeForward = false
         model.historyNavigation.session = { .interactive }; model.historyNavigation.trusted = { true }
         model.historyNavigation.frontmost = { pid }
         model.historyNavigation.post = { pair, _ in
@@ -266,13 +281,85 @@ import XCTest
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }
         return try JSONDecoder().decode([SpokenCommandJournal.Entry].self, from: Data(contentsOf: file))
     }
+    func testMissingTargetRefusesBeforeStartForZoomAndHistory() async throws {
+        let effects = Effects(), engine = RepeatedCommands()
+        let model = try model(effects, repetitions: engine)
+        effects.hasTarget = false
+        let previous = model.lastCommandMessage, detail = model.lastCommandDetail
+        let before = Set(try journalEntries().map(\.id))
+        XCTAssertTrue(model.commandFixtureFrame("Zoom in", reset: true, finalized: true))
+        XCTAssertTrue(model.commandFixtureFrame("Go forward", reset: true, finalized: true))
+        let entries = try journalEntries().filter { !before.contains($0.id) }
+        XCTAssertEqual(entries.map(\.action), [PhraseSlot.zoomInPhrase.rawValue, PhraseSlot.forwardPhrase.rawValue])
+        XCTAssertEqual(entries.map(\.phase), [.superseded, .failedBeforeDispatch])
+        XCTAssertTrue(effects.zoomTargets.isEmpty && effects.buttons.isEmpty && effects.cues.isEmpty)
+        XCTAssertEqual(model.lastCommandMessage, previous)
+        XCTAssertEqual(model.lastCommandDetail, detail)
+        XCTAssertFalse(engine.hasPendingWork)
+        await model.notificationReplies.shutdown()
+    }
+
+    // Use the real journal acquisition and immediate media owner. Advancing the injected
+    // permission clock inside the journal makes expiry deterministic, without holding a lock,
+    // waiting or touching any system media session. Found and fixed by GPT-6.2 Astra.
+    func testExpiryDuringReservationCannotDispatchOrTakeLastCommand() async throws {
+        let effects = Effects(), engine = RepeatedCommands()
+        let directory = AppPaths.support.appendingPathComponent("expiry-" + UUID().uuidString)
+        var expired = false
+        engine.clock = { expired ? .greatestFiniteMagnitude : 0 }
+        var journal = SpokenCommandJournal(directory: directory)
+        journal.now = { expired = true; return Date().timeIntervalSince1970 }
+        let model = try model(effects, repetitions: engine, journal: journal)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Seed a private entry so the journal's age check must run during begin itself.
+        _ = try journal.begin("fixture", target: "", session: nil, at: Date().timeIntervalSince1970)
+        expired = false
+        let previous = model.lastCommandMessage, detail = model.lastCommandDetail
+        let captured = Diagnostics.now
+        XCTAssertTrue(model.commandFixtureFrame("Pause music", reset: true, capturedAt: captured, liveDeadline: captured + 2))
+        XCTAssertTrue(expired)
+        XCTAssertEqual(effects.mediaPairs, 0)
+        XCTAssertTrue(effects.cues.isEmpty)
+        XCTAssertEqual(model.lastCommandMessage, previous)
+        XCTAssertEqual(model.lastCommandDetail, detail)
+        XCTAssertFalse(engine.hasPendingWork)
+        let entries = try JSONDecoder().decode([SpokenCommandJournal.Entry].self,
+            from: Data(contentsOf: directory.appendingPathComponent("recent.json")))
+        XCTAssertEqual(entries.filter { $0.action == PhraseSlot.pauseMusicPhrase.rawValue }.map(\.phase), [.superseded])
+        await model.notificationReplies.shutdown()
+    }
+
+    func testLostFinalJournalEntryCannotLeaveRunningOrClaimSent() async throws {
+        let effects = Effects(), engine = RepeatedCommands()
+        let directory = AppPaths.support.appendingPathComponent("eviction-" + UUID().uuidString)
+        var evict = false
+        var journal = SpokenCommandJournal(directory: directory)
+        journal.now = { Date().timeIntervalSince1970 + (evict ? 3600 : 0) }
+        let model = try model(effects, repetitions: engine, journal: journal)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let title = PhraseSlot.pauseMusicPhrase.settingsTitle
+        effects.onMediaPair = { [weak model] in
+            XCTAssertEqual(model?.lastCommandMessage, title + " · Running")
+            evict = true
+        }
+        XCTAssertTrue(model.commandFixtureFrame("Pause music", reset: true))
+        XCTAssertEqual(effects.mediaPairs, 1)
+        XCTAssertEqual(effects.cues, ["MusicPause"])
+        XCTAssertFalse(engine.hasPendingWork)
+        XCTAssertEqual(model.lastCommandMessage, title + " · Result unconfirmed")
+        XCTAssertNil(model.lastCommandDetail)
+        await model.notificationReplies.shutdown()
+    }
+
     func testExpiredSilenceIsReportedWithoutDispatchAndFreshNextPhraseStillRuns() async throws {
         let effects = Effects(), model = try model(effects, allowAudio: true)
         let before = Set(try journalEntries().map(\.id)), now = Diagnostics.now
+        let previous = model.lastCommandMessage, detail = model.lastCommandDetail
         XCTAssertTrue(model.commandFixtureFrame("Shut up", reset: true, capturedAt: now - 3, liveDeadline: now - 1))
         let failed = try journalEntries().filter { !before.contains($0.id) && $0.action == VoiceAudioAction.silenceSpeakers.rawValue }
         XCTAssertEqual(failed.count, 1); XCTAssertEqual(failed.first?.phase, .failedBeforeDispatch)
-        XCTAssertTrue(model.lastCommandMessage?.contains("Couldn’t run") == true)
+        XCTAssertEqual(model.lastCommandMessage, previous)
+        XCTAssertEqual(model.lastCommandDetail, detail)
         XCTAssertTrue(effects.voiceCommands.isEmpty); XCTAssertTrue(effects.cues.isEmpty)
         for _ in 0..<200 where model.busy { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertTrue(model.commandFixtureFrame("Shut up", capturedAt: Diagnostics.now, liveDeadline: Diagnostics.now + 2))
@@ -383,12 +470,15 @@ import XCTest
         }
         effects.allowTarget = false
         XCTAssertTrue(model.commandFixtureFrame("Go forward", reset: true))
-        XCTAssertEqual(effects.buttons.count, 3); XCTAssertEqual(effects.cues.count, 3)
-        XCTAssertFalse(model.lastCommandMessage?.contains("Sent") == true)
+        // OI194 (supersedes the success-time cue): the accepted request started, so its cue
+        // played once; the refused reveal is its visible result, and no button was sent.
+        XCTAssertEqual(effects.buttons.count, 3); XCTAssertEqual(effects.cues.count, 4)
+        XCTAssertEqual(model.lastCommandMessage, PhraseSlot.forwardPhrase.settingsTitle + " · Couldn’t run")
         effects.allowTarget = true
         UserDefaults.standard.set(false, forKey: "soundEffects")
         XCTAssertTrue(model.commandFixtureFrame("Go forward", reset: true))
-        XCTAssertEqual(effects.buttons.count, 4); XCTAssertEqual(effects.cues.count, 3, "Saved sound-off is preserved")
+        XCTAssertEqual(effects.buttons.count, 4); XCTAssertEqual(effects.cues.count, 4, "Saved sound-off is preserved")
+        XCTAssertEqual(model.lastCommandMessage, PhraseSlot.forwardPhrase.settingsTitle + " · Sent", "Result publication does not depend on sound settings")
         XCTAssertTrue(model.commandFixtureFrame("Go back", reset: true, enabled: false))
         XCTAssertEqual(effects.buttons.count, 4, "Listening-off cannot dispatch")
         await model.notificationReplies.shutdown()

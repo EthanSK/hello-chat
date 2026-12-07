@@ -139,13 +139,24 @@ final class Diagnostics: @unchecked Sendable {
         var time: String
         var label: String
         var summary: String
+        // OI199: false only when explicitly logged so (a root that never started, a near-miss
+        // note). Older history lines have no flag and stay eligible.
+        var displayed: Bool
+        // Actual attempt order is separate from speech order: an older queued phrase can
+        // start after a newer one. Carry the first value through later phases and rotation.
+        var startedAt: Double?
+        var displayOrder: Int
+        // An attempt whose latest record is still its start was interrupted (quit or crash).
+        var pending: Bool
     }
 
     // Called on the log queue. A receipt can finish after a newer command, including
-    // after log rotation. Keep the latest outcome for each receipt in speech order.
+    // after log rotation. Keep the latest outcome for each receipt in speech order; equal
+    // spoken times keep their original admission order, never completion order (OI199).
     private func commandRecords() throws -> [CommandRecord] {
         var records: [CommandRecord] = []
         var index: [String: Int] = [:]
+        var eventOrder = 0
         for name in ["events.previous.jsonl", "events.jsonl"] {
             let source = directory.appendingPathComponent(name)
             guard FileManager.default.fileExists(atPath: source.path) else { continue }
@@ -156,19 +167,45 @@ final class Diagnostics: @unchecked Sendable {
                       let time = event["time"] as? String, let command = event["command"] as? String,
                       let result = event["result"] as? String, let summary = event["summary"] as? String else { continue }
                 let at = event["spoken_at"] as? Double ?? dateFormatter.date(from: time)?.timeIntervalSince1970 ?? 0
-                let record = CommandRecord(at: at, time: time, label: "\(command) · \(result)", summary: summary)
+                eventOrder += 1
+                let startedAt = (event["start_order"] as? Double).flatMap { $0.isFinite ? $0 : nil }
+                let record = CommandRecord(at: at, time: time, label: "\(command) · \(result)", summary: summary,
+                                           displayed: event["display"] as? String != "false",
+                                           startedAt: startedAt, displayOrder: eventOrder,
+                                           pending: ["Running", "Heard"].contains(result))
                 if let receipt = event["receipt"] as? String {
-                    if let i = index[receipt] { records[i] = record; continue }
+                    if let i = index[receipt] {
+                        // Export remains in speech order. Last Command follows the first real
+                        // start, even if another phase is logged later with display:false.
+                        var latest = record
+                        if records[i].displayed {
+                            latest.at = records[i].at
+                            latest.displayed = true
+                            latest.displayOrder = records[i].displayOrder
+                        }
+                        latest.startedAt = records[i].startedAt ?? latest.startedAt
+                        records[i] = latest; continue
+                    }
                     index[receipt] = records.count
                 }
                 records.append(record)
             }
         }
-        return records.sorted { $0.at < $1.at }
+        return records.enumerated().sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }.map { $0.element }
     }
 
+    // OI199: after a restart, Last Command is the latest command that was actually shown and
+    // finished. A rejected or never-started root, a near-miss note and an interrupted attempt
+    // (still Running or Heard) are not restored; they remain in the exported history.
+    // Actual start order decides the restored row; speech order still owns exported history.
+    // Older records have no start_order and retain their prior speech-order behavior.
+    // Owning test: DiagnosticsTests. — Claude Opus 5.5; GPT-6.1 Sol
     func latestCommandSummary() -> String? {
-        queue.sync { try? commandRecords().last?.summary }
+        queue.sync {
+            try? commandRecords().filter { $0.displayed && !$0.pending }.max {
+                ($0.startedAt ?? $0.at, $0.displayOrder) < ($1.startedAt ?? $1.at, $1.displayOrder)
+            }?.summary
+        }
     }
 
     func commandHistory(limit: Int) throws -> [[String: String]] {
