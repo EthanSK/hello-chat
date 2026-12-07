@@ -32,26 +32,10 @@ total=$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1]))[
 swift build --build-tests --scratch-path "$build_dir" --jobs 3
 bin_path="$(swift build --show-bin-path --scratch-path "$build_dir")"
 bin_path="${bin_path:A}"
-# SwiftBuild names the test product after the target; legacy SwiftPM used the package.
-# Bind one closed, verified product, never a glob or a fallback test selection. — GPT-6.1 Sol
-bundles=()
-for product in AgentControlIntegrationTests HelloChatPackageTests; do
-  candidate="$bin_path/$product.xctest"
-  if [[ -e "$candidate" || -L "$candidate" ]]; then
-    executable="$candidate/Contents/MacOS/$product"
-    info="$candidate/Contents/Info.plist"
-    [[ -d "$candidate" && ! -L "$candidate" && "${candidate:A}" == "$candidate" \
-       && -f "$executable" && ! -L "$executable" && -x "$executable" && "${executable:A}" == "$executable" \
-       && -f "$info" && ! -L "$info" ]] \
-      || { echo "Command regression gate: invalid test product at $candidate" >&2; exit 1; }
-    [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$info")" == "$product" ]] \
-      || { echo "Command regression gate: mismatched executable in $candidate" >&2; exit 1; }
-    bundles+=("$candidate")
-  fi
-done
-(( ${#bundles} == 1 )) \
-  || { echo "Command regression gate: expected exactly one known built test product in $bin_path" >&2; exit 1; }
-bundle="${bundles[1]}"
+# One known real Mach-O bundle, with builder-specific metadata checks. The native
+# SwiftPM package bundle has no Info.plist; SwiftBuild's target bundle has one.
+# Never glob for another product or change the four selected methods. — GPT-6.1 Sol
+bundle="$(python3 -I scripts/command-test-product.py "$bin_path")"
 xctest_tool="$(xcrun --find xctest)"
 umask 077   # R12 G3: before the profile, marker, log and receipts; inherited by the test process.
 fixture=$(mktemp -d "$build_dir/regression-fixture.XXXXXX")
