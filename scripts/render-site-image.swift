@@ -1,9 +1,9 @@
 import AppKit
 import Foundation
 
-// Hello Chat website sharing image, 1200x630. Revised copy of
-// hello-chat/scripts/render-site-image.swift with the same arguments:
-//   swift render-hello-chat.swift <iconURL> <outputURL>
+// Hello Chat website sharing image, 1200x630.
+// Usage from the repository root:
+//   swift scripts/render-site-image.swift <iconURL> <outputURL>
 // Keeps the brand: the app's generated blue H icon (reused, not redrawn), the light mint
 // background, the dark ink and the mint bar.
 // Changes for link previews 320-400px wide:
