@@ -18,6 +18,7 @@ swift build --build-tests --scratch-path "$build_dir" --jobs 3
   # Foundation standardizes /private/tmp to /tmp, so that alias failed the strict
   # lexical confinement check. Keep this tiny, deleted fixture under its real project.
   # Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+  mkdir -p "$PWD/work"  # The private work folder is absent from a fresh source checkout.
   raw=$(mktemp -d "${PWD:A}/work/control-raw-voice.XXXXXX.noindex")
   trap 'rm -rf -- "$raw"' EXIT
   touch "$raw/control-fixture-owner"
