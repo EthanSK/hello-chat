@@ -109,11 +109,11 @@ import XCTest
         let current = try self.model(player)
         XCTAssertTrue(current.commandFixtureFrame("Spotify volume fifty", reset: true, finalized: true))
         await settle { current.lastCommandNeedsSpotifyPermission }
-        let old = current.spotifyPermissionReceiptID
+        XCTAssertNotNil(current.spotifyPermissionReceiptID)
         player.unavailable = true
         XCTAssertTrue(current.commandFixtureFrame("Spotify volume sixty", reset: true, finalized: true))
         await settle { current.lastCommandDetail == "Open Spotify, then try again." }
-        XCTAssertEqual(current.spotifyPermissionReceiptID, old)
+        XCTAssertNil(current.spotifyPermissionReceiptID, "A newly started attempt clears the prior recovery owner")
         XCTAssertFalse(current.lastCommandNeedsSpotifyPermission)
         XCTAssertTrue(player.writes.isEmpty)
         await current.notificationReplies.shutdown()

@@ -662,6 +662,12 @@ import Foundation
                 (PhraseHighlights.runs(in: text, phrase: "", similar: false, patterns: patterns).filter { $0.kind != nil }.map(\.text),
                  PhraseHighlights.Cache().runs(in: text, patterns: patterns).filter { $0.kind != nil }.map(\.text))
             }
+            // OI-196 (intentional change): the rewind trigger keeps the command colour and its
+            // amount takes the shared argument role, in both renders. — Claude Opus 5.5
+            func arguments(_ text: String, _ patterns: [PhrasePattern]) -> (full: [String], cached: [String]) {
+                (PhraseHighlights.runs(in: text, phrase: "", similar: false, patterns: patterns).filter(\.argument).map(\.text),
+                 PhraseHighlights.Cache().runs(in: text, patterns: patterns).filter(\.argument).map(\.text))
+            }
             for owner in owners {
                 let patterns = [rewind, owner.pattern]
                 let text = "Rewind video twenty " + owner.prefix + " " + owner.argument
@@ -671,13 +677,16 @@ import Foundation
                       && sequence.contains(0..<3),
                       "F6/G4 precondition: the real \(owner.prefix) parser closes the unitless rewind (\(text))")
                 let result = coloured(text, patterns)
-                check(result.full == ["Rewind video twenty", owner.prefix] && result.cached == result.full,
-                      "F6/G4: the typed next command closes the rewind highlight in both renders (\(text)): \(result)")
+                let amount = arguments(text, patterns)
+                check(result.full == ["Rewind video", owner.prefix] && result.cached == result.full
+                      && amount.full.first == "twenty" && amount.cached == amount.full,
+                      "F6/G4: the typed next command closes the rewind highlight in both renders (\(text)): \(result) \(amount)")
                 // Controls: an incomplete or malformed next value is not a completed command.
                 for control in ["Rewind video twenty " + owner.prefix, "Rewind video twenty " + owner.prefix + " 20 - minus 5"]
                     where owner.argument != "fast" || control.hasSuffix(owner.prefix) {
                     let other = coloured(control, patterns)
-                    check(!other.full.contains("Rewind video twenty") && other.cached == other.full,
+                    check(!other.full.contains("Rewind video") && other.cached == other.full
+                          && !arguments(control, patterns).full.contains("twenty"),
                           "F6/G4 control: no closure from an incomplete or malformed value (\(control)): \(other)")
                 }
             }

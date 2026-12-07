@@ -32,7 +32,11 @@ final class Diagnostics: @unchecked Sendable {
     private static let systemLogScope = SystemLogScope()
     static func beginCommandFixtureScope() { systemLogScope.enter() }
     static func endCommandFixtureScope() { systemLogScope.leave() }
-    static var emitsSystemLog: Bool { systemLogScope.emits }
+    // A disposable control profile is process-wide, including before the first armed
+    // model and after teardown. An invalid profile may only deny access, never grant it.
+    // Found by GPT-6.1 Sol. Fixed by GPT-6.2 Astra. — GPT-6.2 Astra
+    static let hasControlFixtureEnvironment = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"] != nil
+    static var emitsSystemLog: Bool { !hasControlFixtureEnvironment && systemLogScope.emits }
 #else
     static var emitsSystemLog: Bool { true }
 #endif

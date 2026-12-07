@@ -386,7 +386,9 @@ struct SpeakerOutputSettings: Codable, Equatable {
                     let phrase = "\(prefix)\(connector) \(name)"
                     if seen.insert(PhraseList.key(phrase)).inserted {
                         let output = destination.output.trimmingCharacters(in: .whitespacesAndNewlines)
-                        result.append((PhrasePattern(text: phrase, similar: false, targetOwner: "speaker:" + output), output))
+                        // OI-196: the spoken name is this command's destination argument.
+                        result.append((PhrasePattern(text: phrase, similar: false, targetOwner: "speaker:" + output)
+                            .presentingDestination(prefix: prefix, connector: connector), output))
                     }
                 }
             }

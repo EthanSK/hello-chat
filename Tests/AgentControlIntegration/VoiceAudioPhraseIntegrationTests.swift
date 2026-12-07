@@ -5,28 +5,17 @@ import XCTest
 @testable import HelloChat
 
 #if DEBUG
-@MainActor final class VoiceAudioPhraseIntegrationTests: XCTestCase {
-    private final class Sends { var commands: [String] = [] }
-
-    private func fixture() throws -> (GateModel, Sends) {
-        guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
-              home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
-              FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
-              FileManager.default.fileExists(atPath: home + "/control-fixture-owner") else { throw XCTSkip("Needs the owned isolated profile") }
+@MainActor final class VoiceAudioPhraseIntegrationTests: CommandFixtureTestCase {
+    private final class Sends {
+        var commands: [String] = []
+        var expectedTasks = 0
+    }
+    private var journal: URL?
+    private func fixture(_ id: String) throws -> (GateModel, Sends) {
         let sends = Sends()
-        let voice = NativeVoice(transport: .init(snapshot: {
-            XCTFail("Explicit audio retains the no-read shortcut policy")
-            return VoiceSnapshot(pid: 123, inputRunning: false, recorderRunning: false, microphone: nil, accessibilityAllowed: true)
-        }, send: { command, pid in
-            XCTAssertEqual(pid, 123)
-            sends.commands.append(command)
-        }, activate: { _ in XCTFail("No activation") }, requestEnd: { XCTFail("No End"); return nil },
-            launch: { XCTFail("No launch") }, startSession: { .interactive },
-            wait: { _ in XCTFail("No confirmation wait") }, audioTargetPID: { 123 }, physicalInput: { [0] }))
-        let model = GateModel(enableSpotifyControl: false, voice: voice)
-        model.soundEffects = false
-        model.bringHomeForward = false
-        model.openHome = { XCTFail("No window action") }
+        let (model, file) = try makeSingleChannelFixture(id, expectedTasks: { sends.expectedTasks },
+                                                        post: { sends.commands.append($0) })
+        journal = file
         return (model, sends)
     }
 
@@ -41,7 +30,7 @@ import XCTest
     }
 
     private func entries() throws -> [SpokenCommandJournal.Entry] {
-        let file = AppPaths.support.appendingPathComponent("CommandReceipts/recent.json")
+        let file = try XCTUnwrap(journal)
         return FileManager.default.fileExists(atPath: file.path)
             ? try JSONDecoder().decode([SpokenCommandJournal.Entry].self, from: Data(contentsOf: file)) : []
     }
@@ -52,8 +41,20 @@ import XCTest
         XCTAssertFalse(model.busy, "The injected dispatch must finish")
     }
 
+    func testSyntheticRestartsStayInsideTheArmedSingleChannelBoundary() async throws {
+        let (model, sends) = try fixture("single-channel-capture-refusal")
+        let isolation = try XCTUnwrap(model.commandFixtureArmedBoundary)
+        XCTAssertTrue(isolation.armedAtConstruction)
+        XCTAssertTrue(frame(model, "inert fixture"))
+        let before = isolation.refusedCaptureStarts
+        XCTAssertTrue(model.commandFixtureAttemptRestarts())
+        XCTAssertGreaterThanOrEqual(isolation.refusedCaptureStarts - before, 3)
+        XCTAssertEqual(model.commandFixtureListenerStarts, 0)
+        XCTAssertTrue(sends.commands.isEmpty)
+    }
+
     func testEveryConfiguredVoiceAudioPhraseAndSpellingHasOneRealHandlerAndStatus() async throws {
-        let (model, sends) = try fixture()
+        let (model, sends) = try fixture("single-channel-all-forms")
         var checked = 0
         for action in VoiceAudioAction.allCases {
             for slot in action.slots {
@@ -78,6 +79,7 @@ import XCTest
                         XCTAssertTrue(frame(model, text + ".", reset: false))
                         await finish(model)
                         XCTAssertEqual(sends.commands.count, count + 1, "A revised highlight never sends a duplicate")
+                        sends.expectedTasks += 1
                         checked += 1
                     }
                 }
@@ -85,29 +87,41 @@ import XCTest
         }
         XCTAssertGreaterThan(checked, 100, "Execute the full configured audio spelling surface")
         print("Actual highlighted Voice audio forms checked: \(checked); no native keys/audio/calls")
-        await model.notificationReplies.shutdown()
     }
 
-    func testTimedUnmuteMultiCommandStaleAndMentionStatus() async throws {
-        let (model, sends) = try fixture()
+    func testTimedUnmuteMultiCommandLiteralAndStaleStatus() async throws {
+        let (model, sends) = try fixture("single-channel-chain")
         XCTAssertTrue(frame(model, "Unmute speaker then mute mic"))
         await finish(model)
         XCTAssertEqual(sends.commands, [VoiceBridge.outputMuteCommand, VoiceBridge.muteCommand])
         XCTAssertEqual(model.lastCommandMessage, PhraseSlot.mutePhrase.settingsTitle + " · Sent")
-        let previous = model.lastCommandMessage, count = sends.commands.count
-        for text in ["I said unmute speaker", "Don't unmute speaker", "Unmute the TV"] {
+        sends.expectedTasks += 1 // The two steps share one Voice task. — GPT-6.2 Astra
+        let initial = sends.commands.count
+        // Unmute itself is also a configured speaker alias. These are literal commands,
+        // including the complete bare alias before 'the TV', not TV-targeted actions.
+        // Source: PhraseList's codexVoiceSpeakerRestorePhrases20261124 migration. — GPT-6.1 Sol
+        for (index, text) in ["I said unmute speaker", "Don't unmute speaker", "Unmute the TV"].enumerated() {
             XCTAssertTrue(frame(model, text))
             await finish(model)
-            XCTAssertEqual(sends.commands.count, count, text)
-            XCTAssertEqual(model.lastCommandMessage, previous, "Discussion cannot invent a command result")
+            sends.expectedTasks += 1
+            XCTAssertEqual(sends.commands.count, initial + index + 1, text)
+            XCTAssertEqual(sends.commands.last, VoiceBridge.outputMuteCommand)
+            XCTAssertEqual(model.lastCommandMessage, PhraseSlot.unsilencePhrase.settingsTitle + " · Sent")
+            XCTAssertTrue(frame(model, text + ".", reset: false))
+            await finish(model)
+            XCTAssertEqual(sends.commands.count, initial + index + 1, "The same audio never toggles twice")
         }
+        let previous = model.lastCommandMessage, count = sends.commands.count
+        XCTAssertTrue(frame(model, "The television is audible"))
+        await finish(model)
+        XCTAssertEqual(sends.commands.count, count, "Genuinely nonmatching text stays inert")
+        XCTAssertEqual(model.lastCommandMessage, previous)
         let before = Set(try entries().map(\.id))
         XCTAssertTrue(frame(model, "Unmute speaker", stale: true))
         await finish(model)
         XCTAssertEqual(sends.commands.count, count)
         XCTAssertEqual(try entries().filter { !before.contains($0.id) }.map(\.phase), [.failedBeforeDispatch])
         XCTAssertEqual(model.lastCommandMessage, previous, "Expiry before transfer cannot replace the last attempt")
-        await model.notificationReplies.shutdown()
     }
 }
 #endif

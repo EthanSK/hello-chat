@@ -694,7 +694,7 @@ struct MainView: View {
                                    similar: model.similarPhrases, enabled: model.enabled,
                                    viewportHeight: viewport.size.height, scale: zoom.scale,
                                    controlPhrases: model.controlPhrases, patterns: model.phrasePatterns,
-                                   accepted: model.customTranscriptHighlights,
+                                   accepted: model.customTranscriptHighlights, commandPrefix: model.transcriptCommandPrefix,
                                    history: model.transcriptHistory, liveDocument: model.transcriptDocument,
                                    showNewestRequest: transcriptShowNewestRequest,
                                    renderingAllowed: homeRenderingVisible)
@@ -705,7 +705,7 @@ struct MainView: View {
                 } header: {
                     HStack {
                         Text("Live transcription").accessibilityIdentifier("liveTranscriptionTitle")
-                        CommandInfoButton(title: "Live transcription", detail: "Shows what H Chat heard on this Mac. Green marks an exact phrase and orange an alternate spelling. A highlight means the phrase was heard. Last command shows what happened next.")
+                        CommandInfoButton(title: "Live transcription", detail: "Shows what H Chat heard on this Mac. Green marks an exact phrase and orange an alternate spelling. Light blue marks what the command was given, such as a volume, duration, name or count. A highlight means it was heard. Last command shows what happened next.")
                         Spacer()
                         // Ethan, 3 December 2026: "the refresh button should reset it and scrol to
                         // bottom". Refresh first returns the transcript to its newest words, a view

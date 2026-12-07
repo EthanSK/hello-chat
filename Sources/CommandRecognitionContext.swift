@@ -315,6 +315,13 @@ struct CommandRecognitionContext {
     func startupText(with raw: String) -> String {
         hasPrefix ? frozenText + " " + raw : raw
     }
+    // OI-196: only a measured, unfinished command can supply the hidden lead for the next
+    // transcript. Never colour fresh words from unrelated history or a pending, unaligned join.
+    // Found and fixed by GPT-6.2 Astra. — GPT-6.2 Astra
+    var transcriptCommandPrefix: String {
+        guard hasPrefix, !needsFreshWords, eligibleForms != nil else { return "" }
+        return Self.suffix(frozenText, startingAt: eligibleStart)
+    }
     func currentRange(_ command: Range<Int>) -> Range<Int> {
         max(0, command.lowerBound - prefixCount)..<max(0, command.upperBound - prefixCount)
     }

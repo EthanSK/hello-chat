@@ -53,8 +53,11 @@ import XCTest
 
 #if DEBUG
 
-@MainActor final class CommandRegressionIntegrationTests: XCTestCase {
-    private struct Inventory: Decodable {
+// Shared strict constructor and teardown only. Each concrete XCTest class retains its
+// existing selectors. A raw shortcut fixture cannot opt into the combined Chat owner.
+// Found by GPT-6.1 Sol. Fixed by GPT-6.2 Astra. — GPT-6.2 Astra
+@MainActor class CommandFixtureTestCase: XCTestCase {
+    fileprivate struct Inventory: Decodable {
         struct Speaker: Decodable { var names: String; var output: String }
         struct Input: Decodable { var names: [String]; var uid: String; var device: String }
         // R11: `customCommands` adds further synthetic saved commands after `custom` (command #1);
@@ -72,13 +75,14 @@ import XCTest
             var customRoute: String?; var expired: Bool?; var refusedTarget: String?; var finalOnFirstFrame: Bool?
             var realProgressClock: Bool?; var staleProgressFrame: Bool?
             var setup: Setup?; var expect: Expect?
+            var arguments: [String]?
         }
         var schema: Int
         var cases: [Case]
     }
     // Every fake that stands for a real-world effect records a denial here; synthetic cue plays are
     // counted separately. Lock-protected because some fakes run off the main actor.
-    private final class Ledger: @unchecked Sendable {
+    fileprivate final class Ledger: @unchecked Sendable {
         private let lock = NSLock()
         private var deniedNames: [String] = [], cueNames: [String] = [], readNames: [String] = []
         private let trapsOnDenial: Bool
@@ -98,10 +102,10 @@ import XCTest
         var cues: [String] { lock.lock(); defer { lock.unlock() }; return cueNames }
         var reads: [String] { lock.lock(); defer { lock.unlock() }; return readNames }
     }
-    private struct Denied: Error { let name: String }
+    fileprivate struct Denied: Error { let name: String }
     // Sink records: the action[:target] list, plus each reservation's identity so synthetic reads
     // can be counted per reservation (a repeated step reuses its reservation's read).
-    private final class Runs {
+    fileprivate final class Runs {
         var values: [String] = []
         var reservations: [(action: String, target: String, id: UUID)] = []
         func record(_ action: String, _ target: String, _ id: UUID) {
@@ -128,13 +132,13 @@ import XCTest
         init(ledger: Ledger) { self.ledger = ledger }
         func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?) { ledger.deny("video.post") }
     }
-    private final class InertReplyVideo: NotificationReplyVideoHolding {
+    fileprivate final class InertReplyVideo: NotificationReplyVideoHolding {
         var acquired = Set<UUID>(), released = Set<UUID>()
         func acquire(_ owner: UUID, changed: @escaping (NotificationReplyCoordinator.MediaHold) -> Void) { acquired.insert(owner); changed(.none) }
         func renew(_ owner: UUID) {}
         func release(_ owner: UUID, completion: @escaping (Bool) -> Void) { released.insert(owner); completion(true) }
     }
-    private struct Row {
+    fileprivate struct Row {
         let model: GateModel
         let engine: RepeatedCommands
         let ledger: Ledger
@@ -143,12 +147,12 @@ import XCTest
         let replyVideo: InertReplyVideo
         let directory: URL
     }
-    private typealias Spans = [(word: String, start: Double, end: Double)]
+    fileprivate typealias Spans = [(word: String, start: Double, end: Double)]
     // The same conventions as Tests/CommandRegressionTests.swift's RegressionSpeech.
-    private static func plain(_ marked: String) -> String {
+    fileprivate static func plain(_ marked: String) -> String {
         marked.replacingOccurrences(of: " | ", with: " ").replacingOccurrences(of: "|", with: " ")
     }
-    private static func spans(_ marked: String) -> Spans {
+    fileprivate static func spans(_ marked: String) -> Spans {
         var clock = 1.0, spans: Spans = []
         for (index, piece) in marked.components(separatedBy: "|").enumerated() {
             if index > 0 { clock += 1.5 }
@@ -157,7 +161,7 @@ import XCTest
         return spans
     }
     // `action:*` needs a real, non-empty target (Astra r10: an empty target no longer passes).
-    private static func matches(_ expected: [String], _ actual: [String]) -> Bool {
+    fileprivate static func matches(_ expected: [String], _ actual: [String]) -> Bool {
         expected.count == actual.count && zip(expected, actual).allSatisfy { want, got in
             guard want.hasSuffix(":*") else { return want == got }
             let action = String(want.dropLast(2))
@@ -171,7 +175,7 @@ import XCTest
     // Validated once per process, before the first preference or model access. Later methods reuse
     // the same answer (the first method writes the receipt, which a fresh check would refuse).
     private static var validated: Result<CommandFixtureProfile, Error>?
-    private func regressionProfile() throws -> CommandFixtureProfile? {
+    fileprivate func regressionProfile() throws -> CommandFixtureProfile? {
         if let validated = Self.validated { return try validated.get() }
         guard ProcessInfo.processInfo.environment[CommandFixtureProfile.receiptKey] != nil else {
             throw XCTSkip("Command regression run not requested (no \(CommandFixtureProfile.receiptKey)); nothing was constructed")
@@ -206,7 +210,8 @@ import XCTest
         defaults.set(false, forKey: "saveTranscripts")
     }
 
-    private func makeRow(_ id: String, profile: CommandFixtureProfile, disabledCommands: Set<String> = [],
+    fileprivate func makeRow(_ id: String, profile: CommandFixtureProfile, disabledCommands: Set<String> = [],
+                         appNames: [String] = ["Fixture"],
                          execution: CommandFixtureExecution = .sink, soundEffects: Bool = false,
                          preparePreferences: () -> Void = {}, journalDirectory: URL? = nil, trapsOnDenial: Bool = false,
                          constructionProbe: (@MainActor (CommandFixtureDependencies, CommandFixtureConstruction) throws -> Void)? = nil,
@@ -273,7 +278,7 @@ import XCTest
         // App, zoom and media owner: updatePhrases() inside init reads its catalogue, so it is
         // supplied before construction. No running-app list, installed-app scan or key post.
         var desktop = DesktopCommands.Environment()
-        let target = AppCandidate(id: "fixture.active", names: ["Fixture"], url: nil, pid: Self.syntheticPID)
+        let target = AppCandidate(id: "fixture.active", names: appNames, url: nil, pid: Self.syntheticPID)
         desktop.session = { .interactive }; desktop.running = { [target] }; desktop.isFrontmost = { _ in true }
         desktop.reveal = { _ in true } // Inert: the sink claims an app request before any reveal.
         desktop.frontmostName = { "Fixture" }
@@ -340,7 +345,7 @@ import XCTest
     }
 
     // Measured per-row isolation counters; a receipt reports their sums, never literals.
-    private struct Measured {
+    fileprivate struct Measured {
         var listenerStarts = 0, unarmedEdges = 0, defaultDenials = 0, refusedEffects = 0
         var unexpectedReads = 0, unexpectedObservers = 0, rejectedFrames = 0, teardownResidue = 0
         var outputVolumeReads = 0, inputCounterReads = 0, refusedCaptureStarts = 0, syntheticCues = 0
@@ -374,7 +379,7 @@ import XCTest
              "staticCueRequests": staticCueRequests, "staticCues": staticCues]
         }
     }
-    private func measure(_ row: Row, allowedObservers: Set<String> = []) -> Measured {
+    fileprivate func measure(_ row: Row, allowedObservers: Set<String> = []) -> Measured {
         let reads = row.boundary.refusedReads + row.ledger.reads
         var counters = Measured()
         counters.listenerStarts = row.model.commandFixtureListenerStarts
@@ -401,7 +406,7 @@ import XCTest
     // Construction-time evidence and per-row counter expectations shared by every method. Each
     // synthetic read must match its owning action's reservations exactly (`runs`); no other read,
     // no refused effect, no unexpected observer.
-    private func boundaryProblems(_ row: Row, runs: Runs, allowedObservers: Set<String> = [], expectedVoiceTasks: Int = 0, expectedShortcutLookups: Int = 0) -> [String] {
+    fileprivate func boundaryProblems(_ row: Row, runs: Runs, allowedObservers: Set<String> = [], expectedVoiceTasks: Int = 0, expectedShortcutLookups: Int = 0) -> [String] {
         var problems: [String] = []
         if row.model.commandFixtureArmedBoundary !== row.boundary || !row.boundary.armedAtConstruction {
             problems.append("the boundary was not armed at construction")
@@ -438,7 +443,7 @@ import XCTest
     // is counted exactly per call (`dismissalsPerTeardown`: 1 through GateModel's receiver, 0 when
     // a method installed its own recording receiver), none before the first call and none between
     // calls. Any other nil or any presentation stays an unexpected refused observer. — Claude Opus 5.5
-    private func teardownProblems(_ row: Row, runs: Runs, allowedObservers: Set<String> = [],
+    fileprivate func teardownProblems(_ row: Row, runs: Runs, allowedObservers: Set<String> = [],
                                   dismissalsPerTeardown: Int = 1, expectedVoiceTasks: Int = 0, expectedShortcutLookups: Int = 0) async -> (problems: [String], residue: Int) {
         var problems: [String] = []
         let before = row.boundary.teardownDismissals
@@ -458,6 +463,35 @@ import XCTest
         problems += boundaryProblems(row, runs: runs, allowedObservers: allowedObservers, expectedVoiceTasks: expectedVoiceTasks, expectedShortcutLookups: expectedShortcutLookups).map { "after teardown: " + $0 }
         return (problems, residue.count)
     }
+    // Per-test journal and guarded, synthetic single-channel post. The teardown applies
+    // the same counter checks as the sink, speaker and combined Chat owner tests.
+    // Found by GPT-6.1 Sol. Fixed by GPT-6.2 Astra. — GPT-6.2 Astra
+    func makeSingleChannelFixture(_ id: String, expectedTasks: @escaping () -> Int,
+                                  post: @escaping (String) -> Void) throws -> (GateModel, URL) {
+        let profile = try XCTUnwrap(try regressionProfile())
+        XCTAssertFalse(Diagnostics.emitsSystemLog)
+        let runs = Runs()
+        let execution = CommandFixtureExecution.singleChannelOwner(post: post)
+        XCTAssertFalse(execution.ownsVoiceAudio(VoiceAudioPhrase.muteChat.rawValue))
+        XCTAssertFalse(execution.ownsVoiceAudio(VoiceAudioPhrase.unmuteChat.rawValue))
+        let row = try makeRow(id, profile: profile, execution: execution, trapsOnDenial: true, sink: runs.record)
+        addTeardownBlock { @MainActor in
+            let tasks = expectedTasks()
+            let result = await self.teardownProblems(row, runs: runs, expectedVoiceTasks: tasks, expectedShortcutLookups: tasks)
+            XCTAssertTrue(result.problems.isEmpty, result.problems.joined(separator: "\n"))
+            XCTAssertEqual(result.residue, 0)
+            XCTAssertTrue(runs.values.isEmpty, "A raw phrase was claimed by the sink: \(runs.values)")
+            XCTAssertTrue(row.boundary.chatAudioInvocations.isEmpty)
+            XCTAssertTrue(row.ledger.cues.isEmpty)
+        }
+        let problems = boundaryProblems(row, runs: runs)
+        guard problems.isEmpty else { throw CommandFixtureProfile.Refusal(description: problems.joined(separator: "\n")) }
+        row.model.openHome = { XCTFail("No window action") }
+        return (row.model, row.directory.appendingPathComponent("CommandReceipts/recent.json"))
+    }
+}
+
+@MainActor final class CommandRegressionIntegrationTests: CommandFixtureTestCase {
     // OI194/OI199 owner assertion over one row's recorded lifecycle: every root that reached the
     // sink started exactly once, before its first sink dispatch, with its matched cue owner, and no
     // root started without reaching the sink. Pure, so the main method also proves it refuses a
@@ -893,6 +927,8 @@ import XCTest
             if row.boundary.armedAtConstruction { armed += 1 }
             totals = totals + counters
         }
+        let continued = try await checkContinuedArguments(profile)
+        failures += continued.problems
         // OI194 mutation proofs at the owner assertion: the same checker must accept one correct
         // root and refuse a wrong cue, missing start, wrong Voice spelling, wrong root and
         // cross-action reuse of the same root. — Claude Opus 5.5; GPT-6.1 Sol
@@ -920,8 +956,93 @@ import XCTest
             var receipt = totals.receiptFields
             receipt["executed"] = executed; receipt["total"] = inventory.cases.count; receipt["armedAtConstruction"] = armed
             receipt["lifecycleMutationsRefused"] = refusedMutations
+            receipt["continuedArguments"] = continued.executed
             try writeReceipt(receipt, to: profile.receipt)
         }
+    }
+
+    // OI-196: after a measured provider boundary, the same armed listener and sink must show
+    // the original suffix with the correct colour, and own only one dispatch. The four-method
+    // gate runs this alongside its inventory, with separate guarded rows and teardown checks.
+    // Found and fixed by GPT-6.2 Astra. — GPT-6.2 Astra
+    private func checkContinuedArguments(_ profile: CommandFixtureProfile) async throws -> (problems: [String], executed: Int) {
+        // Keep the measured continuation count in the release receipt. A failed colour, dispatch,
+        // lifecycle or teardown check must also withhold that receipt. Opus identified the gap.
+        let cases: [(prefix: String, suffix: String, expected: [String], arguments: [String])] = [
+            ("Open app", "Fixture Editor", ["app:fixtureeditor"], ["Fixture Editor"]),
+            ("Open app Fixture", "Editor", ["app:fixtureeditor"], ["Editor"]),
+            ("Spotify volume", "plus ten", ["spotifyVolumePhrase:relative:10"], ["plus ten"]),
+            ("Spotify volume", "−10", ["spotifyVolumePhrase:relative:-10"], ["−10"]),
+            ("Set speed", "ultra fast", ["setSpeedPhrase:ultrafast"], ["ultra fast"]),
+            ("Show chat", "pause music notes", ["showChatPhrase:pause music notes"], ["pause music notes"]),
+            ("Open app Show chat", "Yellow Show chat budget", ["app:showchatyellow", "showChatPhrase:budget"], ["Yellow", "budget"]),
+            ("Fixture lights", "to 50", ["custom"], [])
+        ]
+        var failures: [String] = [], executed = 0
+        for (index, item) in cases.enumerated() {
+            let id = "continued-argument-\(index)", runs = Runs()
+            let row = try makeRow(id, profile: profile, appNames: ["Fixture Editor", "Show Chat Yellow"], soundEffects: true, sink: runs.record)
+            let model = row.model
+            var problems = boundaryProblems(row, runs: runs), expected = item.expected
+            var customControls: [String: String] = [:]
+            let custom = item.expected == ["custom"]
+            if custom {
+                let script = row.directory.appendingPathComponent("never-run.sh")
+                try Data("#!/bin/sh\nexit 97\n".utf8).write(to: script)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+                let command = CustomScriptPhrases.Command(name: "Fixture regression \(id)", phrases: [item.prefix + " " + item.suffix],
+                    executable: script.path, arguments: [], workingDirectory: nil)
+                try model.saveCustomCommand(command, at: nil, replacing: try XCTUnwrap(model.customCommands))
+                let key = try command.soundIdentity.key()
+                customControls[key] = command.soundIdentity.control
+                expected = ["customScript:" + key]
+                UserDefaults.standard.set(FeedbackSounds.Cue.customScript.rawValue,
+                    forKey: FeedbackSounds.preferenceKey(command.soundIdentity.control))
+            }
+            let first = Self.spans(item.prefix), last = Self.spans(item.suffix)
+            let now = Diagnostics.now, duration = last.last!.end - last.first!.start
+            let seam = now - duration
+            func accept(_ value: Bool) { if !value { problems.append("the listener refused a synthetic frame") } }
+            accept(model.commandFixtureFrame(item.prefix, reset: true, timings: first, capturedAt: seam - 0.25,
+                inputAudioTime: first.last!.end, liveDeadline: now + 5, nativeCustomGrouping: custom ? true : nil))
+            accept(model.commandFixtureBoundary(pause: nil, capturedAt: seam, inputAudioTime: first.last!.end + 0.25,
+                                                continuousRollover: true))
+            for _ in 0..<2 {
+                accept(model.commandFixtureFrame(item.suffix, timings: last, finalized: true, capturedAt: now,
+                    // NeuralSpeech's real ended result includes its completed hypothesis. A
+                    // bare finalized flag with no completion is not that backend callback.
+                    inputAudioTime: last.last!.end, liveDeadline: now + 5,
+                    completedCustom: custom ? [CustomCommandUtterance(item.suffix)] : [],
+                    nativeCustomGrouping: custom ? true : nil))
+            }
+            model.commandFixtureQuiet(seconds: 0.9, capturedAt: now + 0.9, inputTime: last.last!.end + 0.9,
+                deadline: now + 5, nativeCustomGrouping: true)
+            for _ in 0..<200 where row.engine.hasPendingWork || model.busy { await Task.yield() }
+            if runs.values != expected { problems.append("dispatch expected \(expected), got \(runs.values)") }
+            if model.transcript != item.suffix { problems.append("the raw suffix changed") }
+            let shown = PhraseHighlights.Cache().runs(in: model.transcript, patterns: model.phrasePatterns,
+                accepted: model.customTranscriptHighlights, commandPrefix: model.transcriptCommandPrefix)
+            if shown.map(\.text).joined() != item.suffix { problems.append("the render changed its source text") }
+            if shown.filter(\.argument).map(\.text) != item.arguments { problems.append("argument roles \(shown)") }
+            if custom, shown.filter({ $0.kind == .exact && !$0.argument }).map(\.text).joined() != item.suffix {
+                problems.append("the partial custom literal lost its exact phrase colour")
+            }
+            let expectedCustom = Dictionary(uniqueKeysWithValues: runs.reservations.compactMap { entry in
+                customControls[entry.target].map { (entry.id, $0) }
+            })
+            problems += Self.lifecycleProblems(events: row.boundary.lifecycle, cues: row.boundary.startCues,
+                slot: item.prefix.hasPrefix("Open app") ? PhraseSlot.openAppPhrase.rawValue : "", customCues: expectedCustom)
+            let requested = row.boundary.startCues.compactMap { $0.cue }
+                .map { $0.hasPrefix("customScript.") ? FeedbackSounds.Cue.customScript.rawValue
+                    : FeedbackSounds.DedicatedCommand(rawValue: $0)?.cue.rawValue ?? $0 }
+            if row.ledger.cues != requested { problems.append("bundled cues played \(row.ledger.cues) for starts \(requested)") }
+            let teardown = await teardownProblems(row, runs: runs)
+            problems += teardown.problems
+            if teardown.residue != 0 { problems.append("teardown left \(teardown.residue) tasks") }
+            failures += problems.map { "\(id): " + $0 }
+            executed += 1
+        }
+        return (failures, executed)
     }
 
     private func run(_ item: Inventory.Case, expect: Inventory.Expect, profile: CommandFixtureProfile) async throws -> (String?, Row, Measured) {
@@ -1074,6 +1195,14 @@ import XCTest
             if engine.hasPendingWork { problems.append("repeat steps still pending") }
             let expected = expect.dispatch.map(resolved).flatMap { Array(repeating: $0, count: expect.repeats ?? 1) }
             if !Self.matches(expected, settled) { problems.append("dispatch expected \(expected), got \(settled)") }
+            // OI196: read the production UI's actual parsed and accepted argument ranges at
+            // the listener/GateModel owner, not an artificial accepted-name mark. — GPT-6.1 Sol
+            if let expectedArguments = item.arguments {
+                let shown = PhraseHighlights.runs(in: model.transcript, phrase: "", similar: model.similarPhrases,
+                    patterns: model.phrasePatterns, accepted: model.customTranscriptHighlights,
+                    commandPrefix: model.transcriptCommandPrefix).filter(\.argument).map(\.text)
+                if shown != expectedArguments { problems.append("argument highlights expected \(expectedArguments), got \(shown)") }
+            }
             // OI194/OI199: admitted → started → cue requested → sink → outcome, by root.
             let expectedCustom = Dictionary(uniqueKeysWithValues: runs.reservations.compactMap { entry in
                 customControls[entry.target].map { (entry.id, $0) }

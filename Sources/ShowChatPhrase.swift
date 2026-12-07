@@ -30,18 +30,40 @@ struct ShowChatPhrase {
         pending = nil; protectedPrefix = nil
         let words = PhraseMatcher.words(text)
         sourceWords = words
+        guard let prefix = Self.prefix(in: words, patterns: patterns, timings: timings, isAppName: isAppName) else { return }
+        protectedPrefix = prefix
+        guard let title = Self.title(after: prefix, wordCount: words.count) else { return }
+        pending = Request(query: words[title].joined(separator: " "),
+                          range: prefix.lowerBound..<words.count, prefixEnd: prefix.upperBound)
+    }
+    // The first heard prefix owns the rest of the recognition text as its title. Shared unchanged
+    // by the detector and the transcript's title argument (OI-196). — Claude Opus 5.5
+    static func prefix(in words: [String], patterns: [PhrasePattern], timings: [(word: String, start: Double, end: Double)]? = nil,
+                       isAppName: (Range<Int>) -> Bool = { _ in false }) -> Range<Int>? {
         var prefixes: [(start: Int, end: Int)] = []
         for pattern in patterns { prefixes.append(contentsOf: pattern.matches(in: words, timings: timings)) }
         prefixes.sort { left, right in left.start == right.start ? left.end > right.end : left.start < right.start }
-        guard let prefix = prefixes.first(where: { prefix in
+        return prefixes.first(where: { prefix in
             (prefix.end == words.count
                 || PhraseMatcher.closeInTime(start: prefix.start, end: prefix.end + 1, tokens: words, timings: timings))
                 && (prefix.start == 0 || !isAppName(prefix.start..<prefix.end))
-        }) else { return }
-        protectedPrefix = prefix.start..<prefix.end
-        guard prefix.end < words.count, words.count - prefix.end <= Self.maximumTitleWords else { return }
-        pending = Request(query: words[prefix.end...].joined(separator: " "),
-                          range: prefix.start..<words.count, prefixEnd: prefix.end)
+        }).map { $0.start..<$0.end }
+    }
+    static func title(after prefix: Range<Int>, wordCount: Int) -> Range<Int>? {
+        guard prefix.upperBound < wordCount, wordCount - prefix.upperBound <= maximumTitleWords else { return nil }
+        return prefix.upperBound..<wordCount
+    }
+    // OI-196: the title as the Show Chat prefix's argument, as heard: words only, no timing, and no
+    // app catalogue (an accepted app name still owns its words when the transcript is drawn). The
+    // whole title is data, so commands spoken inside it are never coloured as commands. A title
+    // longer than the detector's limit has no argument colour. — Claude Opus 5.5
+    static func presentedTitle(in text: String, patterns: [PhrasePattern], excluding appNames: [Range<Int>] = []) -> CommandArgumentSpan? {
+        let words = PhraseMatcher.words(text)
+        guard let prefix = Self.prefix(in: words, patterns: patterns, isAppName: { range in
+            appNames.contains { $0.overlaps(range) }
+        }),
+              let title = Self.title(after: prefix, wordCount: words.count) else { return nil }
+        return CommandArgumentSpan(trigger: prefix, argument: title)
     }
     mutating func poll(finalized: Bool, at time: Double, words: [String]) -> Request? {
         guard finalized, let pending, sourceWords == words,

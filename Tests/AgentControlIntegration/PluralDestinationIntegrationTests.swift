@@ -34,7 +34,12 @@ import XCTest
                 let before = Set(try self.entries().map(\.id))
                 XCTAssertTrue(self.frame(model, setting == "negated" ? "Don't switch audio to headsets" : "Switch audio to headsets", reset: true))
                 await self.finishSpeaker(model)
-                XCTAssertTrue(try self.newEntries(before).isEmpty, setting)
+                let first = try self.newEntries(before)
+                XCTAssertEqual(first.count, setting == "negated" ? 1 : 0, setting)
+                if setting == "negated" {
+                    XCTAssertEqual(first.first?.action, "speakerOutput")
+                    XCTAssertEqual(first.first?.phase, .failedBeforeDispatch, "An accepted absent output still cannot select another device")
+                }
                 if setting == "pluralsOff" {
                     XCTAssertTrue(self.frame(model, "Switch audio to headset", reset: true))
                     await self.finishSpeaker(model)
@@ -146,7 +151,11 @@ import XCTest
             activate: { _ in XCTFail("No activation"); throw CancellationError() },
             requestEnd: { XCTFail("No End"); throw CancellationError() },
             startSession: { .interactive }, audioTargetPID: { nil }, physicalInput: { [0] }))
-        let model = GateModel(enableSpotifyControl: false, voice: voice)
+        // The input owner rechecks this independent guard. Supplying a fake DesktopCommands
+        // session does not replace GateModel's desktop reader. — GPT-6.1 Sol
+        var owners = GateModelOwners()
+        owners.desktopState = { .interactive }
+        let model = GateModel(enableSpotifyControl: false, voice: voice, owners: owners)
         model.bringHomeForward = false; model.openHome = { XCTFail("No window action") }
         model.similarPhrases = true
         XCTAssertTrue(model.commandPlurals.isEnabled(.speakerOutput), "A missing Plurals choice is on")

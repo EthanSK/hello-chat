@@ -16,7 +16,7 @@ import XCTest
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: path).resolvingSymlinksInPath().path,
               FileManager.default.fileExists(atPath: path + "/control-fixture-owner") else { throw XCTSkip("Needs isolated app profile") }
     }
-    func testDetectedPhraseFeedbackYieldsBeforeTheSameOrdinaryHistoryControlPosts() async throws {
+    func testHomeFeedbackYieldsBeforeTheSameOrdinaryHistoryControlPosts() async throws {
         try isolated()
         let pid = try XCTUnwrap(NSWorkspace.shared.frontmostApplication?.processIdentifier)
         let target = AppCandidate(id: "fixture.active", names: ["Fixture"], url: nil, pid: pid)
@@ -46,9 +46,11 @@ import XCTest
         let control = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
         for direction in HistoryNavigation.Direction.allCases {
             let prior = window.raises
-            XCTAssertNil(model.reserveSpeech(direction.slot.rawValue, range: 0..<2, repeatAction: { _ in XCTFail("No actual repeat in this fixture") }),
-                "No recognizer context is injected; detected-phrase feedback still raises Home")
-            XCTAssertEqual(window.raises, prior + 1, "Keep the user's normal phrase feedback")
+            // This row tests the actual presentation/yield owner, not speech admission. The
+            // registry tests inject speech; inventing the same word range for Back and Forward
+            // correctly hits their shared occurrence guard. — GPT-6.1 Sol
+            XCTAssertTrue(model.phraseWindow.show())
+            XCTAssertEqual(window.raises, prior + 1, "Keep the user's normal Home feedback")
             coversPointer = true
             let request = try HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
                 "expiresAt": Date().timeIntervalSince1970 + 20, "operation": "desktop.navigate", "arguments": ["direction": direction.rawValue]]))

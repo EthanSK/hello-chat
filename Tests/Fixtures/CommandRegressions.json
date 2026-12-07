@@ -801,7 +801,10 @@
       "text": "Rewind video twenty",
       "final": true,
       "highlight": [
-        "Rewind video twenty"
+        "Rewind video"
+      ],
+      "arguments": [
+        "twenty"
       ],
       "tags": [
         "unitless"
@@ -823,8 +826,11 @@
       "incident": true,
       "text": "Rewind video twenty play video",
       "highlight": [
-        "Rewind video twenty",
+        "Rewind video",
         "play video"
+      ],
+      "arguments": [
+        "twenty"
       ],
       "expect": {
         "owner": "video",
@@ -845,10 +851,14 @@
       "incident": true,
       "text": "Rewind video twenty. Rewind video twenty. Play video. Mute chat.",
       "highlight": [
-        "Rewind video twenty",
-        "Rewind video twenty",
+        "Rewind video",
+        "Rewind video",
         "Play video",
         "Mute chat"
+      ],
+      "arguments": [
+        "twenty",
+        "twenty"
       ],
       "expect": {
         "owner": "video",
@@ -894,7 +904,10 @@
       "polarity": "positive",
       "text": "Rewind video by 20 seconds",
       "highlight": [
-        "Rewind video by 20 seconds"
+        "Rewind video"
+      ],
+      "arguments": [
+        "20 seconds"
       ],
       "tags": [
         "unit"
@@ -916,7 +929,10 @@
       "incident": true,
       "text": "Rewind video for twenty seconds",
       "highlight": [
-        "Rewind video for twenty seconds"
+        "Rewind video"
+      ],
+      "arguments": [
+        "twenty seconds"
       ],
       "tags": [
         "unit"
@@ -937,7 +953,10 @@
       "polarity": "positive",
       "text": "Rewind video 20s",
       "highlight": [
-        "Rewind video 20s"
+        "Rewind video"
+      ],
+      "arguments": [
+        "20s"
       ],
       "tags": [
         "unit"
@@ -978,7 +997,10 @@
       "polarity": "positive",
       "text": "Rewind video one second",
       "highlight": [
-        "Rewind video one second"
+        "Rewind video"
+      ],
+      "arguments": [
+        "one second"
       ],
       "tags": [
         "min",
@@ -1000,7 +1022,10 @@
       "polarity": "positive",
       "text": "Rewind video three thousand six hundred seconds",
       "highlight": [
-        "Rewind video three thousand six hundred seconds"
+        "Rewind video"
+      ],
+      "arguments": [
+        "three thousand six hundred seconds"
       ],
       "tags": [
         "max",
@@ -1025,6 +1050,7 @@
       "highlight": [
         "Rewind video"
       ],
+      "arguments": [],
       "tags": [
         "default"
       ],
@@ -1044,7 +1070,11 @@
       "polarity": "positive",
       "text": "Rewind video thirty seconds three times",
       "highlight": [
-        "Rewind video thirty seconds"
+        "Rewind video"
+      ],
+      "arguments": [
+        "thirty seconds",
+        "three times"
       ],
       "tags": [
         "unit",
@@ -1067,8 +1097,11 @@
       "polarity": "positive",
       "text": "Rewind video twenty five play video",
       "highlight": [
-        "Rewind video twenty five",
+        "Rewind video",
         "play video"
+      ],
+      "arguments": [
+        "twenty five"
       ],
       "expect": {
         "owner": "video",
@@ -1153,6 +1186,7 @@
       "highlight": [
         "play video"
       ],
+      "arguments": [],
       "expect": {
         "owner": "video",
         "dispatch": [
@@ -1170,8 +1204,11 @@
       "polarity": "positive",
       "text": "I said rewind video twenty play video",
       "highlight": [
-        "rewind video twenty",
+        "rewind video",
         "play video"
+      ],
+      "arguments": [
+        "twenty"
       ],
       "note": "LITERAL 2026-12-06: formerly negative (reported rewind). The following complete Play closes the unitless amount, as in RW-02.",
       "expect": {
@@ -1193,7 +1230,10 @@
       "text": "Don't rewind video thirty seconds",
       "final": true,
       "highlight": [
-        "rewind video thirty seconds"
+        "rewind video"
+      ],
+      "arguments": [
+        "thirty seconds"
       ],
       "note": "LITERAL 2026-12-06: formerly negative (negated).",
       "expect": {
@@ -1214,8 +1254,11 @@
       "text": "Rewind video thirty seconds rewind video",
       "final": true,
       "highlight": [
-        "Rewind video thirty seconds",
+        "Rewind video",
         "rewind video"
+      ],
+      "arguments": [
+        "thirty seconds"
       ],
       "note": "The complete request runs once while its sibling waits; the sibling runs once at the final.",
       "expect": {
@@ -1327,7 +1370,10 @@
       "incident": true,
       "text": "Rewind video twenty seconds",
       "highlight": [
-        "Rewind video twenty seconds"
+        "Rewind video"
+      ],
+      "arguments": [
+        "twenty seconds"
       ],
       "expect": {
         "owner": "video",
@@ -1347,6 +1393,7 @@
       "highlight": [
         "Rewind video five seconds"
       ],
+      "arguments": [],
       "expect": {
         "owner": "video",
         "dispatch": [
@@ -1365,6 +1412,7 @@
       "highlight": [
         "rewind video five seconds"
       ],
+      "arguments": [],
       "note": "LITERAL 2026-12-06: formerly negative (reported speech).",
       "expect": {
         "owner": "video",
@@ -1401,6 +1449,7 @@
       "highlight": [
         "Rewind video ten seconds"
       ],
+      "arguments": [],
       "expect": {
         "owner": "video",
         "dispatch": [
@@ -1419,6 +1468,7 @@
       "highlight": [
         "rewind video ten seconds"
       ],
+      "arguments": [],
       "note": "LITERAL 2026-12-06: formerly negative (negated).",
       "expect": {
         "owner": "video",
@@ -2325,7 +2375,33 @@
         "dispatch": [
           "app:*"
         ]
-      }
+      },
+      "arguments": [
+        "Fixture"
+      ]
+    },
+    {
+      "id": "APP-ARG-01",
+      "slot": "switchAppPhrase",
+      "polarity": "positive",
+      "text": "Open Fixture Fixture",
+      "final": true,
+      "setup": {
+        "dictionaries": {
+          "switchAppPhrase": [
+            "Open Fixture"
+          ]
+        }
+      },
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "app:*"
+        ]
+      },
+      "arguments": [
+        "Fixture"
+      ]
     },
     {
       "id": "APP-N1",
@@ -2339,7 +2415,10 @@
         "dispatch": [
           "app:*"
         ]
-      }
+      },
+      "arguments": [
+        "Fixture"
+      ]
     },
     {
       "id": "APP-N2",
@@ -2365,7 +2444,10 @@
         "dispatch": [
           "app:*"
         ]
-      }
+      },
+      "arguments": [
+        "Fixture"
+      ]
     },
     {
       "id": "OPEN-N1",
@@ -2379,7 +2461,10 @@
         "dispatch": [
           "app:*"
         ]
-      }
+      },
+      "arguments": [
+        "Fixture"
+      ]
     },
     {
       "id": "OPEN-N2",

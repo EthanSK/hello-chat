@@ -22,6 +22,20 @@ enum VolumeCommandGrammar {
     // `prefixStart`, when the caller knows it, is the prefix's first word, so a written operator
     // inside the matched prefix (including an expanded “… to” spelling) is checked too.
     static func parse(_ text: String, _ words: [String], _ start: Int, prefixStart: Int? = nil) -> (value: VolumeAdjustment, end: Int)? {
+        parseArgument(text, words, start, prefixStart: prefixStart).map { (value: $0.value, end: $0.end) }
+    }
+
+    // OI-196: the same parse, also reporting where its meaningful argument starts: the spoken
+    // direction (“plus ten”, “up by ten”) or the amount after an optional “to”, plus the UTF-16
+    // position of the one written sign this grammar validated (“+10”, “- 5”, “−5”). The transcript
+    // colours exactly that span; admission keeps reading `parse`. — Claude Opus 5.5
+    struct Argument: Equatable {
+        let value: VolumeAdjustment
+        let end: Int
+        let start: Int
+        var signUTF16: Int? = nil
+    }
+    static func parseArgument(_ text: String, _ words: [String], _ start: Int, prefixStart: Int? = nil) -> Argument? {
         var at = start
         // The original optional “to” before plus/minus (“Set volume to plus ten”).
         if ["to", "two", "too"].contains(words[safe: at] ?? ""), ["plus", "minus"].contains(words[safe: at + 1] ?? "") { at += 1 }
@@ -37,7 +51,7 @@ enum VolumeCommandGrammar {
                   // command (“- plus ten”, “+ down by ten”) is a mixed sign and is refused.
                   writtenOperators(text, words, prefixStart: prefixStart ?? start, start: start,
                                    valueStart: amountStart, end: parsed.end, allowsSign: false) == 0 else { return nil }
-            return (.relative(lowerWords.contains(direction) ? -parsed.value : parsed.value), parsed.end)
+            return Argument(value: .relative(lowerWords.contains(direction) ? -parsed.value : parsed.value), end: parsed.end, start: at)
         }
         // OI-186 / REGRESSION VOL-N5 (literal policy): a written sign is numeric grammar. One ASCII
         // “+”, hyphen-minus “-” or Unicode minus “−”, attached or spaced, directly before the amount
@@ -50,7 +64,18 @@ enum VolumeCommandGrammar {
         guard let parsed = absolute(text, words, start, signed: sign != 0),
               writtenOperators(text, words, prefixStart: prefixStart ?? start, start: start,
                                valueStart: valueStart, end: parsed.end, allowsSign: true) != nil else { return nil }
-        return sign == 0 ? (.absolute(parsed.value), parsed.end) : (.relative(sign * parsed.value), parsed.end)
+        return sign == 0 ? Argument(value: .absolute(parsed.value), end: parsed.end, start: valueStart)
+            : Argument(value: .relative(sign * parsed.value), end: parsed.end, start: valueStart,
+                       signUTF16: signLocation(text, before: valueStart))
+    }
+    // The one sign writtenSign accepted, located in that same gap before the amount.
+    private static func signLocation(_ text: String, before index: Int) -> Int? {
+        let spans = wordSpans(text)
+        guard spans.indices.contains(index) else { return nil }
+        let from = index > 0 ? NSMaxRange(spans[index - 1]) : 0
+        let found = (text as NSString).rangeOfCharacter(from: CharacterSet(charactersIn: String(signs)),
+            options: [], range: NSRange(location: from, length: spans[index].location - from))
+        return found.location == NSNotFound ? nil : found.location
     }
 
     // REGRESSION VOL-N6..N12 (R9, Astra finding 3): a written operator is part of this argument's

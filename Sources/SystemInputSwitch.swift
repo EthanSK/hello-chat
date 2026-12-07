@@ -235,8 +235,10 @@ struct SwitchInputNamedMicrophones: Codable, Equatable {
                     for name in entry.spokenNames {
                         let phrase = "\(prefix)\(connector) \(name)"
                         if seen.insert(PhraseList.key(phrase)).inserted {
+                            // OI-196: the spoken name is this command's destination argument.
                             result.append((PhrasePattern(text: phrase, similar: false,
-                                targetOwner: "input:" + entry.destination.joined(separator: "\n")), entry.id.uuidString))
+                                targetOwner: "input:" + entry.destination.joined(separator: "\n"))
+                                .presentingDestination(prefix: prefix, connector: connector), entry.id.uuidString))
                         }
                     }
                 }

@@ -112,6 +112,16 @@ enum CommandRepetition {
         }
         return .value(value, words: used)
     }
+    // The scheduler's count after a command, once its caller has found the written or physical
+    // boundary (`limit`). Extracted unchanged from RepeatedCommands.count(after:requiresTimes:) so
+    // the transcript's argument colour (OI-196) reads the same count rule as admission. — Claude Opus 5.5
+    static func scheduledCount(in words: [String], after end: Int, limit: Int, invalidCounts: Set<Int>, requiresTimes: Bool) -> Count {
+        guard limit > end else { return .absent }
+        guard !invalidCounts.contains(end) else { return .invalid }
+        let count = CommandRepetition.count(in: Array(words.prefix(limit)), after: end)
+        if requiresTimes, case .value(_, let used) = count, words[end + used - 1] != "times" { return .absent }
+        return count
+    }
 }
 
 // UI-independent ownership and scheduling. The owner supplies the existing action and receipt;
@@ -492,11 +502,7 @@ enum CommandRepetition {
                 }
             }
         }
-        guard limit > end else { return .absent }
-        guard !invalidCounts.contains(end) else { return .invalid }
-        let count = CommandRepetition.count(in: Array(words.prefix(limit)), after: end)
-        if requiresTimes, case .value(_, let used) = count, words[end + used - 1] != "times" { return .absent }
-        return count
+        return CommandRepetition.scheduledCount(in: words, after: end, limit: limit, invalidCounts: invalidCounts, requiresTimes: requiresTimes)
     }
     private func publish(_ record: Record, _ outcome: Outcome?) {
         let progress = Progress(id: record.id, requested: record.requested, completed: record.completed, outcome: outcome)

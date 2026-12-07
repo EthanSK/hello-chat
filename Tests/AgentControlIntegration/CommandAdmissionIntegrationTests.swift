@@ -134,19 +134,28 @@ import XCTest
                 if action == "switchInputPhrase" {
                     model.switchInputNamedMicrophones = .init(microphones: [.init(names: ["Scarlett"], uid: "missing-fixture", deviceName: "Absent fixture")])
                 }
+                let firstEnd = 1 + Double(PhraseMatcher.words(phrase).count - 1) * 0.14 + 0.11
+                let hostBase = Diagnostics.now - firstEnd - 0.7
                 func submit(_ text: String, offset: Int, reset: Bool) {
                     let spans = PhraseMatcher.words(text).enumerated().map { i, word -> SpeechOccurrenceTimings.Span in
                         let start = 1 + Double(i - offset) * 0.14
                         return (word, start, start + 0.11)
                     }
-                    XCTAssertTrue(model.commandFixtureFrame(text, reset: reset, timings: spans))
+                    let audio = spans.last?.end ?? 0, captured = hostBase + audio
+                    // Combined Chat needs real capture/audio provenance. One host/audio origin
+                    // also keeps the original words at the same physical times after a revision.
+                    // The constructor's sink still owns all effects. — GPT-6.1 Sol
+                    XCTAssertTrue(model.commandFixtureFrame(text, reset: reset, timings: spans,
+                        capturedAt: captured, inputAudioTime: audio, liveDeadline: captured + 2))
                 }
                 submit(phrase, offset: 0, reset: true)
-                XCTAssertEqual(runs, [action], "First step: " + phrase)
+                // Go back shares its words with Go back five/ten seconds. Without a native final
+                // it waits for the competing required argument; 'three times' releases navigation.
+                XCTAssertEqual(runs, action == "backPhrase" ? [] : [action], "First step: " + phrase)
                 let revision = lead + phrase + " three times"
-                let quoted = !lead.isEmpty
-                submit(revision, offset: quoted ? 2 : 0, reset: false)
-                submit(revision, offset: quoted ? 2 : 0, reset: false)
+                let offset = PhraseMatcher.words(lead).count
+                submit(revision, offset: offset, reset: false)
+                submit(revision, offset: offset, reset: false)
                 // LITERAL POLICY (6 December 2026): a lead-in never vetoes. The revised hypothesis is the
                 // same audio occurrence, so its explicit count completes three steps in total, once,
                 // exactly as without the lead-in. — Claude Opus 5.5
@@ -155,6 +164,25 @@ import XCTest
                 XCTAssertTrue(effects.voiceCommands.isEmpty && effects.zoomTargets.isEmpty)
                 await model.notificationReplies.shutdown()
             }
+        }
+    }
+
+    // OI-187 call binding still needs a measured host clock even under literal matching.
+    // Supplied SDK spans without capturedAt/inputAudioTime lack that anchor. Actual native SDK
+    // points are positive coverage in the separately guarded Chat-owner fixture. — GPT-6.1 Sol
+    func testCombinedChatRefusesMissingHostClockProvenance() async throws {
+        for phrase in ["Mute Chat", "Unmute Chat"] {
+            let effects = Effects(), model = try model(effects)
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            let spans = PhraseMatcher.words(phrase).enumerated().map { i, word -> SpeechOccurrenceTimings.Span in
+                let start = 1 + Double(i) * 0.14
+                return (word, start, start + 0.11)
+            }
+            XCTAssertTrue(model.commandFixtureFrame(phrase, reset: true, timings: spans, finalized: true))
+            XCTAssertTrue(runs.isEmpty, "No capturedAt/inputAudioTime provenance")
+            XCTAssertTrue(effects.voiceCommands.isEmpty)
+            await model.notificationReplies.shutdown()
         }
     }
 
@@ -179,7 +207,7 @@ import XCTest
             let full = (quoted ? "I said " : "") + first + ". Show chat Zoom out"
             XCTAssertTrue(model.commandFixtureFrame(full, timings: spans(full, shift: quoted ? 2 : 0), finalized: true))
             for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
-            XCTAssertEqual(effects.zoomTargets, quoted ? [117] : [117, 117, 117], full)
+            XCTAssertEqual(effects.zoomTargets, [117, 117, 117], "The literal revision keeps the original count: " + full)
             XCTAssertEqual(preparations, 1, full)
             XCTAssertFalse(engine.hasPendingWork)
             await model.notificationReplies.shutdown()
@@ -213,14 +241,16 @@ import XCTest
                 XCTAssertEqual(refused.count, 1)
             }
             submit("Birds Shush three times", shift: 1)
-            XCTAssertEqual(runs, ["silenceSpeakers"], "Expired alias present: \(expiredAlias)")
+            XCTAssertEqual(runs, Array(repeating: "silenceSpeakers", count: 3), "Expired alias present: \(expiredAlias)")
+            submit("Birds Shush three times", shift: 1)
+            XCTAssertEqual(runs.count, 3, "The same revised occurrence never adds three more")
             await model.notificationReplies.shutdown()
         }
     }
 
     func testRepeatRevisionKeepsSettledAppPolicyWhenAnotherPrefixWins() {
-        // Bare Open waits for its existing name boundary. A later immediate,
-        // explicit Switch app must not grant it permission inside narration.
+        // Bare Open retains its original name/timing owner after another prefix wins. Narration
+        // is no longer a veto, but the original measured occurrence still is. — GPT-6.1 Sol
         let open = PhrasePattern(slot: .openAppPhrase, text: "Open app", similar: false, dictionaries: .init())
         let change = PhrasePattern(slot: .switchAppPhrase, text: "Switch app", similar: false, dictionaries: .init())
         var detector = AppCommandDetector()
@@ -241,7 +271,7 @@ import XCTest
         let newer = detector.poll(switchPrefixes: [change], openPrefixes: [open], immediateSwitchNames: ["Fixture"])
         XCTAssertEqual(newer.first?.admittedImmediately, true)
         update("Birds open Fixture three times", shift: 1)
-        XCTAssertFalse(detector.permitsRepeat(in: 1..<3, original: original))
+        XCTAssertTrue(detector.permitsRepeat(in: 1..<3, original: original))
         update("Open Fixture three times")
         XCTAssertTrue(detector.permitsRepeat(in: 0..<2, original: original))
     }
@@ -413,7 +443,7 @@ import XCTest
         XCTAssertEqual(effects.cues, [PhraseSlot.showTranscriptionPhrase.cue.rawValue, "Forward", "NextTrack"])
         await model.notificationReplies.shutdown()
     }
-    func testCoalescedDifferentCommandsAreAllAdmittedOnceAndMentionGuardsStayClosed() async throws {
+    func testCoalescedDifferentCommandsAndLiteralMentionsAreEachAdmittedOnce() async throws {
         let effects = Effects(), model = try model(effects)
         let text = "Hello chat show live transcription go forward next track"
         XCTAssertTrue(model.commandFixtureFrame(text, reset: true))
@@ -421,15 +451,19 @@ import XCTest
         XCTAssertEqual(effects.cues.count, 3)
         XCTAssertTrue(model.commandFixtureFrame(text))
         XCTAssertEqual(effects.cues.count, 3)
-        for mention in ["I said hello chat show live transcription", "don't hello chat show live transcription"] {
+        // Each reset is a distinct literal occurrence, including the quoted/negated forms.
+        // The revision of each occurrence still cannot replay it. — GPT-6.1 Sol
+        for (index, mention) in ["I said hello chat show live transcription", "don't hello chat show live transcription"].enumerated() {
             XCTAssertTrue(model.commandFixtureFrame(mention, reset: true))
-            XCTAssertEqual(effects.homeShows, 1)
-            XCTAssertEqual(effects.cues.filter { $0 == PhraseSlot.showTranscriptionPhrase.cue.rawValue }.count, 1)
+            XCTAssertEqual(effects.homeShows, index + 2)
+            XCTAssertEqual(effects.cues.filter { $0 == PhraseSlot.showTranscriptionPhrase.cue.rawValue }.count, index + 2)
             XCTAssertEqual(effects.buttons, [4]); XCTAssertEqual(effects.mediaPairs, 1)
+            XCTAssertTrue(model.commandFixtureFrame(mention))
+            XCTAssertEqual(effects.homeShows, index + 2)
         }
         model.setCommandEnabled(false, command: try XCTUnwrap(HomeCommand.containing(.showTranscriptionPhrase)))
         XCTAssertTrue(model.commandFixtureFrame("Hello chat show live transcription", reset: true))
-        XCTAssertEqual(effects.homeShows, 1)
+        XCTAssertEqual(effects.homeShows, 3, "Disabled transcription still cannot run")
         model.setCommandEnabled(true, command: try XCTUnwrap(HomeCommand.containing(.showTranscriptionPhrase)))
         await model.notificationReplies.shutdown()
     }
@@ -451,6 +485,11 @@ import XCTest
             for (index, text) in ["Go back,", "Go back, go forth,", "Go back, go forth, go forward."].enumerated() {
                 let spans = timed ? PhraseMatcher.words(text).enumerated().map { (word: $0.element, start: Double($0.offset) * 0.1, end: Double($0.offset) * 0.1 + 0.08) } : []
                 XCTAssertTrue(model.commandFixtureFrame(text, reset: index == 0, timings: spans))
+                if index == 0 {
+                    XCTAssertTrue(effects.buttons.isEmpty, "Bare Go back is still a prefix of the fixed rewind commands")
+                    XCTAssertTrue(effects.cues.isEmpty, "An unresolved prefix has not started")
+                    XCTAssertTrue(model.commandFixtureFrame(text, timings: spans, finalized: true))
+                }
                 XCTAssertEqual(effects.buttons.count, index + 1)
                 XCTAssertEqual(effects.cues.count, index + 1)
                 XCTAssertTrue(model.lastCommandMessage?.contains(index == 0 ? "Back" : "Forward") == true)
@@ -462,27 +501,31 @@ import XCTest
             await model.notificationReplies.shutdown()
         }
     }
-    func testCoalescedCommandsAndBlockedOrMentionedRequestsKeepTheirGuards() async throws {
+    func testCoalescedLiteralCommandsKeepTargetSoundAndListeningGuards() async throws {
         let effects = Effects(), model = try model(effects)
         XCTAssertTrue(model.commandFixtureFrame("Go back, go forth, go forward.", reset: true))
         XCTAssertEqual(effects.buttons, [3, 4, 4]); XCTAssertEqual(effects.cues, ["Back", "Forward", "Forward"])
-        for text in ["I said go back, go forward", "don't go back, go forward", "Go back with the plan, go forward"] {
+        for (index, text) in ["I said go back, go forward", "don't go back, go forward", "Go back with the plan, go forward"].enumerated() {
             XCTAssertTrue(model.commandFixtureFrame(text, reset: true))
-            XCTAssertEqual(effects.buttons.count, 3); XCTAssertEqual(effects.cues.count, 3)
+            let total = 3 + (index + 1) * 2
+            XCTAssertEqual(effects.buttons.count, total); XCTAssertEqual(effects.cues.count, total)
+            XCTAssertTrue(model.commandFixtureFrame(text))
+            XCTAssertEqual(effects.buttons.count, total, "A revised literal occurrence cannot replay")
+            XCTAssertEqual(effects.cues.count, total)
         }
         effects.allowTarget = false
         XCTAssertTrue(model.commandFixtureFrame("Go forward", reset: true))
         // OI194 (supersedes the success-time cue): the accepted request started, so its cue
         // played once; the refused reveal is its visible result, and no button was sent.
-        XCTAssertEqual(effects.buttons.count, 3); XCTAssertEqual(effects.cues.count, 4)
+        XCTAssertEqual(effects.buttons.count, 9); XCTAssertEqual(effects.cues.count, 10)
         XCTAssertEqual(model.lastCommandMessage, PhraseSlot.forwardPhrase.settingsTitle + " · Couldn’t run")
         effects.allowTarget = true
         UserDefaults.standard.set(false, forKey: "soundEffects")
         XCTAssertTrue(model.commandFixtureFrame("Go forward", reset: true))
-        XCTAssertEqual(effects.buttons.count, 4); XCTAssertEqual(effects.cues.count, 4, "Saved sound-off is preserved")
+        XCTAssertEqual(effects.buttons.count, 10); XCTAssertEqual(effects.cues.count, 10, "Saved sound-off is preserved")
         XCTAssertEqual(model.lastCommandMessage, PhraseSlot.forwardPhrase.settingsTitle + " · Sent", "Result publication does not depend on sound settings")
         XCTAssertTrue(model.commandFixtureFrame("Go back", reset: true, enabled: false))
-        XCTAssertEqual(effects.buttons.count, 4, "Listening-off cannot dispatch")
+        XCTAssertEqual(effects.buttons.count, 10, "Listening-off cannot dispatch")
         await model.notificationReplies.shutdown()
     }
     func testCoalescedNextTrackAndMusicUseAllActualCallerOccurrences() async throws {
@@ -515,7 +558,10 @@ import XCTest
         XCTAssertEqual(effects.mediaPairs, 1); XCTAssertEqual(effects.buttons, [4])
         XCTAssertEqual(effects.cues, ["NextTrack", "Forward"])
         XCTAssertTrue(model.commandFixtureFrame("I said um go forward", reset: true))
-        XCTAssertEqual(effects.buttons, [4]); XCTAssertEqual(effects.cues, ["NextTrack", "Forward"])
+        XCTAssertEqual(effects.buttons, [4, 4]); XCTAssertEqual(effects.cues, ["NextTrack", "Forward", "Forward"])
+        XCTAssertTrue(model.commandFixtureFrame("I said um go forward"))
+        XCTAssertEqual(effects.buttons, [4, 4], "The same recognition revision cannot replay")
+        XCTAssertEqual(effects.mediaPairs, 1)
         await model.notificationReplies.shutdown()
     }
 }

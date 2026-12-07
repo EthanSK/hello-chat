@@ -9,10 +9,35 @@ trap 'rm -rf -- "$fixture"' EXIT
 touch "$fixture/control-fixture-owner"
 mkdir -p "$fixture/renders"
 swift build --build-tests --scratch-path "$build_dir" --jobs 3
+# The exhaustive shortcut fixture must run under the strict constructor, in its
+# own internal-disk profile. Slow external scratch can consume the real frame
+# deadline. The normal product and all build outputs remain in build_dir.
+# Found by GPT-6.1 Sol. Fixed by GPT-6.2 Astra. — GPT-6.2 Astra
+(
+  umask 077
+  # Foundation standardizes /private/tmp to /tmp, so that alias failed the strict
+  # lexical confinement check. Keep this tiny, deleted fixture under its real project.
+  # Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+  raw=$(mktemp -d "${PWD:A}/work/control-raw-voice.XXXXXX.noindex")
+  trap 'rm -rf -- "$raw"' EXIT
+  touch "$raw/control-fixture-owner"
+  mkdir -m 700 "$raw/.codex" "$raw/tmp"
+  bin_path="$(swift build --show-bin-path --scratch-path "$build_dir")"
+  bundle="$(python3 -I scripts/command-test-product.py "${bin_path:A}")"
+  class="AgentControlIntegrationTests.VoiceAudioPhraseIntegrationTests"
+  selected="$class/testSyntheticRestartsStayInsideTheArmedSingleChannelBoundary,$class/testTimedUnmuteMultiCommandLiteralAndStaleStatus,$class/testEveryConfiguredVoiceAudioPhraseAndSpellingHasOneRealHandlerAndStatus"
+  /usr/bin/env -i PATH=/usr/bin:/bin TMPDIR="$raw/tmp/" HOME="$raw" CFFIXED_USER_HOME="$raw" \
+    CODEX_HOME="$raw/.codex" HCHAT_CONTROL_FIXTURE_HOME="$raw" HCHAT_COMMAND_REGRESSION_RECEIPT="$raw/receipt.json" \
+    "$(xcrun --find xctest)" -XCTest "$selected" "$bundle" 2>&1 | tee "$raw/test.log"
+  grep -Eq 'Executed 3 tests, with 0 failures' "$raw/test.log"
+  for method in ${(s:,:)selected}; do
+    grep -Eq "Test Case .*VoiceAudioPhraseIntegrationTests.*${method##*/}.* passed" "$raw/test.log"
+  done
+)
 # Offscreen device-editor checks need destinations even when a caller does not retain
 # screenshots. Keep caller-owned output paths; otherwise clean these with the fixture.
 # Found and fixed by GPT-6.1 Sol.
 HCHAT_CONTROL_FIXTURE_HOME="${fixture:A}" CFFIXED_USER_HOME="${fixture:A}" \
 HCHAT_COMMAND_SETTINGS_CAPTURE_DIR="${HCHAT_COMMAND_SETTINGS_CAPTURE_DIR:-${fixture:A}/renders}" \
 HCHAT_MICROPHONE_RENDER_DIR="${HCHAT_MICROPHONE_RENDER_DIR:-${fixture:A}/renders}" \
-swift test --skip-build --scratch-path "$build_dir" --filter AgentControlIntegrationTests
+swift test --skip-build --scratch-path "$build_dir" --filter AgentControlIntegrationTests --skip VoiceAudioPhraseIntegrationTests

@@ -60,7 +60,7 @@ import FluidAudio
         }
     }
 
-    func testNaturalPauseStillRejectsSeparateQuotedAndNegatedSpeech() async throws {
+    func testNaturalPauseUsesRequiredClocksAndLiteralPhrases() async throws {
         try await withModel { model in
             var runs: [String] = []
             XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
@@ -69,18 +69,18 @@ import FluidAudio
                                           ("Do not show", "voice", 2.0), ("I said show", "voice", 2.0),
                                           ("Show", "something else voice", 2.0),
                                           ("Spotify volume plus", "ten", 4.1)] {
-                    // A period in an unfinalized, editable hypothesis is not
-                    // a native utterance end. The reset case retains its real
-                    // sentence-boundary guard; do not invent a stricter rule.
-                    if left == "Show.", mode == "same" { continue }
+                    // Punctuation and quoted/negated lead-ins do not decide intent. Required
+                    // word clocks and genuine grammar still decide completeness. — GPT-6.1 Sol
                     runs.removeAll()
                     self.naturalPause(model, left, right, gap: gap, mode: mode)
                     if right == "something else voice" {
                         // This is still a valid bare app request. It must never
                         // be misread as the shorter, unrelated Show Voice action.
                         XCTAssertFalse(runs.contains(PhraseSlot.showVoicePhrase.rawValue))
+                    } else if gap <= 2 {
+                        XCTAssertEqual(runs, [PhraseSlot.showVoicePhrase.rawValue], "\(left) | \(right), gap=\(gap), mode=\(mode)")
                     } else {
-                        XCTAssertTrue(runs.isEmpty, "\(left) | \(right), gap=\(gap), mode=\(mode)")
+                        XCTAssertTrue(runs.isEmpty, "Excess measured separation still refuses: \(left) | \(right), gap=\(gap), mode=\(mode)")
                     }
                 }
             }
@@ -144,7 +144,7 @@ import FluidAudio
                     }
                     runs.removeAll()
                     self.naturalPause(model, "I said Fixture", "green canvas", gap: gap, mode: mode, customGrouping: true)
-                    XCTAssertTrue(runs.isEmpty, "A quoted custom phrase remains protected")
+                    XCTAssertEqual(runs, ["customScript"], "The complete configured literal phrase retains custom finality")
                 }
             }
         }
@@ -214,7 +214,8 @@ import FluidAudio
             for gap in [0.1, 1.0, 1.5, 2.0, 2.1, 3.0] {
                 runs.removeAll()
                 self.naturalPause(model, "Show chat.", "Next track", gap: gap, mode: "same", endedBeforeSuffix: true)
-                XCTAssertEqual(runs, [PhraseSlot.nextTrackPhrase.rawValue], "Expired title cannot swallow a separate command")
+                let expected = gap <= 2 ? PhraseSlot.showChatPhrase.rawValue : PhraseSlot.nextTrackPhrase.rawValue
+                XCTAssertEqual(runs, [expected], "A required title may continue through two seconds; a later independent command is released")
             }
             for left in ["Show chat", "Show chat\n"] {
                 runs.removeAll()
@@ -227,7 +228,22 @@ import FluidAudio
             for gap in [1.0, 3.0] {
                 runs.removeAll()
                 self.naturalPause(model, "Show chat.", "Next track", gap: gap, mode: "same", endedBeforeSuffix: true)
-                XCTAssertEqual(runs, [PhraseSlot.nextTrackPhrase.rawValue], "Disabling chat navigation must not enable an accidental app request")
+                // The separate enabled Show app prefix can still reach admission. That sink is
+                // not app activation; only Show Chat is disabled here. — GPT-6.1 Sol
+                XCTAssertEqual(runs.filter { $0 != "app" }, [PhraseSlot.nextTrackPhrase.rawValue],
+                    "The distinct next-track occurrence survives disabled chat navigation")
+                XCTAssertFalse(runs.contains(PhraseSlot.showChatPhrase.rawValue))
+            }
+            var emptyApps = DesktopCommands.Environment()
+            emptyApps.session = { .interactive }
+            emptyApps.running = { [] }; emptyApps.installed = { [] }
+            emptyApps.activate = { _ in XCTFail("An unresolved candidate must not activate"); return false }
+            emptyApps.open = { _ in XCTFail("An unresolved candidate must not launch"); return false }
+            let resolver = DesktopCommands(environment: emptyApps)
+            for bare in [false, true] {
+                let result = await resolver.perform(.init(kind: .openApp, name: "chat", bare: bare, alternateName: nil))
+                XCTAssertEqual(result.diagnostic, bare ? "ignored" : "not-resolved",
+                    "An admission candidate with no actual app cannot reach activation or launch")
             }
         }
     }
@@ -636,11 +652,15 @@ import FluidAudio
         try await withModel { model in
             let before = Set(try self.entries().map(\.id)), now = Diagnostics.now
             let pair = try XCTUnwrap(model.switchInputNamedMicrophones.microphones.first)
+            // Both model epochs describe one physical 1.5 s required-word gap. The old fixture's
+            // mismatched clocks actually made it about 2.28 s, correctly refused. — GPT-6.1 Sol
+            let capture = now, suffixStart = capture + 1.3 - 1.6
+            let prefix = self.prefixSpans("Switch input to"), prefixAudio = try XCTUnwrap(prefix.last?.end)
             XCTAssertTrue(model.commandFixtureFrame("Switch input to", reset: true,
-                timings: self.prefixSpans("Switch input to"), capturedAt: now - 2.5,
-                inputAudioTime: 3.4, liveDeadline: now + 2))
-            XCTAssertTrue(model.commandFixtureBoundary(pause: 2, capturedAt: now - 0.1, inputAudioTime: 5.8))
-            let capture = Diagnostics.now
+                timings: prefix, capturedAt: suffixStart - 1.5,
+                inputAudioTime: prefixAudio, liveDeadline: now + 2))
+            XCTAssertTrue(model.commandFixtureBoundary(pause: 1.5, capturedAt: suffixStart,
+                inputAudioTime: prefixAudio + 1.5))
             XCTAssertTrue(model.commandFixtureFrame("Scarlett", timings: [(word: "scarlett", start: 1.3, end: 1.5)],
                 capturedAt: capture, inputAudioTime: 1.6, liveDeadline: capture + 2))
             let fresh = try self.newEntries(before)
@@ -772,9 +792,11 @@ import FluidAudio
             for protected in [["do not", "next track"], ["I said", "next track"],
                               ["do not\r\nnext track"], ["the phrase\nnext track"],
                               [Array(repeating: "word", count: 85).joined(separator: " ") + " and I said", "next track"]] {
+                runs.removeAll()
                 self.frames(model, protected)
-                XCTAssertTrue(runs.isEmpty, protected.joined(separator: " | "))
+                XCTAssertEqual(runs.map(\.0), [PhraseSlot.nextTrackPhrase.rawValue], protected.joined(separator: " | "))
             }
+            runs.removeAll()
             self.frames(model, ["show chat project", "next track"])
             XCTAssertEqual(runs.map(\.0), [PhraseSlot.showChatPhrase.rawValue])
             XCTAssertEqual(runs.map(\.1), ["project next track"])
@@ -791,7 +813,8 @@ import FluidAudio
                     runs.removeAll()
                 }
                 self.frames(model, ["I said", "Canvas broad"], customGrouping: timed)
-                XCTAssertTrue(runs.isEmpty)
+                XCTAssertEqual(runs.map(\.0), ["customScript"])
+                runs.removeAll()
             }
         }
     }
@@ -809,13 +832,14 @@ import FluidAudio
             self.frames(model, ["Next", "track"], gap: 4, quiet: 2)
             XCTAssertTrue(runs.isEmpty, "Measured quiet cannot erase excess separation for an ordinary command")
             self.frames(model, ["Next.", "track"])
-            XCTAssertTrue(runs.isEmpty, "A genuine sentence boundary still applies")
+            XCTAssertEqual(runs.map(\.0), [PhraseSlot.nextTrackPhrase.rawValue], "Punctuation cannot split a complete literal phrase")
+            runs.removeAll()
             self.frames(model, ["Open Safari", "thanks"], gap: 0.95, quiet: 0.8)
             XCTAssertEqual(runs.map(\.0), ["app"])
             XCTAssertEqual(runs.map(\.1), ["safari"], "Settling the old name must not absorb the new words")
             runs.removeAll()
             self.frames(model, [Array(repeating: "word", count: 85).joined(separator: " ") + " and I said", "next track. Next track"])
-            XCTAssertEqual(runs.map(\.0), [PhraseSlot.nextTrackPhrase.rawValue], "Only the genuine new sentence can dispatch")
+            XCTAssertEqual(runs.map(\.0), Array(repeating: PhraseSlot.nextTrackPhrase.rawValue, count: 2), "Two distinct literal occurrences each dispatch once")
             runs.removeAll()
             self.frames(model, ["Spot- Spotify volume plus ten"])
             XCTAssertEqual(runs.map(\.1), ["relative:10"])
@@ -836,11 +860,9 @@ import FluidAudio
                     runs.removeAll()
                     self.frames(model, [left + " " + slot.defaultText])
                     let whole = runs.map(\.0)
-                    // The wake owner has its own negation semantics. Compare its
-                    // result across the boundary without changing what a wake is.
-                    if slot != .wakePhrase || qualifier != " do not" {
-                        XCTAssertEqual(whole, qualifier.isEmpty ? [slot.rawValue] : [])
-                    }
+                    // The literal phrase counts with or without a quoted/negated lead-in;
+                    // rollover must preserve that same occurrence decision. — GPT-6.1 Sol
+                    XCTAssertEqual(whole, [slot.rawValue])
                     runs.removeAll()
                     self.frames(model, [left, slot.defaultText])
                     XCTAssertEqual(runs.map(\.0), whole, "Full and split use the same owner: \(slot), \(qualifier)")
@@ -972,7 +994,7 @@ import FluidAudio
             }
             for parts in [["go back and um next track"], ["go back and um next", "track"]] {
                 runs.removeAll(); self.frames(model, parts, gap: 2.08, quiet: 2)
-                XCTAssertEqual(runs, [PhraseSlot.nextTrackPhrase.rawValue], "The original owners accept only Next in this phrasing")
+                XCTAssertEqual(runs, [PhraseSlot.backPhrase.rawValue, PhraseSlot.nextTrackPhrase.rawValue], "Both complete literal commands own their separate words")
             }
             runs.removeAll(); self.frames(model, ["Go back, go forward."])
             XCTAssertEqual(runs, [PhraseSlot.backPhrase.rawValue, PhraseSlot.forwardPhrase.rawValue])
@@ -994,18 +1016,18 @@ import FluidAudio
                     }
                     _ = model.commandFixtureFrame(rotated ? "forward." : "Go back, go forward.",
                         timings: rotated ? [last] : all, finalized: true, capturedAt: now, inputAudioTime: last.end, liveDeadline: now + 5)
-                    let expected = firstComplete ? [PhraseSlot.backPhrase.rawValue, PhraseSlot.forwardPhrase.rawValue] : [PhraseSlot.forwardPhrase.rawValue]
+                    let expected = [PhraseSlot.backPhrase.rawValue, PhraseSlot.forwardPhrase.rawValue]
                     XCTAssertEqual(runs, expected, "Same editable hypotheses, rotated=\(rotated), first complete=\(firstComplete)")
                 }
             }
             let lead = "I said " + Array(repeating: "green", count: 75).joined(separator: " ")
             for parts in [[lead + " um next track"], [lead, "um next track"]] {
                 runs.removeAll(); self.frames(model, parts)
-                XCTAssertTrue(runs.isEmpty, "A trimmed, still-current mention continues to govern the hesitation")
+                XCTAssertEqual(runs, [PhraseSlot.nextTrackPhrase.rawValue], "Earlier narration cannot veto the complete literal command")
             }
             for parts in [[lead + ". Um next track"], [lead + ".", "um next track"]] {
                 runs.removeAll(); self.frames(model, parts)
-                XCTAssertEqual(runs, [PhraseSlot.nextTrackPhrase.rawValue], "A genuine new sentence releases the earlier mention")
+                XCTAssertEqual(runs, [PhraseSlot.nextTrackPhrase.rawValue], "The same literal occurrence also works with punctuation")
             }
         }
     }
@@ -1611,15 +1633,15 @@ import FluidAudio
                         let host = now - fresh.last!.end + fresh[0].start - 0.08
                         _ = model.commandFixtureFrame(first, reset: true, timings: prefix, finalized: true,
                             capturedAt: host - all.last!.end + prefix.last!.end, inputAudioTime: prefix.last!.end, liveDeadline: now + 30)
-                        XCTAssertEqual(runs, earlierAccepted ? [action] : [], "Original decision for \(first)")
+                        XCTAssertEqual(runs, [action], "Original literal occurrence: \(first)")
                         _ = model.commandFixtureFrame(old, timings: all, capturedAt: host, inputAudioTime: all.last!.end, liveDeadline: now + 30)
-                        XCTAssertEqual(runs, earlierAccepted ? [action] : [], "No re-execution in the editable old batch")
+                        XCTAssertEqual(runs, [action], "No re-execution in the editable old batch")
                         _ = model.commandFixtureBoundary(pause: nil, capturedAt: host, inputAudioTime: all.last!.end, continuousRollover: true)
                         for freshText in [phrase, phrase + "."] {
                             _ = model.commandFixtureFrame(freshText, timings: fresh, finalized: true, capturedAt: now,
                                 inputAudioTime: fresh.last!.end, liveDeadline: now + 30)
                         }
-                        XCTAssertEqual(runs, Array(repeating: action, count: earlierAccepted ? 2 : 1),
+                        XCTAssertEqual(runs, Array(repeating: action, count: 2),
                             "Fresh occurrence after crop: \(phrase), duration=\(duration), earlierAccepted=\(earlierAccepted)")
                     }
                 }

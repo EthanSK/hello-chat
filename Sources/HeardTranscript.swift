@@ -37,6 +37,7 @@ struct HeardTranscript: View, Equatable {
             let controlPhrases: [String]
             var patterns: [PhrasePattern]? = nil
             var accepted: [PhraseHighlights.Accepted] = []
+            var commandPrefix = ""
         }
         private var configuration: Configuration?
         private var sources: [String] = []
@@ -69,17 +70,105 @@ struct HeardTranscript: View, Equatable {
             var result = AttributedString()
             let patterns = configuration.patterns ?? PhraseHighlights.configuredPatterns(phrase: configuration.phrase,
                 endPhrase: configuration.endPhrase, similar: configuration.similar, controlPhrases: configuration.controlPhrases)
-            for run in cache.runs(in: text, patterns: patterns, accepted: configuration.accepted) {
+            for run in cache.runs(in: text, patterns: patterns, accepted: configuration.accepted,
+                                  commandPrefix: configuration.commandPrefix) {
                 var part = AttributedString(run.text)
-                if let kind = run.kind {
-                    let color: Color = kind == .exact ? .green : (kind == .dictionary ? .orange : .purple)
-                    part.foregroundColor = color
-                    part.backgroundColor = color.opacity(0.12)
+                if let role = TranscriptHighlightStyle.Role(run) {
+                    part.foregroundColor = role.color
+                    part.backgroundColor = role.background
                     part.inlinePresentationIntent = .stronglyEmphasized
+                    part[TranscriptHighlightStyle.RoleAttribute.self] = role.rawValue
                 }
                 result.append(part)
             }
             return result
         }
+    }
+}
+
+// OI-196 (Ethan, 7 December 2026): the transcript's one highlight palette, shared by the SwiftUI
+// previews and the native Home transcript. Command words keep green (exact), orange (alternate
+// spelling) and purple (fuzzy). Every command argument shares one distinct light-blue role: a light
+// blue highlight whose text stays readable, a deeper blue on light backgrounds and light blue on
+// dark ones, with stronger values under Increase contrast. TranscriptRenderingTests checks those
+// contrasts and the hue separation for all four palettes without opening a window.
+// — Claude Opus 5.5
+enum TranscriptHighlightStyle {
+    enum Role: String, CaseIterable {
+        case exact, dictionary, fuzzy, argument
+        init?(_ run: PhraseHighlights.Run) {
+            if run.argument { self = .argument; return }
+            guard let kind = run.kind else { return nil }
+            switch kind {
+            case .exact: self = .exact
+            case .dictionary: self = .dictionary
+            case .fuzzy: self = .fuzzy
+            }
+        }
+        // SwiftUI preview colours (the command roles are unchanged from before OI-196).
+        var color: Color {
+            switch self {
+            case .exact: return .green
+            case .dictionary: return .orange
+            case .fuzzy: return .purple
+            case .argument: return Color(nsColor: TranscriptHighlightStyle.argumentText)
+            }
+        }
+        var background: Color {
+            self == .argument ? Color(nsColor: TranscriptHighlightStyle.argumentBackground) : color.opacity(0.12)
+        }
+        var nativeText: NSColor {
+            switch self {
+            case .exact: return .systemGreen
+            case .dictionary: return .systemOrange
+            case .fuzzy: return .systemPurple
+            case .argument: return TranscriptHighlightStyle.argumentText
+            }
+        }
+        var nativeBackground: NSColor {
+            self == .argument ? TranscriptHighlightStyle.argumentBackground : nativeText.withAlphaComponent(0.12)
+        }
+    }
+    // Carries the semantic role through AttributedString, so the native renderer never infers a
+    // role back from a colour value.
+    enum RoleAttribute: AttributedStringKey {
+        typealias Value = String
+        static let name = "HChatTranscriptHighlightRole"
+    }
+    static let appearances: [NSAppearance.Name] = [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]
+    private static func srgb(_ hex: Int, alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
+    }
+    // The argument palette for each supported appearance. The dynamic colours below pick from it
+    // with the appearance's best match; TranscriptRenderingTests checks every entry directly, as an
+    // offscreen view cannot be given the system's Increase contrast appearance.
+    static func argumentPalette(_ name: NSAppearance.Name?) -> (text: NSColor, background: NSColor) {
+        switch name {
+        case .darkAqua?: return (srgb(0xA6DBFF), srgb(0x8AD0FF, alpha: 0.18))
+        case .accessibilityHighContrastDarkAqua?: return (srgb(0xB5E2FF), srgb(0x8AD0FF, alpha: 0.18))
+        case .accessibilityHighContrastAqua?: return (srgb(0x004A99), srgb(0x5AC8FA, alpha: 0.30))
+        default: return (srgb(0x0A56A6), srgb(0x5AC8FA, alpha: 0.22))
+        }
+    }
+    static let argumentText = NSColor(name: "HChatTranscriptArgumentText") { appearance in
+        TranscriptHighlightStyle.argumentPalette(appearance.bestMatch(from: TranscriptHighlightStyle.appearances)).text
+    }
+    static let argumentBackground = NSColor(name: "HChatTranscriptArgumentBackground") { appearance in
+        TranscriptHighlightStyle.argumentPalette(appearance.bestMatch(from: TranscriptHighlightStyle.appearances)).background
+    }
+    // The native Home transcript's attributes, from the same roles. — Claude Opus 5.5
+    static func native(_ styled: AttributedString, font: NSFont) -> NSAttributedString {
+        let native = NSMutableAttributedString(string: String(styled.characters), attributes: [.font: font, .foregroundColor: NSColor.labelColor])
+        var location = 0
+        for run in styled.runs {
+            let length = String(styled.characters[run.range]).utf16.count
+            if let raw = run[RoleAttribute.self], let role = Role(rawValue: raw) {
+                native.addAttributes([.foregroundColor: role.nativeText, .backgroundColor: role.nativeBackground,
+                                      .font: NSFont.boldSystemFont(ofSize: font.pointSize)], range: NSRange(location: location, length: length))
+            }
+            location += length
+        }
+        return native
     }
 }

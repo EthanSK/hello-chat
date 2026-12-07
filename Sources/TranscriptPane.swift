@@ -13,6 +13,7 @@ struct TranscriptPane: View {
     var controlPhrases: [String] = PhraseMatcher.controlPhrases
     var patterns: [PhrasePattern]? = nil
     var accepted: [PhraseHighlights.Accepted] = []
+    var commandPrefix = ""
     var history: TranscriptHistoryReader? = nil
     var liveDocument: TranscriptHistoryDocument? = nil
     /// Home's Refresh increments this to return to the newest words at once. The first value a
@@ -30,7 +31,8 @@ struct TranscriptPane: View {
     }
     var body: some View {
         NativeTranscript(segments: segments, phrase: phrase, endPhrase: endPhrase, similar: similar,
-                         enabled: enabled, scale: scale, controlPhrases: controlPhrases, patterns: patterns, accepted: accepted, history: history, liveDocument: liveDocument,
+                         enabled: enabled, scale: scale, controlPhrases: controlPhrases, patterns: patterns, accepted: accepted,
+                         commandPrefix: commandPrefix, history: history, liveDocument: liveDocument,
                          showNewestRequest: showNewestRequest, scrollbackScheduler: scrollbackScheduler,
                          renderingAllowed: renderingAllowed)
             .frame(height: height)
@@ -57,6 +59,7 @@ private struct NativeTranscript: NSViewRepresentable {
     let controlPhrases: [String]
     let patterns: [PhrasePattern]?
     let accepted: [PhraseHighlights.Accepted]
+    let commandPrefix: String
     let history: TranscriptHistoryReader?
     let liveDocument: TranscriptHistoryDocument?
     let showNewestRequest: Int
@@ -102,7 +105,8 @@ private struct NativeTranscript: NSViewRepresentable {
         let coordinator = context.coordinator
         let resumedRendering = coordinator.setRenderingAllowed(renderingAllowed)
         let configuration = HeardTranscript.HighlightCache.Configuration(phrase: phrase, endPhrase: endPhrase, similar: similar,
-                                                                        controlPhrases: controlPhrases, patterns: patterns, accepted: accepted)
+                                                                        controlPhrases: controlPhrases, patterns: patterns, accepted: accepted,
+                                                                        commandPrefix: commandPrefix)
         // Retain a hidden Refresh request until it can reset the visible view. — GPT-6.1 Sol
         let showNewest = coordinator.takeShowNewestRequest(showNewestRequest, consume: renderingAllowed)
         if let history {
@@ -140,19 +144,8 @@ private struct NativeTranscript: NSViewRepresentable {
     private func nativeText(_ segments: [String], cache: HeardTranscript.HighlightCache,
                             configuration: HeardTranscript.HighlightCache.Configuration) -> NSAttributedString {
         let styled = segments.isEmpty ? AttributedString(enabled ? "Nothing heard yet" : "Start listening to see what's heard") : cache.render(segments, configuration: configuration)
-        let font = NSFont.systemFont(ofSize: 13 * scale)
-        let native = NSMutableAttributedString(string: String(styled.characters), attributes: [.font: font, .foregroundColor: NSColor.labelColor])
-        var location = 0
-        for run in styled.runs {
-            let length = String(styled.characters[run.range]).utf16.count
-            if let color = run.foregroundColor {
-                let nativeColor: NSColor = color == .green ? .systemGreen : (color == .orange ? .systemOrange : .systemPurple)
-                native.addAttributes([.foregroundColor: nativeColor, .backgroundColor: nativeColor.withAlphaComponent(0.12),
-                                      .font: NSFont.boldSystemFont(ofSize: font.pointSize)], range: NSRange(location: location, length: length))
-            }
-            location += length
-        }
-        return native
+        // OI-196: one shared role palette (command kinds and the light-blue argument role).
+        return TranscriptHighlightStyle.native(styled, font: NSFont.systemFont(ofSize: 13 * scale))
     }
 
     final class Coordinator: NSObject {
@@ -479,7 +472,10 @@ private struct NativeTranscript: NSViewRepresentable {
                 let style = historyStyles[segment.documentID] ?? HeardTranscript.HighlightCache()
                 historyStyles[segment.documentID] = style
                 var config = configuration
-                if segment.documentID != currentLive?.id || segment.start != 0 { config.accepted = [] }
+                if segment.documentID != currentLive?.id || segment.start != 0 {
+                    config.accepted = []
+                    config.commandPrefix = ""
+                }
                 value.append(render([segment.text], style, config))
             }
             if segments.isEmpty { value.append(render([], cache, configuration)) }

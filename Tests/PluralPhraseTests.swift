@@ -322,7 +322,10 @@ import Foundation
 
         // Highlighting uses the same compiled phrases. — Claude Opus 5.5
         let runs = PhraseHighlights.runs(in: "Okay, switch audio headsets.", phrase: "", similar: false, patterns: plural.commands.map(\.pattern))
-        check(runs.filter { $0.kind != nil }.map(\.text) == ["switch audio headsets"], "The plural is highlighted as heard")
+        // OI-196 (intentional change): the builder's prefix keeps the command colour and the
+        // spoken destination name takes the shared argument role. — Claude Opus 5.5
+        check(runs.filter { $0.kind != nil }.map(\.text) == ["switch audio"] && runs.filter(\.argument).map(\.text) == ["headsets"]
+              && runs.map(\.text).joined() == "Okay, switch audio headsets.", "The plural is highlighted as heard")
         check(PhraseHighlights.runs(in: "switch audio headsets", phrase: "", similar: false, patterns: plain.commands.map(\.pattern)).allSatisfy { $0.kind == nil },
               "Without plurals nothing is highlighted")
     }

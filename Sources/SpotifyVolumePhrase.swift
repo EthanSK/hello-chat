@@ -20,6 +20,9 @@ struct SpokenValuePhrase<Value: Equatable> {
         var owner = ""
         var exactTrigger = false
         var finalizationWait = 0.0
+        // OI-196: the parser's own first meaningful argument word and validated written sign.
+        var argumentStart: Int?
+        var signUTF16: Int?
     }
     private struct Occurrence { let id = UUID(); var prefix: Range<Int>; var audio: ClosedRange<Double>?; var value: Value?; var count = 1; var range: Range<Int>?; var finalized = false; var incompleteFinalEnd: Double?; var cancelled = false }
     private var occurrenceClock = SpeechOccurrenceTimings()
@@ -31,9 +34,12 @@ struct SpokenValuePhrase<Value: Equatable> {
     private var timings: [(word: String, start: Double, end: Double)]?
     private var sequence: DirectCommandSequence?
 
-    // Text, words, the first argument word and the first word of the matched trigger.
-    private let parse: (String, [String], Int, Int) -> (value: Value, end: Int)?
-    init(parse: @escaping (String, [String], Int, Int) -> (value: Value, end: Int)?) { self.parse = parse }
+    // Text, words, the first argument word and the first word of the matched trigger. OI-196: the
+    // result also reports where its meaningful argument starts (after an optional “to”) and the
+    // UTF-16 position of a sign its grammar validated; only presentation reads those. — Claude Opus 5.5
+    typealias Parsed = (value: Value, end: Int, start: Int, signUTF16: Int?)
+    private let parse: (String, [String], Int, Int) -> Parsed?
+    init(parse: @escaping (String, [String], Int, Int) -> Parsed?) { self.parse = parse }
     mutating func reset() { self = Self(parse: parse) }
     // R9 (Astra finding 1): this owner's continuation test for the words after a complete trigger,
     // from its own parser. True while the words can still become (or are) this value and nothing
@@ -261,7 +267,8 @@ struct SpokenValuePhrase<Value: Equatable> {
             return Command(id: UUID(), value: parsed.value, range: range,
                            pattern: PhrasePattern(text: words[range].joined(separator: " "), similar: false), count: requested, countWords: countWords,
                            trigger: trigger, owner: item.origin.ownerKey,
-                           exactTrigger: words[trigger].elementsEqual(PhraseMatcher.words(item.origin.text)))
+                           exactTrigger: words[trigger].elementsEqual(PhraseMatcher.words(item.origin.text)),
+                           argumentStart: parsed.start, signUTF16: parsed.signUTF16)
         }
         for command in candidates {
             if let at = seen[command.range] {
@@ -291,6 +298,20 @@ struct SpokenValuePhrase<Value: Equatable> {
             command.trigger.map { DirectCommandSequence.Argument(range: command.range, trigger: $0, owner: command.owner, exact: command.exactTrigger) }
         }
     }
+    // OI-196: the same complete values, as their meaningful argument for the transcript: trigger,
+    // value words from the parser's own start (“to” stays neutral) and its validated sign. A prefix
+    // still awaiting its value, or a malformed one, has no command here and so no argument colour.
+    // No timing is read, as for the existing highlight sequence. — Claude Opus 5.5
+    func presentedArguments(in text: String, prefixes: [PhrasePattern]) -> [CommandArgumentSpan] {
+        var frame = Self(parse: parse)
+        frame.text = text; frame.words = PhraseMatcher.words(text); frame.timings = nil
+        return frame.commands(prefixes: frame.recognitionOwners(prefixes)).compactMap { command in
+            guard let trigger = command.trigger, let start = command.argumentStart,
+                  trigger.upperBound <= start, start < command.range.upperBound else { return nil }
+            return CommandArgumentSpan(trigger: trigger, argument: start..<command.range.upperBound,
+                                       signUTF16: command.signUTF16, owner: command.owner)
+        }
+    }
 }
 
 typealias SpotifyVolumePhrase = SpokenValuePhrase<Int>
@@ -306,10 +327,10 @@ extension SpokenValuePhrase where Value == Int {
     // The grammar now lives in VolumeCommandGrammar; this keeps the legacy absolute-only entry.
     // It shares the full-command operator check and accepts only an unsigned absolute level,
     // exactly the values the former absolute-only parser accepted. — Claude Opus 5.5
-    fileprivate static func parseVolume(_ text: String, _ words: [String], _ start: Int, _ prefixStart: Int) -> (value: Int, end: Int)? {
-        guard let parsed = VolumeCommandGrammar.parse(text, words, start, prefixStart: prefixStart),
+    fileprivate static func parseVolume(_ text: String, _ words: [String], _ start: Int, _ prefixStart: Int) -> Parsed? {
+        guard let parsed = VolumeCommandGrammar.parseArgument(text, words, start, prefixStart: prefixStart),
               case .absolute(let value) = parsed.value else { return nil }
-        return (value, parsed.end)
+        return (value, parsed.end, parsed.start, parsed.signUTF16)
     }
 }
 
@@ -321,8 +342,8 @@ typealias VolumeCommandPhrase = SpokenValuePhrase<VolumeAdjustment>
 typealias OutputCommandVolumePhrase = VolumeCommandPhrase
 extension SpokenValuePhrase where Value == VolumeAdjustment {
     init() { self.init(parse: Self.parseAdjustment) }
-    fileprivate static func parseAdjustment(_ text: String, _ words: [String], _ start: Int, _ prefixStart: Int) -> (value: VolumeAdjustment, end: Int)? {
-        VolumeCommandGrammar.parse(text, words, start, prefixStart: prefixStart)
+    fileprivate static func parseAdjustment(_ text: String, _ words: [String], _ start: Int, _ prefixStart: Int) -> Parsed? {
+        VolumeCommandGrammar.parseArgument(text, words, start, prefixStart: prefixStart).map { ($0.value, $0.end, $0.start, $0.signUTF16) }
     }
 }
 
@@ -343,7 +364,7 @@ extension SpokenValuePhrase where Value == CodexSpeed {
         case "ultra" where words[safe: at + 1] == "fast": speed = .ultrafast; end = at + 2
         default: return nil
         }
-        return (speed, end)
+        return (speed, end, at, nil)
     } }
 }
 
@@ -363,6 +384,15 @@ enum ValueArgumentEvidence {
             + OutputCommandVolumePhrase().completeArguments(in: text, timings: timings, prefixes: owned(.outputVolumePhrase))
             + VolumeCommandPhrase().completeArguments(in: text, timings: timings, prefixes: owned(.youtubeVolumePhrase))
             + ChatSpeedPhrase().completeArguments(in: text, timings: timings, prefixes: owned(.setSpeedPhrase))
+    }
+    // OI-196: the same four real parsers, reporting each complete value's meaningful argument for
+    // the transcript's shared argument colour. Presentation only. — Claude Opus 5.5
+    static func presented(in text: String, patterns: [PhrasePattern]) -> [CommandArgumentSpan] {
+        func owned(_ slot: PhraseSlot) -> [PhrasePattern] { patterns.filter { $0.registeredSlot == slot } }
+        return SpotifyCommandVolumePhrase().presentedArguments(in: text, prefixes: owned(.spotifyVolumePhrase))
+            + OutputCommandVolumePhrase().presentedArguments(in: text, prefixes: owned(.outputVolumePhrase))
+            + VolumeCommandPhrase().presentedArguments(in: text, prefixes: owned(.youtubeVolumePhrase))
+            + ChatSpeedPhrase().presentedArguments(in: text, prefixes: owned(.setSpeedPhrase))
     }
 }
 
@@ -399,17 +429,17 @@ enum SpotifyVolumeChoice: Equatable {
 typealias SpotifyCommandVolumePhrase = SpokenValuePhrase<SpotifyVolumeChoice>
 extension SpokenValuePhrase where Value == SpotifyVolumeChoice {
     init() { self.init { text, words, start, prefixStart in
-        if let parsed = VolumeCommandGrammar.parse(text, words, start, prefixStart: prefixStart) {
+        if let parsed = VolumeCommandGrammar.parseArgument(text, words, start, prefixStart: prefixStart) {
             switch parsed.value {
-            case .absolute(let value): return (.percent(value), parsed.end)
-            case .relative(let value): return (.relative(value), parsed.end)
+            case .absolute(let value): return (.percent(value), parsed.end, parsed.start, parsed.signUTF16)
+            case .relative(let value): return (.relative(value), parsed.end, parsed.start, parsed.signUTF16)
             }
         }
         guard words.indices.contains(start),
               VolumeCommandGrammar.unsignedWord(text, words, at: start, prefixStart: prefixStart) else { return nil }
         switch words[start] {
-        case "normal": return (.preset(.normal), start + 1)
-        case "lower", "lowered": return (.preset(.lowered), start + 1)
+        case "normal": return (.preset(.normal), start + 1, start, nil)
+        case "lower", "lowered": return (.preset(.lowered), start + 1, start, nil)
         default: return nil
         }
     } }

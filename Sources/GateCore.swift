@@ -200,6 +200,10 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     // Browser-video phrases go through Agent Flow Bridge and never reach Codex Voice.
     var controlsVideo: Bool { [.pauseVideoPhrase, .playVideoPhrase, .youtubeVolumePhrase].contains(self) || isRewind }
     var isRewind: Bool { [.rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase].contains(self) }
+    // A rewind or volume amount is itself a number, so its repeat count needs an explicit “times”.
+    // The scheduler's admission and the transcript's argument colour read this one rule (formerly
+    // inline in GateModel.reserveSpeech; unchanged). — Claude Opus 5.5
+    var repeatCountRequiresTimes: Bool { isRewind || [.spotifyVolumePhrase, .outputVolumePhrase, .youtubeVolumePhrase].contains(self) }
     // Commands whose trigger is followed by a spoken argument (an app, title, value or rewind
     // duration). One list shared by GateModel's continuation forms and StandaloneWake's
     // same-owner collapse; formerly GateModel's local `argumentSlots`. — Claude Opus 5.5
@@ -1291,6 +1295,25 @@ struct PhraseDictionaries: Equatable {
     func maximumSpan(for key: String) -> Int { spans[key] ?? 0 }
 }
 
+// OI-196 (Ethan, 7 December 2026): “when the transcript recognizes command parameters, visibly
+// highlight the full meaningful argument, including ‘plus ten’ or ‘minus ten’, in a distinct light
+// blue from the command phrase”, with one design language for every command's parameters. This is
+// the one presentation record an argument owner reports from its own parse: the command words it
+// matched, the meaningful argument words (a leading connector such as “to”, “for” or “the” stays
+// neutral) and, when its grammar validated one, the written sign before the first argument word.
+// The tokenizer keeps only letters and digits, so without that sign “+10” would lose its “+”.
+// Presentation only: admission, receipts and effects never read it, and it is not proof of a run.
+// — Claude Opus 5.5
+struct CommandArgumentSpan: Equatable {
+    let trigger: Range<Int>
+    let argument: Range<Int>
+    /// UTF-16 offset of a validated written sign (“+”, “-” or “−”) in the parsed text.
+    var signUTF16: Int? = nil
+    /// The owner key of the parsed trigger, so shared ownership can veto a span that another
+    /// complete command owns. Empty when the reporting parser has no competing owners.
+    var owner = ""
+}
+
 // Slot identity keeps an edited phrase exact even when its text happens to be another slot's default.
 struct PhrasePattern: Equatable {
     let text: String
@@ -1302,6 +1325,12 @@ struct PhrasePattern: Equatable {
     // Formerly customRewindOwners/customRewindKeys; duration and new video-volume arguments share ownership. — GPT-6.1 Sol
     private var customArgumentOwners: [[String]] = []
     private var customArgumentKeys: Set<String> = []
+    // OI-196: a literal destination command (Switch audio, named Switch input) is compiled as
+    // prefix + connector + spoken name. Its builder records those words so the transcript can show
+    // the name as the command's argument without guessing from text. Never read by matching,
+    // ownership or admission. — Claude Opus 5.5
+    private struct DestinationLead: Equatable { let prefix: String; let lead: String }
+    private var destinationLead: DestinationLead?
     var finalizedOccurrence: Range<Int>?
     init(text: String, similar: Bool, ending: Bool = false, dictionaries: PhraseDictionaries = .init(), slot: PhraseSlot? = nil, targetOwner: String? = nil) {
         self.text = text; self.similar = similar; self.ending = ending; self.dictionaries = dictionaries; self.slot = slot; self.targetOwner = targetOwner
@@ -1452,6 +1481,39 @@ struct PhrasePattern: Equatable {
     func kind(for candidate: String) -> PhraseMatcher.MatchKind? {
         PhraseMatcher.matchKind(candidate, to: text, similar: similar, ending: ending, dictionaries: dictionaries)
     }
+    // OI-196: the builder's own prefix and connector for this literal destination phrase.
+    func presentingDestination(prefix: String, connector: String) -> Self {
+        var result = self
+        result.destinationLead = DestinationLead(prefix: PhraseMatcher.words(prefix).joined(),
+                                                 lead: PhraseMatcher.words(prefix + connector).joined())
+        return result
+    }
+    // OI-196: within a matched destination phrase, where its command words end and where its name
+    // begins. An exact destination matches its own compact words, so the builder's prefix and
+    // prefix + connector must each end exactly at a heard word boundary; a split inside one heard
+    // word (“switchaudio”) presents no argument rather than guessing. — Claude Opus 5.5
+    func destinationArgument(in tokens: [String], start: Int, end: Int) -> (triggerEnd: Int, argument: Range<Int>)? {
+        guard let destinationLead, start >= 0, start < end, end <= tokens.count else { return nil }
+        var heard = "", triggerEnd: Int?, nameStart: Int?
+        for index in start..<end {
+            heard += tokens[index]
+            if heard == destinationLead.prefix { triggerEnd = index + 1 }
+            if heard == destinationLead.lead { nameStart = index + 1; break }
+        }
+        guard let triggerEnd, let nameStart, nameStart < end else { return nil }
+        return (triggerEnd, nameStart..<end)
+    }
+    // OI-196: a rewind span's trigger words and its spoken amount, from the detector's own trigger
+    // match and RewindDuration's introducer rule (“by”/“for” stay neutral). A bare rewind has no
+    // amount; an amount closed by the next command is the same validated amount. — Claude Opus 5.5
+    func rewindAmount(in tokens: [String], start: Int, end: Int) -> (triggerEnd: Int, amount: Range<Int>)? {
+        guard slot == .rewindVideoPhrase, start >= 0, end <= tokens.count,
+              let trigger = PhraseMatcher.matches(in: Array(tokens.prefix(end)), phrase: text, similar: similar, ending: ending,
+                  dictionaries: dictionaries).first(where: { $0.start == start && $0.end <= end }), trigger.end < end else { return nil }
+        let amountStart = RewindDuration.amountStart(tokens, after: trigger.end)
+        guard amountStart < end else { return nil }
+        return (trigger.end, amountStart..<end)
+    }
     // REGRESSION RW-HL (“Rewind video twenty” not highlighted): a matched rewind spans its
     // amount, but its colour belongs to the trigger words alone. Comparing “rewindvideotwenty”
     // with “rewindvideo” dropped the whole accepted span. Owning fixture:
@@ -1487,6 +1549,8 @@ enum RewindDuration {
         if words[safe: start] == "for", numericLooking(words, at: start + 1) { return start + 1 }
         return start
     }
+    // OI-196: the first amount word after the trigger, past this grammar's own “by”/“for”.
+    static func amountStart(_ words: [String], after start: Int) -> Int { introducer(words, at: start) }
     // REGRESSION RW-N8: “for minus five”, “for 20th”, “a thousand” and “20s 30s” looked like
     // no amount, or like a shorter one, and could seek the saved default or the first value.
     // A word that looks numeric must be parsed whole or refused. Found by Claude Opus 5.5 and

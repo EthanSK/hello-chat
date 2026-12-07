@@ -314,11 +314,20 @@ import CoreAudio
     func recovered(since time: Double) -> Bool { progress.recovered(since: time) }
 
     static func authorize() async throws {
+#if DEBUG
+        guard !Diagnostics.hasControlFixtureEnvironment else { throw CancellationError() }
+#endif
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             throw BridgeError.message("Allow Microphone for Hello Chat in System Settings.")
         }
     }
     func start(recording: URL? = nil, channels: Int = 20, recoverBeforeAudio: Bool = false, recordedModelDirectory: URL? = nil) async throws {
+#if DEBUG
+        // A fixture HOME alone does not disconnect the Mac. Refuse before startOnce
+        // touches the old session, capture cursor, model, warm worker or audio device.
+        // Found by GPT-6.1 Sol. Fixed by GPT-6.2 Astra. — GPT-6.2 Astra
+        guard recording != nil || !Diagnostics.hasControlFixtureEnvironment else { throw CancellationError() }
+#endif
         let retryDelays: [Double] = [0.5, 1, 2]
         for attempt in 0...retryDelays.count {
             do {

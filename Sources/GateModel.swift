@@ -64,15 +64,42 @@ struct CommandFixtureChatAudioPorts {
 enum CommandFixtureExecution {
     case sink
     case chatAudioOwner(ports: CommandFixtureChatAudioPorts)
+    // VoiceAudioPhraseIntegrationTests exercise only the four existing single-channel
+    // shortcuts. The sender is mandatory and never receives a real Codex process.
+    // Found by GPT-6.1 Sol. Fixed by GPT-6.2 Astra. — GPT-6.2 Astra
+    case singleChannelOwner(post: (String) -> Void)
     case speakerOutputOwner(select: @Sendable (String, SpeakerDestinationCommand?, Double?) async -> SpeakerSwitchOutcome)
 
     func ownsChatAudio(_ action: String) -> Bool {
         guard case .chatAudioOwner = self else { return false }
         return action == VoiceAudioPhrase.muteChat.rawValue || action == VoiceAudioPhrase.unmuteChat.rawValue
     }
-    @MainActor var chatAudioVoice: NativeVoice? {
-        guard case .chatAudioOwner(let ports) = self else { return nil }
-        return ports.makeVoice()
+    func ownsVoiceAudio(_ action: String) -> Bool {
+        switch self {
+        case .singleChannelOwner: return VoiceAudioAction(rawValue: action) != nil
+        case .chatAudioOwner: return ownsChatAudio(action)
+        case .sink, .speakerOutputOwner: return false
+        }
+    }
+    @MainActor var fixtureVoice: NativeVoice? {
+        switch self {
+        case .sink, .speakerOutputOwner: return nil
+        case .chatAudioOwner(let ports): return ports.makeVoice()
+        case .singleChannelOwner(let post):
+            let pid = getpid()
+            let transport = NativeVoice.Transport(
+                snapshot: { preconditionFailure("Single-channel shortcuts must not read a call") },
+                send: { _, _ in preconditionFailure("Unguarded shortcut") },
+                activate: { _ in preconditionFailure("Unexpected activation") },
+                startSession: { .interactive },
+                wait: { _ in preconditionFailure("Unexpected confirmation wait") },
+                guardedShortcut: { command, target, check in
+                    precondition(target == pid && (command == VoiceBridge.muteCommand || command == VoiceBridge.outputMuteCommand))
+                    try check()
+                    post(command)
+                }, audioTargetPID: { pid }, physicalInput: { preconditionFailure("Unexpected input read") })
+            return NativeVoice(transport: transport, diagnostics: nil)
+        }
     }
     func ownsSpeakerOutput(_ action: String) -> Bool {
         guard case .speakerOutputOwner = self else { return false }
@@ -226,7 +253,7 @@ extension GateModel {
         owners.physicalInputCounters = dependencies.physicalInputCounters
         owners.desktopCommands = dependencies.desktopCommands
         owners.commandFixture = construction
-        return GateModel(enableSpotifyControl: false, voice: construction.execution.chatAudioVoice ?? dependencies.voice, speechModels: dependencies.speechModels,
+        return GateModel(enableSpotifyControl: false, voice: construction.execution.fixtureVoice ?? dependencies.voice, speechModels: dependencies.speechModels,
             videoBridge: dependencies.videoBridge, listeningAccess: dependencies.listeningAccess,
             spotifyVolumeAccess: dependencies.spotifyVolumeAccess, spotifyAuthorization: dependencies.spotifyAuthorization,
             spotifyMusicAccess: dependencies.spotifyMusicAccess, spotifyMusicBridgeValidator: dependencies.spotifyMusicBridgeValidator,
@@ -658,7 +685,7 @@ extension GateModel {
                         return self?.audioPhraseDetectors[voice]?.permitsFixedRepeat(in: range, original: accepted) == true
                     }
                 }
-                let step = repetitions.begin(id: id, range: range, repeats: repeatCounts ?? CommandRepetition.enabled(command), requiresTimes: PhraseSlot(rawValue: action)?.isRewind == true || [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue].contains(action), valueArgument: [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue, PhraseSlot.setSpeedPhrase.rawValue].contains(action), discard: discard, command: command,
+                let step = repetitions.begin(id: id, range: range, repeats: repeatCounts ?? CommandRepetition.enabled(command), requiresTimes: PhraseSlot(rawValue: action)?.repeatCountRequiresTimes == true, valueArgument: [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue, PhraseSlot.setSpeedPhrase.rawValue].contains(action), discard: discard, command: command,
                     revisionOwner: action, revisionCheck: check, sealedArgument: finalizedArgument && (action == PhraseSlot.showChatPhrase.rawValue || action == PhraseSlot.switchInputPhrase.rawValue),
                     serialGroup: serialGroup, firstDispatchBefore: dispatchBefore, spokenAt: spokenAt,
                     onAccepted: { root in
@@ -939,7 +966,16 @@ extension GateModel {
     @Published private(set) var microphone: MicrophoneState? = .muted
     let meter = AudioMeter()
     @Published private(set) var transcript = ""
+    // Accepted occurrence marks for this batch: custom-command words and (OI-196) app-name arguments.
     @Published private(set) var customTranscriptHighlights: [PhraseHighlights.Accepted] = []
+    // The current document owns the visible suffix only. A reply never borrows ambient words.
+    // Found and fixed by GPT-6.2 Astra. — GPT-6.2 Astra
+    var transcriptCommandPrefix: String {
+        guard pendingTranscriptBatchID == nil, !notificationReplies.interceptsSpeech,
+              Array(PhraseMatcher.words(commandContext.text).dropFirst(commandContext.prefixCount)) == PhraseMatcher.words(transcript)
+        else { return "" }
+        return commandContext.transcriptCommandPrefix
+    }
     @Published private(set) var transcriptBatchID = UUID()
     @Published private(set) var transcriptStartedAt: Date?
     private var pendingTranscriptBatchID: UUID? = UUID()
@@ -1916,6 +1952,8 @@ extension GateModel {
 #endif
         // R12 F6/G4: the transcript highlighter reads the same typed value arguments as admission.
         PhraseHighlights.valueArguments = { text, patterns in ValueArgumentEvidence.arguments(in: text, patterns: patterns) }
+        // OI-196: typed values and Show Chat titles take the shared light-blue argument role.
+        PhraseHighlights.argumentSpans = CommandArgumentPresentation.spans
         self.voiceCalls = owners.voiceCalls ?? VoiceCallMonitor()
         self.receipts = owners.receipts ?? SpokenCommandJournal.shared
         self.dock = owners.dock ?? DockMonitor()
@@ -2641,6 +2679,9 @@ extension GateModel {
     private func performAppCommands(_ candidates: [AppCommandCandidate], receipt: UUID? = nil) {
         for candidate in candidates {
             let target = appNameSpellings.commandTarget(candidate.name)
+            // Colour means heard: a completed app-name parse survives an unavailable action owner.
+            // Found and fixed by GPT-6.1 Sol; CommandRegressionIntegrationTests checks the real glue.
+            if receipt == nil { highlightAppName(candidate) }
             guard let id = receipt ?? reserveSpeech("app", target: target, range: candidate.wordRange,
                 measuredFinalizationWait: candidate.measuredNameWait,
                 revisionCheck: { [weak self] range in self?.appCommandDetector.permitsRepeat(in: range, original: candidate) == true },
@@ -2953,19 +2994,30 @@ extension GateModel {
     // A task queued before a regression fixture armed its boundary is refused at this edge.
     private func startCapture(_ injected: (() async throws -> Void)? = nil) async throws {
         if commandFixtureRefusesCapture() { throw CancellationError() }
+#if DEBUG
+        // Recovery formerly passed nil even for injected permission tests. Use only
+        // the fixture's saved fake on both edges, never fall through to listener.start.
+        // Found by GPT-6.1 Sol. Fixed by GPT-6.2 Astra. — GPT-6.2 Astra
+        if Diagnostics.hasControlFixtureEnvironment {
+            guard let start = listeningAccess.start else { throw CancellationError() }
+            try await start()
+            return
+        }
+#endif
         if let injected { try await injected(); return }
 #if DEBUG
         commandFixtureListenerStarts += 1
 #endif
         try await listener.start()
     }
-    // All are false in Release, and in Debug unless this exact model armed the boundary. A model
-    // that holds a dispatch sink without the boundary (ordinary listener fixtures) keeps its
-    // behaviour but counts the edge as unarmed. — Claude Opus 5.5
+    // An armed fixture refuses every start. Other disposable control fixtures may use
+    // only an injected start (permission recovery tests), never the real listener.
+    // Found by GPT-6.1 Sol. Fixed by GPT-6.2 Astra. — Claude Opus 5.5; GPT-6.2 Astra
     private func commandFixtureRefusesCapture() -> Bool {
 #if DEBUG
         if let isolation = commandFixtureIsolation { isolation.refusedCaptureStarts += 1; return true }
         if commandFixtureDispatch != nil { commandFixtureUnarmedEdges += 1 }
+        if Diagnostics.hasControlFixtureEnvironment && listeningAccess.start == nil { return true }
 #endif
         return false
     }
@@ -3215,10 +3267,37 @@ extension GateModel {
         }
     }
     private func highlightCustomCommand(_ utterance: CustomCommandUtterance) {
-        let range = commandContext.currentRange(utterance.wordRange)
-        if let mark = PhraseHighlights.Accepted(phrase: utterance.text, range: range, in: transcript) {
-            customTranscriptHighlights.append(mark)
-        }
+        let words = PhraseMatcher.words(commandContext.text), phrase = PhraseMatcher.words(utterance.text)
+        let logical = utterance.wordRange
+        guard !phrase.isEmpty, logical.lowerBound >= 0, logical.upperBound <= words.count,
+              words[logical].elementsEqual(phrase) else { return }
+        let range = commandContext.currentRange(logical)
+        if let mark = PhraseHighlights.Accepted(phrase: phrase.suffix(range.count).joined(separator: " "),
+            range: range, in: transcript, leadingWords: Array(phrase.dropLast(range.count))),
+           !customTranscriptHighlights.contains(mark) { customTranscriptHighlights.append(mark) }
+    }
+    // OI-196: the app detector's own accepted name is the Switch/Open app argument. Its boundary
+    // depends on the app catalogue and the name-settling clock, so the transcript shows it from
+    // this accepted occurrence (the heard name's last place within the accepted request), never
+    // from text guessing. A prefix spelling may itself contain the app's name. The mark checks
+    // the visible words, so a revision cannot recolour another occurrence. Presentation only.
+    // Prefix/name overlap found and fixed by GPT-6.1 Sol. — Claude Opus 5.5; GPT-6.1 Sol
+    private func highlightAppName(_ candidate: AppCommandCandidate) {
+        let name = PhraseMatcher.words(candidate.name)
+        // Find the complete name before mapping its visible suffix. After “Open app Fixture” |
+        // “Editor” there is neither a prefix nor a complete name in the new document.
+        // Found and fixed by GPT-6.2 Astra. — GPT-6.2 Astra
+        guard let request = candidate.wordRange, !name.isEmpty else { return }
+        let words = PhraseMatcher.words(commandContext.text)
+        guard request.lowerBound >= 0, request.upperBound <= words.count, request.count > name.count,
+              let start = ((request.lowerBound + 1)...(request.upperBound - name.count)).last(where: {
+                  words[$0..<($0 + name.count)].elementsEqual(name) }) else { return }
+        let visible = commandContext.currentRange(start..<(start + name.count))
+        guard let mark = PhraseHighlights.Accepted(
+            argument: name.suffix(visible.count).joined(separator: " "), range: visible, in: transcript, action: "app",
+            leadingWords: Array(name.dropLast(visible.count)))
+        else { return }
+        if !customTranscriptHighlights.contains(mark) { customTranscriptHighlights.append(mark) }
     }
 
     private func resetAudioPhrases() {
@@ -4067,6 +4146,10 @@ extension GateModel {
     }
     private func heard(_ text: String, timings: [(word: String, start: Double, end: Double)]) {
         guard enabled else { return }
+        let changed = transcript != text, previousPrefix = transcriptCommandPrefix
+        // Timing-only revisions can grant or revoke a measured join. Publish either change;
+        // unchanged words must not leave an old parameter style visible. — GPT-6.1 Sol
+        defer { if !changed && previousPrefix != transcriptCommandPrefix { objectWillChange.send() } }
         // A rewritten transcript can have a different token layout from its timing hypothesis.
         // Never attribute its command to an unrelated word in the previous timing batch.
         let alignedReceipt = timings.map(\.word) == PhraseMatcher.words(text)
@@ -4079,7 +4162,6 @@ extension GateModel {
             archive.update(text, model: runningSpeechModel.rawValue, microphone: inputs.selectedName,
                            at: transcriptDate, contextID: transcriptBatchID, startedAt: transcriptStartedAt)
         }
-        let changed = transcript != text
         if changed {
             transcript = text
         }
@@ -4824,14 +4906,14 @@ extension GateModel {
                         }
                         Diagnostics.shared.record("voice.audio.requested", info: ["action": action.rawValue, "phrase_slot": slot.rawValue])
 #if DEBUG
-                        let chatOwner = commandFixtureIsolation != nil && commandFixtureExecution.ownsChatAudio(action.rawValue)
+                        let audioOwner = commandFixtureIsolation != nil && commandFixtureExecution.ownsVoiceAudio(action.rawValue)
 #else
-                        let chatOwner = false
+                        let audioOwner = false
 #endif
-                        // Only the constructor's exact Chat capability reaches this real owner.
-                        // Raw mic/speaker actions and every other effect retain default denial.
-                        // Proposal by GPT-6.1 Sol.
-                        if !chatOwner, commandFixtureRefuses(action.rawValue) { finishCommand(id, .failedBeforeDispatch); continue }
+                        // The two constructor-only audio capabilities are mutually exclusive.
+                        // Neither permits the other owner's channels or real transport.
+                        // Found by GPT-6.1 Sol. Fixed by GPT-6.2 Astra. — GPT-6.1 Sol; GPT-6.2 Astra
+                        if !audioOwner, commandFixtureRefuses(action.rawValue) { finishCommand(id, .failedBeforeDispatch); continue }
                         // The owner starts once here, after admission and before either the
                         // combined reader or the legacy toggle path. — GPT-6.1 Sol
                         guard transferSpeech(id) else { continue }
@@ -4879,7 +4961,7 @@ extension GateModel {
     // action, future action and post-construction sink retains the original inert path. — GPT-6.1 Sol
     private func commandFixtureUsesSink(for action: String) -> Bool {
         guard commandFixtureDispatch != nil else { return false }
-        return commandFixtureIsolation == nil || !(commandFixtureExecution.ownsSpeakerOutput(action) || commandFixtureExecution.ownsChatAudio(action))
+        return commandFixtureIsolation == nil || !(commandFixtureExecution.ownsSpeakerOutput(action) || commandFixtureExecution.ownsVoiceAudio(action))
     }
     func recordCommandFixtureDispatch(_ sink: @escaping (String, String, UUID) -> Void) -> Bool {
         guard hasCommandFixtureHome else { return false }

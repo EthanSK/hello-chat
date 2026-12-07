@@ -1,5 +1,13 @@
 # Hello Chat engineering notes
 
+## 7 December 2026 — Command arguments share one transcript role
+
+Ethan asked for every recognized command parameter (“plus ten”, “minus ten”, units, names, titles, counts) to be shown in one distinct light blue, separate from the command words. `PhraseHighlights.Run.argument` is that role and `TranscriptHighlightStyle` its palette. Each range comes from its owning parser or builder: the volume and speed parsers and the Show Chat title (installed by GateModel as `argumentSpans`), the rewind grammar, the destination builders, the app detector's accepted name and the scheduler's repeat-count rule. Never derive one from text in the highlighter.
+
+- App names are colored from a completed detector occurrence even if no action receipt can be reserved. The accepted name owns nested command words, including a phrase extending past the name, and its location must not accidentally select the same word inside a configured prefix. `CommandRegressionIntegrationTests` verifies the real GateModel glue; `PhraseHighlightTests` compares cached and full overlap rendering. These are controlled recognition/render checks, not installed UI or live app activation proof. — GPT-6.1 Sol
+- A punctuation-only revision (“10” to “+10”, or a dangling “10 +”) leaves the word tokens unchanged, so the incremental cache keeps its spans. Derive sign and refusal evidence per text, never from cached spans.
+- Offscreen, `NSAppearance(named:)` with an Increase contrast name falls back to its base appearance, so a dynamic colour never reaches its high-contrast branch in a test. Check each palette entry directly and report that limit. A grouped Form section in dark mode is lighter than `textBackgroundColor`; bound the surface (here #3A3A3A) rather than trusting the text background. The worst rendered argument contrast was 4.87:1. — Claude Opus 5.5
+
 ## 5 December 2026 — Keep optional input isolation inside the pinned capture path
 
 Ethan's “voice isolation” toggle uses Apple's input-only AUSoundIsolation Standard effect on the existing serial speech-processing path. AUHAL still owns the one selected capture. Do not replace it with VoiceProcessingIO or AVAudioEngine: the former couples output processing/ducking, and the latter previously followed default-input changes. Default off creates no effect, task, capture, timer or model. Explicit device and channel identity stay with the existing capture owner; the raw microphone meter remains raw.
@@ -942,3 +950,11 @@ App names and saved custom commands need their own ownership and finality rules.
 The hosted Swift 6.3.3 native builder compiled the command tests successfully but emitted HelloChatPackageTests.xctest without Info.plist. The local SwiftBuild engine emits AgentControlIntegrationTests.xctest with matching metadata. Requiring the latter layout for both stopped the release before any native case executed; this was a launcher failure, not a failing command test.
 
 scripts/command-test-product.py accepts those two exact real owned arm64 Mach-O bundle layouts, with missing metadata allowed only for the package-named native product. It refuses malformed metadata, symlinks, app executables, multiple known products and unknown fallbacks. The same four-method disposable-profile gate passed all 199 fixtures through both actual local builders. scripts/test-command-test-product.py keeps the layout checks in the normal pure suite; neither selecting a bundle nor these metadata tests proves an installed app outcome.
+
+## 2026-12-07 — Preserve argument roles across recognition resets
+
+The displayed transcript is only the current raw suffix. Resolve parameter roles using the command context's existing measured, eligible prefix, then clip the finished styled runs back to that exact suffix. Keep this presentation-only: never extend admission, retain an ineligible prefix or infer a parameter from its text. Accepted app names and custom literals carry only their proven hidden words, validated against the joined prefix; a revoked or mismatched join removes those partial marks. An app name containing Show Chat owns that data before title parsing, so it cannot suppress a genuinely later command or its title. Custom literal words keep exact-phrase colour, including literal numbers.
+
+The final pure highlight suite passed 1,121 checks. The isolated native gate passed all 205 inventory cases plus eight measured continuation rows, with required receipt counts and missing/wrong-count refusal checks; six speaker-owner and eleven combined Voice-owner methods also passed. Supplemental rows check start/cue/sink/outcome, fake-player equality and clean teardown. These are controlled text/clock/port checks, not installed UI or microphone acceptance.
+
+A new neural-final fixture initially set utteranceEnded without the completed hypothesis that NeuralSpeech supplies in a real ended result. Correct that fixture's callback payload; do not relax production finality or add a timeout to make it pass. Retain earlier failures and bind qualification to the exact final source.

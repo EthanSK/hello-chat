@@ -45,6 +45,8 @@ struct CommandRegressionInventory: Decodable {
         var untimed: Bool?
         var final: Bool?
         var highlight: [String]?
+        // OI-196: the exact words shown in the shared argument role (amounts, units, counts).
+        var arguments: [String]?
         var tags: [String]?
         var incident: Bool?
         var note: String?
@@ -380,8 +382,13 @@ struct RegressionPipeline {
             let caseOwners = saved.isEmpty ? stock : owners(saved)
             // 2. Highlight, through the production renderer.
             if let highlight = item.highlight {
-                let coloured = PhraseHighlights.runs(in: text, phrase: "", similar: true, patterns: caseOwners.all).filter { $0.kind != nil }.map(\.text)
+                let runs = PhraseHighlights.runs(in: text, phrase: "", similar: true, patterns: caseOwners.all)
+                let coloured = runs.filter { $0.kind != nil }.map(\.text)
                 check(coloured == highlight, "\(id) highlight: expected \(highlight), got \(coloured) for “\(text)”")
+                if let arguments = item.arguments {
+                    let shown = runs.filter(\.argument).map(\.text)
+                    check(shown == arguments, "\(id) arguments: expected \(arguments), got \(shown) for “\(text)”")
+                }
             }
             // 4. GateModel-only families are deferred, never silently dropped.
             guard expect.owner != "integration" else { result.deferred += 1; continue }

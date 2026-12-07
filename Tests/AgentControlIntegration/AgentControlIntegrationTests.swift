@@ -73,17 +73,40 @@ final class AgentControlIntegrationTests: XCTestCase {
         model.phraseDictionaries[keys[1]] = nil
         XCTAssertTrue(model.notificationReplies.commandForms().endReplyForms.contains(["and", "reply"]))
     }
+#if DEBUG
     @MainActor func testPhraseWindowUsesSharedDefaultAndPreservesOffChoice() async throws {
         try requireIsolatedHome()
         _ = NSApplication.shared
         UserDefaults.standard.removeObject(forKey: "bringHomeForward")
-        let model = GateModel(enableSpotifyControl: false)
+        let feedback = FeedbackSounds(locate: { _ in nil }, createPlayer: { _ in
+            XCTFail("No cue playback belongs in the Home fixture"); throw CancellationError()
+        }, record: { _, _, _ in })
+        let model = GateModel(enableSpotifyControl: false, feedback: feedback)
+        var dispatched: [String] = []
+        XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in dispatched.append(action) })
+        XCTAssertNotNil(model.armCommandFixtureIsolation(), "Every future fixture action must remain inert")
         XCTAssertTrue(model.bringHomeForward)
         let window = PhraseTestWindow(contentRect: NSRect(x: -20000, y: -20000, width: 100, height: 100),
                                       styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
         model.phraseWindow.attach(window)
-        _ = model.reserveSpeech("zoomInPhrase", range: 0..<2, repeatAction: { _ in XCTFail("No real desktop action belongs in this fixture") })
+        // The original test had no recognized context. Seed seven actual, noncommand words so
+        // every reserved range below is inside this one measured frame. Nonces cannot name a
+        // configured command, and the armed sink prevents any effect fallback. — GPT-6.1 Sol
+        let words = (0..<7).map { _ in "fixture" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
+        let spans = words.enumerated().map { i, word -> SpeechOccurrenceTimings.Span in
+            let start = 0.1 + Double(i) * 0.1
+            return (word, start, start + 0.08)
+        }
+        let capture = Diagnostics.now
+        XCTAssertTrue(model.commandFixtureFrame(words.joined(separator: " "), reset: true, timings: spans,
+            capturedAt: capture, inputAudioTime: try XCTUnwrap(spans.last?.end) + 0.1, liveDeadline: capture + 2))
+        XCTAssertEqual(window.raises, 0)
+        XCTAssertTrue(dispatched.isEmpty)
+        XCTAssertNil(model.reserveSpeech("zoomInPhrase", range: 0..<2, repeatAction: { _ in XCTFail("No real desktop action belongs in this fixture") }))
         XCTAssertEqual(window.raises, 1)
+        XCTAssertEqual(dispatched, ["zoomInPhrase"], "Only the armed sink receives this accepted occurrence")
         XCTAssertFalse(window.isKeyWindow)
         _ = model.reserveSpeech("zoomInPhrase", range: nil, repeatAction: { _ in XCTFail() })
         XCTAssertEqual(window.raises, 1, "A rejected phrase cannot raise Home")
@@ -91,7 +114,10 @@ final class AgentControlIntegrationTests: XCTestCase {
         XCTAssertEqual(try SpokenCommandJournal.shared.decide(action: "future-fixture", target: "", session: "fixture", frame: UUID(),
             from: now - 1, through: now + 1, allowFallback: true), "fallbackGranted")
         XCTAssertNil(model.reserveSpeech("future-fixture", range: 0..<2, repeatAction: { _ in XCTFail() }))
-        XCTAssertEqual(window.raises, 2, "A detected future command still shows Home when another owner already handled its effect")
+        XCTAssertEqual(window.raises, 1, "The same words already belong to Zoom, so a different owner cannot raise Home")
+        XCTAssertNil(model.reserveSpeech("future-fixture", range: 2..<4, repeatAction: { _ in XCTFail() }))
+        XCTAssertEqual(window.raises, 2, "A distinct in-context covered occurrence keeps detected-phrase feedback")
+        XCTAssertEqual(dispatched, ["zoomInPhrase"], "A durable fallback claim cannot be replayed by the sink")
         let control = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
         func perform(_ operation: String, _ arguments: [String: Any] = [:]) async throws -> HControlOutcome {
             try await control.handle(HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
@@ -103,12 +129,15 @@ final class AgentControlIntegrationTests: XCTestCase {
         XCTAssertEqual(changed.state, .confirmed)
         XCTAssertFalse(model.bringHomeForward)
         XCTAssertFalse(GateModel(enableSpotifyControl: false).bringHomeForward, "Restart preserves a saved off choice")
-        _ = model.reserveSpeech("speakerOutput", range: 0..<3, repeatAction: { _ in XCTFail() })
+        XCTAssertNil(model.reserveSpeech("speakerOutput", range: 4..<7, repeatAction: { _ in XCTFail() }))
         XCTAssertEqual(window.raises, 2)
+        XCTAssertEqual(dispatched, ["zoomInPhrase", "speakerOutput"], "The saved-off choice changes presentation, not this inert accepted sink")
         do { _ = try await perform("settings.bringHomeForward", ["value": true, "revision": revision]); XCTFail("Stale settings applied") }
         catch HControlFailure.conflict {}
         UserDefaults.standard.removeObject(forKey: "bringHomeForward")
+        _ = await model.commandFixtureTeardown()
     }
+#endif
 
     @MainActor func testNavigationRetainsNonactivatingHomePreference() throws {
         try requireIsolatedHome()

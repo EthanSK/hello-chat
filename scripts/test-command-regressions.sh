@@ -86,7 +86,8 @@ ok = n > 0 and main["executed"] == main["total"] == main["armedAtConstruction"] 
 # reached exactly one fake player, and the owner checker refused all five broken roots.
 ok = ok and main["startedRoots"] == main["sinkRoots"] > 0 \
     and main["staticCues"] == main["staticCueRequests"] > 0 \
-    and main["syntheticCues"] == main["staticCues"] and main["lifecycleMutationsRefused"] == 5
+    and main["syntheticCues"] == main["staticCues"] and main["lifecycleMutationsRefused"] == 5 \
+    and main["continuedArguments"] == 8
 ok = ok and reply["executed"] == reply["armedAtConstruction"] == 1 and clean(reply) \
     and reply["admitted"] == reply["relays"] == reply["opens"] == 0 \
     and reply["outputVolumeReads"] == reply["inputCounterReads"] == 0 \
@@ -106,7 +107,7 @@ python3 -I -c "$validator" "$receipt" "$reply_receipt" "$title_receipt" "$batch_
 broken="$profile/broken-receipt.json"
 for mutation in 'data["voiceAudioTaskLaunches"] = 1' 'del data["teardownDismissals"]' \
                 'data["startedRoots"] = data["sinkRoots"] - 1' 'data["staticCues"] = data["staticCueRequests"] + 1' \
-                'del data["lifecycleMutationsRefused"]'; do
+                'del data["lifecycleMutationsRefused"]' 'del data["continuedArguments"]' 'data["continuedArguments"] = 7'; do
   python3 -I -c 'import json, sys
 data = json.load(open(sys.argv[1])); exec(sys.argv[3])
 json.dump(data, open(sys.argv[2], "w"))' "$receipt" "$broken" "$mutation"
