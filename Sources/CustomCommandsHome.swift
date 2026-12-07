@@ -81,7 +81,10 @@ struct CustomCommandsSection: View {
                 { try model.removeCustomCommand(at: index, replacing: draft.commands) }
             }
             CustomCommandEditor(command: draft.command, otherOwners: draft.otherOwners,
+                previewSound: model.previewSound,
+                previewCustom: model.previewCustomSound,
                 save: { try model.saveCustomCommand($0, at: draft.index, replacing: draft.commands) },
+                saveWithSound: { try model.saveCustomCommand($0, at: draft.index, replacing: draft.commands, sound: $1) },
                 delete: remove)
         }
     }
@@ -140,19 +143,33 @@ struct CustomCommandEditor: View {
     @State private var importing = false
     @State private var importTarget = ImportTarget.script
     @State private var confirmingRemove = false
+    @State private var soundDraft: FeedbackSounds.CustomSoundDraft
+    @State private var soundPreview: Task<Void, Never>?
     private enum ImportTarget { case script, folder }
 
     private let title: String
     private let otherOwners: [String: String]
     private let searchPath: String
     private let save: (CustomScriptPhrases.Command) throws -> Void
+    private let saveWithSound: ((CustomScriptPhrases.Command, FeedbackSounds.CustomSoundEdit?) throws -> Void)?
+    private let soundDefaults: UserDefaults
+    private let previewSound: ((FeedbackSounds.Cue) -> Void)?
+    private let previewCustom: ((CustomCommandSound.Identity) -> Task<Void, Never>)?
     private let delete: (() throws -> Void)?
 
     init(command: CustomScriptPhrases.Command?, otherOwners: [String: String] = [:],
          searchPath: String = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin",
-         save: @escaping (CustomScriptPhrases.Command) throws -> Void, delete: (() throws -> Void)? = nil) {
+         soundDefaults: UserDefaults = .standard, previewSound: ((FeedbackSounds.Cue) -> Void)? = nil,
+         previewCustom: ((CustomCommandSound.Identity) -> Task<Void, Never>)? = nil,
+         save: @escaping (CustomScriptPhrases.Command) throws -> Void,
+         saveWithSound: ((CustomScriptPhrases.Command, FeedbackSounds.CustomSoundEdit?) throws -> Void)? = nil,
+         delete: (() throws -> Void)? = nil) {
         title = command?.name ?? "Add Custom Command"
-        _draft = State(initialValue: CustomCommandDraft(command))
+        let initial = CustomCommandDraft(command)
+        _draft = State(initialValue: initial)
+        _soundDraft = State(initialValue: FeedbackSounds.CustomSoundDraft(identity: initial.command.soundIdentity, defaults: soundDefaults))
+        self.soundDefaults = soundDefaults; self.previewSound = previewSound; self.previewCustom = previewCustom
+        self.saveWithSound = saveWithSound
         self.otherOwners = otherOwners; self.searchPath = searchPath; self.save = save; self.delete = delete
     }
 
@@ -163,10 +180,11 @@ struct CustomCommandEditor: View {
         incomplete || scriptCheck?.problem != nil || folderProblem != nil
             || issues.values.contains { $0 != .repeated }
     }
-    // The default sound belongs to the saved name and script definition, not to the phrases.
+    // The default sound belongs to the saved name and script definition, not to the phrases. Only
+    // a generated selection changes automatically when that identity changes. — GPT-6.1 Sol
     private var soundChanges: Bool {
         guard let original = draft.original else { return false }
-        return original.soundIdentity != draft.command.soundIdentity
+        return original.soundIdentity != draft.command.soundIdentity && FeedbackSounds.customChoice(soundDraft.value) == .generated
     }
 
     var body: some View {
@@ -225,6 +243,15 @@ struct CustomCommandEditor: View {
                 } footer: {
                     Text("The script starts in this folder.").font(.caption).foregroundStyle(.secondary)
                 }
+                Section {
+                    CommandSoundPicker(control: draft.command.soundIdentity.control, title: "Sound", defaultCue: nil,
+                        draft: Binding(get: { soundDraft.value }, set: {
+                            soundPreview?.cancel(); soundDraft.select($0)
+                        }), hasGeneratedDefault: true,
+                        previewDefault: previewCustom == nil || incomplete ? nil : previewDefault,
+                        defaults: soundDefaults, preview: previewSound)
+                        .accessibilityIdentifier("customCommandSound")
+                }
                 if delete != nil {
                     Section {
                         Button("Remove command…", role: .destructive) { confirmingRemove = true }
@@ -241,6 +268,11 @@ struct CustomCommandEditor: View {
         .onChange(of: draft.executable) { _, _ in checkScript() }
         .onChange(of: draft.workingDirectory) { _, _ in checkFolder() }
         .onChange(of: draft) { _, _ in error = nil }
+        .onChange(of: draft.command.soundIdentity) { _, identity in
+            soundPreview?.cancel()
+            soundDraft.update(identity: identity, defaults: soundDefaults)
+        }
+        .onDisappear { soundPreview?.cancel() }
         .fileImporter(isPresented: $importing, allowedContentTypes: importTarget == .folder ? [.folder] : [.item]) { result in
             switch result {
             case .success(let url):
@@ -282,7 +314,7 @@ struct CustomCommandEditor: View {
         } header: {
             Text("Phrases")
         } footer: {
-            Text("Say a phrase by itself to run the script. Phrases must match exactly. Capitalization, spaces and punctuation can differ.")
+            Text("Say a phrase to run the script. Phrases must match exactly. Capitalization, spaces and punctuation can differ.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -359,9 +391,21 @@ struct CustomCommandEditor: View {
     private func checkScript() { scriptCheck = CustomScriptCheck.script(Self.trimmed(draft.executable), searchPath: searchPath) }
     private func checkFolder() { folderProblem = CustomScriptCheck.folder(Self.trimmed(draft.workingDirectory)) }
 
+    // Only the explicit Preview button requests a recipe/render. Closing the editor cancels this
+    // task, without invalidating a newer command cue owned by FeedbackSounds. — GPT-6.1 Sol
+    private func previewDefault() {
+        soundPreview?.cancel()
+        soundPreview = previewCustom?(draft.command.soundIdentity)
+    }
+
     private func finish() {
         do {
-            try save(draft.command)
+            let command = draft.command
+            if let saveWithSound {
+                try saveWithSound(command, soundDraft.preparedEdit(identity: command.soundIdentity))
+            } else {
+                try soundDraft.save(command: command, defaults: soundDefaults, using: save)
+            }
             dismiss()
         } catch {
             self.error = error.localizedDescription

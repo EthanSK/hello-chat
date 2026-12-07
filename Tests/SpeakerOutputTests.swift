@@ -155,6 +155,29 @@ import Foundation
         precondition(queue.active?.output == "C")
         precondition(queue.enqueue("C", receipt: ids[4]).isEmpty)
         precondition(queue.finished() == [ids[3], ids[4]] && queue.active == nil)
+        // A fake suspended selection. The expired sibling never inherits a result, and
+        // a matching late participant joins the same selection, once. — GPT-6.2 Astra
+        do {
+            var coalesced = SpeakerOutputQueue()
+            let expired = UUID(), ready = UUID(), joined = UUID(), replaced = UUID(), later = UUID()
+            let command = SpeakerDestinationCommand(executable: "/fixture/never-run", arguments: ["start"])
+            let other = SpeakerDestinationCommand(executable: "/fixture/never-run", arguments: ["stop"])
+            precondition(coalesced.enqueue("A", command: command, receipt: expired).isEmpty)
+            precondition(coalesced.enqueue("A", command: command, receipt: ready).isEmpty)
+            precondition(!coalesced.joinsSelection("A", command: command))
+            let participants = coalesced.active!.receipts.filter { $0 != expired }
+            coalesced.beginSelection(participants: participants)
+            precondition(coalesced.active?.receipts == [ready])
+            precondition(!coalesced.joinsSelection("A", command: other))
+            precondition(coalesced.enqueue("A", command: other, receipt: replaced).isEmpty)
+            precondition(coalesced.joinsSelection("A", command: command))
+            precondition(coalesced.enqueue("A", command: command, receipt: joined) == [replaced])
+            precondition(coalesced.enqueue("B", receipt: later).isEmpty)
+            precondition(coalesced.finished() == [ready, joined])
+            precondition(coalesced.active?.output == "B" && !coalesced.joinsSelection("B"))
+            coalesced.beginSelection(participants: [])
+            precondition(coalesced.finished().isEmpty && coalesced.active == nil)
+        }
         var streaming = StandaloneWake(speakerRoute: true)
         streaming.audio(level: 0.2, seconds: 0.2)
         func observe(_ text: String, at time: Double) -> Bool {

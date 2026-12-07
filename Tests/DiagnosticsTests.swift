@@ -42,12 +42,63 @@ import Darwin
         log.record("command.history", numbers: ["spoken_at": 5], info: ["receipt": "b", "command": "Switch speakers", "result": "Confirmed", "summary": "Switch speakers · Confirmed"])
         log.record("command.history", numbers: ["spoken_at": 4], info: ["receipt": "a", "command": "Rewind video", "result": "Confirmed", "summary": "Rewound the video by 6 seconds"])
         log.record("command.history", numbers: ["spoken_at": 3], info: ["receipt": "c", "command": "Pause music", "result": "Sent", "summary": "Pause music · Sent"])
-        let history = try String(contentsOf: log.exportCommandHistory(), encoding: .utf8)
-        precondition(history.contains("Rewound the video by 6 seconds") && history.contains("Pause music · Sent"))
-        precondition(!history.contains("parallel.fixture"))
+        let historyText = try String(contentsOf: log.exportCommandHistory(), encoding: .utf8)
+        precondition(historyText.contains("Rewound the video by 6 seconds") && historyText.contains("Pause music · Sent"))
+        precondition(!historyText.contains("parallel.fixture"))
         precondition(log.latestCommandSummary() == "Switch speakers · Confirmed")
         let exported = try String(contentsOf: log.exportCommandHistory(), encoding: .utf8)
         precondition(!exported.contains("Rewind video · Heard") && exported.contains("Rewound the video by 6 seconds"))
+        // OI199: restore only a shown, finished command. A never-started root, a near-miss note and
+        // an interrupted attempt stay in history; equal spoken times keep admission order. UNRUN.
+        // — Claude Opus 5.5
+        let restore = Diagnostics(directory: directory.appendingPathComponent("restore"), limit: 64 * 1024)
+        func history(_ at: Double?, _ receipt: String?, _ command: String, _ result: String, _ summary: String,
+                     shown: Bool, startedAt: Double? = nil) {
+            var info = ["command": command, "result": result, "summary": summary, "display": String(shown)]
+            if let receipt { info["receipt"] = receipt }
+            var numbers = at.map { ["spoken_at": $0] } ?? [:]
+            if let startedAt { numbers["start_order"] = startedAt }
+            restore.record("command.history", numbers: numbers, info: info)
+        }
+        history(10, "shown", "Pause video", "Running", "Pause video · Running", shown: true)
+        history(10, "shown", "Pause video", "Confirmed", "Paused the video", shown: true)
+        history(11, "refused", "Zoom in", "Couldn’t run", "Zoom in · Couldn’t run", shown: false)
+        history(nil, nil, "Volume", "Not run", "Volume · Not run", shown: false)
+        precondition(restore.latestCommandSummary() == "Paused the video", "Never-started roots and near-misses are not restored")
+        history(12, "interrupted", "Show Voice", "Running", "Show Voice · Running", shown: true)
+        precondition(restore.latestCommandSummary() == "Paused the video", "An interrupted attempt is not restored as still running")
+        history(20, "first", "Go back", "Running", "Go back · Running", shown: true)
+        history(20, "second", "Go forward", "Running", "Go forward · Running", shown: true)
+        history(20, "second", "Go forward", "Sent", "Go forward · Sent", shown: true)
+        history(20, "first", "Go back", "Sent", "Go back · Sent", shown: true)
+        precondition(restore.latestCommandSummary() == "Go forward · Sent", "Equal times keep admission order, not completion order")
+        // OI199: a delayed older utterance can start last. Restore the actual attempt that
+        // owned the visible row, while exported history retains its spoken order.
+        history(40, "newer-spoken", "Open app", "Running", "Open app · Running", shown: true, startedAt: 100)
+        history(30, "delayed", "Switch audio", "Running", "Switch audio · Running", shown: true, startedAt: 101)
+        history(30, "delayed", "Switch audio", "Confirmed", "Audio changed", shown: true, startedAt: 101)
+        history(40, "newer-spoken", "Open app", "Confirmed", "App opened", shown: true, startedAt: 100)
+        precondition(restore.latestCommandSummary() == "Audio changed", "Completion and speech order cannot replace actual start order")
+        history(30, "delayed", "Switch audio", "Running", "Switch audio · Running", shown: true)
+        precondition(restore.latestCommandSummary() == "App opened", "An interrupted value reapply is not restored as a finished attempt")
+        history(30, "delayed", "Switch audio", "Confirmed", "Revised audio changed", shown: false)
+        precondition(restore.latestCommandSummary() == "Revised audio changed", "Later phases retain a shown receipt's original start and visibility")
+        history(50, "same-start-first", "Zoom in", "Running", "Zoom in · Running", shown: true, startedAt: 102)
+        history(45, "same-start-second", "Zoom out", "Running", "Zoom out · Running", shown: true, startedAt: 102)
+        history(45, "same-start-second", "Zoom out", "Sent", "Zoom out · Sent", shown: true)
+        history(50, "same-start-first", "Zoom in", "Sent", "Zoom in · Sent", shown: true)
+        precondition(restore.latestCommandSummary() == "Zoom out · Sent", "Same start times keep actual start order even with reversed speech and completion")
+        let ordered = try restore.commandHistory(limit: 100).map { $0["summary"]! }
+        precondition(ordered.firstIndex(of: "Revised audio changed")! < ordered.firstIndex(of: "App opened")!, "History stays in speech order")
+        // A surviving final event carries start_order even when its start line was rotated away.
+        let rotated = Diagnostics(directory: directory.appendingPathComponent("rotated-restore"), limit: 64 * 1024)
+        rotated.record("command.history", numbers: ["spoken_at": 5, "start_order": 200],
+                       info: ["receipt": "late", "command": "Switch audio", "result": "Confirmed", "summary": "Late route", "display": "true"])
+        rotated.record("command.history", numbers: ["spoken_at": 10, "start_order": 199],
+                       info: ["receipt": "early", "command": "Open app", "result": "Confirmed", "summary": "Earlier app", "display": "true"])
+        precondition(rotated.latestCommandSummary() == "Late route", "Final events retain actual start ordering without the original start line")
+        let restoredHistory = try String(contentsOf: restore.exportCommandHistory(), encoding: .utf8)
+        precondition(restoredHistory.contains("Zoom in · Couldn’t run") && restoredHistory.contains("Volume · Not run"), "History keeps the notes")
         let readable = Diagnostics.recentEvents(in: """
         {"time":"2026-12-02T15:56:48Z","event":"voice_clarity.engine.failed","reason":"callback","callbacks":11,"enabled":false,"nested":{"value":1}}
         {"time":"2026-12-02T15:56:48.123Z","event":"command.history","summary":"Spotify volume · Couldn’t run"}

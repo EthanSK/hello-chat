@@ -28,6 +28,22 @@ import Darwin
         let original=CustomScriptPhrases.Command(name:"Owned",phrases:["Alpha"],executable:"/bin/echo",arguments:nil,workingDirectory:nil)
         let alias=CustomScriptPhrases.Command(name:"Owned",phrases:["Beta","Other beta"],executable:"/bin/echo",arguments:[],workingDirectory:nil)
         check(original.soundIdentity==alias.soundIdentity,"Aliases and empty-argument formatting do not alter identity")
+        let originalControl = try original.soundIdentity.preferenceControl()
+        check(try alias.soundIdentity.preferenceControl() == originalControl, "Aliases share the identity-specific sound preference")
+        check(originalControl.hasPrefix("customScriptIdentity.v1.") && !originalControl.hasPrefix("customScript."), "Identity keys cannot collide with any legacy command name")
+        check(original.soundIdentity.control == "customScript.Owned", "Receipt and legacy preference controls keep their original spelling")
+        let changedIdentities = [
+            CustomCommandSound.Identity(name: "Renamed", executable: "/bin/echo", arguments: [], workingDirectory: ""),
+            CustomCommandSound.Identity(name: "Owned", executable: "/bin/other", arguments: [], workingDirectory: ""),
+            CustomCommandSound.Identity(name: "Owned", executable: "/bin/echo", arguments: ["one"], workingDirectory: ""),
+            CustomCommandSound.Identity(name: "Owned", executable: "/bin/echo", arguments: [], workingDirectory: "/fixture")
+        ]
+        var changedControls = Set<String>()
+        for changed in changedIdentities {
+            let control = try changed.preferenceControl()
+            check(control != originalControl && changedControls.insert(control).inserted, "Each saved definition owns an independent override address")
+            check(try changed.preferenceControl() == control, "Identity preference addresses are stable without an assignment-store write")
+        }
         let definitions=try JSONEncoder().encode([original])
         check(try CustomScriptPhrases(data:definitions).entries==[original],"Existing script schema remains accepted without new fields")
         var seeds=Set<UInt32>(),shapes=Set<[UInt8]>()

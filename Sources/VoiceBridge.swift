@@ -374,7 +374,8 @@ struct VoiceBridge {
     }
     static func voiceControls(_ pid: pid_t?, requireEnd: Bool = false, maximumDepth: Int = 96, maximumNodes: Int = 12000, requireOutput: Bool = false,
                               requireUniqueEnd: Bool = false, environment e: ControlReadEnvironment = .init(),
-                              deadline originalDeadline: Date? = nil, recoverStale: Bool = true) -> Controls {
+                              deadline originalDeadline: Date? = nil, recoverStale: Bool = true,
+                              strictScope: Bool = false) -> Controls {
         guard let pid, e.allowed(pid) else { return Controls() }
         let lifetime = e.lifetime(pid)
         let deadline = originalDeadline ?? e.now().addingTimeInterval(2)
@@ -429,14 +430,30 @@ struct VoiceBridge {
                 guard visited.insert(Identity(element: node)).inserted,
                       let role = read(kAXRoleAttribute, node) as? String else { break }
                 e.timeout(node, 0.04)
-                let label = role == kAXGroupRole ? ((read(kAXTitleAttribute, node, required: false) as? String).flatMap { $0.isEmpty ? nil : $0 }
-                    ?? read(kAXDescriptionAttribute, node, required: false) as? String ?? "") : ""
+                let label: String
+                if strictScope && role == kAXGroupRole {
+                    // A failed group label is unknown ownership, not an empty Voice group.
+                    // Keep optional absence distinct from failed/malformed reads on this path.
+                    // Found by GPT-6.2 Astra. Fixed by GPT-6.1 Sol.
+                    var labels: [String] = []
+                    for name in [kAXTitleAttribute, kAXDescriptionAttribute] {
+                        let (error, value) = e.attribute(name, node)
+                        if error == .success, let string = value as? String { labels.append(string) }
+                        else if error != .attributeUnsupported && error != .noValue {
+                            fail("group_identity", error: error); return .unknown
+                        }
+                    }
+                    label = labels.first(where: { !$0.isEmpty }) ?? ""
+                } else {
+                    label = role == kAXGroupRole ? ((read(kAXTitleAttribute, node, required: false) as? String).flatMap { $0.isEmpty ? nil : $0 }
+                        ?? read(kAXDescriptionAttribute, node, required: false) as? String ?? "") : ""
+                }
                 ancestors.append((role, label))
                 let scope = CodexCallControlScope.classify(ancestors)
                 if scope != .unknown { controlScopes[key] = scope; return scope }
                 guard let parent = read(kAXParentAttribute, node) else { break }
                 guard CFGetTypeID(parent) == AXUIElementGetTypeID() else { fail("parent_type"); break }
-                current = parent as! AXUIElement
+                current = (parent as! AXUIElement)
             }
             controlScopes[key] = .unknown
             return .unknown
@@ -539,7 +556,7 @@ struct VoiceBridge {
             var fresh = voiceControls(pid, requireEnd: requireEnd, maximumDepth: maximumDepth,
                 maximumNodes: maximumNodes - result.nodes,
                 requireOutput: requireOutput, requireUniqueEnd: requireUniqueEnd, environment: e,
-                deadline: deadline, recoverStale: false)
+                deadline: deadline, recoverStale: false, strictScope: strictScope)
             fresh.nodes += result.nodes; fresh.timeouts += result.timeouts
             fresh.depth = max(fresh.depth, result.depth)
             if !e.allowed(pid) || e.lifetime(pid) != lifetime {
@@ -600,7 +617,7 @@ struct VoiceBridge {
             let result = buttons(node, limit)
             return clock() < deadline ? result : (.cannotComplete, nil)
         }
-        let controls = voiceControls(pid, requireOutput: true, requireUniqueEnd: true, environment: e, deadline: deadline)
+        let controls = voiceControls(pid, requireOutput: true, requireUniqueEnd: true, environment: e, deadline: deadline, strictScope: true)
         var state = CallAudioState(failure: controls.failure)
         guard pid != nil, clock() < deadline, controls.complete, !controls.ambiguousEnd, let end = controls.end else {
             if state.failure.isEmpty { state.failure = controls.ambiguousEnd ? "ambiguous_end" : "end_unavailable" }
@@ -630,8 +647,12 @@ struct VoiceBridge {
                 if [kAXWindowRole, "AXDialog"].contains(name) { return ControlIdentity(element: node) }
                 if name == kAXApplicationRole { return nil } // No unscoped application-wide combination.
                 if name == kAXGroupRole {
-                    let title = e.attribute(kAXTitleAttribute, node), description = e.attribute(kAXDescriptionAttribute, node)
-                    if (title.1 as? String) == "Call controls" || (description.1 as? String) == "Call controls" { return nil }
+                    for attribute in [kAXTitleAttribute, kAXDescriptionAttribute] {
+                        let (error, value) = e.attribute(attribute, node)
+                        if error == .success {
+                            guard let label = value as? String, label != "Call controls" else { return nil }
+                        } else if error != .attributeUnsupported && error != .noValue { return nil }
+                    }
                 }
                 let parent = e.attribute(kAXParentAttribute, node)
                 guard parent.0 == .success, let value = parent.1, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
@@ -639,7 +660,7 @@ struct VoiceBridge {
             }
             return nil
         }
-        guard metadata(end) != nil, let owner = surface(end),
+        guard metadata(end) == kAXButtonRole, let owner = surface(end),
               controls.microphoneButton.map({ !CFEqual($0, end) }) ?? true,
               controls.outputButton.map({ !CFEqual($0, end) }) ?? true else { state.failure = "end_owner_unreadable"; return state }
         state.endAvailable = true; state.endControl = ControlIdentity(element: end); state.surfaceControl = owner

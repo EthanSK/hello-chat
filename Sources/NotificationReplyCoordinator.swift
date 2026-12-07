@@ -35,6 +35,14 @@ import Foundation
 @MainActor final class NotificationReplyCoordinator: ObservableObject {
     enum Readiness: String { case ready, disabled, listeningOff, listenerUnavailable, voiceActive, voiceUnknown, desktopUnavailable, codexUnavailable }
     enum Failure: String, Error { case invalidEvent, busy, differentInstance, unavailable }
+    // OI199: a notification event owns transport; each genuinely accepted control owns
+    // its own Last Command receipt. Keep this bounded metadata inside that same session.
+    struct ControlAttempt: Equatable {
+        let id: UUID
+        let event: UUID
+        let control: NotificationReplyControl
+        let startedAt: Double
+    }
     struct Presentation {
         let event: UUID; let phase: NotificationReplyCore.Phase; let reason: String
         // var so the panel can keep this event's exact reference after the coordinator retires it. — Claude Opus 5.5
@@ -74,7 +82,9 @@ import Foundation
     var finalizeRecognition: ((Double) -> Void)?
     // Generalized from acceptedReply: one typed cue per accepted notification control.
     // This does not turn guard/API cancellation reasons into spoken commands. — GPT-6.1 Sol
-    var acceptedControl: ((NotificationReplyControl) -> Void)?
+    // Once per genuinely accepted control in its notification event (OI194/OI199 start).
+    var acceptedControl: ((NotificationReplyControl, UUID) -> Void)?
+    var commandOutcome: ((ControlAttempt, NotificationReplyCore.Phase, String, Bool?) -> Void)?
     var showPresentation: ((Presentation?) -> Void)?
     // REGRESSION-ISOLATION R10 (Astra r10-review): the default hold builds
     // DistributedReplyVideoTransport, which registers a real distributed observer at once, so a
@@ -133,6 +143,9 @@ import Foundation
     var interceptsSpeech: Bool { active.flatMap { sessions[$0]?.core.interceptsSpeech } ?? false }
     var isComposing: Bool { active.flatMap { sessions[$0]?.core.phase } == .composing }
     var hasOpenAttempt: Bool { sessions.values.contains { !$0.releaseAcknowledged || ($0.relay != nil && $0.core.canDispatch) || ($0.core.phase == .queued && $0.origin != nil) } || !deliveryTasks.isEmpty }
+    func controlAttempt(event: UUID, control: NotificationReplyControl) -> ControlAttempt? {
+        sessions[event]?.controlAttempts.first { $0.control == control }
+    }
     // Ethan permits Reply while Agent Flow records. Speech suppression belongs to the speaker;
     // this existing shared listener still respects Voice, desktop, settings and frame-loss guards. — GPT-6.1 Sol
     var readiness: Readiness { !settings.enabled ? .disabled : currentReadiness() }
@@ -329,11 +342,10 @@ import Foundation
     private func finishMediaRelease(_ session: Session, released: Bool, expiresAt: Double) throws -> [String: Any] {
         let event = session.event
         session.releaseAcknowledged = true
-        // A stop cue acknowledges this speaker's confirmed cleanup, never merely the
-        // command text or an uncertain release. The existing stop signal stays immediate. — GPT-6.1 Sol
-        if released, wallClock() < expiresAt, dispatchReadiness(session) == .ready, active == nil || active == session.event {
-            acknowledge(.stop, in: session)
-        }
+        session.mediaReleaseConfirmed = released
+        // OI194: the Stop cue now plays once on the core's genuine acceptance (publish), like the
+        // other three controls; this confirmed cleanup is its separate result. The former
+        // cleanup-time cue is gone. A cancellation reason alone never cues. — Claude Opus 5.5
         // A reply Ethan started that this release ends shows its cancellation first; publish below
         // still hides it. Anything else hides here as before. Display only. — Claude Opus 5.5
         let endsAcceptedReply = session.core.acceptedControls.contains(.reply) && session.core.interceptsSpeech
@@ -552,8 +564,9 @@ import Foundation
         var started: Double?
         var fallback: Fallback?
         var releaseAcknowledged = false
+        var mediaReleaseConfirmed: Bool?
         var presentationDismissed = false
-        var cuedControls: Set<NotificationReplyControl> = []
+        var controlAttempts: [ControlAttempt] = []
         var queuedAt: Double?
         var releaseRequestedAt: Double?
         var replyIdentity: NotificationReplyOrigin.ReplyIdentity?
@@ -661,13 +674,14 @@ import Foundation
     }
     private func publish(_ session: Session, preservingRecognition: Bool = false) {
         if session.core.releaseRequested, session.releaseRequestedAt == nil { session.releaseRequestedAt = now }
-        for control in NotificationReplyControl.allCases where control != .stop { acknowledge(control, in: session) }
+        for control in NotificationReplyControl.allCases { acknowledge(control, in: session) }
         if session.core.releaseRequested, active == session.event {
             active = nil
             if !preservingRecognition { resetRecognition?() }
         }
         updateVideoOwnership(session)
         let signature = session.core.phase.rawValue + ":" + session.core.reason + ":" + String(session.core.confirmingReply) + ":" + String(session.releaseAcknowledged) + ":" + String(session.relay?.sendClaimed ?? false) + ":" + String(describing: session.media)
+            + ":" + String(describing: session.mediaReleaseConfirmed)
             + ":" + String(describing: session.relay?.nativeAcceptedWall) + ":" + (session.interruptionReason ?? "")
             + ":" + (deliverySnapshot(session)["state"] as? String ?? "")
             + ":" + String(session.core.typedReply) + ":" + (session.typingError ?? "")
@@ -684,6 +698,9 @@ import Foundation
         Diagnostics.shared.record("notification.reply.phase", info: ["notification_event": session.event.uuidString, "phase": session.core.phase.rawValue, "reason": session.core.reason,
             "confirming_start": String(session.core.confirmingReply)])
         outcome?(session.event, session.core.phase, session.core.reason, first)
+        if let attempt = session.controlAttempts.last {
+            commandOutcome?(attempt, session.core.phase, session.core.reason, session.mediaReleaseConfirmed)
+        }
         present(session)
         if session.releaseAcknowledged, !session.core.canDispatch, shown == session.event {
             shown = nil; showPresentation?(nil)
@@ -695,8 +712,9 @@ import Foundation
         if [.cancelled, .unavailable, .delivered].contains(session.core.phase) { retireHeavyState(session) }
     }
     private func acknowledge(_ control: NotificationReplyControl, in session: Session) {
-        guard session.core.acceptedControls.contains(control), session.cuedControls.insert(control).inserted else { return }
-        acceptedControl?(control)
+        guard session.core.acceptedControls.contains(control), !session.controlAttempts.contains(where: { $0.control == control }) else { return }
+        session.controlAttempts.append(.init(id: UUID(), event: session.event, control: control, startedAt: wallClock()))
+        acceptedControl?(control, session.event)
     }
     // Initial Say Reply still resumes after TTS. Only an accepted manual reply gets
     // a separate named share, including visual replies after the speaker exited. — GPT-6.1 Sol
@@ -772,7 +790,9 @@ import Foundation
             }
             if session.started == nil, session.core.opportunityAt == nil, session.core.releaseRequested, !session.releaseAcknowledged, now - session.core.preparedAt > 10 {
                 session.releaseAcknowledged = true
+                session.mediaReleaseConfirmed = false
                 if shown == session.event { shown = nil; showPresentation?(nil) }
+                publish(session)
             }
             if let queuedAt = session.queuedAt, now - queuedAt >= 60 {
                 if session.core.phase == .queued { session.core.relayDeliveryExpired(); publish(session) }
@@ -783,7 +803,7 @@ import Foundation
             let releaseBound = session.core.manualFinish ? 7 : session.core.limits.maxHoldSeconds
             if session.core.releaseRequested, !session.releaseAcknowledged,
                now - audioBound > releaseBound {
-                session.releaseAcknowledged = true; session.lease.cancel()
+                session.releaseAcknowledged = true; session.mediaReleaseConfirmed = false; session.lease.cancel()
                 // Finish the existing cleanup timeout as an unsent outcome, rather
                 // than hiding a releasing session with its draft/watchers retained.
                 // Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.

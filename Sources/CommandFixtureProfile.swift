@@ -105,7 +105,10 @@ struct CommandFixtureProfile: Equatable {
     }
 
     // The names of the per-method receipts written beside the inventory receipt.
-    static let methodNames = ["reply", "show-chat-title", "voice-audio-batch"]
+    static let methodNames = ["reply", "show-chat-title", "voice-audio-batch",
+        "speaker-owner-before-selection", "speaker-owner-participants", "speaker-owner-queued-expired",
+        "speaker-owner-stale-join", "speaker-owner-failure-before", "speaker-owner-failure-unknown",
+        "speaker-owner-later-occurrence", "speaker-owner-construction-action"]
     func methodReceipt(_ name: String) -> URL {
         home.appendingPathComponent(receipt.deletingPathExtension().lastPathComponent + "-" + name + ".json", isDirectory: false)
     }
@@ -183,8 +186,9 @@ struct CommandFixtureProfile: Equatable {
         return url
     }
 
-    func construction(sink: @escaping (String, String, UUID) -> Void) -> CommandFixtureConstruction {
-        CommandFixtureConstruction(profile: self, sink: sink)
+    func construction(execution: CommandFixtureExecution = .sink,
+                      sink: @escaping (String, String, UUID) -> Void) -> CommandFixtureConstruction {
+        CommandFixtureConstruction(profile: self, execution: execution, sink: sink)
     }
 }
 
@@ -195,8 +199,10 @@ final class CommandFixtureConstruction {
     let profile: CommandFixtureProfile
     let isolation = CommandFixtureIsolation()
     let sink: (String, String, UUID) -> Void
-    fileprivate init(profile: CommandFixtureProfile, sink: @escaping (String, String, UUID) -> Void) {
-        self.profile = profile; self.sink = sink
+    let execution: CommandFixtureExecution
+    fileprivate init(profile: CommandFixtureProfile, execution: CommandFixtureExecution,
+                     sink: @escaping (String, String, UUID) -> Void) {
+        self.profile = profile; self.execution = execution; self.sink = sink
     }
 }
 #endif

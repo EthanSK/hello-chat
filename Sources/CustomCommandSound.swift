@@ -20,6 +20,9 @@ enum CustomCommandSound {
         let arguments: [String]
         let workingDirectory: String
         var control: String { "customScript." + name }
+        // Keep the old per-name control for receipts and preference fallback. A separate namespace
+        // lets two same-name script definitions own independent explicit choices. — GPT-6.1 Sol
+        func preferenceControl() throws -> String { "customScriptIdentity.v1." + (try key()) }
         func key() throws -> String {
             let data = try JSONSerialization.data(withJSONObject: ["name": name, "executable": executable,
                 "arguments": arguments, "workingDirectory": workingDirectory], options: [.sortedKeys, .withoutEscapingSlashes])

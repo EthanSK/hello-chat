@@ -471,6 +471,19 @@ struct SpeakerOutputQueue {
     }
     private(set) var active: Request?
     private var pending: Request?
+    private var selecting = false
+
+    // “Switch audio” can arrive while a matching selection is already awaiting its result.
+    // Only a live participant joins that result. Before selection, even a matching receipt
+    // waits for its own transfer check. Found and fixed by GPT-6.2 Astra.
+    func joinsSelection(_ output: String, command: SpeakerDestinationCommand? = nil) -> Bool {
+        selecting && active?.output == output && active?.command == command
+    }
+
+    mutating func beginSelection(participants: [UUID]) {
+        active?.receipts = participants
+        selecting = !participants.isEmpty
+    }
 
     mutating func enqueue(_ output: String, command: SpeakerDestinationCommand? = nil, receipt: UUID) -> [UUID] {
         let request = Request(output: output, command: command, receipts: [receipt])
@@ -490,6 +503,7 @@ struct SpeakerOutputQueue {
         let receipts = active?.receipts ?? []
         active = pending
         pending = nil
+        selecting = false
         return receipts
     }
 }

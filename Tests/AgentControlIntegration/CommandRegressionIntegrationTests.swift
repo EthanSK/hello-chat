@@ -46,6 +46,7 @@
 //     count and the listener's Reply/session delivery guard.
 // Synthetic text and identities only. UNRUN; not cleared for execution. — Claude Opus 5.5
 import AppKit
+import Combine
 import SQLite3
 import XCTest
 @testable import HelloChat
@@ -80,8 +81,18 @@ import XCTest
     private final class Ledger: @unchecked Sendable {
         private let lock = NSLock()
         private var deniedNames: [String] = [], cueNames: [String] = [], readNames: [String] = []
-        func deny(_ name: String) { lock.lock(); deniedNames.append(name); lock.unlock() }
-        func cue(_ name: String) { lock.lock(); cueNames.append(name); lock.unlock() }
+        private let trapsOnDenial: Bool
+        init(trapsOnDenial: Bool = false) { self.trapsOnDenial = trapsOnDenial }
+        func deny(_ name: String) {
+            lock.lock(); deniedNames.append(name); lock.unlock()
+            if trapsOnDenial { preconditionFailure("A combined Chat fixture reached a forbidden dependency: \(name)") }
+        }
+        private var cueObserver: ((String) -> Void)?
+        func cue(_ name: String) {
+            lock.lock(); cueNames.append(name); let observer = cueObserver; lock.unlock()
+            observer?(name)
+        }
+        func observeCue(_ observer: ((String) -> Void)?) { lock.lock(); cueObserver = observer; lock.unlock() }
         func read(_ name: String) { lock.lock(); readNames.append(name); lock.unlock() }   // Synthetic, allowlisted.
         var denied: [String] { lock.lock(); defer { lock.unlock() }; return deniedNames }
         var cues: [String] { lock.lock(); defer { lock.unlock() }; return cueNames }
@@ -92,10 +103,10 @@ import XCTest
     // can be counted per reservation (a repeated step reuses its reservation's read).
     private final class Runs {
         var values: [String] = []
-        var reservations: [(action: String, id: UUID)] = []
+        var reservations: [(action: String, target: String, id: UUID)] = []
         func record(_ action: String, _ target: String, _ id: UUID) {
             values.append(target.isEmpty ? action : action + ":" + target)
-            if !reservations.contains(where: { $0.action == action && $0.id == id }) { reservations.append((action, id)) }
+            if !reservations.contains(where: { $0.action == action && $0.id == id }) { reservations.append((action, target, id)) }
         }
         func reservationCount(_ action: String) -> Int { reservations.filter { $0.action == action }.count }
     }
@@ -196,21 +207,36 @@ import XCTest
     }
 
     private func makeRow(_ id: String, profile: CommandFixtureProfile, disabledCommands: Set<String> = [],
+                         execution: CommandFixtureExecution = .sink, soundEffects: Bool = false,
+                         preparePreferences: () -> Void = {}, journalDirectory: URL? = nil, trapsOnDenial: Bool = false,
+                         constructionProbe: (@MainActor (CommandFixtureDependencies, CommandFixtureConstruction) throws -> Void)? = nil,
                          sink: @escaping (String, String, UUID) -> Void) throws -> Row {
         resetOwnedPreferences()
+        UserDefaults.standard.set(soundEffects, forKey: "soundEffects")
         for key in [PhraseList.defaultsKey, "phraseDictionaries", CommandAvailability.preferenceKey,
                     SpeakerOutputSettings.defaultsKey, SwitchInputNamedMicrophones.defaultsKey] {
             XCTAssertNil(UserDefaults.standard.object(forKey: key), "\(id): \(key) carried over from an earlier row")
         }
         // R11: a row's switched-off Home commands are owned preferences too, read at construction.
         if !disabledCommands.isEmpty { CommandAvailability(disabledIDs: disabledCommands).save() }
+        preparePreferences() // Only after the private-domain reset; exercises first construction.
+        if let journalDirectory {
+            guard journalDirectory.standardizedFileURL.path.hasPrefix(profile.home.path + "/") else {
+                throw CommandFixtureProfile.Refusal(description: "The reused journal escaped the private fixture profile")
+            }
+            let values = try journalDirectory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values.isDirectory == true, values.isSymbolicLink == false,
+                  journalDirectory.resolvingSymlinksInPath().path == journalDirectory.standardizedFileURL.path else {
+                throw CommandFixtureProfile.Refusal(description: "The reused journal is not a real private fixture directory")
+            }
+        }
         let directory = try profile.rowDirectory(id)
-        let ledger = Ledger(), engine = RepeatedCommands()
+        let ledger = Ledger(trapsOnDenial: trapsOnDenial), engine = RepeatedCommands()
         let cues = directory.appendingPathComponent("cues", isDirectory: true)   // Never created: no cue file is read.
         let feedback = FeedbackSounds(locate: { cues.appendingPathComponent($0.rawValue + ".wav") },
             createPlayer: { Player($0.deletingPathExtension().lastPathComponent, ledger: ledger) },
-            createCustomPlayer: { _ in Player("custom", ledger: ledger) },
-            resolveCustom: { _ in 1 },
+            createCustomPlayer: { _ in ledger.deny("cue.generated.player"); throw Denied(name: "cue.generated.player") },
+            resolveCustom: { _ in ledger.deny("cue.generated.resolve"); throw Denied(name: "cue.generated.resolve") },
             defaults: .standard, record: { _, _, _ in })
         var transport = NativeVoice.Transport(snapshot: {
             VoiceSnapshot(pid: nil, inputRunning: false, recorderRunning: false, microphone: nil, accessibilityAllowed: true)
@@ -228,7 +254,7 @@ import XCTest
         transport.finishLaunchDefaults = { _, _ in ledger.deny("voice.finishLaunchDefaults"); throw Denied(name: "voice.finishLaunchDefaults") }
         transport.prepareReuse = { _ in ledger.deny("voice.prepareReuse"); throw Denied(name: "voice.prepareReuse") }
         transport.currentCall = { ledger.deny("voice.currentCall"); return VoicePeerReceipt(status: .disabled) }
-        transport.physicalInput = { [0] }
+        transport.physicalInput = { ledger.deny("voice.physicalInput"); return [0] }
         let microphone = MicrophoneInput(id: 9_100, uid: "fixture.regression.microphone", name: "Fixture regression microphone")
         let inputs = MicrophoneInputs(defaults: .standard, hardware: .init(devices: { [microphone] }, systemDefault: { 9_100 }))
         let replyVideo = InertReplyVideo()
@@ -290,14 +316,15 @@ import XCTest
             desktopSession: DesktopSessionMonitor(readState: { .interactive }, observe: false),
             notificationReplies: replies,
             notificationHUD: NotificationReplyHUD(defaults: .standard, showsWindows: false),
-            receipts: SpokenCommandJournal(directory: directory.appendingPathComponent("CommandReceipts", isDirectory: true)),
+            receipts: SpokenCommandJournal(directory: journalDirectory ?? directory.appendingPathComponent("CommandReceipts", isDirectory: true)),
             desktopState: { .interactive },
             codexApplicationPID: { Self.syntheticPID },
             frontmostPID: { Self.syntheticPID },
             accessibilityTrusted: { true },
             physicalInputCounters: { ledger.read("physicalInputCounters"); return [0, 0, 0, 0] },   // Fixed four-slot snapshot.
             desktopCommands: DesktopCommands(environment: desktop))
-        let construction = profile.construction(sink: sink)
+        let construction = profile.construction(execution: execution, sink: sink)
+        try constructionProbe?(dependencies, construction)
         guard let model = GateModel.commandFixture(dependencies, construction: construction) else {
             throw CommandFixtureProfile.Refusal(description: "\(id): the profile no longer validates; nothing was constructed")
         }
@@ -320,6 +347,10 @@ import XCTest
         var teardownDismissals = 0   // R11: measured expected nil dismissals, two per row through the GateModel receiver.
         // R12 G1: Voice audio task creations and refused shortcut-setup lookups (both must stay 0).
         var voiceAudioTaskLaunches = 0, refusedShortcutLookups = 0
+        // OI194/OI199: spoken roots started, distinct roots at the sink, bundled-cue requests made
+        // by those starts and the fake bundled players that actually started. Saved-command rows
+        // explicitly choose a static asset here; generated Tasks are refused at construction.
+        var startedRoots = 0, sinkRoots = 0, staticCueRequests = 0, staticCues = 0
         static func + (a: Measured, b: Measured) -> Measured {
             Measured(listenerStarts: a.listenerStarts + b.listenerStarts, unarmedEdges: a.unarmedEdges + b.unarmedEdges,
                      defaultDenials: a.defaultDenials + b.defaultDenials, refusedEffects: a.refusedEffects + b.refusedEffects,
@@ -329,7 +360,9 @@ import XCTest
                      refusedCaptureStarts: a.refusedCaptureStarts + b.refusedCaptureStarts, syntheticCues: a.syntheticCues + b.syntheticCues,
                      teardownDismissals: a.teardownDismissals + b.teardownDismissals,
                      voiceAudioTaskLaunches: a.voiceAudioTaskLaunches + b.voiceAudioTaskLaunches,
-                     refusedShortcutLookups: a.refusedShortcutLookups + b.refusedShortcutLookups)
+                     refusedShortcutLookups: a.refusedShortcutLookups + b.refusedShortcutLookups,
+                     startedRoots: a.startedRoots + b.startedRoots, sinkRoots: a.sinkRoots + b.sinkRoots,
+                     staticCueRequests: a.staticCueRequests + b.staticCueRequests, staticCues: a.staticCues + b.staticCues)
         }
         var receiptFields: [String: Int] {
             ["listenerStarts": listenerStarts, "unarmedEdges": unarmedEdges, "defaultDenials": defaultDenials,
@@ -337,7 +370,8 @@ import XCTest
              "rejectedFrames": rejectedFrames, "teardownResidue": teardownResidue, "outputVolumeReads": outputVolumeReads,
              "inputCounterReads": inputCounterReads, "refusedCaptureStarts": refusedCaptureStarts, "syntheticCues": syntheticCues,
              "teardownDismissals": teardownDismissals, "voiceAudioTaskLaunches": voiceAudioTaskLaunches,
-             "refusedShortcutLookups": refusedShortcutLookups]
+             "refusedShortcutLookups": refusedShortcutLookups, "startedRoots": startedRoots, "sinkRoots": sinkRoots,
+             "staticCueRequests": staticCueRequests, "staticCues": staticCues]
         }
     }
     private func measure(_ row: Row, allowedObservers: Set<String> = []) -> Measured {
@@ -354,6 +388,10 @@ import XCTest
         counters.inputCounterReads = reads.filter { $0 == "physicalInputCounters" }.count
         counters.refusedCaptureStarts = row.boundary.refusedCaptureStarts
         counters.syntheticCues = row.ledger.cues.count
+        counters.startedRoots = row.boundary.lifecycle.filter { $0.event == "start" }.count
+        counters.sinkRoots = Set(row.boundary.lifecycle.filter { $0.event == "sink" }.map { $0.root }).count
+        counters.staticCueRequests = row.boundary.startCues.filter { $0.cue != nil }.count
+        counters.staticCues = row.ledger.cues.count
         counters.teardownDismissals = row.boundary.teardownDismissals
         counters.voiceAudioTaskLaunches = row.boundary.voiceAudioTaskLaunches
         counters.refusedShortcutLookups = row.boundary.refusedShortcutLookups
@@ -363,7 +401,7 @@ import XCTest
     // Construction-time evidence and per-row counter expectations shared by every method. Each
     // synthetic read must match its owning action's reservations exactly (`runs`); no other read,
     // no refused effect, no unexpected observer.
-    private func boundaryProblems(_ row: Row, runs: Runs, allowedObservers: Set<String> = []) -> [String] {
+    private func boundaryProblems(_ row: Row, runs: Runs, allowedObservers: Set<String> = [], expectedVoiceTasks: Int = 0, expectedShortcutLookups: Int = 0) -> [String] {
         var problems: [String] = []
         if row.model.commandFixtureArmedBoundary !== row.boundary || !row.boundary.armedAtConstruction {
             problems.append("the boundary was not armed at construction")
@@ -387,8 +425,8 @@ import XCTest
         if counters.unexpectedObservers != 0 { problems.append("unexpected refused observers \(row.boundary.refusedObservers)") }
         // R12 G1: the sink owns every first dispatch, so no Voice audio task may be created, and no
         // path may even ask for the host's shortcut-setup lookup (refused before any read).
-        if counters.voiceAudioTaskLaunches != 0 { problems.append("Voice audio task launched \(counters.voiceAudioTaskLaunches) times without a transferable step") }
-        if counters.refusedShortcutLookups != 0 { problems.append("shortcut-setup lookup requested \(counters.refusedShortcutLookups) times") }
+        if counters.voiceAudioTaskLaunches != expectedVoiceTasks { problems.append("Voice audio task launched \(counters.voiceAudioTaskLaunches) times without a transferable step") }
+        if counters.refusedShortcutLookups != expectedShortcutLookups { problems.append("shortcut-setup lookup requested \(counters.refusedShortcutLookups) times") }
         if row.replies.compositionVideo !== row.replyVideo { problems.append("the Reply video hold is not the inert fixture hold") }
         if row.model.saveTranscripts { problems.append("transcript saving is on, so teardown would queue archive work") }
         if row.model.commandFixtureOrphanedOutputVolumeRequests != 0 { problems.append("an output-volume request has no receipt root") }
@@ -401,7 +439,7 @@ import XCTest
     // a method installed its own recording receiver), none before the first call and none between
     // calls. Any other nil or any presentation stays an unexpected refused observer. — Claude Opus 5.5
     private func teardownProblems(_ row: Row, runs: Runs, allowedObservers: Set<String> = [],
-                                  dismissalsPerTeardown: Int = 1) async -> (problems: [String], residue: Int) {
+                                  dismissalsPerTeardown: Int = 1, expectedVoiceTasks: Int = 0, expectedShortcutLookups: Int = 0) async -> (problems: [String], residue: Int) {
         var problems: [String] = []
         let before = row.boundary.teardownDismissals
         if before != 0 { problems.append("\(before) teardown dismissals counted before teardown") }
@@ -417,11 +455,424 @@ import XCTest
         if !residue.isEmpty { problems.append("work re-scheduled after teardown \(residue)") }
         if row.engine.hasPendingWork { problems.append("repeat steps still pending after teardown") }
         if row.model.runningCustomScript { problems.append("a custom script process is running") }
-        problems += boundaryProblems(row, runs: runs, allowedObservers: allowedObservers).map { "after teardown: " + $0 }
+        problems += boundaryProblems(row, runs: runs, allowedObservers: allowedObservers, expectedVoiceTasks: expectedVoiceTasks, expectedShortcutLookups: expectedShortcutLookups).map { "after teardown: " + $0 }
         return (problems, residue.count)
+    }
+    // OI194/OI199 owner assertion over one row's recorded lifecycle: every root that reached the
+    // sink started exactly once, before its first sink dispatch, with its matched cue owner, and no
+    // root started without reaching the sink. Pure, so the main method also proves it refuses a
+    // wrong matched cue and a missing start. UNRUN. — Claude Opus 5.5
+    private static func lifecycleProblems(events: [(event: String, action: String, root: UUID)],
+                                          cues: [(action: String, cue: String?, root: UUID)], slot: String,
+                                          customCues: [UUID: String] = [:]) -> [String] {
+        var problems: [String] = []
+        let starts = events.filter { $0.event == "start" }.map { $0.root }
+        let sinks = Set(events.filter { $0.event == "sink" }.map { $0.root })
+        if Set(starts).count != starts.count { problems.append("a spoken root started more than once") }
+        if Set(starts) != sinks { problems.append("\(starts.count) started roots for \(sinks.count) sink roots") }
+        for root in sinks {
+            let start = events.firstIndex { $0.event == "start" && $0.root == root }
+            let cue = events.firstIndex { $0.event == "cue" && $0.root == root }
+            let sink = events.firstIndex { $0.event == "sink" && $0.root == root }
+            let lastSink = events.lastIndex { $0.event == "sink" && $0.root == root }
+            let terminal = events.lastIndex { $0.event == "terminal" && $0.root == root }
+            guard let start, let cue, let sink, let lastSink, let terminal,
+                  start < cue, cue < sink, lastSink < terminal else {
+                problems.append("a root did not follow start → cue → sink → terminal"); continue
+            }
+            let owner = events[start].action
+            if events.contains(where: { $0.root == root && $0.action != owner }) {
+                problems.append("a root changed action between start, cue, sink and terminal")
+            }
+            let matches = cues.filter { $0.root == root }
+            if matches.count != 1 || matches.first?.action != owner {
+                problems.append("a cue did not belong to its exact started root and action")
+            }
+            if owner == "customScript", matches.first?.cue != customCues[root] {
+                problems.append("a saved command used another command's cue owner")
+            }
+        }
+        if cues.count != starts.count { problems.append("\(cues.count) cue owners for \(starts.count) starts") }
+        if Set(cues.map(\.root)) != Set(starts) { problems.append("cue roots differ from started roots") }
+        for entry in cues where !(entry.cue.map { cueAllowed(action: entry.action, slot: slot, cue: $0) } ?? false) {
+            problems.append("\(entry.action) started with cue \(entry.cue ?? "none")")
+        }
+        return problems
+    }
+    // The cue owner expected for a started action, from the slot→cue owner itself. Where the action
+    // key loses the distinction (Voice speaker spellings, Switch versus Open app) the row's own slot
+    // is exact when it owns that action; otherwise one of that action's slots.
+    private static func cueAllowed(action: String, slot: String, cue: String) -> Bool {
+        if let own = PhraseSlot(rawValue: action) { return cue == own.cue.rawValue }
+        if action == "speakerOutput" { return cue == FeedbackSounds.DedicatedCommand.speakerOutput.rawValue }
+        if action == "customScript" { return cue.hasPrefix("customScript.Fixture regression ") }
+        let owners: [PhraseSlot]
+        if let audio = VoiceAudioAction(rawValue: action) { owners = audio.slots }
+        else if action == "app" { owners = [.switchAppPhrase, .openAppPhrase] }
+        else { return false }
+        if let rowSlot = PhraseSlot(rawValue: slot), owners.contains(rowSlot) { return cue == rowSlot.cue.rawValue }
+        return owners.contains { $0.cue.rawValue == cue }
     }
     private func writeReceipt(_ fields: [String: Int], to url: URL) throws {
         try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]).write(to: url, options: .withoutOverwriting)
+    }
+
+    // The real speaker queue suspends at one injected final effect edge, not the dispatch sink.
+    // Close resolves current and future arrivals, so a failing assertion cannot strand teardown.
+    // The actor records only synthetic values and owns no native API or executable. — GPT-6.1 Sol
+    private actor SpeakerOwnerProbe {
+        struct Call {
+            let output: String
+            let command: SpeakerDestinationCommand?
+            let dispatchBefore: Double?
+        }
+        private var calls: [Call] = []
+        private var pending: [Int: CheckedContinuation<SpeakerSwitchOutcome, Never>] = [:]
+        private let arrivals: [XCTestExpectation]
+        private var closed = false
+        init(arrivals: [XCTestExpectation]) { self.arrivals = arrivals }
+        func select(_ output: String, command: SpeakerDestinationCommand?, dispatchBefore: Double?) async -> SpeakerSwitchOutcome {
+            let index = calls.count
+            calls.append(Call(output: output, command: command, dispatchBefore: dispatchBefore))
+            if index < arrivals.count { arrivals[index].fulfill() }
+            if closed { return .failure("Fixture closed.", beforeDispatch: true) }
+            return await withCheckedContinuation { pending[index] = $0 }
+        }
+        func snapshot() -> [Call] { calls }
+        func complete(_ index: Int, with outcome: SpeakerSwitchOutcome) -> Bool {
+            guard let continuation = pending.removeValue(forKey: index) else { return false }
+            continuation.resume(returning: outcome)
+            return true
+        }
+        func close() {
+            closed = true
+            let continuations = Array(pending.values)
+            pending.removeAll()
+            continuations.forEach { $0.resume(returning: .failure("Fixture closed.", beforeDispatch: true)) }
+        }
+        var pendingCount: Int { pending.count }
+    }
+
+    // Dispatch expiry advances only this scheduler's injected clock, never a host clock, delay,
+    // microphone stream or user's command. Its lock also covers any permission read. — GPT-6.1 Sol
+    private final class SpeakerOwnerClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = Diagnostics.now
+        func read() -> Double { lock.lock(); defer { lock.unlock() }; return value }
+        func set(_ value: Double) { lock.lock(); self.value = value; lock.unlock() }
+    }
+
+    @MainActor private final class SpeakerOwnerRunning {
+        private(set) var values: [String] = []
+        private var observer: AnyCancellable?
+        init(_ model: GateModel) {
+            observer = model.$lastCommandMessage.dropFirst().compactMap { $0 }.sink { [weak self] in self?.values.append($0) }
+        }
+        var count: Int { values.filter { $0 == HomeCommand.speakerOutput.title + " · Running" }.count }
+        func stop() { observer?.cancel(); observer = nil }
+    }
+
+    // New words carry new measured audio ranges. Republication uses the same words/spans; no
+    // live speech, recording or synthetic key is involved. — GPT-6.1 Sol
+    @MainActor private final class SpeakerOwnerSpeech {
+        private var text = "", timings: Spans = []
+        private var audio = 1.0, first = true
+        func say(_ phrase: String, row: Row, action: String = HomeCommand.speakerOutput.id,
+                 deadline: Double? = nil, expired: Bool = false, reset: Bool = false) throws -> UUID {
+            if reset { text = ""; timings = [] }
+            let path = row.directory.appendingPathComponent("CommandReceipts/recent.json")
+            let prior = (try? JSONDecoder().decode([SpokenCommandJournal.Entry].self, from: Data(contentsOf: path))) ?? []
+            let previous = Set(prior.map(\.id))
+            if !text.isEmpty { text += " " }
+            text += phrase
+            for word in PhraseMatcher.words(phrase) {
+                timings.append((word, audio, audio + 0.1)); audio += 0.15
+            }
+            let now = Diagnostics.now
+            XCTAssertTrue(row.model.commandFixtureFrame(text, reset: first || reset, timings: timings, finalized: true,
+                capturedAt: expired ? now - 30 : now, inputAudioTime: timings.last?.end,
+                liveDeadline: expired ? now - 20 : (deadline ?? now + 600)))
+            first = false
+            let entries = try JSONDecoder().decode([SpokenCommandJournal.Entry].self, from: Data(contentsOf: path))
+            return try XCTUnwrap(entries.last { $0.action == action && !previous.contains($0.id) }?.id,
+                                 "Each distinct occurrence needs its own actual journal receipt")
+        }
+        func republish(row: Row) {
+            XCTAssertTrue(row.model.commandFixtureFrame(text, timings: timings, finalized: true,
+                capturedAt: Diagnostics.now, inputAudioTime: timings.last?.end, liveDeadline: Diagnostics.now + 600))
+        }
+    }
+
+    private func speakerOwnerEntry(_ id: UUID, row: Row) throws -> SpokenCommandJournal.Entry {
+        let path = row.directory.appendingPathComponent("CommandReceipts/recent.json")
+        let entries = try JSONDecoder().decode([SpokenCommandJournal.Entry].self, from: Data(contentsOf: path))
+        return try XCTUnwrap(entries.first { $0.id == id })
+    }
+    private func awaitSpeakerOwnerIdle(_ row: Row) async {
+        guard row.model.switchingSpeakerOutput else { return }
+        let done = expectation(description: "The isolated speaker owner drains")
+        let observer = row.model.$switchingSpeakerOutput.dropFirst().filter { !$0 }.first().sink { _ in done.fulfill() }
+        await fulfillment(of: [done], timeout: 3)
+        observer.cancel()
+        XCTAssertFalse(row.model.switchingSpeakerOutput)
+    }
+    private func completeSpeakerOwner(_ probe: SpeakerOwnerProbe, _ index: Int, _ outcome: SpeakerSwitchOutcome) async {
+        let completed = await probe.complete(index, with: outcome)
+        XCTAssertTrue(completed, "Only a real suspended owner callback may be resolved")
+    }
+    private func assertSpeakerOwnerCount(_ probe: SpeakerOwnerProbe, _ count: Int) async {
+        let calls = await probe.snapshot()
+        XCTAssertEqual(calls.count, count)
+    }
+    private func assertSpeakerParticipant(_ id: UUID, row: Row, started: Bool) {
+        let starts = row.boundary.lifecycle.filter { $0.event == "start" && $0.root == id }
+        let cues = row.boundary.startCues.filter { $0.root == id }
+        XCTAssertEqual(starts.count, started ? 1 : 0)
+        XCTAssertEqual(cues.count, started ? 1 : 0)
+        if started {
+            XCTAssertEqual(starts.first?.action, HomeCommand.speakerOutput.id)
+            XCTAssertEqual(cues.first?.cue, FeedbackSounds.DedicatedCommand.speakerOutput.rawValue)
+        }
+        XCTAssertFalse(row.boundary.lifecycle.contains { $0.event == "sink" && $0.root == id }, "Speaker participants use the actual owner, never the scripted sink")
+    }
+    private func speakerOwnerSettings(_ command: SpeakerDestinationCommand? = nil) -> SpeakerOutputSettings {
+        SpeakerOutputSettings(destinations: [
+            .init(names: "Alpha fixture", output: "Fixture output alpha", command: command),
+            .init(names: "Beta fixture", output: "Fixture output beta"),
+            .init(names: "Gamma fixture", output: "Fixture output gamma")])
+    }
+
+    // This keeps the existing constructor-validated, complete dependency set and all zero-host-
+    // effect checks. The only new positive counter is the explicitly injected selector; a physical
+    // routing/helper/script fallback remains an unconditional refusal. Always drain before teardown.
+    // — GPT-6.1 Sol
+    private func withSpeakerOwner(_ id: String, calls expectedCalls: Int,
+        constructionProbe: (@MainActor (CommandFixtureDependencies, CommandFixtureConstruction, CommandFixtureProfile) throws -> Void)? = nil,
+        _ body: @MainActor (Row, SpeakerOwnerProbe, [XCTestExpectation], SpeakerOwnerSpeech, SpeakerOwnerRunning, Runs) async throws -> Void) async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let arrivals = (0..<expectedCalls).map { expectation(description: "\(id) fake selector \($0)") }
+        let probe = SpeakerOwnerProbe(arrivals: arrivals), runs = Runs()
+        let execution = CommandFixtureExecution.speakerOutputOwner(select: { output, command, deadline in
+            await probe.select(output, command: command, dispatchBefore: deadline)
+        })
+        let row = try makeRow(id, profile: profile, execution: execution, soundEffects: true,
+            constructionProbe: { dependencies, construction in try constructionProbe?(dependencies, construction, profile) },
+            sink: runs.record)
+        let running = SpeakerOwnerRunning(row.model), speech = SpeakerOwnerSpeech()
+        var caught: Error?
+        do {
+            XCTAssertTrue(row.model.saveSpeakerOutputSettings(speakerOwnerSettings()))
+            try await body(row, probe, arrivals, speech, running, runs)
+        } catch { caught = error }
+        await probe.close()
+        await awaitSpeakerOwnerIdle(row)
+        let pending = await probe.pendingCount
+        XCTAssertEqual(pending, 0, "No suspended selector continuation may escape the test")
+        let calls = await probe.snapshot()
+        XCTAssertEqual(calls.count, expectedCalls)
+        XCTAssertEqual(row.boundary.speakerOwnerInvocations, calls.count, "The owner edge and independent fake record agree")
+        let teardown = await teardownProblems(row, runs: runs)
+        XCTAssertTrue(teardown.problems.isEmpty, teardown.problems.joined(separator: "\n"))
+        let counters = measure(row)
+        XCTAssertEqual(counters.listenerStarts, 0)
+        XCTAssertEqual(counters.unarmedEdges, 0)
+        XCTAssertEqual(counters.defaultDenials, 0)
+        XCTAssertEqual(counters.refusedEffects, 0)
+        XCTAssertEqual(counters.unexpectedReads, 0)
+        XCTAssertEqual(counters.unexpectedObservers, 0)
+        XCTAssertEqual(counters.voiceAudioTaskLaunches, 0)
+        XCTAssertEqual(counters.refusedShortcutLookups, 0)
+        XCTAssertEqual(teardown.residue, 0)
+        var receipt = counters.receiptFields
+        receipt["speakerOwnerInvocations"] = row.boundary.speakerOwnerInvocations
+        receipt["fakeSelectorCalls"] = calls.count
+        receipt["pendingSelectorContinuations"] = pending
+        receipt["teardownResidue"] = teardown.residue
+        receipt["startedRoots"] = row.boundary.lifecycle.filter { $0.event == "start" }.count
+        receipt["startCueRequests"] = row.boundary.startCues.count
+        receipt["playedFakeCues"] = row.ledger.cues.count
+        receipt["sinkRoots"] = runs.values.count
+        receipt["executed"] = 1
+        receipt["bodyThrew"] = caught == nil ? 0 : 1
+        try writeReceipt(receipt, to: profile.methodReceipt(id))
+        running.stop()
+        if let caught { throw caught }
+    }
+
+    func testSpeakerOwnerParticipantsStartAndSettleIndependently() async throws {
+        for beforeSelection in [true, false] {
+            try await withSpeakerOwner(beforeSelection ? "speaker-owner-before-selection" : "speaker-owner-participants", calls: 1) { row, probe, arrivals, speech, running, _ in
+                let first = try speech.say("Switch audio Alpha fixture", row: row)
+                let second: UUID
+                if beforeSelection {
+                    self.assertSpeakerParticipant(first, row: row, started: false)
+                    second = try speech.say("Switch audio Alpha fixture", row: row)
+                    self.assertSpeakerParticipant(second, row: row, started: false)
+                    XCTAssertEqual(running.count, 0, "Waiting participants cannot start before the owner begins selection")
+                    await self.fulfillment(of: [arrivals[0]], timeout: 3)
+                } else {
+                    await self.fulfillment(of: [arrivals[0]], timeout: 3)
+                    self.assertSpeakerParticipant(first, row: row, started: true)
+                    XCTAssertEqual(running.count, 1)
+                    second = try speech.say("Switch audio Alpha fixture", row: row)
+                }
+                XCTAssertNotEqual(first, second)
+                self.assertSpeakerParticipant(first, row: row, started: true)
+                self.assertSpeakerParticipant(second, row: row, started: true)
+                XCTAssertEqual(try self.speakerOwnerEntry(first, row: row).phase, .attempted)
+                XCTAssertEqual(try self.speakerOwnerEntry(second, row: row).phase, .attempted)
+                XCTAssertEqual(running.count, 2)
+                await self.assertSpeakerOwnerCount(probe, 1)
+                speech.republish(row: row)
+                XCTAssertEqual(running.count, 2, "The same recognition revision cannot start either participant again")
+                await self.completeSpeakerOwner(probe, 0, .init(phase: .confirmed, message: "Fixture confirmed."))
+                await self.awaitSpeakerOwnerIdle(row)
+                XCTAssertEqual(try self.speakerOwnerEntry(first, row: row).phase, .confirmed)
+                XCTAssertEqual(try self.speakerOwnerEntry(second, row: row).phase, .confirmed)
+                XCTAssertEqual(row.ledger.cues, ["SpeakerOutput", "SpeakerOutput"])
+                XCTAssertEqual(row.model.lastCommandMessage, HomeCommand.speakerOutput.title + " · Confirmed")
+            }
+        }
+    }
+
+    func testSpeakerOwnerQueuedExpiredParticipantNeverStarts() async throws {
+        try await withSpeakerOwner("speaker-owner-queued-expired", calls: 1) { row, probe, arrivals, speech, running, _ in
+            let clock = SpeakerOwnerClock(); row.engine.clock = clock.read
+            let first = try speech.say("Switch audio Alpha fixture", row: row)
+            await self.fulfillment(of: [arrivals[0]], timeout: 3)
+            let deadline = Diagnostics.now + 30
+            let expired = try speech.say("Switch audio Beta fixture", row: row, deadline: deadline)
+            self.assertSpeakerParticipant(expired, row: row, started: false)
+            XCTAssertEqual(running.count, 1)
+            clock.set(deadline + 1)
+            await self.completeSpeakerOwner(probe, 0, .init(phase: .confirmed, message: "Fixture confirmed."))
+            await self.awaitSpeakerOwnerIdle(row)
+            self.assertSpeakerParticipant(first, row: row, started: true)
+            self.assertSpeakerParticipant(expired, row: row, started: false)
+            XCTAssertEqual(try self.speakerOwnerEntry(expired, row: row).phase, .superseded)
+            XCTAssertEqual(row.ledger.cues, ["SpeakerOutput"])
+            XCTAssertEqual(running.count, 1)
+            XCTAssertEqual(row.model.lastCommandMessage, HomeCommand.speakerOutput.title + " · Confirmed")
+        }
+    }
+
+    func testSpeakerOwnerExpiredRequestPreservesOtherPendingDestination() async throws {
+        try await withSpeakerOwner("speaker-owner-stale-join", calls: 2) { row, probe, arrivals, speech, running, _ in
+            let clock = SpeakerOwnerClock(); row.engine.clock = clock.read
+            _ = try speech.say("Switch audio Alpha fixture", row: row)
+            await self.fulfillment(of: [arrivals[0]], timeout: 3)
+            let beta = try speech.say("Switch audio Beta fixture", row: row)
+            let deadline = Diagnostics.now + 30
+            // Expire inside the fake start cue: admission and claimStart were valid, but the
+            // transfer's final permission recheck must refuse before joining the active result.
+            // This is distinct from the previous test's expiry before any start. — GPT-6.1 Sol
+            row.ledger.observeCue { name in if name == "SpeakerOutput" { clock.set(deadline + 1) } }
+            defer { row.ledger.observeCue(nil) }
+            let stale = try speech.say("Switch audio Alpha fixture", row: row, deadline: deadline)
+            row.ledger.observeCue(nil)
+            self.assertSpeakerParticipant(stale, row: row, started: true)
+            XCTAssertEqual(try self.speakerOwnerEntry(stale, row: row).phase, .superseded)
+            XCTAssertEqual(running.count, 2)
+            self.assertSpeakerParticipant(beta, row: row, started: false)
+            await self.assertSpeakerOwnerCount(probe, 1)
+            await self.completeSpeakerOwner(probe, 0, .init(phase: .confirmed, message: "Fixture confirmed."))
+            await self.fulfillment(of: [arrivals[1]], timeout: 3)
+            let calls = await probe.snapshot()
+            XCTAssertEqual(calls.map(\.output), ["Fixture output alpha", "Fixture output beta"])
+            self.assertSpeakerParticipant(beta, row: row, started: true)
+            XCTAssertEqual(try self.speakerOwnerEntry(beta, row: row).phase, .attempted)
+            XCTAssertEqual(running.count, 3)
+            await self.completeSpeakerOwner(probe, 1, .init(phase: .confirmed, message: "Fixture confirmed."))
+            await self.awaitSpeakerOwnerIdle(row)
+            XCTAssertEqual(try self.speakerOwnerEntry(stale, row: row).phase, .superseded, "A refused transfer cannot inherit the active confirmed result or remove another destination")
+        }
+    }
+
+    func testSpeakerOwnerFailureRemainsTruthfulForEveryParticipant() async throws {
+        for beforeDispatch in [true, false] {
+            try await withSpeakerOwner(beforeDispatch ? "speaker-owner-failure-before" : "speaker-owner-failure-unknown", calls: 1) { row, probe, arrivals, speech, running, _ in
+                let first = try speech.say("Switch audio Alpha fixture", row: row)
+                await self.fulfillment(of: [arrivals[0]], timeout: 3)
+                let second = try speech.say("Switch audio Alpha fixture", row: row)
+                XCTAssertEqual(running.count, 2)
+                let outcome = SpeakerSwitchOutcome.failure("Fixture failed.", beforeDispatch: beforeDispatch)
+                await self.completeSpeakerOwner(probe, 0, outcome)
+                await self.awaitSpeakerOwnerIdle(row)
+                for root in [first, second] {
+                    self.assertSpeakerParticipant(root, row: row, started: true)
+                    XCTAssertEqual(try self.speakerOwnerEntry(root, row: row).phase, outcome.phase)
+                }
+                XCTAssertEqual(row.model.lastCommandMessage, HomeCommand.speakerOutput.title + (beforeDispatch ? " · Couldn’t run" : " · Result unconfirmed"))
+                XCTAssertEqual(row.ledger.cues, ["SpeakerOutput", "SpeakerOutput"], "Failure must not emit a later success cue")
+            }
+        }
+    }
+
+    func testSpeakerOwnerLaterOccurrenceNeedsANewSelection() async throws {
+        try await withSpeakerOwner("speaker-owner-later-occurrence", calls: 2) { row, probe, arrivals, speech, running, _ in
+            let first = try speech.say("Switch audio Alpha fixture", row: row)
+            await self.fulfillment(of: [arrivals[0]], timeout: 3)
+            await self.completeSpeakerOwner(probe, 0, .init(phase: .confirmed, message: "Fixture confirmed."))
+            await self.awaitSpeakerOwnerIdle(row)
+            let later = try speech.say("Switch audio Alpha fixture", row: row)
+            await self.fulfillment(of: [arrivals[1]], timeout: 3)
+            XCTAssertNotEqual(first, later)
+            XCTAssertEqual(try self.speakerOwnerEntry(later, row: row).phase, .attempted)
+            XCTAssertEqual(row.model.lastCommandMessage, HomeCommand.speakerOutput.title + " · Running")
+            XCTAssertEqual(running.count, 2)
+            self.assertSpeakerParticipant(later, row: row, started: true)
+            await self.completeSpeakerOwner(probe, 1, .failure("Fixture result unconfirmed."))
+            await self.awaitSpeakerOwnerIdle(row)
+            XCTAssertEqual(try self.speakerOwnerEntry(first, row: row).phase, .confirmed)
+            XCTAssertEqual(try self.speakerOwnerEntry(later, row: row).phase, .unknown)
+        }
+    }
+
+    func testSpeakerOwnerChangedActionRequiresValidatedExactCapability() async throws {
+        try await withSpeakerOwner("speaker-owner-construction-action", calls: 2, constructionProbe: { dependencies, construction, profile in
+            XCTAssertFalse(construction.isolation.armedAtConstruction)
+            XCTAssertNil(GateModel.commandFixture(dependencies, construction: nil), "No token must mean no model construction")
+            XCTAssertFalse(construction.isolation.armedAtConstruction)
+            let marker = profile.home.appendingPathComponent(CommandFixtureProfile.markerName)
+            let held = profile.home.appendingPathComponent("temporarily-held-owner-marker")
+            do {
+                try FileManager.default.moveItem(at: marker, to: held)
+                defer { try? FileManager.default.moveItem(at: held, to: marker) }
+                XCTAssertNil(GateModel.commandFixture(dependencies, construction: construction), "An invalidated profile must refuse the capability before construction")
+                XCTAssertFalse(construction.isolation.armedAtConstruction)
+                XCTAssertEqual(construction.isolation.speakerOwnerInvocations, 0)
+            }
+            XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+            XCTAssertFalse(CommandFixtureExecution.sink.ownsSpeakerOutput(HomeCommand.speakerOutput.id))
+            for action in PhraseSlot.allCases.map(\.rawValue) + VoiceAudioAction.allCases.map(\.rawValue) + ["customScript", "speakerOutput.extra", "SpeakerOutput", "speakerOutput ", "future-action"] {
+                XCTAssertFalse(construction.execution.ownsSpeakerOutput(action), "Only the exact canonical speaker owner can leave the sink")
+            }
+            XCTAssertTrue(construction.execution.ownsSpeakerOutput(HomeCommand.speakerOutput.id))
+        }) { row, probe, arrivals, speech, running, runs in
+            let firstAction = SpeakerDestinationCommand(executable: "/fixture/never-run-first", arguments: ["first"], expectedState: "running")
+            let secondAction = SpeakerDestinationCommand(executable: "/fixture/never-run-second", arguments: ["second"], expectedState: "running")
+            XCTAssertTrue(row.model.saveSpeakerOutputSettings(self.speakerOwnerSettings(firstAction)))
+            let first = try speech.say("Switch audio Alpha fixture", row: row, reset: true)
+            await self.fulfillment(of: [arrivals[0]], timeout: 3)
+            _ = try speech.say("Pause music", row: row, action: PhraseSlot.pauseMusicPhrase.rawValue, reset: true)
+            XCTAssertEqual(runs.values, [PhraseSlot.pauseMusicPhrase.rawValue], "A different action must still execute only its inert sink")
+            await self.assertSpeakerOwnerCount(probe, 1)
+            XCTAssertTrue(row.model.saveSpeakerOutputSettings(self.speakerOwnerSettings(secondAction)))
+            let second = try speech.say("Switch audio Alpha fixture", row: row, reset: true)
+            self.assertSpeakerParticipant(second, row: row, started: false)
+            await self.completeSpeakerOwner(probe, 0, .init(phase: .confirmed, message: "Fixture confirmed."))
+            await self.fulfillment(of: [arrivals[1]], timeout: 3)
+            let calls = await probe.snapshot()
+            XCTAssertEqual(calls.map(\.command), [firstAction, secondAction], "Same target cannot merge differently frozen saved actions")
+            XCTAssertEqual(try self.speakerOwnerEntry(first, row: row).phase, .confirmed)
+            XCTAssertEqual(try self.speakerOwnerEntry(second, row: row).phase, .attempted)
+            self.assertSpeakerParticipant(second, row: row, started: true)
+            XCTAssertEqual(running.count, 2)
+            await self.completeSpeakerOwner(probe, 1, .init(phase: .confirmed, message: "Fixture confirmed."))
+            await self.awaitSpeakerOwnerIdle(row)
+        }
     }
 
     func testEveryRegressionFixtureAtTheGateModelOwner() async throws {
@@ -442,6 +893,25 @@ import XCTest
             if row.boundary.armedAtConstruction { armed += 1 }
             totals = totals + counters
         }
+        // OI194 mutation proofs at the owner assertion: the same checker must accept one correct
+        // root and refuse a wrong cue, missing start, wrong Voice spelling, wrong root and
+        // cross-action reuse of the same root. — Claude Opus 5.5; GPT-6.1 Sol
+        let root = UUID(), pause = PhraseSlot.pauseVideoPhrase.rawValue
+        let good: [(event: String, action: String, root: UUID)] = [("start", pause, root), ("cue", pause, root), ("sink", pause, root), ("terminal", pause, root)]
+        let goodCue: [(action: String, cue: String?, root: UUID)] = [(pause, PhraseSlot.pauseVideoPhrase.cue.rawValue, root)]
+        if !Self.lifecycleProblems(events: good, cues: goodCue, slot: pause).isEmpty { failures.append("the lifecycle checker refused a correct root") }
+        let silence = VoiceAudioAction.silenceSpeakers.rawValue
+        let mutations = [
+            Self.lifecycleProblems(events: good, cues: [(pause, PhraseSlot.playVideoPhrase.cue.rawValue, root)], slot: pause),
+            Self.lifecycleProblems(events: [("sink", pause, root)], cues: [], slot: pause),
+            Self.lifecycleProblems(events: [("start", silence, root), ("cue", silence, root), ("sink", silence, root), ("terminal", silence, root)],
+                                   cues: [(silence, PhraseSlot.silentPhrase.cue.rawValue, root)], slot: PhraseSlot.silencePhrase.rawValue),
+            Self.lifecycleProblems(events: good, cues: [(pause, PhraseSlot.pauseVideoPhrase.cue.rawValue, UUID())], slot: pause),
+            Self.lifecycleProblems(events: [("start", pause, root), ("cue", pause, root),
+                                            ("sink", PhraseSlot.playVideoPhrase.rawValue, root),
+                                            ("terminal", PhraseSlot.playVideoPhrase.rawValue, root)], cues: goodCue, slot: pause)]
+        let refusedMutations = mutations.filter { !$0.isEmpty }.count
+        if refusedMutations != mutations.count { failures.append("the lifecycle checker accepted \(mutations.count - refusedMutations) broken roots") }
         for failure in failures { XCTFail(failure) }
         print("CommandRegressionIntegration: executed \(executed) of \(inventory.cases.count) cases at the GateModel owner, \(failures.count) failures")
         // The gate script checks this receipt; a skipped, partial or failing run writes none. Every
@@ -449,6 +919,7 @@ import XCTest
         if failures.isEmpty, executed == inventory.cases.count, armed == executed {
             var receipt = totals.receiptFields
             receipt["executed"] = executed; receipt["total"] = inventory.cases.count; receipt["armedAtConstruction"] = armed
+            receipt["lifecycleMutationsRefused"] = refusedMutations
             try writeReceipt(receipt, to: profile.receipt)
         }
     }
@@ -458,6 +929,10 @@ import XCTest
         let disabledSlots = (item.setup?.disabled ?? []).map { PhraseSlot(rawValue: $0) }
         let disabledIDs = Set(disabledSlots.compactMap { $0.flatMap { HomeCommand.containing($0)?.id } })
         let row = try makeRow(item.id, profile: profile, disabledCommands: disabledIDs) { action, target, id in runs.record(action, target, id) }
+        // OI194: cues are enabled only for this row's fake players, after both cue factories, the
+        // custom resolver and the recorder were bound at construction; the next row's owned
+        // preferences reset it before its own construction. No audio device is reached.
+        UserDefaults.standard.set(true, forKey: "soundEffects")
         let model = row.model, engine = row.engine
         var problems = boundaryProblems(row, runs: runs)
         if disabledSlots.contains(where: { $0.flatMap { HomeCommand.containing($0) } == nil }) {
@@ -484,6 +959,7 @@ import XCTest
         // exact sound identity (the reservation target), never a wildcard.
         let savedPhrases: [[String]] = ((item.setup?.custom).map { [$0] } ?? []) + (item.setup?.customCommands ?? [])
         var customTargets: [String] = []
+        var customControls: [String: String] = [:]
         if !savedPhrases.isEmpty {
             // A never-run synthetic script inside the row directory only satisfies the editor's file
             // checks; isolation is the sink plus the refused customScript edge, not this file.
@@ -495,6 +971,12 @@ import XCTest
                     phrases: phrases, executable: script.path, arguments: [], workingDirectory: nil)
                 try model.saveCustomCommand(command, at: nil, replacing: try XCTUnwrap(model.customCommands))
                 customTargets.append(try command.soundIdentity.key())
+                customControls[try command.soundIdentity.key()] = command.soundIdentity.control
+                // The wide matrix owns an explicit static override, so no generated Task can
+                // outlive its row or preference reset. Generated defaults have separate drained
+                // fake-player tests in CustomCommandFeedbackTests. — GPT-6.1 Sol
+                UserDefaults.standard.set(FeedbackSounds.Cue.customScript.rawValue,
+                    forKey: FeedbackSounds.preferenceKey(command.soundIdentity.control))
             }
         }
         let customGrouping: Bool? = item.customRoute == "native" ? false : item.customRoute == "timed" ? true : nil
@@ -554,8 +1036,8 @@ import XCTest
                     let firstFinal = item.finalOnFirstFrame == true
                     accept(model.commandFixtureFrame(Self.plain(frame), reset: index == 0, timings: untimed ? nil : frameSpans,
                         finalized: firstFinal,
-                        capturedAt: item.expired == true ? Diagnostics.now - 30 : nil,
-                        inputAudioTime: item.expired == true ? frameSpans.last?.end : nil,
+                        capturedAt: item.expired == true ? Diagnostics.now - 30 : Diagnostics.now,
+                        inputAudioTime: frameSpans.last?.end,
                         liveDeadline: item.expired == true ? Diagnostics.now - 20 : nil,
                         completedCustom: firstFinal ? completed : [],
                         nativeCustomGrouping: completed.isEmpty ? nil : customGrouping,
@@ -570,8 +1052,8 @@ import XCTest
             // zero), and both routes go through the listener's one frame delivery. — Claude Opus 5.5
             if final {
                 accept(model.commandFixtureFrame(text, timings: untimed ? nil : spans, finalized: true,
-                    capturedAt: item.expired == true ? Diagnostics.now - 30 : nil,
-                    inputAudioTime: item.expired == true ? spans.last?.end : nil,
+                    capturedAt: item.expired == true ? Diagnostics.now - 30 : Diagnostics.now,
+                    inputAudioTime: spans.last?.end,
                     liveDeadline: item.expired == true ? Diagnostics.now - 20 : nil,
                     completedCustom: completed, nativeCustomGrouping: completed.isEmpty ? nil : customGrouping,
                     genuineFinalCount: native ? 1 : nil, nativeSegments: native))
@@ -581,8 +1063,8 @@ import XCTest
             // Unchanged frames must not replay anything, including a republished custom final.
             for _ in 0..<3 {
                 accept(model.commandFixtureFrame(text, timings: untimed ? nil : spans, finalized: final,
-                    capturedAt: item.expired == true ? Diagnostics.now - 30 : nil,
-                    inputAudioTime: item.expired == true ? spans.last?.end : nil,
+                    capturedAt: item.expired == true ? Diagnostics.now - 30 : Diagnostics.now,
+                    inputAudioTime: spans.last?.end,
                     liveDeadline: item.expired == true ? Diagnostics.now - 20 : nil,
                     completedCustom: final ? completed : [], nativeCustomGrouping: final && !completed.isEmpty ? customGrouping : nil,
                     genuineFinalCount: final && native ? 1 : nil, nativeSegments: final && native))
@@ -592,6 +1074,17 @@ import XCTest
             if engine.hasPendingWork { problems.append("repeat steps still pending") }
             let expected = expect.dispatch.map(resolved).flatMap { Array(repeating: $0, count: expect.repeats ?? 1) }
             if !Self.matches(expected, settled) { problems.append("dispatch expected \(expected), got \(settled)") }
+            // OI194/OI199: admitted → started → cue requested → sink → outcome, by root.
+            let expectedCustom = Dictionary(uniqueKeysWithValues: runs.reservations.compactMap { entry in
+                customControls[entry.target].map { (entry.id, $0) }
+            })
+            problems += Self.lifecycleProblems(events: row.boundary.lifecycle, cues: row.boundary.startCues,
+                slot: item.slot, customCues: expectedCustom)
+            let requested = row.boundary.startCues.compactMap { $0.cue }
+                .map { $0.hasPrefix("customScript.") ? FeedbackSounds.Cue.customScript.rawValue
+                    : FeedbackSounds.DedicatedCommand(rawValue: $0)?.cue.rawValue ?? $0 }
+            let played = row.ledger.cues
+            if played != requested { problems.append("bundled cues played \(played) for start requests \(requested)") }
             if let target = item.refusedTarget {
                 let journalURL = row.directory.appendingPathComponent("CommandReceipts/recent.json")
                 let entries = try JSONDecoder().decode([SpokenCommandJournal.Entry].self, from: Data(contentsOf: journalURL))
@@ -805,19 +1298,27 @@ import XCTest
         }
         // 1. Mixed audio and a later control in one frame (ORD-03's words), then unchanged republication.
         let mixed = "Mute chat next track", mixedSpans = Self.spans(mixed)
-        XCTAssertTrue(model.commandFixtureFrame(mixed, reset: true, timings: mixedSpans))
-        XCTAssertTrue(model.commandFixtureFrame(mixed, timings: mixedSpans, finalized: true))
+        // Combined Chat needs measured original speech time; the separate owner test covers
+        // missing clocks and arrival-only fallbacks. — GPT-6.1 Sol
+        XCTAssertTrue(model.commandFixtureFrame(mixed, reset: true, timings: mixedSpans,
+            capturedAt: Diagnostics.now, inputAudioTime: mixedSpans.last?.end))
+        XCTAssertTrue(model.commandFixtureFrame(mixed, timings: mixedSpans, finalized: true,
+            capturedAt: Diagnostics.now, inputAudioTime: mixedSpans.last?.end))
         await settle()
-        for _ in 0..<2 { XCTAssertTrue(model.commandFixtureFrame(mixed, timings: mixedSpans, finalized: true)) }
+        for _ in 0..<2 { XCTAssertTrue(model.commandFixtureFrame(mixed, timings: mixedSpans, finalized: true,
+            capturedAt: Diagnostics.now, inputAudioTime: mixedSpans.last?.end)) }
         await settle()
         // OI-187: “Mute chat” is now the combined command's own receipt key.
         check("mixed", expected: ["muteChatPhrase", "nextTrackPhrase"])
         if model.busy { problems.append("mixed: busy was left set") }
         // 2. Two back-to-back frames of one turn: the second adds a different audio action.
         let first = "Mute chat", second = "Mute chat silence chat"
-        XCTAssertTrue(model.commandFixtureFrame(first, reset: true, timings: Self.spans(first)))
-        XCTAssertTrue(model.commandFixtureFrame(second, timings: Self.spans(second)))
-        XCTAssertTrue(model.commandFixtureFrame(second, timings: Self.spans(second), finalized: true))
+        XCTAssertTrue(model.commandFixtureFrame(first, reset: true, timings: Self.spans(first),
+            capturedAt: Diagnostics.now, inputAudioTime: Self.spans(first).last?.end))
+        XCTAssertTrue(model.commandFixtureFrame(second, timings: Self.spans(second),
+            capturedAt: Diagnostics.now, inputAudioTime: Self.spans(second).last?.end))
+        XCTAssertTrue(model.commandFixtureFrame(second, timings: Self.spans(second), finalized: true,
+            capturedAt: Diagnostics.now, inputAudioTime: Self.spans(second).last?.end))
         await settle()
         check("same turn", expected: ["muteChatPhrase", "nextTrackPhrase", "muteChatPhrase", "silenceSpeakers"])
         if model.busy { problems.append("same turn: busy was left set") }
@@ -887,6 +1388,515 @@ import XCTest
             try writeReceipt(receipt, to: profile.methodReceipt("show-chat-title"))
         }
     }
+    // Insert inside the maintained CommandRegressionIntegrationTests class. These cases exercise
+    // real recognition → reservation → Voice owner → NativeVoice → private journal, never a
+    // replacement outcome closure. Synthetic reads and keys only.
+    // Test design by parent-verified GPT-6.1 Sol.
+    @MainActor private final class ChatOwnerProbe {
+        let call = "fixture-thread:fixture-call"
+        var actualCall = "fixture-thread:fixture-call"
+        var input: [UInt32] = [11, 22, 33, 44]
+        var time = Diagnostics.now
+        var microphone: Bool?, speakers: Bool?
+        var posts: [VoiceCallAudioChannel] = []
+        var reads = 0, rechecks = 0, inputReads = 0, waits = 0
+        var pendingBeforePosts: [[String: Bool]] = []
+        var journalFile: URL?
+        var activeRoot: (() -> UUID?)?
+        var finished = false
+        var noEffectAfterGuard = false, missingReceiptAfterEffect = false
+        var readStarted: XCTestExpectation?
+        var holdFirstRead = false
+        private var held: CheckedContinuation<VoiceCallAudioReading, Never>?
+        private var closed = false
+        var beforeRead: (() -> Void)?
+        var started = Int64((Date().timeIntervalSince1970 - 300) * 1000)
+        init(microphone: Bool? = false, speakers: Bool? = false) {
+            self.microphone = microphone; self.speakers = speakers
+        }
+        func sample() -> VoiceCallAudioReading {
+            .init(call: actualCall, pid: 44_001, launch: Date(timeIntervalSince1970: 123),
+                  startedAtMilliseconds: started, microphoneMuted: microphone, speakersMuted: speakers,
+                  microphoneControl: microphone == nil ? nil : AnyHashable("fixture-microphone"),
+                  speakerControl: speakers == nil ? nil : AnyHashable("fixture-speakers"),
+                  surfaceControl: AnyHashable("fixture-floating-surface"), endControl: AnyHashable("fixture-end"))
+        }
+        func releaseRead() {
+            let value = held; held = nil; value?.resume(returning: sample())
+        }
+        func close() { closed = true; releaseRead(); beforeRead = nil; activeRoot = nil }
+        var pendingContinuations: Int { held == nil ? 0 : 1 }
+        func entries() throws -> [SpokenCommandJournal.Entry] {
+            let file = try XCTUnwrap(journalFile)
+            return try JSONDecoder().decode([SpokenCommandJournal.Entry].self, from: Data(contentsOf: file))
+        }
+        var ports: CommandFixtureChatAudioPorts {
+            .init(read: { [self] budget in
+                precondition(budget > 0 && budget <= 2, "Only the native reader ceiling within the operation deadline")
+                reads += 1; beforeRead?()
+                if holdFirstRead && reads == 1 && !closed {
+                    return await withCheckedContinuation { held = $0; readStarted?.fulfill() }
+                }
+                return sample()
+            }, recheck: { [self] budget in
+                precondition(budget > 0 && budget <= 2)
+                rechecks += 1; return sample()
+            }, post: { [self] command, pid, beforePost in
+                precondition(pid == 44_001, "No host target is supplied")
+                let channel: VoiceCallAudioChannel
+                if command == VoiceCallAudioChannel.microphone.command { channel = .microphone }
+                else if command == VoiceCallAudioChannel.speakers.command { channel = .speakers }
+                else { preconditionFailure("Unexpected shortcut in a combined Chat fixture") }
+                try beforePost()
+                // Observe the real durable record BEFORE this possible fake key. A failed or
+                // omitted record cannot be hidden by an in-memory fixture persistence stand-in.
+                let root = try XCTUnwrap(activeRoot?())
+                let owner = try XCTUnwrap(try entries().first { $0.id == root && $0.session == call })
+                precondition([VoiceAudioPhrase.muteChat.rawValue, VoiceAudioPhrase.unmuteChat.rawValue].contains(owner.action))
+                let pending = owner.pendingChatAudio ?? [:]
+                precondition(pending[channel.rawValue] != nil, "Journal must save uncertainty before the possible key")
+                pendingBeforePosts.append(pending); posts.append(channel)
+                if !noEffectAfterGuard {
+                    if channel == .microphone { microphone = !(microphone ?? false) }
+                    else { speakers = !(speakers ?? false) }
+                }
+                if noEffectAfterGuard || missingReceiptAfterEffect { throw Denied(name: "fixture-possible-key-without-receipt") }
+            }, input: { [self] in inputReads += 1; return input },
+            clock: { [self] in time }, wait: { [self] duration in
+                if closed { throw CancellationError() }
+                precondition(duration >= 0 && duration.isFinite)
+                waits += 1; time += duration // A fake clock; no sleep or host timer.
+            }, session: { .interactive }, forbidden: { name in
+                preconditionFailure("A Chat owner fixture reached a forbidden port: \(name)")
+            })
+        }
+    }
+
+    @MainActor private final class ChatOwnerSpeech {
+        private var text = "", spans: Spans = []
+        private var audio = 1.0, first = true
+        func say(_ words: String, row: Row, expired: Bool = false, gap: Double = 0.05,
+                 nativePoint: Bool = false, measured: Bool = true, hostClock: Bool = true, enabled: Bool = true,
+                 captureAge: Double = 0) {
+            if !text.isEmpty { text += " " }
+            text += words
+            for word in PhraseMatcher.words(words) {
+                spans.append((word, audio, audio + (nativePoint ? 0 : 0.1))); audio += 0.1 + gap
+            }
+            let now = Diagnostics.now
+            XCTAssertTrue(row.model.commandFixtureFrame(text, reset: first, enabled: enabled, timings: measured ? spans : nil, finalized: true,
+                capturedAt: hostClock ? (expired ? now - 30 : now - captureAge) : nil, inputAudioTime: hostClock ? spans.last?.end : nil,
+                liveDeadline: expired ? now - 20 : now + 600))
+            first = false
+        }
+        func republish(_ row: Row) {
+            XCTAssertTrue(row.model.commandFixtureFrame(text, timings: spans, finalized: true,
+                capturedAt: Diagnostics.now, inputAudioTime: spans.last?.end, liveDeadline: Diagnostics.now + 600))
+        }
+    }
+
+    private func drainChatOwner(_ row: Row) async {
+        // Yield-only bounded drain of the injected tasks. No wall delay, host polling, app launch
+        // or continuation left open; a failure remains a test failure rather than a fallback.
+        for _ in 0..<2_000 where row.model.busy || row.engine.hasPendingWork { await Task.yield() }
+        XCTAssertFalse(row.model.busy)
+        XCTAssertFalse(row.engine.hasPendingWork)
+    }
+    private func chatOwnerRows(_ row: Row, file: URL? = nil) throws -> [SpokenCommandJournal.Entry] {
+        let path = file ?? row.directory.appendingPathComponent("CommandReceipts/recent.json")
+        guard FileManager.default.fileExists(atPath: path.path) else { return [] }
+        return try JSONDecoder().decode([SpokenCommandJournal.Entry].self, from: Data(contentsOf: path))
+    }
+    private func assertChatStart(_ root: UUID, action: VoiceAudioPhrase, row: Row, count: Int = 1, sound: Bool = true) {
+        let starts = row.boundary.lifecycle.filter { $0.root == root && $0.event == "start" }
+        let cues = row.boundary.startCues.filter { $0.root == root }
+        XCTAssertEqual(starts.count, count)
+        XCTAssertEqual(starts.map(\.action), Array(repeating: action.rawValue, count: count))
+        XCTAssertEqual(cues.count, count)
+        XCTAssertEqual(cues.compactMap(\.cue), Array(repeating: action.slots[0].cue.rawValue, count: count))
+        XCTAssertFalse(row.boundary.lifecycle.contains { $0.root == root && $0.event == "sink" })
+        XCTAssertEqual(row.ledger.cues.filter { $0 == action.slots[0].cue.rawValue }.count, sound ? count : 0)
+    }
+    private func finishChatOwner(_ row: Row, probe: ChatOwnerProbe, runs: Runs, tasks: Int,
+                                 allowedObservers: Set<String> = []) async {
+        probe.close()
+        await drainChatOwner(row)
+        XCTAssertEqual(probe.pendingContinuations, 0)
+        let teardown = await teardownProblems(row, runs: runs, allowedObservers: allowedObservers,
+            expectedVoiceTasks: tasks, expectedShortcutLookups: tasks)
+        XCTAssertEqual(teardown.residue, 0)
+        XCTAssertTrue(teardown.problems.isEmpty, teardown.problems.joined(separator: "\n"))
+        probe.finished = true
+    }
+    private func makeChatOwner(_ id: String, profile: CommandFixtureProfile, probe: ChatOwnerProbe,
+                               sound: Bool = true, preparePreferences: () -> Void = {}, journal: URL? = nil,
+                               sink: Runs) throws -> Row {
+        let row = try makeRow(id, profile: profile, execution: .chatAudioOwner(ports: probe.ports),
+            soundEffects: sound, preparePreferences: preparePreferences, journalDirectory: journal, trapsOnDenial: true,
+            constructionProbe: { dependencies, _ in
+                XCTAssertNil(GateModel.commandFixture(dependencies, construction: nil), "No token constructs nothing")
+            }, sink: sink.record)
+        probe.journalFile = (journal ?? row.directory.appendingPathComponent("CommandReceipts", isDirectory: true))
+            .appendingPathComponent("recent.json")
+        probe.activeRoot = { row.boundary.chatAudioInvocations.last?.root }
+        row.engine.clock = { probe.time }
+        row.model.commandFixtureVoicePresence(.active, session: probe.call)
+        // A thrown XCTUnwrap must also release a deliberately held fake read. This block never
+        // sends End or any host operation; the maintained fixture teardown closes local tasks.
+        addTeardownBlock { @MainActor in
+            guard !probe.finished else { return }
+            probe.close()
+            _ = await row.model.commandFixtureTeardown()
+        }
+        return row
+    }
+
+    func testChatOwnerDefaultsStaySunkAndRawChannelsCannotEscapeCapability() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let sinkRuns = Runs(), sinkRow = try makeRow("chat-owner-default-sink", profile: profile, soundEffects: true, sink: sinkRuns.record)
+        let sinkSpeech = ChatOwnerSpeech()
+        sinkRow.model.commandFixtureVoicePresence(.active, session: "fixture-thread:fixture-call")
+        sinkSpeech.say("Mute Chat", row: sinkRow)
+        await drainChatOwner(sinkRow)
+        XCTAssertEqual(sinkRuns.values, [VoiceAudioPhrase.muteChat.rawValue])
+        XCTAssertTrue(sinkRow.boundary.chatAudioInvocations.isEmpty)
+        XCTAssertEqual(sinkRow.boundary.voiceAudioTaskLaunches, 0)
+        let old = await teardownProblems(sinkRow, runs: sinkRuns)
+        XCTAssertTrue(old.problems.isEmpty, old.problems.joined(separator: "\n"))
+
+        let runs = Runs(), probe = ChatOwnerProbe()
+        let row = try makeChatOwner("chat-owner-raw-sink", profile: profile, probe: probe, sink: runs)
+        let speech = ChatOwnerSpeech()
+        speech.say("Mute mic", row: row); speech.say("Silence Voice", row: row)
+        await drainChatOwner(row)
+        XCTAssertEqual(runs.values, [VoiceAudioPhrase.muteMicrophone.rawValue, VoiceAudioPhrase.silenceSpeakers.rawValue])
+        XCTAssertTrue(row.boundary.chatAudioInvocations.isEmpty)
+        XCTAssertEqual(probe.reads, 0); XCTAssertEqual(probe.inputReads, 0); XCTAssertTrue(probe.posts.isEmpty)
+        await finishChatOwner(row, probe: probe, runs: runs, tasks: 0)
+    }
+
+    func testChatOwnerBothDirectionsReadBeforePostingAndFinishOnce() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        for target in [true, false] {
+            for mic in [true, false] { for speakers in [true, false] {
+                let id = "chat-owner-states-\(target)-\(mic)-\(speakers)"
+                let runs = Runs(), probe = ChatOwnerProbe(microphone: mic, speakers: speakers)
+                let row = try makeChatOwner(id, profile: profile, probe: probe, sink: runs)
+                let speech = ChatOwnerSpeech(), action: VoiceAudioPhrase = target ? .muteChat : .unmuteChat
+                probe.beforeRead = {
+                    XCTAssertEqual(row.boundary.chatAudioInvocations.count, 1)
+                    XCTAssertEqual(row.boundary.startCues.count, 1, "Start and cue precede actual discovery/readback")
+                }
+                speech.say(target ? "Mute Chat" : "Unmute Chat", row: row)
+                await drainChatOwner(row)
+                let entry = try XCTUnwrap(try chatOwnerRows(row).first)
+                XCTAssertEqual(entry.action, action.rawValue); XCTAssertEqual(entry.session, probe.call)
+                XCTAssertEqual(entry.phase, .confirmed); XCTAssertTrue(entry.pendingChatAudio?.isEmpty ?? true)
+                let invocation = try XCTUnwrap(row.boundary.chatAudioInvocations.first)
+                XCTAssertEqual(invocation.root, entry.id); XCTAssertEqual(invocation.action, action.rawValue)
+                XCTAssertEqual(invocation.intent.admittedAt.timeIntervalSince1970, entry.at, accuracy: 0.000_001)
+                XCTAssertEqual(invocation.intent.call, probe.call); XCTAssertEqual(invocation.intent.input, [11, 22, 33, 44])
+                let order: [VoiceCallAudioChannel] = target ? [.microphone, .speakers] : [.speakers, .microphone]
+                let expected = order.filter { $0 == .microphone ? mic != target : speakers != target }
+                XCTAssertEqual(probe.posts, expected); XCTAssertEqual(probe.rechecks, expected.count)
+                XCTAssertEqual(probe.pendingBeforePosts.count, expected.count)
+                XCTAssertGreaterThanOrEqual(probe.reads, expected.count + 2)
+                XCTAssertEqual(row.boundary.chatAudioOutcomes.last?.outcome.phase, .confirmed)
+                assertChatStart(entry.id, action: action, row: row)
+                let starts = row.boundary.startCues.count, posts = probe.posts
+                for _ in 0..<3 { speech.republish(row) }
+                await drainChatOwner(row)
+                XCTAssertEqual(probe.posts, posts); XCTAssertEqual(row.boundary.startCues.count, starts)
+                XCTAssertEqual(row.boundary.chatAudioInvocations.count, 1)
+                XCTAssertEqual(try chatOwnerRows(row).count, 1, "Same measured occurrence cannot replay")
+                XCTAssertTrue(runs.values.isEmpty)
+                await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+            }}
+        }
+    }
+
+    func testChatOwnerFreezesCallInputAndSpokenTimeBeforeAsyncWork() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        for changedCall in [true, false] {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let row = try makeChatOwner("chat-owner-frozen-\(changedCall)", profile: profile, probe: probe, sink: runs)
+            let speech = ChatOwnerSpeech(); probe.holdFirstRead = true
+            let read = expectation(description: "The fake combined reader is held")
+            probe.readStarted = read
+            speech.say("Mute Chat", row: row)
+            await fulfillment(of: [read], timeout: 3)
+            let entry = try XCTUnwrap(try chatOwnerRows(row).first)
+            XCTAssertEqual(entry.phase, .attempted)
+            if changedCall {
+                row.model.commandFixtureVoicePresence(.active, session: "fixture-thread:new-call")
+                probe.actualCall = "fixture-thread:new-call"
+            } else { probe.input[1] += 1 }
+            probe.releaseRead(); await drainChatOwner(row)
+            let invocation = try XCTUnwrap(row.boundary.chatAudioInvocations.first)
+            XCTAssertEqual(invocation.intent.call, probe.call)
+            XCTAssertEqual(invocation.intent.input, [11, 22, 33, 44])
+            XCTAssertEqual(invocation.intent.admittedAt.timeIntervalSince1970, entry.at, accuracy: 0.000_001)
+            XCTAssertTrue(probe.posts.isEmpty)
+            XCTAssertEqual(row.boundary.chatAudioOutcomes.last?.outcome.reason, changedCall ? .callChanged : .input)
+            XCTAssertEqual(try chatOwnerRows(row).first?.phase, .failedBeforeDispatch)
+            assertChatStart(entry.id, action: .muteChat, row: row)
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+        }
+    }
+
+    func testChatOwnerDurableUncertaintySurvivesReconstructionAndBlocksOpposite() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let firstRuns = Runs(), first = ChatOwnerProbe()
+        first.noEffectAfterGuard = true
+        let firstRow = try makeChatOwner("chat-owner-pending-original", profile: profile, probe: first, sink: firstRuns)
+        ChatOwnerSpeech().say("Mute Chat", row: firstRow)
+        await drainChatOwner(firstRow)
+        let old = try XCTUnwrap(try first.entries().first)
+        XCTAssertEqual(first.posts, [.microphone, .speakers])
+        XCTAssertEqual(old.phase, .unknown)
+        XCTAssertEqual(old.pendingChatAudio, ["microphone": true, "speakers": true])
+        let directory = try XCTUnwrap(first.journalFile).deletingLastPathComponent()
+        await finishChatOwner(firstRow, probe: first, runs: firstRuns, tasks: 1)
+        let secondRuns = Runs(), second = ChatOwnerProbe()
+        let secondRow = try makeChatOwner("chat-owner-pending-reload", profile: profile, probe: second,
+            journal: directory, sink: secondRuns)
+        ChatOwnerSpeech().say("Unmute Chat", row: secondRow)
+        await drainChatOwner(secondRow)
+        XCTAssertTrue(second.posts.isEmpty, "Observed false matches new direction but must not invert either unresolved prior toggle")
+        XCTAssertEqual(secondRow.boundary.chatAudioOutcomes.last?.outcome.phase, .unconfirmed)
+        let persisted = try second.entries()
+        XCTAssertEqual(persisted.first { $0.id == old.id }?.pendingChatAudio, old.pendingChatAudio)
+        XCTAssertEqual(persisted.last?.action, VoiceAudioPhrase.unmuteChat.rawValue)
+        XCTAssertEqual(persisted.last?.phase, .unknown)
+        await finishChatOwner(secondRow, probe: second, runs: secondRuns, tasks: 1)
+    }
+
+    func testChatOwnerPossiblePostWithMissingReceiptResolvesOnlyFromReadback() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let runs = Runs(), probe = ChatOwnerProbe()
+        probe.missingReceiptAfterEffect = true
+        let row = try makeChatOwner("chat-owner-missing-receipt-readback", profile: profile, probe: probe, sink: runs)
+        let speech = ChatOwnerSpeech(); speech.say("Mute Chat", row: row)
+        await drainChatOwner(row)
+        XCTAssertEqual(probe.posts, [.microphone, .speakers])
+        XCTAssertEqual(try probe.entries().first?.phase, .confirmed)
+        XCTAssertTrue(try probe.entries().first?.pendingChatAudio?.isEmpty ?? true)
+        speech.republish(row); await drainChatOwner(row)
+        XCTAssertEqual(probe.posts, [.microphone, .speakers], "Missing sender acknowledgement is never retry permission")
+        let entry = try XCTUnwrap(try probe.entries().first)
+        assertChatStart(entry.id, action: .muteChat, row: row)
+        await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+    }
+
+    func testChatOwnerBusyExpiredDisabledAndWordTimingCannotStart() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        for reason in ["busy", "expired", "disabled", "disabled-listening", "required-gap-over-two", "arrival-only", "missing-host-clock"] {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let row = try makeChatOwner("chat-owner-denied-" + reason, profile: profile, probe: probe,
+                preparePreferences: {
+                    if reason == "disabled" { CommandAvailability(disabledIDs: [PhraseSlot.muteChatPhrase.rawValue]).save() }
+                }, sink: runs)
+            if reason == "busy" { XCTAssertTrue(row.model.commandFixtureBusy(true)) }
+            ChatOwnerSpeech().say("Mute Chat", row: row, expired: reason == "expired",
+                gap: reason == "required-gap-over-two" ? 2.01 : 0.05,
+                measured: reason != "arrival-only", hostClock: reason != "missing-host-clock", enabled: reason != "disabled-listening")
+            if reason == "busy" { XCTAssertTrue(row.model.commandFixtureBusy(false)) }
+            await drainChatOwner(row)
+            XCTAssertEqual(probe.reads, 0); XCTAssertEqual(probe.inputReads, 0); XCTAssertTrue(probe.posts.isEmpty)
+            XCTAssertTrue(row.boundary.chatAudioInvocations.isEmpty)
+            XCTAssertTrue(row.boundary.startCues.isEmpty); XCTAssertTrue(row.ledger.cues.isEmpty)
+            XCTAssertFalse(try chatOwnerRows(row).contains { $0.phase == .confirmed || $0.phase == .submitted })
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 0)
+        }
+        for gap in [1.0, 1.5, 2.0] {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let row = try makeChatOwner("chat-owner-gap-\(gap)", profile: profile, probe: probe, sink: runs)
+            ChatOwnerSpeech().say("Mute Chat", row: row, gap: gap)
+            await drainChatOwner(row)
+            XCTAssertEqual(probe.posts, [.microphone, .speakers])
+            XCTAssertEqual(try chatOwnerRows(row).first?.phase, .confirmed)
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+        }
+    }
+
+    func testChatOwnerNativeSDKPointsAndNewerThanSpeechCall() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        for tooNew in [false, true] {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            if tooNew { probe.started = Int64((Date().timeIntervalSince1970 - 0.5) * 1000) }
+            let row = try makeChatOwner("chat-owner-sdk-points-\(tooNew)", profile: profile, probe: probe, sink: runs)
+            // Supplying actual backend timings sets SpeechListener.hasAlignedNativeWordTimes;
+            // the same zero-span arrival estimates with native:nil are the separate negative.
+            ChatOwnerSpeech().say("Mute Chat", row: row, nativePoint: true, captureAge: tooNew ? 1 : 0)
+            await drainChatOwner(row)
+            let entry = try XCTUnwrap(try chatOwnerRows(row).first)
+            let invocation = try XCTUnwrap(row.boundary.chatAudioInvocations.first)
+            XCTAssertEqual(invocation.intent.admittedAt.timeIntervalSince1970, entry.at, accuracy: 0.000_001)
+            XCTAssertEqual(probe.posts, tooNew ? [] : [.microphone, .speakers])
+            XCTAssertEqual(entry.phase, tooNew ? .failedBeforeDispatch : .confirmed)
+            XCTAssertEqual(row.boundary.chatAudioOutcomes.last?.outcome.reason, tooNew ? .tooNew : nil)
+            assertChatStart(entry.id, action: .muteChat, row: row)
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+        }
+    }
+
+    func testChatOwnerRepeatUsesFrozenIntentAndOneStartEvenWhenSoundOff() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let runs = Runs(), probe = ChatOwnerProbe()
+        let row = try makeChatOwner("chat-owner-repeat-off", profile: profile, probe: probe, sound: false, sink: runs)
+        let speech = ChatOwnerSpeech(); speech.say("Mute Chat three", row: row)
+        await drainChatOwner(row)
+        let entry = try XCTUnwrap(try chatOwnerRows(row).first)
+        XCTAssertEqual(entry.phase, .confirmed)
+        XCTAssertEqual(entry.requestedCount, 3); XCTAssertEqual(entry.completedCount, 3)
+        XCTAssertEqual(row.boundary.chatAudioInvocations.count, 3)
+        XCTAssertTrue(row.boundary.chatAudioInvocations.allSatisfy { $0.root == entry.id && $0.intent == row.boundary.chatAudioInvocations.first?.intent })
+        XCTAssertEqual(probe.posts, [.microphone, .speakers], "Two no-op repeats cannot toggle already muted controls")
+        assertChatStart(entry.id, action: .muteChat, row: row, sound: false)
+        for _ in 0..<3 { speech.republish(row) }
+        await drainChatOwner(row)
+        XCTAssertEqual(row.boundary.chatAudioInvocations.count, 3)
+        XCTAssertEqual(try chatOwnerRows(row).count, 1)
+        await finishChatOwner(row, probe: probe, runs: runs, tasks: 3)
+    }
+
+    func testChatOwnerTwoDistinctOccurrencesEachStartAndCue() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let runs = Runs(), probe = ChatOwnerProbe()
+        let row = try makeChatOwner("chat-owner-distinct-occurrences", profile: profile, probe: probe, sink: runs)
+        let speech = ChatOwnerSpeech(); speech.say("Mute Chat", row: row)
+        await drainChatOwner(row)
+        speech.say("Mute Chat", row: row)
+        await drainChatOwner(row)
+        let entries = try chatOwnerRows(row)
+        XCTAssertEqual(entries.count, 2); XCTAssertEqual(Set(entries.map(\.id)).count, 2)
+        XCTAssertTrue(entries.allSatisfy { $0.phase == .confirmed })
+        XCTAssertEqual(row.boundary.chatAudioInvocations.count, 2)
+        XCTAssertEqual(probe.posts, [.microphone, .speakers])
+        for entry in entries {
+            XCTAssertEqual(row.boundary.lifecycle.filter { $0.root == entry.id && $0.event == "start" }.count, 1)
+            XCTAssertEqual(row.boundary.startCues.filter { $0.root == entry.id }.count, 1)
+        }
+        XCTAssertEqual(row.ledger.cues.filter { $0 == PhraseSlot.muteChatPhrase.cue.rawValue }.count, 2)
+        await finishChatOwner(row, probe: probe, runs: runs, tasks: 2)
+    }
+
+    func testChatOwnerFirstConstructionMigratesDefaultsAndPreservesOptOutOnReload() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let runs = Runs(), probe = ChatOwnerProbe()
+        let row = try makeChatOwner("chat-owner-first-migration", profile: profile, probe: probe,
+            preparePreferences: {
+                UserDefaults.standard.set("Mute Chat", forKey: PhraseSlot.mutePhrase.rawValue)
+                UserDefaults.standard.set("Unmute Chat", forKey: PhraseSlot.unmutePhrase.rawValue)
+                UserDefaults.standard.set([PhraseSlot.mutePhrase.rawValue], forKey: CommandAvailability.preferenceKey)
+                UserDefaults.standard.set(false, forKey: CommandRepetition.preferencePrefix + PhraseSlot.mutePhrase.rawValue)
+                UserDefaults.standard.set("off", forKey: "commandSound.MicrophoneMuted")
+            }, sink: runs)
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: PhraseList.chatAudioMigrationKey))
+        XCTAssertEqual(UserDefaults.standard.string(forKey: PhraseSlot.mutePhrase.rawValue), "Mute mic")
+        XCTAssertEqual(UserDefaults.standard.string(forKey: PhraseSlot.muteChatPhrase.rawValue), "Mute Chat")
+        XCTAssertFalse(row.model.commandAvailability.isEnabled(.muteChatPhrase), "Availability reloads the inherited opt-out in the first real constructor")
+        XCTAssertEqual(UserDefaults.standard.object(forKey: "repeatCount.muteChatPhrase") as? Bool, false)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "commandSound.ChatMuted"), "off")
+        let migrated = UserDefaults.standard.dictionaryRepresentation().filter { !$0.key.hasPrefix("XC") && !$0.key.hasPrefix("Apple") && !$0.key.hasPrefix("NS") && !$0.key.hasPrefix("com.apple.") }
+        ChatOwnerSpeech().say("Mute Chat", row: row)
+        XCTAssertTrue(row.boundary.chatAudioInvocations.isEmpty)
+        await finishChatOwner(row, probe: probe, runs: runs, tasks: 0)
+        let againRuns = Runs(), again = ChatOwnerProbe()
+        let reloaded = try makeChatOwner("chat-owner-migration-reload", profile: profile, probe: again,
+            preparePreferences: { for (key, value) in migrated { UserDefaults.standard.set(value, forKey: key) } }, sink: againRuns)
+        XCTAssertFalse(reloaded.model.commandAvailability.isEnabled(.muteChatPhrase))
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "commandSound.ChatMuted"), "off")
+        ChatOwnerSpeech().say("Mute Chat", row: reloaded)
+        XCTAssertEqual(again.reads, 0); XCTAssertTrue(reloaded.boundary.startCues.isEmpty)
+        await finishChatOwner(reloaded, probe: again, runs: againRuns, tasks: 0)
+    }
+
+    func testChatOwnerShowChatTitleAndReplyBodyKeepTheirData() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let titleRuns = Runs(), titleProbe = ChatOwnerProbe()
+        let title = try makeChatOwner("chat-owner-title-data", profile: profile, probe: titleProbe, sink: titleRuns)
+        ChatOwnerSpeech().say("Show Chat mute chat notes", row: title)
+        await drainChatOwner(title)
+        XCTAssertEqual(titleRuns.values, [PhraseSlot.showChatPhrase.rawValue + ":mute chat notes"])
+        XCTAssertTrue(title.boundary.chatAudioInvocations.isEmpty); XCTAssertEqual(titleProbe.reads, 0)
+        await finishChatOwner(title, probe: titleProbe, runs: titleRuns, tasks: 0)
+
+        let runs = Runs(), probe = ChatOwnerProbe()
+        let row = try makeChatOwner("chat-owner-reply-data", profile: profile, probe: probe, sink: runs)
+        let c = row.replies, reply = ReplyProbe(), origin = try replyOrigin(in: row.directory)
+        c.showPresentation = { if let value = $0 { reply.presentations.append(value) } else { reply.dismissals += 1 } }
+        c.refreshAdmissionReadiness = { reply.refreshes += 1 }
+        c.clock = { reply.time }; c.wallClock = { reply.wallBase + reply.time }
+        c.readDesktopProcess = { _ in nil }; c.captureOrigin = { _, _, _ in origin }; c.validateOrigin = { _ in }
+        c.submitRelay = { request in preconditionFailure("No Reply submission in a data-ownership fixture") }
+        c.openOrigin = { _, _ in preconditionFailure("No navigation in a data-ownership fixture") }
+        c.settings.enabled = true
+        // Reply capture requires no active Voice call. Exercise a genuinely admitted Reply,
+        // rather than an unavailable attempt that never owned its words. — GPT-6.1 Sol
+        row.model.commandFixtureVoicePresence(.inactive, session: nil)
+        XCTAssertTrue(row.model.commandFixtureFrame("", reset: true))
+        let event = UUID()
+        _ = try await c.prepare(event: event, thread: origin.thread, turn: nil, question: "", spokenText: "Mute Chat", manualFinish: true)
+        _ = try c.audioStarted(event: event, instance: c.instance, uptime: 100, wall: reply.wallBase + 100)
+        reply.time = 101
+        _ = try c.audioEnded(event: event, instance: c.instance, uptime: 101, wall: reply.wallBase + 101, completed: true)
+        XCTAssertTrue(c.interceptsSpeech, "The private Reply must own speech before testing its content")
+        func recognition(_ text: String, _ start: Double) -> NotificationReplyCore.Recognition {
+            let words = PhraseMatcher.words(text).enumerated().map {
+                NotificationReplyCore.Word(text: $0.element, start: start + Double($0.offset) * 0.2, end: start + Double($0.offset) * 0.2 + 0.1)
+            }
+            return .init(batch: UUID(), text: text, words: words, stableWords: words.count)
+        }
+        reply.time = 103
+        XCTAssertTrue(row.model.commandFixtureFrame("Mute Chat", capturedAt: Diagnostics.now, liveDeadline: Diagnostics.now + 2,
+            replyRecognition: recognition("Mute Chat", 102)))
+        XCTAssertTrue(c.interceptsSpeech)
+        reply.time = 105
+        XCTAssertTrue(row.model.commandFixtureFrame("Reply", capturedAt: Diagnostics.now, liveDeadline: Diagnostics.now + 2,
+            replyRecognition: recognition("Reply", 104)))
+        c.processed(through: 104.6)
+        reply.time = 107
+        XCTAssertTrue(row.model.commandFixtureFrame("Reply Mute Chat Unmute Chat", finalized: true,
+            capturedAt: Diagnostics.now, liveDeadline: Diagnostics.now + 2,
+            replyRecognition: recognition("Reply Mute Chat Unmute Chat", 104)))
+        c.processed(through: 105.5)
+        XCTAssertTrue(c.interceptsSpeech)
+        XCTAssertTrue(row.boundary.chatAudioInvocations.isEmpty); XCTAssertEqual(probe.reads, 0)
+        XCTAssertTrue(row.boundary.startCues.isEmpty); XCTAssertTrue(probe.posts.isEmpty); XCTAssertTrue(runs.values.isEmpty)
+        _ = try c.cancel(event: event, instance: c.instance, reason: "fixture")
+        _ = try await c.mediaReleased(event: event, instance: c.instance, released: true)
+        XCTAssertFalse(c.hasOpenAttempt)
+        let before = reply.dismissals
+        probe.close()
+        let teardown = await teardownProblems(row, runs: runs, dismissalsPerTeardown: 0)
+        XCTAssertEqual(reply.dismissals - before, 2)
+        XCTAssertTrue(teardown.problems.isEmpty, teardown.problems.joined(separator: "\n"))
+        probe.finished = true
+    }
+
 }
 
 private extension UserDefaults {

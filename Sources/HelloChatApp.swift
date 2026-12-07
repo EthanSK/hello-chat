@@ -1446,33 +1446,60 @@ private struct RepeatCountToggle: View {
     }
 }
 
-// Shared by Home and Notification Replies; display-only fixtures can disable preview. — GPT-6.1 Sol
+// Shared by Home, custom commands and Notification Replies; display-only fixtures can disable
+// preview. A generated default uses the same controls without pretending it is None. — GPT-6.1 Sol
 struct CommandSoundPicker: View {
     let control: String
     let title: String
     let defaultCue: FeedbackSounds.Cue?
     let preview: ((FeedbackSounds.Cue) -> Void)?
+    let hasGeneratedDefault: Bool
+    let previewDefault: (() -> Void)?
     @AppStorage private var choice: String
     let draft: Binding<String>?
-    init(control: String, title: String, defaultCue: FeedbackSounds.Cue?, draft: Binding<String>? = nil, preview: ((FeedbackSounds.Cue) -> Void)?) {
+    init(control: String, title: String, defaultCue: FeedbackSounds.Cue?, draft: Binding<String>? = nil,
+         hasGeneratedDefault: Bool = false, previewDefault: (() -> Void)? = nil, defaults: UserDefaults? = nil,
+         preview: ((FeedbackSounds.Cue) -> Void)?) {
         self.control = control; self.title = title; self.defaultCue = defaultCue; self.preview = preview; self.draft = draft
-        _choice = AppStorage(wrappedValue: "default", FeedbackSounds.preferenceKey(control))
+        self.hasGeneratedDefault = hasGeneratedDefault; self.previewDefault = previewDefault
+        _choice = AppStorage(wrappedValue: "default", FeedbackSounds.preferenceKey(control), store: defaults)
+        _enabled = AppStorage(wrappedValue: true, "soundEffects", store: defaults)
     }
-    @AppStorage("soundEffects") private var enabled = true
-    private var selected: FeedbackSounds.Cue? { FeedbackSounds.selected(draft?.wrappedValue ?? choice, default: defaultCue) }
+    @AppStorage private var enabled: Bool
+    private var value: String { draft?.wrappedValue ?? choice }
+    private var selected: FeedbackSounds.Cue? { FeedbackSounds.selected(value, default: defaultCue) }
+    private var generated: Bool { hasGeneratedDefault && FeedbackSounds.customChoice(value) == .generated }
+    private var canPreview: Bool { generated ? previewDefault != nil : selected != nil && preview != nil }
+    // Non-slot cues use the same command titles as their editors. Keeping them in this shared
+    // menu preserves valid legacy selections instead of displaying an empty picker.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    private func soundTitle(_ command: FeedbackSounds.DedicatedCommand) -> String {
+        switch command {
+        case .speakerOutput: return "Switch audio"
+        case .notificationReply: return NotificationReplyControl.reply.title
+        case .notificationEnd: return NotificationReplyControl.end.title
+        case .notificationCancel: return NotificationReplyControl.cancel.title
+        case .notificationStop: return NotificationReplyControl.stop.title
+        }
+    }
     var body: some View {
         HStack {
             Picker(title, selection: draft ?? $choice) {
-                Text(defaultCue == nil ? "None (default)" : "Default").tag("default")
-                if defaultCue != nil { Text("None").tag("off") }
+                Text(defaultCue == nil && !hasGeneratedDefault ? "None (default)" : "Default").tag("default")
+                if defaultCue != nil || hasGeneratedDefault { Text("None").tag("off") }
                 ForEach(PhraseSlot.allCases) { slot in Text(slot.soundTitle).tag(slot.cue.rawValue) }
                 Text("Microphone command heard").tag(FeedbackSounds.Cue.microphoneDetected.rawValue)
+                ForEach(FeedbackSounds.DedicatedCommand.allCases, id: \.rawValue) { command in
+                    Text(soundTitle(command)).tag(command.cue.rawValue)
+                }
+                Text("Custom command").tag(FeedbackSounds.Cue.customScript.rawValue)
             }.accessibilityIdentifier(control + "SoundPicker")
                 .help("Sound used for this command's feedback. A highlighted phrase alone doesn't confirm its action.")
             Button {
-                if let selected { preview?(selected) }
+                if generated { previewDefault?() }
+                else if let selected { preview?(selected) }
             } label: { Image(systemName: "play.fill") }
-                .disabled(!enabled || selected == nil || preview == nil)
+                .disabled(!enabled || !canPreview)
                 .accessibilityLabel("Preview " + title).help("Preview sound")
         }
     }

@@ -137,7 +137,8 @@ private final class Probe {
         check(!cancelledWorkspaceResult.0 && cancelledWorkspaceResult.1 == 0, "Cancellation after AX refusal prevents Launch Services")
 
         // Existing keys/defaults stay in order; Width and Show chat append their own entries.
-        check(PhraseSlot.voiceSlots.count == 7 && PhraseSlot.videoSlots == [.pauseVideoPhrase, .playVideoPhrase, .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase, .youtubeVolumePhrase], "Existing fields are intact")
+        check(PhraseSlot.voiceSlots.count == 9 && PhraseSlot.voiceSlots.contains(.muteChatPhrase) && PhraseSlot.voiceSlots.contains(.unmuteChatPhrase)
+              && PhraseSlot.videoSlots == [.pauseVideoPhrase, .playVideoPhrase, .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase, .youtubeVolumePhrase], "Existing groups remain intact alongside the two combined Voice controls")
         check(PhraseSlot.desktopSlots == [.outputVolumePhrase, .switchAppPhrase, .openAppPhrase, .switchInputPhrase, .zoomInPhrase, .zoomOutPhrase, .showVoicePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase], "Desktop fields follow them")
         check(PhraseSlot.desktopSlots.map(\.rawValue) == ["outputVolumePhrase", "switchAppPhrase", "openAppPhrase", "switchInputPhrase", "zoomInPhrase", "zoomOutPhrase", "showVoicePhrase", "backPhrase", "forwardPhrase", "setSpeedPhrase", "showTranscriptionPhrase", "codexWidthHalfPhrase", "codexWidePhrase", "showChatPhrase"], "Canonical preference names")
         check(PhraseSlot.desktopSlots.map(\.defaultText) == ["Set volume", "Switch app", "Open app", "Switch input", "Zoom in", "Zoom out",

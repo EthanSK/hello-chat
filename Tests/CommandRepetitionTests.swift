@@ -249,6 +249,103 @@ import Foundation
         }
         for _ in 0..<100000 { idle.poll() }
         print("100000 idle repeat polls after 256 completed commands: \(Date().timeIntervalSince(started)) seconds")
+        checkStartClaims()
         print("Repeat-count parsing, every-action scheduling, default-on settings, partial revisions, End priority, async ownership and uncertain-action stops passed; no live effects.")
+    }
+
+    // OI194/OI199: one start per spoken root, at its first real step, through the frozen start.
+    // Simulated steps only; no cue, receipt or effect exists here. UNRUN. — Claude Opus 5.5
+    @MainActor static func checkStartClaims() {
+        var starts: [UUID] = []
+        // Immediate first step: nothing starts at admission; the first claim starts it once.
+        let immediate = RepeatedCommands(); var steps: [UUID] = []
+        immediate.update(["pause", "video"], timings: nil)
+        let root = UUID()
+        let first = immediate.begin(id: root, range: 0..<2, repeats: true, onStart: { starts.append($0) }) { steps.append($0) }
+        precondition(first != nil && starts.isEmpty, "Admission alone is not a start")
+        precondition(immediate.claimStart(first!) && starts == [root] && immediate.attemptStarted(root: root))
+        precondition(!immediate.claimStart(first!) && starts == [root], "A second claim never starts again")
+        precondition(!immediate.claimStart(UUID()) && immediate.isFirst(UUID()), "An unknown ID never starts, unlike isFirst")
+        // Repeats share their root's one start.
+        let repeated = RepeatedCommands(); steps = []; starts = []
+        repeated.update(["zoom", "in", "three", "times"], timings: nil)
+        let zoom = UUID()
+        _ = repeated.begin(id: zoom, range: 0..<2, repeats: true, onStart: { starts.append($0) }) { steps.append($0) }
+        for index in 0..<3 {
+            precondition(steps.count == index + 1 && repeated.transfer(steps[index]))
+            precondition(!repeated.transfer(steps[index]), "A duplicate owner cannot transfer an active step twice")
+            repeated.finish(steps[index], .submitted)
+        }
+        precondition(!repeated.hasPendingWork)
+        precondition(starts == [zoom], "Three steps, one start")
+        // A queued first step starts only when it actually runs; cancelled before transfer, never.
+        for cancel in [false, true] {
+            let queue = RepeatedCommands(); var runs: [(UUID, UUID)] = []; starts = []
+            queue.update(["go", "forward", "two", "times", "show", "voice"], timings: nil)
+            let forward = UUID(), show = UUID()
+            _ = queue.begin(id: forward, range: 0..<2, repeats: true, onStart: { starts.append($0) }) { runs.append((forward, $0)) }
+            let queued = queue.begin(id: show, range: 4..<6, repeats: true, onStart: { starts.append($0) }) { runs.append((show, $0)) }
+            precondition(queued == nil && queue.contains(show) && !queue.attemptStarted(root: show), "Queued behind a multi-step request")
+            precondition(queue.claimStart(runs[0].1))
+            if cancel { queue.cancelPending(command: nil) }
+            queue.finish(runs[0].1, .submitted)
+            if !cancel { queue.finish(runs[1].1, .submitted) }
+            if cancel {
+                precondition(starts == [forward] && !queue.attemptStarted(root: show), "Cancelled before transfer: no start")
+            } else {
+                let delayed = runs.last!
+                precondition(delayed.0 == show && queue.claimStart(delayed.1) && starts == [forward, show], "The delayed first step starts once")
+            }
+        }
+        // Expired before transfer, discarded and value-revision steps never start.
+        let expired = RepeatedCommands(); starts = []; steps = []
+        expired.clock = { 100 }
+        expired.update(["next", "track"], timings: nil)
+        let late = expired.begin(id: UUID(), range: 0..<2, repeats: false, firstDispatchBefore: 50, onStart: { starts.append($0) }) { steps.append($0) }
+        precondition(late != nil && !expired.claimStart(late!) && starts.isEmpty, "An expired root never starts")
+        let discarded = RepeatedCommands(); starts = []
+        discarded.update(["pause", "video"], timings: nil)
+        precondition(discarded.begin(id: UUID(), range: 0..<2, repeats: false, discard: true, onStart: { starts.append($0) }) { _ in } == nil && starts.isEmpty)
+        let value = RepeatedCommands(); starts = []; steps = []
+        value.update(["volume", "forty"], timings: nil)
+        let volume = UUID()
+        var reopened: [UUID] = []
+        value.onProgress = { if $0.reopened { reopened.append($0.id) } }
+        _ = value.begin(id: volume, range: 0..<2, repeats: false, valueArgument: true, command: "fixtureVolume",
+                        spokenAt: 123, onStart: { starts.append($0) }) { steps.append($0) }
+        precondition(value.transfer(steps[0]))
+        let attempt = value.attempt(root: volume)!
+        precondition(attempt.startedAt > 123 && attempt.spokenAt == 123 && attempt.action == "fixtureVolume")
+        value.finish(steps[0], .confirmed)
+        value.update(["volume", "forty", "five"], timings: nil)
+        precondition(value.reviseValue(volume, range: 0..<3) { true } && steps.count == 2)
+        precondition(value.transfer(steps[1]) && starts == [volume] && reopened == [volume],
+                     "A same-root correction reopens pending once without a second start")
+        precondition(value.attempt(root: volume)?.startedAt == attempt.startedAt)
+        value.finish(steps[1], .confirmed)
+        precondition(!value.hasPendingWork && !value.transfer(UUID()))
+
+        // The start itself does not retire capture age. Recheck it before the actual sender,
+        // including a synchronous first owner. No live clock, command or cue. — GPT-6.2 Astra
+        for expireAtStart in [false, true] {
+            let owner = RepeatedCommands()
+            var now = 1.0, sends = 0
+            var phases: [RepeatedCommands.Outcome] = []
+            owner.clock = { now }
+            owner.update(["play", "music"], timings: nil)
+            owner.onProgress = { progress in
+                if let outcome = progress.outcome { phases.append(outcome) }
+                else if !expireAtStart { now = 3 }
+            }
+            starts = []
+            let id = UUID()
+            let step = owner.begin(id: id, range: 0..<2, repeats: false, firstDispatchBefore: 2,
+                                   onStart: { starts.append($0); now = 3 }) { _ in }!
+            if owner.transfer(step) { sends += 1 }
+            owner.finish(step, .superseded)
+            precondition(sends == 0 && starts == (expireAtStart ? [id] : []))
+            precondition(phases == [.superseded] && !owner.hasPendingWork)
+        }
+        print("Start claims: once per root at the first real step; repeats, queued, cancelled, expired, discarded and value revisions checked.")
     }
 }

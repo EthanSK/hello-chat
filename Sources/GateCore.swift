@@ -707,9 +707,9 @@ enum PhraseList {
     //   owner without a Chat form leaves the Chat command empty: a deleted trigger is never
     //   recreated.
     // - Microphone forms (mic, Mike, the mic, microphone) and unknown user spellings stay with the
-    //   microphone owner. A moved primary becomes “Mute mic” / “Unmute mic” when such a form was
-    //   in use (or the old stock batch was still due) and no other command owns those words, else
-    //   the first unknown spelling, else empty.
+    //   microphone owner. Promote an existing exact mic row or a due factory default only.
+    //   Spellings always need an eligible mic dictionary. If none can hold the words without
+    //   overriding an explicit empty list, defer this split. See PhraseListTests, OI-187.
     // - Dictionary keys are re-keyed for the changed default text. Unknown preference keys,
     //   explicit empty lists, edited primaries and every other slot are untouched.
     // - Explicit off choices (disabled, singular only, repeat off, sound off) carry to the Chat
@@ -789,7 +789,6 @@ enum PhraseList {
         for split in chatAudioSplits {
             let mic = split.microphone, chat = split.chat, oldDefault = split.previousDefault
             let chatKeys = Set(([chat.defaultText] + chat.stockSpellings(for: chat.defaultText)).map(key))
-            let micKeys = Set(([mic.defaultText] + mic.stockSpellings(for: mic.defaultText)).map(key))
             let existingChat = original.primaries[chat.rawValue]
             let oldAliases = original.aliases[mic.rawValue] ?? []
             let existingAliases = original.aliases[chat.rawValue]
@@ -818,18 +817,14 @@ enum PhraseList {
             // The previous build's stock forms of its Chat default, including Unmute's mic forms.
             let oldDefaultStock = chat.stockSpellings(for: chat.defaultText)
                 + (mic == .unmutePhrase ? [mic.defaultText] + mic.stockSpellings(for: mic.defaultText) : [])
-            func oldEffective(_ text: String) -> [String] {
-                oldEntries(text) ?? (key(text) == key(oldDefault) ? oldDefaultStock : mic.stockSpellings(for: text))
-            }
             let oldRows = ([oldPrimary] + oldAliases).filter { !key($0).isEmpty }
             var moved = oldRows.filter { chatKeys.contains(key($0)) }
             // Earlier unjournaled seed may have written both primaries but left the old bare
             // Chat dictionary and the now-promoted duplicate mic alias behind.
-            if let existingChat, chat.isDefault(existingChat), mic.isDefault(oldPrimary), moved.isEmpty,
-               dictionaries[chat.rawValue] == nil,
-               oldChatDefaultEntries?.contains(where: { chatKeys.contains(key($0)) }) == true {
-                moved = [existingChat]
-            }
+            let partialPrimary = existingChat.map(chat.isDefault) == true && mic.isDefault(oldPrimary)
+                && moved.isEmpty && dictionaries[chat.rawValue] == nil
+                && oldChatDefaultEntries?.contains(where: { chatKeys.contains(key($0)) }) == true
+            if partialPrimary, let existingChat { moved = [existingChat] }
             let kept = oldAliases.filter { !key($0).isEmpty && !chatKeys.contains(key($0)) }
             let primaryMoved = chatKeys.contains(key(oldPrimary))
 
@@ -856,15 +851,16 @@ enum PhraseList {
                 customPhrases == nil || claims.contains(key(text)) || PluralForms.appears(text, inAny: literals)
                     || conflictsWithSpeaker(PhrasePattern(slot: slot, text: text, similar: false, dictionaries: .init()))
             }
-            // Read before any per-row list moves: the previous build's microphone forms in use.
-            let micFormInUse = kept.contains { micKeys.contains(key($0)) }
-                || oldRows.flatMap(oldEffective).contains { micKeys.contains(key($0)) }
-                || (split.pendingStockBatch.map { !defaults.bool(forKey: $0) } ?? false) && key(oldPrimary) == key(oldDefault)
+            // OI-187: spellings require Similar phrases even after the split. A saved
+            // dictionary alone must never create an unconditional primary or alias. The
+            // original Unmute factory and Mute's due stock batch still get their defaults.
+            let micFormInUse = kept.contains(where: mic.isDefault)
+                || (key(oldPrimary) == key(oldDefault) && oldChatDefaultEntries == nil &&
+                    (split.pendingStockBatch.map { !defaults.bool(forKey: $0) } ?? true))
             // Chat owner: the moved rows in order, with only their Chat spellings.
-            var extras: [String] = [], explicitSource = false
+            var extras: [String] = []
             for text in moved {
                 guard let explicit = oldEntries(text) else { continue }
-                explicitSource = true
                 let id = chat.spellingKey(for: text)
                 if dictionaries[id] == nil { dictionaries[id] = explicit.filter { chatKeys.contains(key($0)) } }
                 extras += explicit.filter { !key($0).isEmpty && !chatKeys.contains(key($0)) }
@@ -879,10 +875,8 @@ enum PhraseList {
             }
             var primary = primaryMoved ? "" : oldPrimary
             var micAliases = kept
-            let unknown = extras.filter { !micKeys.contains(key($0)) }
-            if primaryMoved {
-                if micFormInUse && !claimedElsewhere(mic.defaultText, for: mic) { primary = mic.defaultText }
-                else if let first = unknown.first(where: { !claimedElsewhere($0, for: mic) }) { primary = first }
+            if primaryMoved && micFormInUse && !claimedElsewhere(mic.defaultText, for: mic) {
+                primary = mic.defaultText
             }
             // Promote, never duplicate, an existing exact row.
             if (primary != oldPrimary || existingChat != nil && mic.isDefault(primary)), !key(primary).isEmpty { micAliases.removeAll { key($0) == key(primary) } }
@@ -893,22 +887,21 @@ enum PhraseList {
             if let oldChatDefaultEntries, !moved.contains(where: { key($0) == key(oldDefault) }) {
                 dictionaries[mic.rawValue + ":" + key(oldDefault)] = oldChatDefaultEntries
             }
-            // Mic forms and unknown spellings from a moved explicit list stay with the microphone.
-            let destination: String? = !key(primary).isEmpty ? primary
-                : (micAliases.first(where: { key($0) == key(mic.defaultText) }) ?? micAliases.first)
-            if explicitSource, let destination {
+            // Retain exact rows. Add spellings to one active microphone dictionary, preferring
+            // its primary and then its aliases. An explicit [] excludes that owner from a merge.
+            let micRows = ([primary] + micAliases).filter { !key($0).isEmpty }
+            let eligible = micRows.filter { !claimedElsewhere($0, for: mic) }
+            let represented = Set((eligible + eligible.flatMap { dictionaries[mic.spellingKey(for: $0)] ?? [] }).map(key))
+            let missing = extras.filter { !represented.contains(key($0)) }
+            let destination = eligible.first { dictionaries[mic.spellingKey(for: $0)] != [] }
+            let needsOwner = !missing.isEmpty && destination == nil
+            if !missing.isEmpty, let destination {
                 let destinationKey = mic.spellingKey(for: destination)
                 let wasRow = oldRows.contains { key($0) == key(destination) }
-                let savedList = dictionaries[destinationKey]
-                var list = savedList ?? (wasRow ? mic.stockSpellings(for: destination) : [])
-                var seen = Set((list + [primary] + micAliases).map(key))
-                for entry in extras where seen.insert(key(entry)).inserted {
-                    if savedList != nil { micAliases.append(entry) } else { list.append(entry) }
-                }
+                var list = dictionaries[destinationKey] ?? (wasRow ? mic.stockSpellings(for: destination) : [])
+                var seen = Set(list.map(key))
+                for entry in missing where seen.insert(key(entry)).inserted { list.append(entry) }
                 dictionaries[destinationKey] = list
-            } else if explicitSource {
-                // A deliberately blank microphone primary must stay blank.
-                micAliases += extras
             }
             if micAliases != oldAliases { result.aliases[mic.rawValue] = micAliases.isEmpty ? nil : micAliases }
             // Validate what will actually be active, including hydrated defaults, plurals
@@ -936,15 +929,18 @@ enum PhraseList {
                 let list = dictionaries[chat.spellingKey(for: text)] ?? chat.stockSpellings(for: text)
                 return ([text] + list + (forms[id] ?? [])).contains { claimedElsewhere($0, for: chat) }
             } || extras.contains { claimedElsewhere($0, for: mic) }
-            if conflict {
+            if conflict || needsOwner {
                 result = previous
                 dictionaries = previousLists
                 dictionaries[mic.rawValue] = nil
                 dictionaries[oldMicKey] = nil
                 // Keep the previous microphone behaviour exactly; the Chat command starts empty.
                 refused.append(chat.rawValue)
-                result.primaries[mic.rawValue] = oldPrimary
-                result.primaries[chat.rawValue] = existingChat ?? ""
+                result.primaries[mic.rawValue] = partialPrimary ? oldDefault : oldPrimary
+                result.primaries[chat.rawValue] = partialPrimary ? "" : (existingChat ?? "")
+                if partialPrimary, !oldAliases.contains(where: mic.isDefault) {
+                    result.aliases[mic.rawValue] = [oldPrimary] + oldAliases
+                }
                 let hasOldDefaultRow = oldRows.contains(where: { key($0) == key(oldDefault) })
                 let previousForms = oldChatDefaultEntries ?? (hasOldDefaultRow ? oldDefaultStock : nil)
                 if let previousForms { dictionaries[mic.rawValue + ":" + key(oldDefault)] = previousForms }

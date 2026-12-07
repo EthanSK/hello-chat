@@ -21,8 +21,13 @@ enum VideoCommand: String, CaseIterable, Hashable {
         }
     }
     var setsPlaybackState: Bool { self == .pause || self == .play }
-    static func isSuperseded(_ command: VideoCommand, at position: Int, lastPlayback: Int?) -> Bool {
-        command.setsPlaybackState && position != lastPlayback
+    // One poll's accepted commands, in spoken order. Opposite-direction playback setters keep the
+    // established last-wins final state; two same-direction occurrences are each a real request
+    // (Ethan's literal policy: distinct occurrences, including repeats, each count). Rewinds are
+    // never superseded. GateModel applies this before reservation (PV-02). — Claude Opus 5.5
+    static func isSuperseded(_ command: VideoCommand, at position: Int, in commands: [VideoCommand]) -> Bool {
+        guard command.setsPlaybackState, commands.indices.contains(position) else { return false }
+        return commands[(position + 1)...].contains { $0.setsPlaybackState && $0 != command }
     }
 
     var slot: PhraseSlot {

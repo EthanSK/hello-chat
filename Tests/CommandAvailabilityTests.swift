@@ -4,7 +4,7 @@ import Foundation
 @main enum CommandAvailabilityTests {
     static func main() {
         let commands = HomeCommand.all
-        precondition(commands.count == 28) // Personal window scripts have no built-in Home row.
+        precondition(commands.count == 30) // Includes the two directional Chat rows; personal window scripts have no built-in row.
         precondition(Set(commands.map(\.id)).count == commands.count)
         precondition(Set(commands.flatMap(\.slots)) == Set(PhraseSlot.allCases.filter { !$0.isRetiredWindowPreset }), "Every active phrase slot inherits a command switch")
         precondition(HomeCommand.containing(.codexWidthHalfPhrase) == nil && HomeCommand.containing(.codexWidePhrase) == nil)
@@ -24,6 +24,10 @@ import Foundation
         precondition(HomeCommand.containing(.zoomInPhrase) != HomeCommand.containing(.zoomOutPhrase))
         precondition(HomeCommand.containing(.showChatPhrase) != HomeCommand.containing(.showVoicePhrase))
         precondition(HomeCommand.containing(.pauseMusicPhrase) != HomeCommand.containing(.playMusicPhrase))
+        precondition(HomeCommand.containing(.muteChatPhrase) != HomeCommand.containing(.mutePhrase))
+        precondition(HomeCommand.containing(.unmuteChatPhrase) != HomeCommand.containing(.unmutePhrase))
+        precondition(HomeCommand.containing(.muteChatPhrase) != HomeCommand.containing(.silentPhrase))
+        precondition(HomeCommand.containing(.unmuteChatPhrase) != HomeCommand.containing(.unsilencePhrase))
         for slot in PhraseSlot.allCases { precondition(HomeCommand.forAction(slot.rawValue) == HomeCommand.containing(slot)) }
         for action in VoiceAudioAction.allCases { precondition(HomeCommand.forAction(action.rawValue) == HomeCommand.containing(action.slots[0])) }
         precondition(HomeCommand.forAction("app") == HomeCommand.containing(.openAppPhrase))

@@ -60,7 +60,8 @@ private final class FakeTimers {
         check(spellings.allSatisfy { PhraseMatcher.equivalent($0, to: "Pause video", similar: true) }, "Every displayed spelling is accepted")
         do { _ = try PhraseDictionary.parse("Play video", for: .pauseVideoPhrase); preconditionFailure("Opposite default accepted") }
         catch { checks += 1 }
-        check(PhraseSlot.voiceSlots.count == 7 && PhraseSlot.videoSlots == [.pauseVideoPhrase, .playVideoPhrase, .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase, .youtubeVolumePhrase], "Video slots follow the Voice slots")
+        check(PhraseSlot.voiceSlots.count == 9 && PhraseSlot.voiceSlots.contains(.muteChatPhrase) && PhraseSlot.voiceSlots.contains(.unmuteChatPhrase)
+              && PhraseSlot.videoSlots == [.pauseVideoPhrase, .playVideoPhrase, .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase, .youtubeVolumePhrase], "Video slots follow the Voice slots, including the two combined controls")
 
         for command in [VideoCommand.rewindFive, .rewindTen] {
             let phrase = command.slot.defaultText
@@ -105,8 +106,19 @@ private final class FakeTimers {
         check(futureTense.poll(at: 2, patterns: patterns, directOnly: true).isEmpty, "The planned-phrase occurrence is consumed once")
         var both = detectors("Pause the video. Play the video.")
         let accepted = both.poll(at: 1, patterns: patterns)
-        check(accepted.map(\.command) == [.pause, .play] && VideoCommand.isSuperseded(.pause, at: 0, lastPlayback: 1) && !VideoCommand.isSuperseded(.play, at: 1, lastPlayback: 1),
+        let spoken = accepted.map(\.command)
+        check(spoken == [.pause, .play] && VideoCommand.isSuperseded(.pause, at: 0, in: spoken) && !VideoCommand.isSuperseded(.play, at: 1, in: spoken),
               "Commands keep spoken order; the last direction decides")
+        // REGRESSION PV-02 (OI194 batch): two distinct same-direction occurrences each reach the
+        // player; only a later OPPOSITE playback setter supersedes. Rewinds never do. — Claude Opus 5.5
+        check(!VideoCommand.isSuperseded(.pause, at: 0, in: [.pause, .pause]) && !VideoCommand.isSuperseded(.pause, at: 1, in: [.pause, .pause]),
+              "Two same-direction Pause Video occurrences both run")
+        check(VideoCommand.isSuperseded(.pause, at: 0, in: [.pause, .pause, .play]) && VideoCommand.isSuperseded(.pause, at: 1, in: [.pause, .pause, .play])
+              && !VideoCommand.isSuperseded(.play, at: 2, in: [.pause, .pause, .play]), "A later Play leaves only Play")
+        check(VideoCommand.isSuperseded(.pause, at: 0, in: [.pause, .play, .pause]) && VideoCommand.isSuperseded(.play, at: 1, in: [.pause, .play, .pause])
+              && !VideoCommand.isSuperseded(.pause, at: 2, in: [.pause, .play, .pause]), "The last direction decides across alternations")
+        check(!VideoCommand.isSuperseded(.rewindTen, at: 0, in: [.rewindTen, .pause, .play]) && !VideoCommand.isSuperseded(.pause, at: 3, in: [.pause]),
+              "Rewinds and out-of-range positions are never superseded")
         let allVideo = Dictionary(uniqueKeysWithValues: VideoCommand.allCases.map {
             ($0, [PhrasePattern(slot: $0.slot, text: $0.slot.defaultText, similar: true, dictionaries: .init())])
         })
@@ -122,9 +134,9 @@ private final class FakeTimers {
               VideoCommand.rewind.resolved(rewindSeconds: 17) == .rewind && VideoCommand.rewindFive.resolved(rewindSeconds: 10) == .rewindFive, "The preference applies to the generic phrase and preserves explicit distances")
         func checkBatch(_ detector: inout VideoPhraseDetectors) -> [VideoCommand] {
             let matches = detector.poll(at: 2, aliases: allVideo, directCommands: [.rewindFive, .rewindTen])
-            let lastPlayback = matches.lastIndex { $0.command.setsPlaybackState }
+            let commands = matches.map(\.command)
             return matches.enumerated().compactMap { index, match in
-                VideoCommand.isSuperseded(match.command, at: index, lastPlayback: lastPlayback) ? nil : match.command
+                VideoCommand.isSuperseded(match.command, at: index, in: commands) ? nil : match.command
             }
         }
         var independent = detectors("Pause video. Rewind video ten seconds. Rewind video ten seconds.")

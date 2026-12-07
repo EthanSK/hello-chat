@@ -266,7 +266,7 @@ private enum PassiveCallAudioTests {
         let counts = [mainAndFloating(), optionalMetadata(), independentUnknowns(), endFailures(),
                       ownerAndDuplicateFailures(), dotExclusion(), malformedParentsAndScopes(), deadlinesAndPermissions()]
         let total = counts.reduce(0, +)
-        precondition(total == 124, "Every declared passive Chat collector case must execute")
+        precondition(total == 131, "Every declared passive Chat collector case must execute")
         print("Passed \(total) passive Chat audio collector fixtures; every AX/app port was injected and no UI write ran")
     }
     private static func unknown(_ state: VoiceBridge.CallAudioState) {
@@ -412,7 +412,23 @@ private enum PassiveCallAudioTests {
         let mixed = Fixture(); mixed.search(["microphone", "speakers", "end", "dotMicrophone", "dotSpeakers", "dotEnd"])
         let state = mixed.read(); mixed.assertOwner(state)
         precondition(state.microphoneMuted == true && state.speakersMuted == true, "Dot labels cannot contradict or replace native Voice controls")
-        return 2
+        var cases = 2
+        for (error, value): (AXError, CFTypeRef?) in [(.cannotComplete, nil), (.failure, nil), (.success, NSNumber(value: 1))] {
+            for attribute in [kAXTitleAttribute, kAXDescriptionAttribute] {
+                let f = Fixture(); f.search(["dotMicrophone", "speakers", "end"])
+                f.labels["dot"] = [:]
+                f.set(attribute, on: "dot", error, value)
+                let state = f.read()
+                precondition(state.microphoneControl == nil && state.microphoneMuted == nil,
+                             "Unreadable or malformed group identity cannot promote a Dot microphone into Voice")
+                cases += 1
+            }
+        }
+        let checkboxEnd = Fixture()
+        checkboxEnd.roles["end"] = "AXCheckBox"
+        checkboxEnd.set(kAXValueAttribute, on: "end", .success, NSNumber(value: 0))
+        unknown(checkboxEnd.read()); cases += 1
+        return cases
     }
     private static func malformedParentsAndScopes() -> Int {
         var cases = 0

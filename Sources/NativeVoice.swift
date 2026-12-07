@@ -554,13 +554,17 @@ import Foundation
         let cancellation = SpokenDispatchPermission(expires: nil, clock: transport.now)
         let currentInput = transport.physicalInput, session = transport.startSession, clock = transport.now
         var bound: VoiceCallAudioReading?, owner: VoiceCallAudioReading?, latest: VoiceCallAudioReading?
+        var lastTimely: VoiceCallAudioReading?
         var known: [VoiceCallAudioChannel: (AnyHashable, Bool)] = [:]
         var pending: [VoiceCallAudioChannel: Bool] = [:]
         var posted: [VoiceCallAudioChannel] = [], changed = Set<VoiceCallAudioChannel>()
         var stop: Outcome.Reason?, message: String?, reads = 0
         let backoff: [TimeInterval] = [0.05, 0.1, 0.15, 0.25, 0.4]
         while stop == nil && transport.now() < deadline {
-            let reading = await read(min(0.12, deadline - transport.now()))
+            // Use the reader's existing two-second ceiling within this operation's original
+            // deadline. Repeating a truncated 120 ms scan cannot discover a 150 ms tree.
+            // This is an IPC limit, not an added wait after a readable control. — GPT-6.1 Sol
+            let reading = await read(min(2, deadline - transport.now()))
             reads += 1
             latest = nil // Never keep a previous success when the newest read or guard fails.
             guard transport.now() < deadline else { stop = .expired; latest = nil; break }
@@ -579,13 +583,16 @@ import Foundation
                     if let owner { guard reading.sameOwner(as: owner) else { stop = .controlChanged; break } }
                     else { owner = reading }
                     latest = reading
+                    lastTimely = reading
                     do {
                         // This is the unique verified active call, not a guessed latest session.
                         pending = try persistence.read(call)
                         unresolvedChatAudio = unresolvedChatAudio.filter { $0.key.hasPrefix(call + "|") }
                     } catch { stop = .keyFailed; message = error.localizedDescription; break }
+                    // Freeze BOTH readable channels before choosing a key. The sibling may
+                    // change while the first key settles; first sight after that key is too late.
+                    // Found by GPT-6.2 Astra. Fixed by GPT-6.1 Sol.
                     for channel in order {
-                        let key = call + "|" + channel.rawValue
                         guard let state = reading.muted(channel), let control = reading.control(channel) else { continue }
                         if let prior = known[channel] {
                             guard prior.0 == control else { changed.insert(channel); stop = .controlChanged; break }
@@ -594,6 +601,11 @@ import Foundation
                             }
                         }
                         known[channel] = (control, state)
+                    }
+                    guard stop == nil else { break }
+                    for channel in order {
+                        let key = call + "|" + channel.rawValue
+                        guard let state = reading.muted(channel), let control = reading.control(channel) else { continue }
                         if let witness = unresolvedChatAudio[key],
                            witness.control != control || witness.surface != reading.surfaceControl || witness.end != reading.endControl {
                             // A replacement control is not delivery proof, even if its label matches.
@@ -623,7 +635,7 @@ import Foundation
                                     guard clock() < deadline else { throw ChatAudioRefusal.expired }
                                     guard session() == .interactive else { throw ChatAudioRefusal.desktop }
                                     guard currentInput() == intent.input else { throw ChatAudioRefusal.input }
-                                    let fresh = recheck(min(0.12, deadline - clock()))
+                                    let fresh = recheck(min(2, deadline - clock()))
                                     guard clock() < deadline else { throw ChatAudioRefusal.expired }
                                     guard fresh.sameCall(as: coherent) else { throw ChatAudioRefusal.callChanged }
                                     guard fresh.sameOwner(as: coherent) else { throw ChatAudioRefusal.stateChanged }
@@ -673,7 +685,7 @@ import Foundation
                 // Journal reads/resolution can block. Re-read after that work, including the
                 // no-key case, so a newer manual change cannot inherit a stale success.
                 guard transport.now() < deadline else { stop = .expired; latest = nil; break }
-                let final = await read(min(0.12, deadline - transport.now()))
+                let final = await read(min(2, deadline - transport.now()))
                 reads += 1
                 latest = nil
                 guard transport.now() < deadline else { stop = .expired; break }
@@ -693,16 +705,23 @@ import Foundation
                 }
                 break
             }
-            guard stop == nil, transport.now() < deadline else { break }
-            do { try await transport.wait(min(acted ? 0.01 : backoff[min(reads - 1, backoff.count - 1)], deadline - transport.now())) }
+            let remaining = deadline - transport.now()
+            guard stop == nil, remaining > 0 else { break }
+            // One clock sample owns the wait. Preemption cannot make an unsigned sleep
+            // duration negative. Found by GPT-6.2 Astra. Fixed by GPT-6.1 Sol.
+            do { try await transport.wait(min(acted ? 0.01 : backoff[min(reads - 1, backoff.count - 1)], remaining)) }
             catch { stop = .cancelled; cancellation.invalidate() }
         }
         if transport.now() >= deadline { stop = stop ?? .expired; latest = nil }
+        // Timely observations can describe a partial result in the past tense, never confirm
+        // an expired request. Other refusal reasons retain no historical fallback.
+        // Found by GPT-6.2 Astra. Fixed by GPT-6.1 Sol.
+        let resultReading = latest ?? (stop == .expired ? lastTimely : nil)
         var results: [VoiceCallAudioChannel: Outcome.Channel] = [:]
         for channel in order {
             if changed.contains(channel) { results[channel] = .changedExternally }
             else if pending[channel] != nil { results[channel] = posted.contains(channel) ? .unconfirmed : .earlierUnconfirmed }
-            else if let sample = latest, let state = sample.muted(channel), sample.control(channel) != nil {
+            else if let sample = resultReading, let state = sample.muted(channel), sample.control(channel) != nil {
                 results[channel] = state == target ? (posted.contains(channel) ? .changed : .matched)
                     : (posted.contains(channel) ? .unconfirmed : .notSent)
             } else { results[channel] = .unreadable }
@@ -1053,13 +1072,14 @@ struct VoiceChatAudioOutcome: Equatable {
     var channels: [VoiceCallAudioChannel: Channel] = [:]
     var posts: [VoiceCallAudioChannel] = []
     var message: String? = nil
-    // Last Command detail. Drafts by Claude Opus 5.5, pending the product-copy review.
+    // Last Command distinguishes final confirmation from the last timely partial observation.
+    // — Claude Opus 5.5; GPT-6.1 Sol
     var detail: String? {
         var parts: [String] = []
         switch reason {
         case .desktopUnavailable: parts.append("The Mac desktop wasn’t available.")
         case .unsupported: parts.append("Couldn’t read Voice controls in Codex.")
-        case .expired: parts.append("The request expired before H Chat could change Voice.")
+        case .expired: parts.append("The request expired.")
         case .noCall: parts.append("Couldn’t identify the current Voice call.")
         case .callChanged: parts.append("The Voice call changed, so H Chat stopped.")
         case .controlChanged: parts.append("The Voice controls changed, so H Chat stopped.")
@@ -1071,8 +1091,12 @@ struct VoiceChatAudioOutcome: Equatable {
         for channel in VoiceCallAudioChannel.allCases {
             let name = channel.name
             switch channels[channel] {
-            case .matched: parts.append("The \(name) was already \(targetMuted ? "muted" : "on").")
-            case .changed: parts.append("The \(name) is now \(targetMuted ? "muted" : "on").")
+            case .matched:
+                parts.append(phase == .confirmed ? "The \(name) was already \(targetMuted ? "muted" : "on")."
+                    : "The \(name) was \(targetMuted ? "muted" : "on") when last checked.")
+            case .changed:
+                parts.append(phase == .confirmed ? "The \(name) is now \(targetMuted ? "muted" : "on")."
+                    : "The \(name) was \(targetMuted ? "muted" : "on") when last checked.")
             case .unreadable: parts.append("Couldn’t read the \(name) control.")
             case .changedExternally: parts.append("The \(name) changed in Codex, so H Chat left it as it is.")
             case .unconfirmed: parts.append("Sent the \(name) shortcut. Couldn’t confirm the change in Codex.")

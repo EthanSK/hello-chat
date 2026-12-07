@@ -146,9 +146,75 @@ extension AVAudioPlayer: FeedbackPlayback {}
         if value == "off" { return .off }
         return value.flatMap(Cue.init(rawValue:)).map(CustomChoice.cue) ?? .generated
     }
+    // Identity-specific choices shadow legacy names, including explicit Default. Reading never
+    // migrates a key, so an untouched editor preserves older choices byte-for-byte. — GPT-6.1 Sol
+    nonisolated static func customValue(for identity: CustomCommandSound.Identity, defaults: UserDefaults = .standard) -> String? {
+        if let control = try? identity.preferenceControl(), let value = defaults.string(forKey: preferenceKey(control)) { return value }
+        return defaults.string(forKey: preferenceKey(identity.control))
+    }
+    // A prepared edit has no persistence side effect. The command save boundary commits it only
+    // after validation and the stale-file check have succeeded. — GPT-6.1 Sol
+    struct CustomSoundEdit: Equatable {
+        let identity: CustomCommandSound.Identity
+        let value: String
+        let preferenceControl: String
+        init(identity: CustomCommandSound.Identity, value: String) throws {
+            self.identity = identity; self.value = FeedbackSounds.customSelection(value)
+            preferenceControl = try identity.preferenceControl()
+        }
+        func commit(to defaults: UserDefaults = .standard) {
+            defaults.set(value, forKey: FeedbackSounds.preferenceKey(preferenceControl))
+        }
+    }
+    // The existing editor saves a command as one draft. Sound edits follow that same Done/Cancel
+    // boundary; changing a phrase alone never changes the sound's identity. — GPT-6.1 Sol
+    struct CustomSoundDraft: Equatable {
+        private(set) var value: String
+        private var inherited: String
+        private var edited: String?
+        init(identity: CustomCommandSound.Identity, defaults: UserDefaults = .standard) {
+            let value = FeedbackSounds.customSelection(FeedbackSounds.customValue(for: identity, defaults: defaults))
+            self.value = value; inherited = value
+        }
+        mutating func select(_ value: String) {
+            self.value = FeedbackSounds.customSelection(value)
+            edited = self.value == inherited ? nil : self.value
+        }
+        mutating func update(identity: CustomCommandSound.Identity, defaults: UserDefaults = .standard) {
+            inherited = FeedbackSounds.customSelection(FeedbackSounds.customValue(for: identity, defaults: defaults))
+            value = edited ?? inherited
+        }
+        func preparedEdit(identity: CustomCommandSound.Identity) throws -> CustomSoundEdit? {
+            try edited.map { try CustomSoundEdit(identity: identity, value: $0) }
+        }
+        // The callback is injected for the real model or inert file fixtures. A thrown command
+        // save never reaches the sound preference write. — GPT-6.1 Sol
+        func save(command: CustomScriptPhrases.Command, defaults: UserDefaults = .standard,
+                  using save: (CustomScriptPhrases.Command) throws -> Void) throws {
+            let edit = try preparedEdit(identity: command.soundIdentity)
+            try save(command)
+            edit?.commit(to: defaults)
+        }
+    }
+    nonisolated private static func customSelection(_ value: String?) -> String {
+        switch customChoice(value) {
+        case .generated: return "default"
+        case .off: return "off"
+        case .cue(let cue): return cue.rawValue
+        }
+    }
     private var enabled: Bool { defaults.object(forKey: "soundEffects") as? Bool ?? true }
     func play(_ cue: Cue) { play(control: cue.rawValue, default: cue) }
     func play(command: DedicatedCommand) { play(control: command.rawValue, default: command.cue) }
+    // A spoken root's frozen start cue, through the same preference keys, master switch, gain and
+    // off/override handling as before. Requested without waiting; never a confirmation.
+    func play(start cue: CommandStartCue, valid: @escaping () -> Bool = { true }) {
+        switch cue {
+        case .slot(let slot): play(slot.cue)
+        case .dedicated(let command): play(command: command)
+        case .custom(let identity): play(custom: identity, valid: valid)
+        }
+    }
     func play(control: String, default cue: Cue?) {
         requestGeneration = UUID()
         guard let selected = Self.selected(defaults.string(forKey: Self.preferenceKey(control)), default: cue) else { return }
@@ -156,45 +222,63 @@ extension AVAudioPlayer: FeedbackPlayback {}
     }
     // The process was already accepted by GateModel. Resolve/render away from
     // recognition/UI; an older asynchronous cue cannot overtake a newer cue.
-    // Aliases share this identity, and explicit choices/off keep their old key.
+    // Aliases share this identity; explicit legacy choices/off remain a fallback. — GPT-6.1 Sol
     @discardableResult func play(custom identity: CustomCommandSound.Identity,
                                 valid: @escaping () -> Bool = { true }) -> Task<Void, Never> {
         let generation = UUID(); requestGeneration = generation
         guard valid() else { return Task {} }
-        switch Self.customChoice(defaults.string(forKey: Self.preferenceKey(identity.control))) {
+        switch Self.customChoice(Self.customValue(for: identity, defaults: defaults)) {
         case .off: return Task {}
         case .cue(let choice): sampleStatic(choice); return Task {}
         case .generated: break
         }
+        return generated(identity, generation: generation, valid: valid) { [weak self] in
+            guard let self else { return false }
+            return Self.customChoice(Self.customValue(for: identity, defaults: self.defaults)) == .generated
+        }
+    }
+    // Explicit Preview renders the real stable default, independently of the saved override. It
+    // may allocate that identity's recipe, but never saves choices or launches its script. A cancelled
+    // preview loses only its own request; it cannot cancel a newer accepted cue. — GPT-6.1 Sol
+    @discardableResult func sample(custom identity: CustomCommandSound.Identity,
+                                  valid: @escaping () -> Bool = { true }) -> Task<Void, Never> {
+        let generation = UUID(); requestGeneration = generation
+        return generated(identity, generation: generation, valid: valid, selectionIsCurrent: { true })
+    }
+    // One generated render/player path for accepted commands and explicit previews. Each await
+    // rechecks ownership, cancellation, the global switch and its caller's validity. — GPT-6.1 Sol
+    private func generated(_ identity: CustomCommandSound.Identity, generation: UUID,
+                           valid: @escaping () -> Bool, selectionIsCurrent: @escaping () -> Bool) -> Task<Void, Never> {
+        guard valid() else { return Task {} }
         guard enabled else {
             record("feedback.skipped", [:], ["cue": "CustomScript", "reason": "disabled"])
             return Task {}
         }
         let resolve = resolveCustom, level = customLevel
         return Task { [weak self] in
+            guard self?.current(generation, valid: valid, selectionIsCurrent: selectionIsCurrent) == true else { return }
             do {
                 let recipe = try await resolve(identity)
-                guard let self, self.current(generation, identity: identity, valid: valid) else { return }
+                guard let self, self.current(generation, valid: valid, selectionIsCurrent: selectionIsCurrent) else { return }
                 if let cached = self.customSound, cached.recipe == recipe {
                     self.sample(cached.player, label: "CustomScript:\(recipe)")
                     return
                 }
                 let data = await Task.detached(priority: .utility) { CustomCommandSound.wave(recipe: recipe, level: level) }.value
-                guard self.current(generation, identity: identity, valid: valid) else { return }
+                guard self.current(generation, valid: valid, selectionIsCurrent: selectionIsCurrent) else { return }
                 let player = try self.createCustomPlayer(data)
                 (player as? AVAudioPlayer)?.delegate = self
                 self.customSound?.player.stop()
                 self.customSound = (recipe, player)
                 self.sample(player, label: "CustomScript:\(recipe)")
             } catch {
-                guard let self, self.requestGeneration == generation else { return }
+                guard !Task.isCancelled, let self, self.current(generation, valid: valid, selectionIsCurrent: selectionIsCurrent) else { return }
                 self.record("feedback.skipped", [:], ["cue": "CustomScript", "reason": "custom_default_unavailable"])
             }
         }
     }
-    private func current(_ generation: UUID, identity: CustomCommandSound.Identity, valid: () -> Bool) -> Bool {
-        requestGeneration == generation && enabled && valid() &&
-            Self.customChoice(defaults.string(forKey: Self.preferenceKey(identity.control))) == .generated
+    private func current(_ generation: UUID, valid: () -> Bool, selectionIsCurrent: () -> Bool) -> Bool {
+        !Task.isCancelled && requestGeneration == generation && enabled && valid() && selectionIsCurrent()
     }
     func sample(_ cue: Cue) {
         requestGeneration = UUID()
@@ -238,6 +322,42 @@ extension AVAudioPlayer: FeedbackPlayback {}
         guard let label else { return }
         record("feedback.finished", ["duration_s": player.duration],
             ["cue": label, "completed": String(flag), "player": "AVAudioPlayer"])
+    }
+}
+
+// OI194 (Ethan, 6 December 2026): every supported command plays its own configured cue when the
+// intended command is accepted and starts, while the user waits for the result; confirmation stays
+// a separate state. This is the matched owner, frozen when the spoken root is reserved: the actual
+// slot (edited phrases, spellings, speaker/input names and extra rows inherit it), the dedicated
+// output command, or a saved command's sound identity (aliases share it). Two Voice speaker
+// spellings, Switch versus Open app and the requested video slot are distinctions an action key
+// loses, so those callers pass their matched slot. Owning tests: FeedbackSoundTests (start cue
+// owners), CommandRegressionIntegrationTests (cue owner per root). UNRUN. — Claude Opus 5.5
+enum CommandStartCue: Equatable {
+    case slot(PhraseSlot)
+    case dedicated(FeedbackSounds.DedicatedCommand)
+    case custom(CustomCommandSound.Identity)
+    // Stable cue-owner/legacy preference control and fixture label. Custom playback resolves an
+    // identity-specific choice before its legacy name, without changing this receipt identity.
+    // — Claude Opus 5.5; GPT-6.1 Sol
+    var control: String {
+        switch self {
+        case .slot(let slot): return slot.cue.rawValue
+        case .dedicated(let command): return command.rawValue
+        case .custom(let identity): return identity.control
+        }
+    }
+    // Private custom names stay out of retained diagnostics.
+    var diagnosticLabel: String {
+        if case .custom = self { return FeedbackSounds.Cue.customScript.rawValue }
+        return control
+    }
+    // Only where the action key itself names one owner. Voice audio, app and saved commands
+    // pass their matched owner explicitly; nil keeps the start silent and fails the cue gate.
+    static func derived(_ action: String) -> CommandStartCue? {
+        if let slot = PhraseSlot(rawValue: action) { return .slot(slot) }
+        if action == "speakerOutput" { return .dedicated(.speakerOutput) }
+        return nil
     }
 }
 

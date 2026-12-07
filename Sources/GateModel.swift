@@ -17,6 +17,69 @@ final class ShortcutDispatchRecord: @unchecked Sendable {
 }
 
 #if DEBUG
+// OI199 actual-owner witness: one constructor-validated execution mode may exercise only the
+// speaker queue with its required injected selector. Every other action stays at the sink, and
+// no armed or unarmed fixture can fall back to the native selector. Not a setting or global flag.
+// Owning tests: CommandRegressionIntegrationTests.testSpeakerOwner*. — GPT-6.1 Sol
+
+// Constructor-only, exact combined-Chat capability. These seven operations are mandatory; the
+// factory below supplies traps for EVERY other NativeVoice port, never Transport.live/default
+// input, clock, wait or process discovery. This is test configuration, not an app setting.
+// Owning tests: testChatOwner*. Proposal by GPT-6.1 Sol.
+struct CommandFixtureChatAudioPorts {
+    let read: (TimeInterval) async -> VoiceCallAudioReading
+    let recheck: (TimeInterval) -> VoiceCallAudioReading
+    let post: (String, Int32, @escaping () throws -> Void) async throws -> Void
+    let input: () -> [UInt32]
+    let clock: () -> TimeInterval
+    let wait: (TimeInterval) async throws -> Void
+    let session: () -> DesktopSessionState
+    let forbidden: (String) -> Never
+
+    @MainActor func makeVoice() -> NativeVoice {
+        var transport = NativeVoice.Transport(
+            snapshot: { forbidden("chatOwner.snapshot") },
+            send: { _, _ in forbidden("chatOwner.send") },
+            activate: { _ in forbidden("chatOwner.activate") })
+        transport.requestEnd = { forbidden("chatOwner.requestEnd") }
+        transport.retryEnd = { _ in forbidden("chatOwner.retryEnd") }
+        transport.launch = { forbidden("chatOwner.launch") }
+        transport.unmute = { _ in forbidden("chatOwner.unmute") }
+        transport.audioTargetPID = { forbidden("chatOwner.audioTargetPID") }
+        transport.prepareNewVoiceSpeed = { _, _ in forbidden("chatOwner.prepareNewVoiceSpeed") }
+        transport.finishLaunchDefaults = { _, _ in forbidden("chatOwner.finishLaunchDefaults") }
+        transport.prepareReuse = { _ in forbidden("chatOwner.prepareReuse") }
+        transport.currentCall = { forbidden("chatOwner.currentCall") }
+        transport.startSession = session
+        transport.now = clock
+        transport.wait = wait
+        transport.physicalInput = input
+        transport.readCallAudio = read
+        transport.recheckCallAudio = recheck
+        transport.guardedShortcut = post
+        return NativeVoice(transport: transport, diagnostics: nil)
+    }
+}
+
+enum CommandFixtureExecution {
+    case sink
+    case chatAudioOwner(ports: CommandFixtureChatAudioPorts)
+    case speakerOutputOwner(select: @Sendable (String, SpeakerDestinationCommand?, Double?) async -> SpeakerSwitchOutcome)
+
+    func ownsChatAudio(_ action: String) -> Bool {
+        guard case .chatAudioOwner = self else { return false }
+        return action == VoiceAudioPhrase.muteChat.rawValue || action == VoiceAudioPhrase.unmuteChat.rawValue
+    }
+    @MainActor var chatAudioVoice: NativeVoice? {
+        guard case .chatAudioOwner(let ports) = self else { return nil }
+        return ports.makeVoice()
+    }
+    func ownsSpeakerOutput(_ action: String) -> Bool {
+        guard case .speakerOutputOwner = self else { return false }
+        return action == HomeCommand.speakerOutput.id
+    }
+}
+
 // REGRESSION-ISOLATION: the no-live-capture, no-live-effect boundary of one command regression
 // model (Tests/AgentControlIntegration/CommandRegressionIntegrationTests.swift). It is armed on
 // that instance only, after its dispatch sink and before any frame, enable or phrase change, so
@@ -54,6 +117,17 @@ final class CommandFixtureIsolation { // Main-actor use only, through its GateMo
     fileprivate(set) var refusedShortcutLookups = 0
     fileprivate(set) var schedulerAdmissions: [(action: String, id: UUID)] = []
     fileprivate(set) var expiredAdmissions: [(action: String, target: String, id: UUID)] = []
+    // OI194/OI199: each spoken root's start and the isolated sink, in the order they happened
+    // ("start" or "sink"), and the matched cue control each start requested (nil = no owner).
+    // Starts are recorded whether or not sound effects are on. — Claude Opus 5.5
+    fileprivate(set) var lifecycle: [(event: String, action: String, root: UUID)] = []
+    fileprivate(set) var startCues: [(action: String, cue: String?, root: UUID)] = []
+    fileprivate(set) var speakerOwnerInvocations = 0
+    // Read-only witnesses at the actual owner: not injected results or another dispatch path.
+    // The frozen intent is observed before setChatAudio; the actual returned outcome follows it.
+    // Proposal by GPT-6.1 Sol.
+    fileprivate(set) var chatAudioInvocations: [(root: UUID, action: String, intent: VoiceChatAudioIntent)] = []
+    fileprivate(set) var chatAudioOutcomes: [(root: UUID, outcome: VoiceChatAudioOutcome)] = []
 }
 #endif
 
@@ -130,11 +204,13 @@ struct CommandFixtureDependencies {
 }
 
 extension GateModel {
-    // nil (nothing constructed) when the process environment no longer validates as the very
-    // profile the construction token was issued for.
+    // nil (nothing constructed) for an absent token or when the process environment no longer
+    // validates as the profile the token was issued for. Optionality permits the negative witness;
+    // it never supplies a default construction or execution mode. — Claude Opus 5.5; GPT-6.1 Sol
     static func commandFixture(_ dependencies: CommandFixtureDependencies,
-                               construction: CommandFixtureConstruction) -> GateModel? {
-        guard let current = try? CommandFixtureProfile.validate(requireFreshReceipt: false),
+                               construction: CommandFixtureConstruction?) -> GateModel? {
+        guard let construction,
+              let current = try? CommandFixtureProfile.validate(requireFreshReceipt: false),
               current == construction.profile, current.derivedPathsOutsideProfile().isEmpty else { return nil }
         var owners = GateModelOwners()
         owners.voiceCalls = dependencies.voiceCalls
@@ -150,7 +226,7 @@ extension GateModel {
         owners.physicalInputCounters = dependencies.physicalInputCounters
         owners.desktopCommands = dependencies.desktopCommands
         owners.commandFixture = construction
-        return GateModel(enableSpotifyControl: false, voice: dependencies.voice, speechModels: dependencies.speechModels,
+        return GateModel(enableSpotifyControl: false, voice: construction.execution.chatAudioVoice ?? dependencies.voice, speechModels: dependencies.speechModels,
             videoBridge: dependencies.videoBridge, listeningAccess: dependencies.listeningAccess,
             spotifyVolumeAccess: dependencies.spotifyVolumeAccess, spotifyAuthorization: dependencies.spotifyAuthorization,
             spotifyMusicAccess: dependencies.spotifyMusicAccess, spotifyMusicBridgeValidator: dependencies.spotifyMusicBridgeValidator,
@@ -256,10 +332,11 @@ extension GateModel {
     }
     private var repeatAppTargets: [UUID: AppCommandCandidate] = [:]
     private var repetitionDetails: [UUID: (String?, String?)] = [:]
+    // OI194: the per-request cuePlayed flags are gone; a root's one start owns its cue, and a
+    // same-root value correction returns to pending without another cue. — Claude Opus 5.5
     private final class SpotifySpokenVolume {
         var value: SpotifyVolumeChoice
         var root: UUID?
-        var cuePlayed = false
         var valid = true
         init(_ value: SpotifyVolumeChoice) { self.value = value }
     }
@@ -268,7 +345,6 @@ extension GateModel {
         var value: CodexSpeed
         let call: VoicePeerCall?
         var root: UUID?
-        var cuePlayed = false
         var valid = true
         init(_ value: CodexSpeed, call: VoicePeerCall?) { self.value = value; self.call = call }
     }
@@ -278,7 +354,6 @@ extension GateModel {
         var value: VolumeAdjustment
         let device: Result<SystemOutputVolume.Device, Error>
         var root: UUID?
-        var cuePlayed = false
         var valid = true
         init(_ value: VolumeAdjustment, readDevice: () throws -> SystemOutputVolume.Device) {
             self.value = value
@@ -291,7 +366,6 @@ extension GateModel {
     private final class SpokenYouTubeVolume {
         var value: VolumeAdjustment
         var root: UUID?
-        var cuePlayed = false
         var valid = true
         init(_ value: VolumeAdjustment) { self.value = value }
     }
@@ -347,13 +421,23 @@ extension GateModel {
             if message != nil || detail != nil { repetitionDetails[root] = (message, detail) }
             if repetitions.finish(id, outcome) { return }
         }
-        let entry = repetition.flatMap { receipts.progress($0.id, requested: $0.requested, completed: $0.completed, phase: phase) }
-            ?? receipts.finish(id, phase)
-        guard let entry else { return }
-        let title = commandTitle(entry.action)
-        let displayTitle = customCommandNames[entry.id] ?? title
+        let entry: SpokenCommandJournal.Entry?
+        if let repetition {
+            entry = receipts.progress(repetition.id, requested: repetition.requested, completed: repetition.completed, phase: phase)
+        } else {
+            entry = receipts.finish(id, phase)
+        }
+        // A missing final write is not permission to retry an action or leave it Running. Only
+        // a started scheduler root can supply missing display metadata. Duplicate teardown of an
+        // ordinary receipt must not overwrite its terminal outcome. Found and fixed by GPT-6.2 Astra.
+        guard let root = repetition?.id ?? entry?.id else { return }
+        defer { customCommandNames[root] = nil }
+        let attempt = repetitions.attempt(root: root)
+        guard let action = entry?.action ?? attempt?.action, let spoken = entry?.at ?? attempt?.spokenAt else { return }
+        let title = commandTitle(action)
+        let displayTitle = customCommandNames[root] ?? title
         let result: String
-        switch phase {
+        switch entry?.phase ?? .unknown {
         case .confirmed: result = "Confirmed"
         case .submitted: result = "Sent"
         case .failedBeforeDispatch: result = "Couldn’t run"
@@ -363,16 +447,67 @@ extension GateModel {
         let count = repetition.map { $0.requested > 1 ? " \($0.completed) of \($0.requested)" : "" } ?? ""
         // Keep built-in repeat totals visible; only custom scripts own the new Finished label.
         // Found and fixed by GPT-6.1 Sol during the affected read. — GPT-6.1 Sol
-        let summary = repetition == nil || entry.action == "customScript"
-            ? (message ?? "\(displayTitle) · \(result)") : "\(title) · \(result)\(count)"
-        if entry.id == latestCommandID {
-            lastCommandMessage = summary
-            lastCommandDetail = detail
+        let summary: String
+        if entry == nil {
+            summary = "\(displayTitle) · \(result)"
+            Diagnostics.shared.record("command.result.persistence_failed", info: ["receipt": root.uuidString, "action": action])
+        } else {
+            summary = repetition == nil || action == "customScript"
+                ? (message ?? "\(displayTitle) · \(result)") : "\(title) · \(result)\(count)"
         }
-        // Only command names, receipt state and stock results belong in the retained log.
-        Diagnostics.shared.record("command.history", numbers: ["spoken_at": entry.at],
-                                  info: ["receipt": entry.id.uuidString, "command": title, "result": result, "summary": entry.action == "customScript" ? "Custom command · \(result)" : summary])
-        if entry.action == "customScript" { customCommandNames[entry.id] = nil }
+        if root == latestCommandID {
+            lastCommandMessage = summary
+            lastCommandDetail = entry == nil ? nil : detail
+        }
+        // Only command names, receipt state and stock results belong in the retained log. OI199: a
+        // root that never started (count refusal, discard, cancellation before transfer) stays in
+        // history but is never restored as Last Command after a restart.
+        var times = ["spoken_at": spoken]
+        times["start_order"] = attempt?.startedAt
+#if DEBUG
+        commandFixtureIsolation?.lifecycle.append(("terminal", action, root))
+#endif
+        Diagnostics.shared.record("command.history", numbers: times,
+                                  info: ["receipt": root.uuidString, "command": title, "result": result, "summary": action == "customScript" ? "Custom command · \(result)" : summary,
+                                         "display": String(attempt != nil)])
+    }
+
+    private func publishRunning(_ root: UUID, attempt: RepeatedCommands.Attempt) {
+        let title = commandTitle(attempt.action)
+        let summary = (customCommandNames[root] ?? title) + " · Running"
+        if latestCommandID == root {
+            lastCommandMessage = summary
+            lastCommandDetail = nil
+            spotifyPermissionReceiptID = nil
+        }
+        Diagnostics.shared.record("command.history", numbers: ["spoken_at": attempt.spokenAt, "start_order": attempt.startedAt],
+            info: ["receipt": root.uuidString, "command": title, "result": "Running",
+                   "summary": attempt.action == "customScript" ? "Custom command · Running" : summary, "display": "true"])
+    }
+
+    // OI194/OI199 (Ethan, 6–7 December 2026): one start per spoken receipt root, run by the
+    // scheduler's claimStart immediately before H Chat tries the action (immediate or queued first
+    // step, an owner's first guarded work edge, or the isolated sink). It takes Last Command,
+    // clears the previous detail, publishes the pending “Running” state, logs the same sanitized
+    // root and original spoken time, then requests the matched cue without waiting. The cue and
+    // pending state mean an attempt started, never success; finishCommand publishes the actual
+    // result, and only for the latest started root. Pending and result publication do not depend
+    // on sound settings. Owning tests: CommandRepetitionTests (start claims),
+    // CommandRegressionIntegrationTests (lifecycle and cue owner per root). UNRUN. — Claude Opus 5.5
+    private func beginSpokenAttempt(_ root: UUID, cue: CommandStartCue?) {
+        guard let attempt = repetitions.attempt(root: root) else { return }
+        latestCommandID = root
+        publishRunning(root, attempt: attempt)
+        let action = attempt.action
+        Diagnostics.shared.record("command.started", info: ["receipt": root.uuidString, "action": action,
+                                                            "cue": cue?.diagnosticLabel ?? "none"])
+#if DEBUG
+        commandFixtureIsolation?.lifecycle.append(("start", action, root))
+        commandFixtureIsolation?.startCues.append((action, cue?.control, root))
+        commandFixtureIsolation?.lifecycle.append(("cue", action, root))
+#endif
+        if action == PhraseSlot.sleepPhrase.rawValue { endFeedback.detectedEnd() } // One End cue per call epoch.
+        if let cue { feedback.play(start: cue, valid: { [weak self] in self?.quitting == false }) }
     }
 
     func openCommandHistory() {
@@ -434,6 +569,7 @@ extension GateModel {
     func reserveSpeech(_ action: String, target: String = "", range: Range<Int>?, discard: Bool = false,
                                finalizedArgument: Bool = false, measuredFinalizationWait: Double = 0, revealHome: Bool = true, serialGroup: String? = nil, repeatCounts: Bool? = nil,
                                revisionCheck: ((Range<Int>) -> Bool)? = nil,
+                               cue: CommandStartCue? = nil, startsAtOwner: Bool = false,
                                onReserved: (UUID) -> Void = { _ in },
                                onAccepted: (UUID) -> Void = { _ in },
                                onAcceptedAt: (UUID, Double) -> Void = { _, _ in },
@@ -447,7 +583,16 @@ extension GateModel {
             Diagnostics.shared.record("command.admission.refused", info: ["action": action, "reason": "words_claimed_by_other_owner"])
             return nil
         }
-        let frozenEnd = range.upperBound <= commandContext.prefixCount ? commandContext.hostEnd(of: range) : nil
+        let measuredEnd = commandContext.hostEnd(of: range)
+        let combinedChat = VoiceAudioPhrase(rawValue: action)?.chatTargetMuted != nil
+        // The combined directional action binds a specific call. Arrival-only fallback clocks
+        // cannot prove that call existed when the words were spoken. Keep other receipts' policy.
+        // Found by GPT-6.2 Astra. Fixed by GPT-6.1 Sol.
+        guard !combinedChat || measuredEnd != nil else {
+            Diagnostics.shared.record("command.admission.refused", info: ["action": action, "reason": "missing_measured_audio_time"])
+            return nil
+        }
+        let frozenEnd = combinedChat || range.upperBound <= commandContext.prefixCount ? measuredEnd : nil
         let freshRange = commandContext.currentRange(range)
         guard frozenEnd != nil || !freshRange.isEmpty else { return nil }
         commandContext.claim(range, action: action)
@@ -487,26 +632,21 @@ extension GateModel {
         do {
             switch try receipts.begin(action, target: target, session: receiptSession, at: spokenAt) {
             case .run(let id):
-                // Ethan saw orange words with no outcome when captured speech expired.
-                // Reuse the normal failed receipt/Last Command path without a dispatch,
-                // cue, repeat reservation or extension of the original audio deadline.
-                // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+                // An expired occurrence retains a failed receipt, never a cue or Last Command.
+                // Found and fixed by GPT-6.2 Astra.
                 if expired {
 #if DEBUG
                     commandFixtureIsolation?.expiredAdmissions.append((action, target, id))
 #endif
-                    latestCommandID = id
                     finishCommand(id, .failedBeforeDispatch)
                     return nil
                 }
                 onReserved(id)
-                latestCommandID = id
-                let title = commandTitle(action)
-                let summary = (customCommandNames[id] ?? title) + " · Heard"
-                lastCommandMessage = summary
-                lastCommandDetail = nil
-                Diagnostics.shared.record("command.history", numbers: ["spoken_at": spokenAt],
-                                          info: ["receipt": id.uuidString, "command": title, "result": "Heard", "summary": action == "customScript" ? "Custom command · Heard" : summary])
+                // OI199: no Last Command takeover or “Heard” at reservation. A root refused by its
+                // count, discarded, cancelled or expired before transfer stays in history only; the
+                // frozen start below claims Last Command when the action is actually attempted.
+                // Found by GPT-6.2 Astra; fixed by Claude Opus 5.5. — Claude Opus 5.5
+                let startCue = cue ?? CommandStartCue.derived(action)
                 var reserving = true
                 var check = revisionCheck
                 if let voice = VoiceAudioPhrase(rawValue: action) {
@@ -520,17 +660,23 @@ extension GateModel {
                 }
                 let step = repetitions.begin(id: id, range: range, repeats: repeatCounts ?? CommandRepetition.enabled(command), requiresTimes: PhraseSlot(rawValue: action)?.isRewind == true || [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue].contains(action), valueArgument: [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue, PhraseSlot.setSpeedPhrase.rawValue].contains(action), discard: discard, command: command,
                     revisionOwner: action, revisionCheck: check, sealedArgument: finalizedArgument && (action == PhraseSlot.showChatPhrase.rawValue || action == PhraseSlot.switchInputPhrase.rawValue),
-                    serialGroup: serialGroup, firstDispatchBefore: dispatchBefore,
+                    serialGroup: serialGroup, firstDispatchBefore: dispatchBefore, spokenAt: spokenAt,
                     onAccepted: { root in
 #if DEBUG
                         commandFixtureIsolation?.schedulerAdmissions.append((action, root))
 #endif
                         onAccepted(root)
                         onAcceptedAt(root, spokenAt)
+                    }, onStart: { [weak self] root in
+                        self?.beginSpokenAttempt(root, cue: startCue)
                     }) { [weak self] step in
 #if DEBUG
-                    if let self, let fixture = self.commandFixtureDispatch {
-                        guard self.repetitions.shouldRun(step) else { self.finishCommand(step, .superseded); return }
+                    if let self, let fixture = self.commandFixtureDispatch, self.commandFixtureUsesSink(for: action) {
+                        // All actions retain the inert sink except the constructor's explicit speaker
+                        // owner capability. Its real queue transfers and starts each participant.
+                        // — Claude Opus 5.5; GPT-6.1 Sol
+                        guard self.transferSpeech(step) else { return }
+                        self.commandFixtureIsolation?.lifecycle.append(("sink", action, id))
                         fixture(action, target, id)
                         self.finishCommand(step, .submitted)
                         return
@@ -540,6 +686,8 @@ extension GateModel {
                     Task { @MainActor [weak self] in
                         guard let self else { return }
                         guard !self.quitting, !self.commandAvailability.disabledIDs.contains(command), self.repetitions.shouldRun(step) else { self.finishCommand(step, .superseded); return }
+                        // A queued first step starts after these rechecks; repeats never start again.
+                        if !startsAtOwner, !self.transferSpeech(step) { return }
                         repeatAction(step)
                     }
                 }
@@ -548,8 +696,11 @@ extension GateModel {
                     finishCommand(id, .failedBeforeDispatch, detail: "Use a repeat count from 1 to 100.")
                 }
 #if DEBUG
-                if commandFixtureDispatch != nil { return nil } // The isolated sink owns the first dispatch too.
+                if commandFixtureUsesSink(for: action) { return nil } // The sink also owns its first dispatch.
 #endif
+                // The caller runs a returned step immediately, so it starts here, once. An owner with
+                // its own queue or work edge (app, output, Voice audio, saved command) claims it there.
+                if let step, !startsAtOwner, !transferSpeech(step) { return nil }
                 return step
             case .covered: return nil
             }
@@ -559,6 +710,13 @@ extension GateModel {
             return nil
         }
     }
+    // All attempt owners use this same admission check, including the isolated test sink.
+    // A denied transfer must settle its active step and never fall through to the sender.
+    private func transferSpeech(_ step: UUID) -> Bool {
+        guard repetitions.transfer(step) else { finishCommand(step, .superseded); return false }
+        return true
+    }
+
     private func showHomeForDetectedPhrase() {
         guard bringHomeForward, !quitting else { return }
         let requested = phraseWindow.show()
@@ -593,6 +751,7 @@ extension GateModel {
                 startVoiceAudio(batch)
                 return
             }
+            guard transferSpeech(receipt) else { return }
             let shortcut: HChatShortcutAction
             switch action {
             case .muteMicrophone: shortcut = .muteMicrophone
@@ -615,6 +774,7 @@ extension GateModel {
     // Moved without changing its current/previous-chat policy. — GPT-6.1 Sol
     private func repeatShowVoice(receipt id: UUID) {
         guard !quitting, showVoiceTask == nil else { finishCommand(id, .superseded); return }
+        guard transferSpeech(id) else { return }
         showVoiceTask = Task { [weak self] in
             let outcome = await ShowVoiceCommand.perform(valid: { [weak self] in
                 self?.quitting == false && self?.repetitions.shouldRun(id) == true
@@ -631,7 +791,9 @@ extension GateModel {
                 self.desktopCommandStatus = outcome.message
                 self.desktopStatusRequiresInactiveVoice = outcome == .inactive
             }
-            if outcome.didOpen, self.repetitions.isFirst(id) { self.feedback.play(PhraseSlot.showVoicePhrase.cue) }
+            // OI194/OI199: cued and shown as Running at its start, before resolution. An accepted
+            // open stays Sent (no independent panel readback); a missing target is Couldn’t run
+            // with this outcome's detail; only the latest started root updates Last Command.
             Diagnostics.shared.record("voice.show", info: ["outcome": outcome.rawValue])
         }
     }
@@ -639,7 +801,9 @@ extension GateModel {
         guard !quitting, repetitions.shouldRun(id) else { finishCommand(id, .superseded); return }
         let choice = request.value
         Task { [weak self] in
-            guard let self, !self.quitting, request.valid, self.repetitions.shouldRun(id) else { return }
+            guard let self, !self.quitting, request.valid, self.repetitions.shouldRun(id) else {
+                self?.finishCommand(id, .superseded); return
+            }
             do {
                 let actual: Int
                 let permission = self.repetitions.dispatchPermission(for: id)
@@ -654,10 +818,6 @@ extension GateModel {
                 }
                 self.finishCommand(id, .confirmed,
                                    detail: "Spotify volume · \(actual)%")
-                if request.valid, request.value == choice, !request.cuePlayed {
-                    request.cuePlayed = true
-                    self.feedback.play(PhraseSlot.spotifyVolumePhrase.cue)
-                }
                 Diagnostics.shared.record("spotify.volume.command", numbers: ["actual": Double(actual)])
             } catch {
                 let detail: String
@@ -699,10 +859,6 @@ extension GateModel {
                     && self.commandAvailability.isEnabled(.setSpeedPhrase) && self.repetitions.shouldRun(id)
             })
             self.finishCommand(id, result.succeeded ? .confirmed : .unknown, detail: result.message)
-            if result.succeeded, request.valid, request.value == speed, !request.cuePlayed {
-                request.cuePlayed = true
-                self.feedback.play(PhraseSlot.setSpeedPhrase.cue)
-            }
             Diagnostics.shared.record("voice.speed.command", info: ["requested": speed.relayValue, "status": result.status])
         }
     }
@@ -720,15 +876,11 @@ extension GateModel {
             case .rejected, .unavailable, .unsupported, .unchanged: phase = .failedBeforeDispatch
             default: phase = .unknown
             }
-            let confirmed = phase == .confirmed
             let message = YouTubeVolumeReply.summary(outcome)
             self.finishCommand(id, phase, message: message)
             self.videoCommandStatus = message
             // Stage only: mode and stock outcome, never the spoken words.
             Diagnostics.shared.record("video.volume.result", info: ["mode": adjustment.isRelative ? "relative" : "absolute", "outcome": outcome.diagnostic])
-            if confirmed, request.valid, request.value == adjustment, !request.cuePlayed {
-                request.cuePlayed = true; self.feedback.play(PhraseSlot.youtubeVolumePhrase.cue)
-            }
         }
     }
 
@@ -751,9 +903,6 @@ extension GateModel {
                     throw SystemOutputVolume.OperationFailure(underlying: SystemOutputVolume.Failure.unconfirmed, beforeDispatch: false)
                 }
                 self.finishCommand(id, .confirmed, detail: "Output volume · \(percent)% · \(device.name)")
-                if request.valid, request.value == volume, !request.cuePlayed {
-                    request.cuePlayed = true; self.feedback.play(PhraseSlot.outputVolumePhrase.cue)
-                }
                 Diagnostics.shared.record("output.volume.command", numbers: ["requested": Double(volume.amount)], info: ["mode": volume.isRelative ? "relative" : "absolute"])
             } catch {
                 let failure = error as? SystemOutputVolume.OperationFailure
@@ -1126,7 +1275,6 @@ extension GateModel {
         let requested = revealLiveTranscription()
         finishCommand(receipt, requested ? .submitted : .failedBeforeDispatch,
                       detail: requested ? "Requested H Chat at Live transcription." : "Open H Chat from the menu bar, then try again.")
-        if requested, repetitions.isFirst(receipt) { feedback.play(PhraseSlot.showTranscriptionPhrase.cue) }
     }
     // A named request carries its entry's private ID. The bare phrase keeps the 3 December
     // destination. Both use the same guarded selector and readback. — Claude Opus 5.5
@@ -1151,7 +1299,6 @@ extension GateModel {
         Diagnostics.shared.record("input.command.result", info: ["outcome": String(describing: outcome),
             "source": microphone != nil ? "named" : switchInputUseCommandMicrophone ? "command_microphone" : "configured",
             "fallback": String(selection.fallback)])
-        if outcome == .confirmed, repetitions.isFirst(receipt) { feedback.play(PhraseSlot.switchInputPhrase.cue) }
     }
     func selectConfiguredInput(microphone: String? = nil, valid: () -> Bool) -> SystemInputSwitch.Outcome {
         selectInput(microphone: microphone, valid: valid).outcome
@@ -1183,7 +1330,7 @@ extension GateModel {
     private func requestShowChat(_ request: ShowChatPhrase.Request) {
         guard !quitting else { return }
         guard showChatTask == nil else {
-            if let id = reserveSpeech(PhraseSlot.showChatPhrase.rawValue, target: request.query, range: request.range, finalizedArgument: true,
+            if let id = reserveSpeech(PhraseSlot.showChatPhrase.rawValue, target: request.query, range: request.range, finalizedArgument: true, startsAtOwner: true,
                 repeatAction: { [weak self] step in self?.finishCommand(step, .failedBeforeDispatch) }) {
                 finishCommand(id, .failedBeforeDispatch, detail: "A chat search is already running. Try again when it finishes.")
             }
@@ -1198,7 +1345,7 @@ extension GateModel {
         // Claim at the real accepted speech frame, before asynchronous catalogue work.
         // The existing app-command argument adjustment handles a later count resolution
         // even after recognition has reset its text. — GPT-6.1 Sol
-        guard let id = reserveSpeech(PhraseSlot.showChatPhrase.rawValue, target: request.query, range: request.range, finalizedArgument: true,
+        guard let id = reserveSpeech(PhraseSlot.showChatPhrase.rawValue, target: request.query, range: request.range, finalizedArgument: true, startsAtOwner: true,
             onAccepted: { _ in input = readPhysicalInputCounters() },
             repeatAction: { [weak self] step in
                 guard let input else { return }
@@ -1218,9 +1365,11 @@ extension GateModel {
             guard let root = repetitions.root(for: id), let target = showChatTargets[root] else {
                 finishCommand(id, .superseded); return
             }
+            guard transferSpeech(id) else { return }
             repeatShowChat(target, receipt: id)
             return
         }
+        guard transferSpeech(id) else { return }
 #if DEBUG
         if hasCommandFixtureHome, let refuse = commandFixtureRefuseChat {
             refuse()
@@ -1281,7 +1430,6 @@ extension GateModel {
             self.finishCommand(receipt, result.confirmed ? .confirmed : (result.dispatched ? .unknown : .failedBeforeDispatch), detail: result.message)
             self.desktopCommandStatus = result.message
             self.desktopStatusRequiresInactiveVoice = false
-            if result.confirmed, self.repetitions.isFirst(receipt) { self.feedback.play(PhraseSlot.showChatPhrase.cue) }
         }
     }
     private func cancelShowChat() {
@@ -1294,8 +1442,8 @@ extension GateModel {
     private var outputVolumeDetector = OutputCommandVolumePhrase()
     private var speedDetector = ChatSpeedPhrase()
     private var youtubeVolumeDetector = VolumeCommandPhrase()
-    // Near-miss feedback only (VolumeCommandGrammar.unclaimedAmount): Home and command history
-    // say “Not run” for a finalized volume amount whose configured prefix wasn't heard. There is
+    // Near misses stay in history only. An amount without a configured prefix never
+    // replaces Ethan’s Last Command, which belongs to actual attempts. There is
     // no receipt, cue, repeat reservation or volume action, and the retained log keeps fixed
     // labels and a word count, never the heard words. Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
     private var reportedVolumeNearMiss: (context: UUID, words: [String])?
@@ -1318,11 +1466,10 @@ extension GateModel {
         guard reportedVolumeNearMiss.map({ $0.context == transcriptBatchID && $0.words == heard }) != true else { return }
         reportedVolumeNearMiss = (transcriptBatchID, heard)
         let summary = "Volume · Not run"
-        lastCommandMessage = summary
-        lastCommandDetail = "Heard a volume amount without “\(mains.first ?? PhraseSlot.outputVolumePhrase.defaultText)”. That change wasn’t run."
         Diagnostics.shared.record("volume.phrase.near_miss", numbers: ["left_words": Double(miss.lowerBound)],
                                   info: ["decision": "prefix_not_heard"])
-        Diagnostics.shared.record("command.history", info: ["command": "Volume", "result": "Not run", "summary": summary])
+        // OI199: a near-miss note is retained in history but never restored as Last Command.
+        Diagnostics.shared.record("command.history", info: ["command": "Volume", "result": "Not run", "summary": summary, "display": "false"])
     }
     private var dotPhraseDetectors = CommandPhraseDetectors<DotCallCommand.Action>()
     private var dotTasks: [UUID: Task<DotCallCommand.Result, Never>] = [:]
@@ -1351,9 +1498,6 @@ extension GateModel {
             let phase: SpokenCommandJournal.Phase = result.confirmed ? .confirmed : (result.submitted ? .submitted : (result.beforeDispatch ? .failedBeforeDispatch : .unknown))
             self.finishCommand(id, phase, detail: result.message)
             Diagnostics.shared.record("dot.command.completed", info: ["action": action.rawValue, "status": result.status, "state": result.state.rawValue])
-            if (result.status == "confirmed" || result.submitted), self.repetitions.isFirst(id) {
-                self.feedback.play(action == .start ? PhraseSlot.callDotPhrase.cue : PhraseSlot.hangUpDotPhrase.cue)
-            }
         }
     }
     private var showVoiceTask: Task<Void, Never>?
@@ -1760,6 +1904,7 @@ extension GateModel {
             let isolation = fixture.isolation
             isolation.armedAtConstruction = true
             commandFixtureDispatch = fixture.sink
+            commandFixtureExecution = fixture.execution
             commandFixtureIsolation = isolation
             // Astra r10 pre-reservation finding: the output-volume handler reads the device before
             // reserveSpeech, so the denied read is installed here, on the constructor path, not later.
@@ -1812,6 +1957,10 @@ extension GateModel {
                 self.showChatTargets[progress.id] = nil
             } else {
                 _ = self.receipts.progress(progress.id, requested: progress.requested, completed: progress.completed, phase: .attempted)
+                if progress.reopened, let attempt = self.repetitions.attempt(root: progress.id) {
+                    self.repetitionDetails[progress.id] = nil
+                    self.publishRunning(progress.id, attempt: attempt)
+                }
             }
         }
         // R10: an injected app/zoom/media owner replaces the lazy live default before
@@ -2037,18 +2186,56 @@ extension GateModel {
         notificationHUD.onOpenChat = { [weak self] event in
             Task { @MainActor [weak self] in _ = await self?.notificationReplies.openPresentedOrigin(event: event) }
         }
-        notificationReplies.acceptedControl = { [weak self] in self?.feedback.play(command: $0.feedbackCommand) }
-        notificationReplies.outcome = { [weak self] event, phase, reason, first in
-            guard let self else { return }
-            if first { self.latestCommandID = event }
-            let title = [.waiting, .composing].contains(phase) && !self.notificationReplies.canUseSpokenReply(event: event)
-                ? "Type reply" : NotificationReplyHUDContent.statusTitle(phase, reason: reason)
-            let summary = "Notification reply · " + title
-            if self.latestCommandID == event {
+        // OI199 (Ethan, 7 December 2026): Last Command shows an action when it starts being
+        // attempted. For Notification Reply that is a genuinely accepted Reply, End, Cancel or
+        // Stop control (its own coordinator, outside the speech journal, typed controls included);
+        // an offered notification no longer takes the row merely by being presented. The cue plays
+        // once per accepted control; later phases of that event then update the row until a newer
+        // command starts. Owning tests: NotificationReplyIntegrationTests. UNRUN. — Claude Opus 5.5
+        notificationReplies.acceptedControl = { [weak self] control, event in
+            guard let self, let attempt = self.notificationReplies.controlAttempt(event: event, control: control) else { return }
+            if control != .reply, let reply = self.notificationReplies.controlAttempt(event: event, control: .reply) {
+                // Reply's composition admission really happened, including Reply + End in one
+                // recognition frame. Its result has its own receipt, never the transport event.
+                Diagnostics.shared.record("command.history", numbers: ["spoken_at": reply.startedAt, "start_order": reply.startedAt],
+                    info: ["receipt": reply.id.uuidString, "notification_event": event.uuidString, "command": NotificationReplyControl.reply.title,
+                           "result": "Confirmed", "summary": NotificationReplyControl.reply.title + " · Confirmed", "display": "true"])
+            }
+            self.latestCommandID = attempt.id
+            let summary = control.title + " · Running"
+            self.lastCommandMessage = summary
+            self.lastCommandDetail = nil
+            Diagnostics.shared.record("command.history", numbers: ["spoken_at": attempt.startedAt, "start_order": attempt.startedAt],
+                info: ["receipt": attempt.id.uuidString, "notification_event": event.uuidString, "command": control.title,
+                       "result": "Running", "summary": summary, "display": "true"])
+            self.feedback.play(command: control.feedbackCommand)
+        }
+        notificationReplies.commandOutcome = { [weak self] attempt, phase, reason, released in
+            guard let self, self.notificationReplies.controlAttempt(event: attempt.event, control: attempt.control)?.id == attempt.id else { return }
+            let result: String
+            let detail: String
+            if attempt.control == .stop || attempt.control == .cancel {
+                result = released.map { $0 ? "Confirmed" : "Result unconfirmed" } ?? "Running"
+                detail = released == nil ? NotificationReplyHUDContent.statusTitle(phase, reason: reason) : result
+            } else {
+                switch phase {
+                case .preparing, .announcing, .waiting, .composing, .releasing: result = "Running"
+                case .queued: result = "Result unconfirmed"
+                case .delivered: result = "Confirmed"
+                case .cancelled, .unavailable: result = NotificationReplyHUDContent.unconfirmedDelivery(reason) ? "Result unconfirmed" : "Couldn’t run"
+                }
+                detail = [.waiting, .composing].contains(phase) && !self.notificationReplies.canUseSpokenReply(event: attempt.event)
+                    ? "Type reply" : NotificationReplyHUDContent.statusTitle(phase, reason: reason, replyAccepted: true)
+            }
+            let summary = attempt.control.title + " · " + detail
+            let shown = self.latestCommandID == attempt.id
+            if shown {
                 self.lastCommandMessage = summary
                 self.lastCommandDetail = nil
             }
-            Diagnostics.shared.record("command.history", info: ["receipt": event.uuidString, "command": "Notification reply", "result": phase.rawValue, "summary": summary])
+            Diagnostics.shared.record("command.history", numbers: ["spoken_at": attempt.startedAt, "start_order": attempt.startedAt],
+                info: ["receipt": attempt.id.uuidString, "notification_event": attempt.event.uuidString, "command": attempt.control.title,
+                       "result": result, "summary": summary, "display": "true"])
         }
 #if DEBUG
         if commandFixtureIsolation != nil {
@@ -2186,7 +2373,6 @@ extension GateModel {
                 guard let self, !self.quitting else { return }
                 self.observedVoicePresence = state.presence
                 if state.presence == .active, self.desktopStatusRequiresInactiveVoice {
-                    if self.lastCommandDetail == ShowVoiceCommand.Outcome.inactive.message { self.lastCommandDetail = nil }
                     self.desktopCommandStatus = nil
                 }
                 self.receiptSession = state.presence == .active ? state.callIdentifier?.lowercased() : nil
@@ -2273,28 +2459,36 @@ extension GateModel {
             guard let self, !self.quitting else { return }
             self.lastEvent = outcome.summary(for: command)
             self.videoCommandStatus = outcome.summary(for: command)
-            if outcome.confirms(command) { if self.repetitions.isFirst(receipt ?? UUID()) { self.feedback.play(requested.slot.cue) } }
+            // OI194: a spoken root's cue played at its start (the requested slot); confirmation is
+            // this result. Unspoken requests (receipt nil) keep their confirmed-state cue.
+            if receipt == nil, outcome.confirms(command) { self.feedback.play(requested.slot.cue) }
         }
     }
     func refreshVideoBridge() { if !quitting { videoBridge.refresh() } }
     // One shortcut pair to the frontmost app. Reports dispatch, not whether the app zoomed.
     private func requestZoom(_ direction: ZoomDirection, range: Range<Int>, pid: pid_t?, receipt: UUID? = nil) {
         guard !quitting else { finishCommand(receipt, .superseded); return }
-        guard let id = receipt ?? reserveSpeech(direction.slot.rawValue, range: range,
+        guard let id = receipt ?? reserveSpeech(direction.slot.rawValue, range: range, startsAtOwner: true,
             repeatAction: { [weak self] id in self?.requestZoom(direction, range: range, pid: pid, receipt: id) }) else { return }
         // Like history navigation, repeats belong to the app that heard the original
         // command. Never refocus it or redirect later shortcuts. — GPT-6.2 Astra
         guard let pid, pid > 0 else { finishCommand(id, .superseded); return }
-        let result = desktopCommands.zoom(direction, expectedPID: pid) { if repetitions.isFirst(id) { feedback.play(direction.slot.cue) } } // Only once the keys are sent.
+        guard transferSpeech(id) else { return }
+        let result = desktopCommands.zoom(direction, expectedPID: pid) // OI194: cued at its start.
         finishCommand(id, result.diagnostic == "sent" ? .submitted : .failedBeforeDispatch, detail: result.message)
         Diagnostics.shared.record("desktop.zoom", info: ["direction": direction.rawValue, "outcome": result.diagnostic])
         if let message = result.message { desktopCommandStatus = message }
     }
     private func requestSpeakerOutput(_ output: String, range: Range<Int>, receipt: UUID? = nil) {
         guard !quitting else { finishCommand(receipt, .superseded); return }
-        guard let id = receipt ?? reserveSpeech("speakerOutput", target: output.lowercased(), range: range,
+        guard let id = receipt ?? reserveSpeech("speakerOutput", target: output.lowercased(), range: range, startsAtOwner: true,
             repeatAction: { [weak self] id in self?.requestSpeakerOutput(output, range: range, receipt: id) }) else { return }
-        if commandFixtureRefuses("speakerOutput") { finishCommand(id, .failedBeforeDispatch); return } // R10 effect edge.
+#if DEBUG
+        let speakerOwner = commandFixtureIsolation != nil && commandFixtureExecution.ownsSpeakerOutput(HomeCommand.speakerOutput.id)
+#else
+        let speakerOwner = false
+#endif
+        if !speakerOwner, commandFixtureRefuses("speakerOutput") { finishCommand(id, .failedBeforeDispatch); return } // R10 effect edge.
         guard !switchingSpeakerOutput || speakerOutputTask != nil else {
             finishCommand(id, .failedBeforeDispatch, detail: "Another output command is still running.")
             return
@@ -2302,36 +2496,66 @@ extension GateModel {
         // Freeze the saved action at admission; a later settings edit cannot turn
         // queued speech into a different script. — GPT-6.1 Sol
         let command = speakerOutputSettings.destinations.first { $0.output.trimmingCharacters(in: .whitespacesAndNewlines) == output }?.command
+        // An in-flight join is an attempt now. A waiting join starts only if it survives to
+        // selection. A refused late join must not replace a different waiting destination.
+        if speakerQueue.joinsSelection(output, command: command), !transferSpeech(id) { return }
         for superseded in speakerQueue.enqueue(output, command: command, receipt: id) { finishCommand(superseded, .superseded) }
         guard speakerOutputTask == nil else { return }
         speakerOutputStatus = "Switching speakers…"
         switchingSpeakerOutput = true
         speakerOutputTask = Task {
             while let request = speakerQueue.active {
-                let admitted = request.receipts.filter { repetitions.root(for: $0) == nil || repetitions.shouldRun($0) }
-                guard !admitted.isEmpty else {
-                    for receipt in speakerQueue.finished() { finishCommand(receipt, .superseded) }
+                // Exclude each expired or cancelled receipt from the common outcome. A matching
+                // occurrence arriving during the await joins once above, without another select.
+                // Found and fixed by GPT-6.2 Astra.
+                let admitted = request.receipts.filter { id in
+                    guard !quitting, !commandAvailability.disabledIDs.contains(HomeCommand.speakerOutput.id) else {
+                        finishCommand(id, .superseded)
+                        return false
+                    }
+                    return transferSpeech(id)
+                }
+                speakerQueue.beginSelection(participants: admitted)
+                guard let participant = admitted.first else {
+                    _ = speakerQueue.finished()
                     continue
                 }
                 let started = Diagnostics.now
-                let first = request.receipts[0].uuidString
+                let first = participant.uuidString
                 // Device names can be personal. The saved destination UUID identifies the output
                 // across the request and completion without copying its name into diagnostics.
                 let destination = speakerOutputSettings.destinations.first { $0.output.trimmingCharacters(in: .whitespacesAndNewlines) == request.output }?.id.uuidString ?? "unknown"
                 Diagnostics.shared.record("speaker.output.requested", info: ["receipt": first, "destination": destination])
                 let expires = admitted.compactMap { repetitions.dispatchDeadline(for: $0) }.max()
-                let outcome = await Task.detached { SpeakerOutput.select(request.output, command: request.command, dispatchBefore: expires) }.value
+                let outcome = await selectSpeakerOutputForOwner(request.output, command: request.command, dispatchBefore: expires)
                 for receipt in speakerQueue.finished() { finishCommand(receipt, outcome.phase, detail: outcome.message) }
                 Diagnostics.shared.record("speaker.output.completed", numbers: ["elapsed_ms": (Diagnostics.now - started) * 1000],
                                           info: ["verified": String(outcome.verified), "receipt": first, "destination": destination])
-                if !quitting {
-                    speakerOutputStatus = outcome.message; lastEvent = outcome.message
-                    if outcome.verified, request.receipts.contains(where: { repetitions.isFirst($0) }) { feedback.play(command: .speakerOutput) }
-                }
+                if !quitting { speakerOutputStatus = outcome.message; lastEvent = outcome.message }
             }
             speakerOutputTask = nil
             switchingSpeakerOutput = false
         }
+    }
+    // The same queue reaches this final effect edge in production and owner fixtures. A fixture
+    // must hold its validated typed capability; a missing mode/boundary is a counted refusal, never
+    // native routing, a helper process or a configured script. The ordinary Release edge is unchanged.
+    // — GPT-6.1 Sol
+    private func selectSpeakerOutputForOwner(_ output: String, command: SpeakerDestinationCommand?,
+                                             dispatchBefore: Double?) async -> SpeakerSwitchOutcome {
+#if DEBUG
+        if commandFixtureDispatch != nil || commandFixtureIsolation != nil {
+            guard let isolation = commandFixtureIsolation,
+                  case .speakerOutputOwner(let select) = commandFixtureExecution else {
+                if let isolation = commandFixtureIsolation { isolation.refusedEffects.append("speakerOutput.selector") }
+                else { commandFixtureUnarmedEdges += 1 }
+                return .failure("Fixture speaker selector refused.", beforeDispatch: true)
+            }
+            isolation.speakerOwnerInvocations += 1
+            return await select(output, command, dispatchBefore)
+        }
+#endif
+        return await Task.detached { SpeakerOutput.select(output, command: command, dispatchBefore: dispatchBefore) }.value
     }
     // Agent actions and speech share the existing output transaction indicator;
     // a control script cannot race a spoken route change. — GPT-6.1 Sol
@@ -2359,14 +2583,15 @@ extension GateModel {
     }
     private func requestHistory(_ direction: HistoryNavigation.Direction, range: Range<Int>, pid: pid_t?, receipt: UUID? = nil) {
         guard !quitting else { finishCommand(receipt, .superseded); return }
-        guard let id = receipt ?? reserveSpeech(direction.slot.rawValue, range: range,
+        guard let id = receipt ?? reserveSpeech(direction.slot.rawValue, range: range, startsAtOwner: true,
             repeatAction: { [weak self] id in self?.requestHistory(direction, range: range, pid: pid, receipt: id) }) else { return }
-        let sent = pid.map { sendHistory(direction, expectedPID: $0, valid: {
+        guard let pid, pid > 0 else { finishCommand(id, .failedBeforeDispatch); return }
+        guard transferSpeech(id) else { return }
+        let sent = sendHistory(direction, expectedPID: pid, valid: {
             self.repetitions.dispatchDeadline(for: id).map { Diagnostics.now <= $0 } != false
-        }) } ?? false
+        })
         finishCommand(id, sent ? .submitted : .failedBeforeDispatch,
             detail: sent ? direction.slot.settingsTitle + " sent to the active app." : "Couldn’t send navigation to the same active app.")
-        if sent, repetitions.isFirst(id) { feedback.play(direction.slot.cue) }
     }
     func sendNextTrack() -> HControlOutcome {
         spotifyVolume.videoMusicGate.invalidate()
@@ -2378,7 +2603,7 @@ extension GateModel {
         guard let id = receipt ?? reserveSpeech(slot.rawValue, range: range ?? (slot == .nextTrackPhrase ? nextTrackDetector.acceptedRange : musicPhraseDetector.acceptedRange),
             repeatAction: { [weak self] id in self?.requestMusic(slot, receipt: id) }) else { return }
         spotifyVolume.videoMusicGate.invalidate()
-        let result = desktopCommands.toggleCurrentMedia(nextTrack: slot == .nextTrackPhrase) { if repetitions.isFirst(id) { feedback.play(slot.cue) } }
+        let result = desktopCommands.toggleCurrentMedia(nextTrack: slot == .nextTrackPhrase) // OI194: cued at its start.
         finishCommand(id, result.diagnostic == "sent" ? .submitted : .failedBeforeDispatch, detail: result.message)
         Diagnostics.shared.record("media.play_pause", info: ["phrase_slot": slot.rawValue, "outcome": result.diagnostic])
         if let message = result.message { lastEvent = message; desktopCommandStatus = message }
@@ -2419,6 +2644,7 @@ extension GateModel {
             guard let id = receipt ?? reserveSpeech("app", target: target, range: candidate.wordRange,
                 measuredFinalizationWait: candidate.measuredNameWait,
                 revisionCheck: { [weak self] range in self?.appCommandDetector.permitsRepeat(in: range, original: candidate) == true },
+                cue: .slot(candidate.kind.slot), startsAtOwner: true,
                 repeatAction: { [weak self] id in
                     guard let self else { return }
                     let root = self.repetitions.root(for: id) ?? id
@@ -2447,13 +2673,14 @@ extension GateModel {
                     self.finishCommand(id, .superseded); continue
                 }
                 let dispatchedAt = Diagnostics.now
-                // The cue marks an accepted switch/open request, before front-app confirmation.
-                // Ordinary speech, unresolved names and cancelled work stay silent.
+                // OI194/OI199: the app queue's first guarded work edge. A queued, over-capacity or
+                // cancelled request never started; this one starts (Switch or Open cue, frozen at
+                // reservation) before resolution and activation, whose failure is its visible result.
+                // Ordinary speech never reaches here; the catalogue already matched an exact name.
+                guard self.transferSpeech(id) else { continue }
                 let result = await self.desktopCommands.perform(candidate, spellings: self.appNameSpellings, valid: {
                     !self.quitting && self.desktopCommandGeneration == token && self.repetitions.shouldRun(id)
-                }) {
-                    if !self.quitting, self.desktopCommandGeneration == token, self.repetitions.isFirst(id) { self.feedback.play(candidate.kind.slot.cue) }
-                }
+                })
                 guard !Task.isCancelled, self.desktopCommandGeneration == token else { self.finishCommand(id, .unknown); return }
                 let phase: SpokenCommandJournal.Phase
                 switch result.diagnostic {
@@ -2823,7 +3050,9 @@ extension GateModel {
     }
 
     func saveCustomCommand(_ command: CustomScriptPhrases.Command, at index: Int?,
-                           replacing expected: [CustomScriptPhrases.Command]) throws {
+                           replacing expected: [CustomScriptPhrases.Command],
+                           sound: FeedbackSounds.CustomSoundEdit? = nil) throws {
+        guard sound == nil || sound?.identity == command.soundIdentity else { throw CustomScriptPhrases.ConfigError.changed }
         guard customCommands == expected else { throw CustomScriptPhrases.ConfigError.changed }
         var updated = expected
         if let index {
@@ -2845,6 +3074,9 @@ extension GateModel {
             throw error
         }
         loadCustomScriptPhrases()
+        // Commit only the explicit, identity-bound sound draft after the existing validated
+        // command-file transaction succeeds. Cancel and every throwing path leave it untouched.
+        sound?.commit()
     }
 
     // Removes one saved command after the same stale-editor check. Its script file is untouched.
@@ -2938,6 +3170,7 @@ extension GateModel {
         // Found and fixed by GPT-6.1 Sol; detector repair by Claude Opus 5.5. — GPT-6.1 Sol
         let step = reserveSpeech("customScript", target: target, range: utterance.wordRange,
             finalizedArgument: true, revealHome: false, serialGroup: "customScripts", repeatCounts: false,
+            cue: .custom(command.soundIdentity), startsAtOwner: true,
             onReserved: { [weak self] id in self?.customCommandNames[id] = command.name },
             repeatAction: { [weak self] step in self?.executeCustomScript(command, utterance: utterance, receipt: step) })
         if let step { executeCustomScript(command, utterance: utterance, receipt: step) }
@@ -2951,6 +3184,10 @@ extension GateModel {
         }
         if commandFixtureRefuses("customScript") { finishCommand(receipt, .failedBeforeDispatch); return }
         let root = repetitions.root(for: receipt) ?? receipt
+        // OI194/OI199: the saved command's work edge, after its admission, freshness and
+        // one-process checks. Its start shows “<name> · Running” and requests its own cue (custom
+        // identity, aliases shared) before the launch; a launch failure is its visible result.
+        guard transferSpeech(receipt) else { return }
         do {
             customScript = try command.launch { [weak self] status in
                 Task { @MainActor [weak self] in
@@ -2970,11 +3207,6 @@ extension GateModel {
             repetitions.didDispatch(receipt)
             runningCustomScript = true
             lastEvent = "Running: \(command.name)"
-            if latestCommandID == root {
-                lastCommandMessage = "\(command.name) · Running"
-                lastCommandDetail = nil
-            }
-            feedback.play(custom: command.soundIdentity, valid: { [weak self] in self?.quitting == false })
             Diagnostics.shared.record("custom_script.started", info: ["receipt": root.uuidString])
         } catch {
             lastEvent = "Couldn't run \(command.name). Check its script and working folder in Custom Commands."
@@ -3135,6 +3367,9 @@ extension GateModel {
         refreshPermissions()
     }
     func previewSound(_ cue: FeedbackSounds.Cue) { feedback.sample(cue) }
+    func previewCustomSound(_ identity: CustomCommandSound.Identity) -> Task<Void, Never> {
+        feedback.sample(custom: identity)
+    }
     var speechCheckUnavailableReason: String? {
         if checkingSpeech { return "Checking recorded speech locally…" }
         if busy || quitting { return "Available when the current action finishes." }
@@ -3548,7 +3783,8 @@ extension GateModel {
         busy = true
         // Acknowledge the request before scheduling Voice work. The sound does
         // not mean Codex connected, and the busy reservation prevents reentry.
-        feedback.play(PhraseSlot.wakePhrase.cue)
+        // OI194: a spoken Wake (receipt) already played this cue at its start.
+        if receipt == nil { feedback.play(PhraseSlot.wakePhrase.cue) }
         // A repeated wake may reuse the current call. Finish its previous
         // opening first; an unpublished reuse buffer must not strand that file.
         finishStartupSpeech(preserveRequested: true)
@@ -4071,8 +4307,8 @@ extension GateModel {
             repetitions.cancelPending()
             guard let id = reserveSpeech("sleepPhrase", range: endPhrase.acceptedRange,
                 repeatAction: { [weak self] id in self?.manualMute(feedbackAlreadyPlayed: true, force: true, receipt: id) }) else { return }
-            endFeedback.detectedEnd()
-            feedback.play(PhraseSlot.sleepPhrase.cue)
+            // OI194: its start (inside reserveSpeech) already played the End cue at recognition and
+            // marked this call epoch, so the native End observer does not repeat it.
             if busy { manualMute(feedbackAlreadyPlayed: true, receipt: id) }
             else {
                 voiceTask = Task { await muteVoice(event: "Heard \(spokenEndPhrase)", feedbackAlreadyPlayed: true, receipt: id) }
@@ -4087,7 +4323,7 @@ extension GateModel {
             embeddedCommands: [.pause, .play], utteranceEnded: utteranceEnded, onDecision: { command, decision in
                 Diagnostics.shared.record("video.phrase.evaluated", info: ["action": command.rawValue, "decision": decision])
             })
-        let lastPlayback = videoCommands.lastIndex { $0.command.setsPlaybackState }
+        let playbackCommands = videoCommands.map(\.command)
         for (index, accepted) in videoCommands.enumerated() {
             // Freeze this occurrence's duration for every admitted repeat. A spoken
             // amount does not edit the saved bare-phrase default. — GPT-6.1 Sol
@@ -4100,16 +4336,24 @@ extension GateModel {
             // detector held this unresolved amount. Pause, Play and the fixed seeks never wait
             // for an argument, and the captured frame's horizon is unchanged. — Claude Opus 5.5
             let wait = accepted.command == .rewind ? videoPhraseDetectors.finalizationWait(.rewind, range: accepted.range) : 0
+            // REGRESSION PV-02 / PV-OPP (OI194 batch): decide the retained opposite-direction
+            // last-wins policy BEFORE the reservation, so the immediate, queued-first and isolated
+            // sink paths agree and a superseded occurrence never starts, cues or reaches a player.
+            // Formerly checked only after the sink or a queued first step had already run, and it
+            // also dropped an earlier SAME-direction occurrence. Two distinct Pause Video
+            // occurrences now each reach the player; Pause then Play still leaves only Play. The
+            // superseded occurrence keeps its claimed words and one superseded receipt (discard),
+            // so a republished frame cannot replay it. Rewinds stay independent. Owning tests:
+            // VideoBridgeTests (same and opposite direction), CommandRegressions PV-02. UNRUN.
+            // — Claude Opus 5.5
+            let superseded = VideoCommand.isSuperseded(accepted.command, at: index, in: playbackCommands)
             starts.add(covering: accepted.range) { [self] in
                 guard let id = reserveSpeech(accepted.command.slot.rawValue, target: seconds.map(String.init) ?? "", range: accepted.range,
+                    discard: superseded,
                     finalizedArgument: utteranceEnded && accepted.command == .rewind,
                     measuredFinalizationWait: wait,
                     repeatAction: { [weak self] id in self?.requestVideo(accepted.command, seconds: seconds, receipt: id) }) else { return }
-                if VideoCommand.isSuperseded(accepted.command, at: index, lastPlayback: lastPlayback) {
-                    finishCommand(id, .superseded)
-                } else {
-                    requestVideo(accepted.command, seconds: seconds, receipt: id)
-                }
+                requestVideo(accepted.command, seconds: seconds, receipt: id)
             }
         }
         let nextPatterns = patterns(for: .nextTrackPhrase)
@@ -4308,7 +4552,7 @@ extension GateModel {
             for occurrence in showVoiceDetector.occurrences {
               let words = occurrence.words
               starts.add(covering: words) { [self] in
-                if !quitting, let id = reserveSpeech("showVoicePhrase", range: words,
+                if !quitting, let id = reserveSpeech("showVoicePhrase", range: words, startsAtOwner: true,
                   repeatAction: { [weak self] id in self?.repeatShowVoice(receipt: id) }) {
                   repeatShowVoice(receipt: id)
                 }
@@ -4460,8 +4704,15 @@ extension GateModel {
                     // accepts it, before any asynchronous Voice work. — Claude Opus 5.5
                     var intent: VoiceChatAudioIntent?
                     guard let id = reserveSpeech(item.action.rawValue, range: item.range,
+                        cue: .slot(item.slot), startsAtOwner: true,
                         onAcceptedAt: { [weak self] _, spokenAt in
                             guard let self, let target = item.action.chatTargetMuted else { return }
+#if DEBUG
+                            // The registry sink stops before even freezing native input. Only the
+                            // constructor's actual Chat owner needs these injected observations.
+                            // — GPT-6.1 Sol
+                            if self.commandFixtureUsesSink(for: item.action.rawValue) { return }
+#endif
                             intent = self.voice.chatAudioIntent(targetMuted: target, call: self.receiptSession, spokenAt: spokenAt)
                         },
                         repeatAction: { [weak self] id in self?.repeatAudio(item.action, receipt: id, chatIntent: intent) }) else { return }
@@ -4518,16 +4769,17 @@ extension GateModel {
     }
     // The scheduler's retained callback and batch carry one immutable intent, so another sixteen
     // commands cannot evict a queued request's call/time binding. — GPT-6.1 Sol
-    // One combined Chat step inside the single Voice owner task. One start cue for the root's first
-    // step only, at the attempt edge before discovery (root's claimStart replaces this after the
-    // feedback merge); never per channel, on refusal before the attempt, or on a repeat.
+    // One combined Chat step inside the single Voice owner task. The shared transfer above
+    // owns its one start cue, never a separate cue for each channel or repeat. — GPT-6.1 Sol
     private func runChatAudio(_ action: VoiceAudioPhrase, slot: PhraseSlot, id: UUID, permission: SpokenDispatchPermission,
                               frozenIntent: VoiceChatAudioIntent?) async {
         guard let target = action.chatTargetMuted else { return }
         let root = repetitions.root(for: id) ?? id
         let intent = frozenIntent
             ?? VoiceChatAudioIntent(targetMuted: target, call: nil, input: [], admittedAt: .distantPast)
-        if repetitions.isFirst(id) { feedback.play(slot.cue) }
+#if DEBUG
+        commandFixtureIsolation?.chatAudioInvocations.append((root, action.rawValue, intent))
+#endif
         let journal = receipts
         let persistence = VoiceChatAudioPersistence(read: { call in
             let values = try journal.pendingChatAudio(forVerifiedCall: call)
@@ -4540,6 +4792,9 @@ extension GateModel {
             try journal.resolveChatAudio(session: call, channel: channel.rawValue, observed: observed)
         })
         let outcome = await voice.setChatAudio(intent, permission: permission, persistence: persistence)
+#if DEBUG
+        commandFixtureIsolation?.chatAudioOutcomes.append((root, outcome))
+#endif
         switch outcome.phase {
         case .confirmed: finishCommand(id, .confirmed, detail: outcome.detail)
         case .unconfirmed: finishCommand(id, .unknown, detail: outcome.detail)
@@ -4568,7 +4823,18 @@ extension GateModel {
                             finishCommand(id, .superseded); continue
                         }
                         Diagnostics.shared.record("voice.audio.requested", info: ["action": action.rawValue, "phrase_slot": slot.rawValue])
-                        if commandFixtureRefuses(action.rawValue) { finishCommand(id, .failedBeforeDispatch); continue }
+#if DEBUG
+                        let chatOwner = commandFixtureIsolation != nil && commandFixtureExecution.ownsChatAudio(action.rawValue)
+#else
+                        let chatOwner = false
+#endif
+                        // Only the constructor's exact Chat capability reaches this real owner.
+                        // Raw mic/speaker actions and every other effect retain default denial.
+                        // Proposal by GPT-6.1 Sol.
+                        if !chatOwner, commandFixtureRefuses(action.rawValue) { finishCommand(id, .failedBeforeDispatch); continue }
+                        // The owner starts once here, after admission and before either the
+                        // combined reader or the legacy toggle path. — GPT-6.1 Sol
+                        guard transferSpeech(id) else { continue }
                         // OI-187: the combined Chat request reads first and reports what it saw.
                         // It never uses the single-toggle path below or Spotify's phrase hooks.
                         if action.chatTargetMuted != nil {
@@ -4579,14 +4845,13 @@ extension GateModel {
                         }
                         guard let channel = action.channel else { continue }
                         let spotifyCall = spotifyVolume.callEpoch
-                        let sent = try await voice.setAudio(channel, beforeShortcut: { try permission.check() }, onRecognized: { self.feedback.play(.microphoneDetected) })
+                        let sent = try await voice.setAudio(channel, beforeShortcut: { try permission.check() })
                         guard generation == token else { return }
                         guard sent else { finishCommand(id, .failedBeforeDispatch); continue }
                         finishCommand(id, .submitted)
                         error = nil
                         if channel.controlsSpeakers { spotifyVolume.outputPhraseSent(channel.targetMuted, in: spotifyCall) }
                         else { spotifyVolume.microphonePhraseSent(channel.targetMuted, in: spotifyCall) }
-                        feedback.play(slot.cue) // Acknowledge dispatch; the native mute state remains unknown.
                         showListening()
                         lastEvent = channel.shortcutSentMessage
                     }
@@ -4609,6 +4874,13 @@ extension GateModel {
     // Stop before any real catalogue lookup or navigation in a disposable profile.
     var commandFixtureRefuseChat: (() -> Void)?
     private var commandFixtureDispatch: ((String, String, UUID) -> Void)?
+    private var commandFixtureExecution = CommandFixtureExecution.sink
+    // An execution mode is useful only on the constructor-armed instance. Every noncanonical
+    // action, future action and post-construction sink retains the original inert path. — GPT-6.1 Sol
+    private func commandFixtureUsesSink(for action: String) -> Bool {
+        guard commandFixtureDispatch != nil else { return false }
+        return commandFixtureIsolation == nil || !(commandFixtureExecution.ownsSpeakerOutput(action) || commandFixtureExecution.ownsChatAudio(action))
+    }
     func recordCommandFixtureDispatch(_ sink: @escaping (String, String, UUID) -> Void) -> Bool {
         guard hasCommandFixtureHome else { return false }
         commandFixtureDispatch = sink

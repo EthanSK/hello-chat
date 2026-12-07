@@ -234,9 +234,10 @@ Display-only previews are confined to the built-in display and clear every owned
 close or their finite expiry. They start no recognizer, microphone, audio or queue message.
 Each control has its own quiet cue and a Sound choice in its gear. Reply acknowledges acceptance;
 End reply acknowledges a nonempty reply accepted for sending, and Cancel reply acknowledges discard.
-The notification stop cue waits for confirmed cleanup of that speaker. Unknown cleanup, partial
-controls, guard cancellations and ordinary pauses stay silent. A cue acknowledges the control;
-the delivery status reports whether the original chat received the reply.
+The stop cue plays once when stop speaking is accepted; that speaker's cleanup is reported
+separately. Partial controls, guard cancellations and ordinary pauses stay silent. A cue
+acknowledges the control; the delivery status reports whether the original chat received the reply.
+An offered notification no longer replaces Last command; an accepted control does.
 Closing H Chat cancels unsent work and releases the existing
 speaker's hold; it never ends an external Voice call or stops Agent Flow.
 

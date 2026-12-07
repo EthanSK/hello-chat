@@ -251,6 +251,51 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
             check(!VideoCommandOutcome.unchanged(command == .pause ? "already-playing" : "already-paused").confirms(command), "Opposite state is not a confirmed video result")
         }
 
+        // OI194 start cue owners: every active slot and the dedicated output command derive their
+        // own cue from the action key; owners the key cannot distinguish must be passed. The
+        // start request uses the same preference keys, master switch, off and override handling.
+        // Fake players only; no audio device. UNRUN. — Claude Opus 5.5
+        for slot in PhraseSlot.allCases {
+            check(CommandStartCue.derived(slot.rawValue) == .slot(slot) && CommandStartCue.slot(slot).control == slot.cue.rawValue,
+                  "\(slot.rawValue) starts with its own cue")
+        }
+        check(CommandStartCue.derived("speakerOutput") == .dedicated(.speakerOutput)
+              && CommandStartCue.dedicated(.speakerOutput).control == "speakerOutput", "Switch audio keeps its lower-case preference key")
+        for action in VoiceAudioAction.allCases.map(\.rawValue) + ["app", "customScript", "future-action"] {
+            check(CommandStartCue.derived(action) == nil, "\(action) passes its matched owner explicitly")
+        }
+        let identity = CustomCommandSound.Identity(name: "Private fixture", executable: "/bin/true", arguments: [], workingDirectory: "")
+        check(CommandStartCue.custom(identity).control == "customScript.Private fixture"
+              && CommandStartCue.custom(identity).diagnosticLabel == Cue.customScript.rawValue, "Custom names stay out of diagnostics")
+        final class StartPlayer: FeedbackPlayback {
+            let name: String; var plays: (String) -> Void
+            init(_ name: String, plays: @escaping (String) -> Void) { self.name = name; self.plays = plays }
+            var currentTime = 0.0, volume: Float = 0, duration = 0.1
+            func play() -> Bool { plays(name); return true }
+            func stop() {}
+        }
+        let startSuite = "FeedbackStartCues.\(UUID())"
+        let startDefaults = UserDefaults(suiteName: startSuite)!
+        defer { startDefaults.removePersistentDomain(forName: startSuite) }
+        var started: [String] = []
+        let startSounds = FeedbackSounds(locate: { URL(fileURLWithPath: "/nonexistent/\($0.rawValue).wav") },
+            createPlayer: { url in StartPlayer(url.deletingPathExtension().lastPathComponent) { started.append($0) } },
+            createCustomPlayer: { _ in StartPlayer("custom") { started.append($0) } },
+            resolveCustom: { _ in 1 }, defaults: startDefaults, record: { _, _, _ in })
+        startSounds.play(start: .slot(.pauseVideoPhrase))
+        startSounds.play(start: .slot(.silentPhrase)); startSounds.play(start: .slot(.silencePhrase))
+        startSounds.play(start: .dedicated(.speakerOutput))
+        check(started == [Cue.videoPaused.rawValue, Cue.silent.rawValue, Cue.speakersMuted.rawValue, Cue.speakerOutput.rawValue],
+              "Each start requests its matched owner's own default once")
+        startDefaults.set("off", forKey: FeedbackSounds.preferenceKey(Cue.videoPaused.rawValue))
+        startDefaults.set(Cue.wake.rawValue, forKey: FeedbackSounds.preferenceKey("speakerOutput"))
+        started = []
+        startSounds.play(start: .slot(.pauseVideoPhrase)); startSounds.play(start: .dedicated(.speakerOutput))
+        check(started == [Cue.wake.rawValue], "Explicit off stays silent and an explicit override is kept")
+        startDefaults.set(false, forKey: "soundEffects"); started = []
+        startSounds.play(start: .slot(.playVideoPhrase))
+        check(started.isEmpty, "The master switch keeps every start silent")
+
         print("Passed \(checks) feedback sound checks")
     }
 }

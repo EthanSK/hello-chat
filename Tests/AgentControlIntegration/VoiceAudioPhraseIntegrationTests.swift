@@ -106,7 +106,7 @@ import XCTest
         await finish(model)
         XCTAssertEqual(sends.commands.count, count)
         XCTAssertEqual(try entries().filter { !before.contains($0.id) }.map(\.phase), [.failedBeforeDispatch])
-        XCTAssertEqual(model.lastCommandMessage, PhraseSlot.unsilencePhrase.settingsTitle + " · Couldn’t run")
+        XCTAssertEqual(model.lastCommandMessage, previous, "Expiry before transfer cannot replace the last attempt")
         await model.notificationReplies.shutdown()
     }
 }

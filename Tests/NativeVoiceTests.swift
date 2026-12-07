@@ -1601,6 +1601,8 @@ import Foundation
         let admittedCall = "00000000-0000-0000-0000-000000000101:00000000-0000-0000-0000-000000000102"
         var current = VoiceCallAudioReading()
         var clock: TimeInterval = 0
+        var clockReads = 0, advanceClockAtRead: Int?
+        var readCost: TimeInterval = 0
         var input: [UInt32] = [101, 103, 107]
         var desktop = DesktopSessionState.interactive
         var asyncReads = 0, rechecks = 0
@@ -1639,7 +1641,10 @@ import Foundation
                 retryEnd: { _ in fatalError("Combined Chat cannot retry End") },
                 launch: { fatalError("Combined Chat cannot launch an app") },
                 unmute: { _ in fatalError("Combined Chat cannot press an AX unmute control") },
-                startSession: { self.desktop }, now: { self.clock },
+                startSession: { self.desktop }, now: {
+                    self.clockReads += 1
+                    return self.clock + (self.advanceClockAtRead.map { self.clockReads >= $0 } == true ? 2 : 0)
+                },
                 wait: { amount in
                     precondition(amount > 0)
                     self.clock += amount // No sleep or wall-clock wait.
@@ -1681,8 +1686,12 @@ import Foundation
                 prepareReuse: { _ in fatalError("No chat navigation") },
                 currentCall: { fatalError("The injected dual-channel read owns call identity") },
                 physicalInput: { self.input },
-                readCallAudio: { _ in
+                readCallAudio: { budget in
                     self.asyncReads += 1
+                    if self.readCost > 0 {
+                        self.clock += min(max(0, budget), self.readCost)
+                        if budget < self.readCost { return VoiceCallAudioReading(failure: "deadline") }
+                    }
                     precondition(self.asyncReads <= 128, "A fake request must settle or return within its bounded read budget")
                     if self.suspendRead {
                         self.suspendRead = false
@@ -1694,7 +1703,14 @@ import Foundation
                     self.reads.append(Readback(afterPosts: self.posts.count, value: reading))
                     return reading
                 },
-                recheckCallAudio: { _ in self.rechecks += 1; return self.current }), diagnostics: nil)
+                recheckCallAudio: { budget in
+                    self.rechecks += 1
+                    if self.readCost > 0 {
+                        self.clock += min(max(0, budget), self.readCost)
+                        if budget < self.readCost { return VoiceCallAudioReading(failure: "deadline") }
+                    }
+                    return self.current
+                }), diagnostics: nil)
             storedNative = value
             return value
         }
@@ -1746,9 +1762,9 @@ import Foundation
         let counts = [await testChatAudioAllInitialStates(), await testChatAudioUnreadableAndRecovery(),
                       await testChatAudioIdentityAndBeforePostRaces(), await testChatAudioPostReadbackOwnership(),
                       await testChatAudioExpiryAndCancellation(), await testChatAudioPossibleKeysAndOppositeRequests(),
-                      await testChatAudioMissingPersistence()]
+                      await testChatAudioMissingPersistence(), await testChatAudioDeadlinePreemption()]
         let total = counts.reduce(0, +)
-        precondition(total == 87, "Every declared combined-Chat case must execute")
+        precondition(total == 122, "Every declared combined-Chat case must execute")
         print("Passed \(total) combined Chat fake-transport cases with injected time and no live ports")
     }
 
@@ -1804,6 +1820,11 @@ import Foundation
                 defer { partial.releaseMemory() }
                 partial.setMuted(unknown, nil)
                 let outcome = await partial.perform(target)
+                precondition(outcome.phase == .unconfirmed && outcome.channels[known] == .changed,
+                             "A timely verified channel remains an honest partial result when the other channel is unreadable")
+                precondition(outcome.detail?.contains("when last checked.") == true
+                             && outcome.detail?.contains("before H Chat could change Voice") == false,
+                             "A partial result cannot deny its applied change or imply current full confirmation")
                 precondition(outcome.phase != .confirmed && partial.posts == [known], "Unknown state never receives a key")
                 precondition(outcome.posts == [known] && outcome.channels[unknown] != .changed)
                 precondition(partial.pending[partial.admittedCall]?[known] == nil,
@@ -1814,6 +1835,9 @@ import Foundation
                 defer { noControl.releaseMemory() }
                 noControl.setControl(unknown, nil)
                 let unverified = await noControl.perform(target)
+                precondition(unverified.phase == .unconfirmed && unverified.channels[known] == .matched,
+                             "An already-correct readable channel remains a partial observation, never full confirmation")
+                precondition(unverified.detail?.contains("when last checked.") == true)
                 precondition(unverified.phase != .confirmed && noControl.posts.isEmpty,
                              "Matching bits without a fresh real control identity cannot confirm Chat")
                 cases += 1
@@ -1897,10 +1921,11 @@ import Foundation
         for target in [false, true] {
             let first: VoiceCallAudioChannel = target ? .microphone : .speakers
             let other: VoiceCallAudioChannel = first == .microphone ? .speakers : .microphone
-            for fault in ["replacement", "missing-control", "surface", "end", "other-unreadable"] {
+            for fault in ["replacement", "missing-control", "surface", "end", "other-unreadable", "other-replacement", "other-state"] {
                 let fixture = Fixture(microphone: target, speakers: target)
                 defer { fixture.releaseMemory() }
                 fixture.setMuted(first, !target)
+                if fault == "other-replacement" { fixture.setMuted(other, !target) }
                 fixture.beforeRead = { value, _ in
                     guard !value.posts.isEmpty else { return nil }
                     switch fault {
@@ -1909,6 +1934,8 @@ import Foundation
                     case "surface": value.current.surfaceControl = AnyHashable("synthetic-post-key-surface")
                     case "end": value.current.endControl = AnyHashable("synthetic-post-key-end")
                     case "other-unreadable": value.setMuted(other, nil); value.setControl(other, nil)
+                    case "other-replacement": value.setControl(other, AnyHashable("synthetic-other-post-key-replacement"))
+                    case "other-state": value.setMuted(other, !target)
                     default: preconditionFailure("Unowned readback fault")
                     }
                     return nil
@@ -1921,6 +1948,25 @@ import Foundation
             }
         }
         return cases
+    }
+
+    // Move the clock at every boundary around the original deadline; no wait may be
+    // nonpositive, and no late read may confirm the request. — GPT-6.1 Sol
+    private static func testChatAudioDeadlinePreemption() async -> Int {
+        for boundary in 1...30 {
+            let fixture = Fixture(microphone: nil, speakers: nil)
+            defer { fixture.releaseMemory() }
+            fixture.advanceClockAtRead = boundary
+            let outcome = await fixture.perform(true)
+            precondition(outcome.phase != .confirmed && fixture.posts.isEmpty)
+        }
+        let slow = Fixture(microphone: false, speakers: true)
+        defer { slow.releaseMemory() }
+        slow.readCost = 0.15
+        let outcome = await slow.perform(true)
+        precondition(outcome.phase == .confirmed && slow.posts == [.microphone] && slow.clock < 0.8,
+                     "An in-budget 150 ms passive tree can finish without renewing the original operation deadline")
+        return 31
     }
 
     private static func testChatAudioExpiryAndCancellation() async -> Int {

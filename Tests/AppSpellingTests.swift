@@ -177,10 +177,16 @@ import Foundation
         check(rows[.openAppPhrase] == showRows && phrases.bool(forKey: PhraseList.editableShortFormsKey),
               "Show app, Show me, Show and Open are listed once as editable rows")
         let unchangedRows: [(PhraseSlot, [String])] = [(.switchAppPhrase, ["Switch up", "Switch to", "Switch"]), (.wakePhrase, ["Hey Chat", "Hello Shat"]),
-                                                       (.sleepPhrase, ["Goodbye Chat"]), (.mutePhrase, ["Mute mic"]), (.silentPhrase, ["Mute speakers"])]
+                                                       (.sleepPhrase, ["Goodbye Chat"]), (.silentPhrase, ["Mute speakers"])]
         for (slot, saved) in unchangedRows {
             check(Array((rows[slot] ?? []).prefix(saved.count)) == saved, "Existing rows, including his own Hello Shat, keep their order: \(slot.rawValue)")
         }
+        // OI-187 promotes the existing exact microphone row to its primary while separating
+        // Chat's two-channel action. Keep testing its effective phrase, not a duplicate alias.
+        check(PhraseSlot.mutePhrase.savedValue(in: phrases) == "Mute mic" && (rows[.mutePhrase] ?? []).isEmpty,
+              "The saved Mute mic row becomes the microphone primary without a duplicate alias")
+        check(PhraseSlot.muteChatPhrase.savedValue(in: phrases) == "Mute Chat",
+              "The previous Chat primary keeps its separate combined owner during the app-prefix upgrade")
         let configuration = PhraseConfiguration(rows: Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.map {
             ($0, [$0.savedValue(in: phrases)] + (rows[$0] ?? []))
         }))
