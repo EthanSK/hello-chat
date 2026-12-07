@@ -23,7 +23,7 @@ import Foundation
             let context = VoiceStartContext()
             let native = NativeVoice(transport: .init(snapshot: { state(active ? .listening : nil) },
                 send: { _, _ in globalStarts += 1; active = true }, activate: { _ in fatalError("No activation") },
-                requestEnd: { ends += 1; return nil }, prepareReuse: { _ in
+                requestEnd: { ends += 1; return nil }, prepareReuse: { _, _ in
                     preparations += 1
                     if scenario == "slow-preparation" { try await Task.sleep(for: .milliseconds(120)) }
                     if scenario == "new" { return nil }
@@ -124,7 +124,7 @@ import Foundation
         let cancelledReuseContext = VoiceStartContext()
         let cancelledReuse = NativeVoice(transport: .init(snapshot: { state() },
             send: { _, _ in fatalError("Cancelled reuse cannot use global Start") }, activate: { _ in fatalError("No activation") },
-            requestEnd: { fatalError("Cancellation cannot end an unrelated call") }, prepareReuse: { _ in
+            requestEnd: { fatalError("Cancellation cannot end an unrelated call") }, prepareReuse: { _, _ in
                 .init(thread: UUID(), press: { check in
                     await withCheckedContinuation { releaseReusePress = $0 }
                     try check()
@@ -1683,7 +1683,7 @@ import Foundation
                 audioTargetPID: { fatalError("Combined Chat must use the bound reading's PID") },
                 prepareNewVoiceSpeed: { _, _ in fatalError("No speed/defaults work") },
                 finishLaunchDefaults: { _, _ in fatalError("No defaults work") },
-                prepareReuse: { _ in fatalError("No chat navigation") },
+                prepareReuse: { _, _ in fatalError("No chat navigation") },
                 currentCall: { fatalError("The injected dual-channel read owns call identity") },
                 physicalInput: { self.input },
                 readCallAudio: { budget in

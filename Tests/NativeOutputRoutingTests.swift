@@ -75,15 +75,26 @@ import Foundation
         }
         let noInput = Fixture();noInput.state = .init(output: noInput.oldIdentity, input: nil, alerts: nil)
         check(noInput.router.switchTo("Speaker").verified && noInput.writes == 1, "A Mac without a default input is supported")
-        let noHelper = FileManager.default.temporaryDirectory.appendingPathComponent("missing-helper-" + UUID().uuidString)
+        let noHelper = AudioOutputHelper.resolve(environment: ["CODEX_HOME": FileManager.default.temporaryDirectory.appendingPathComponent("missing-codex-" + UUID().uuidString).path])
         let fallback = Fixture()
         check(SpeakerOutput.switchTo("Speaker", helper: noHelper, native: fallback.router).verified && fallback.writes == 1, "The actual speaker entry point supports a fresh install without a helper")
         check(SpeakerOutput.available(helper: noHelper, connected: { ["Speaker", "Computer", "Duplicate", "Duplicate"] }) == ["Computer", "Speaker"], "Fresh settings list connected unique outputs without Python or Homebrew")
-        let helper = FileManager.default.temporaryDirectory.appendingPathComponent("fake-helper-" + UUID().uuidString + ".py")
-        defer { try? FileManager.default.removeItem(at: helper) }
-        try "DEFAULT = 'Speaker'\nBLUETOOTH_ADDRESSES = {}\nprint('{\"status\":\"error\",\"errors\":[\"fixture\"]}')\n".write(to: helper, atomically: true, encoding: .utf8)
+        // The canonical Switch Audio Output layout in a disposable Codex home. Its settings name
+        // "Speaker" as the default output, so the request is admitted and the helper runs once.
+        // — Claude Opus 5.5
+        let helperHome = FileManager.default.temporaryDirectory.appendingPathComponent("fake-codex-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: helperHome) }
+        let helper = AudioOutputHelper.resolve(environment: ["CODEX_HOME": helperHome.path])
+        try FileManager.default.createDirectory(at: helper.script.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: helper.config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try #"{"devices":{"default":"Speaker"}}"#.write(to: helper.config, atomically: true, encoding: .utf8)
+        try "import sys\nassert sys.argv[1:4] == ['--config', \(String(reflecting: helper.config.path)), '--'], sys.argv\nprint('{\"status\":\"error\",\"errors\":[\"fixture\"]}')\n".write(to: helper.script, atomically: true, encoding: .utf8)
         let notFallback = Fixture()
-        check(SpeakerOutput.switchTo("Speaker", helper: helper, native: notFallback.router).phase == .unknown && notFallback.writes == 0, "An existing helper's uncertain result cannot trigger the native path")
+        let helperOutcome = SpeakerOutput.switchTo("Speaker", helper: helper, native: notFallback.router)
+        // "fixture" is printed only when the helper received --config and the separator, so this
+        // also proves the canonical script ran with its settings file. — Claude Opus 5.5
+        check(helperOutcome.phase == .unknown && helperOutcome.message == "fixture" && notFallback.writes == 0,
+              "The installed helper runs with its settings, and its uncertain result cannot trigger the native path")
         if CommandLine.arguments.contains("--native-read-only") {
             let hardware = NativeOutputRouting.Hardware.native
             let devices = try hardware.devices(), state = try hardware.snapshot()

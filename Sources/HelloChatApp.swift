@@ -2229,7 +2229,9 @@ struct PhraseDictionaryEditor: View {
 struct SettingsView: View {
     @AppStorage(CodexVoiceSpeed.preferenceKey) private var ultrafastForNewVoiceChats = true
     @AppStorage(VoiceChatReuseSettings.enabledKey) private var reuseVoiceChat = true
-    @AppStorage(VoiceChatReuseSettings.pinnedOnlyKey) private var reuseVoiceChatOnlyIfPinned = true
+    // Same fresh-install fallback as VoiceChatReuseSettings (off since 7 Dec 2026); a
+    // saved value always wins. A separate literal here could disagree with the reader.
+    @AppStorage(VoiceChatReuseSettings.pinnedOnlyKey) private var reuseVoiceChatOnlyIfPinned = VoiceChatReuseSettings.pinnedOnlyDefault
     @ObservedObject var model: GateModel
     @ObservedObject var zoom: InterfaceZoom
     @ObservedObject var updater: AppUpdater

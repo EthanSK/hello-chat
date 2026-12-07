@@ -543,16 +543,18 @@ enum SpeakerOutput {
         }
         return route(output, dispatchBefore)
     }
-    private static var helper: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/skills/live-voice-mode/scripts/switch-output.py")
-    }
-    static var helperInstalled: Bool { FileManager.default.isReadableFile(atPath: helper.path) }
-    // CoreAudio's connected inventory works on a fresh install. An existing
-    // helper additionally supplies its reconnectable favourites; it is never
-    // executed while listing the settings. — GPT-6.1 Sol
-    static func available(helper: URL = Self.helper, connected: () -> [String] = connectedOutputs) -> [String] {
+    // Ethan, 7 December 2026: speaker routing belongs to the Switch Audio Output skill, not Live
+    // Voice. Its helper and private per-machine settings now live there (see
+    // AudioOutputHelper). The old Live Voice script is only a temporary forwarder for older
+    // H Chat builds, so this build no longer looks at it. — Claude Opus 5.5
+    static var helper: AudioOutputHelper { .resolve() }
+    static var helperInstalled: Bool { helper.installed }
+    // CoreAudio's connected inventory works on a fresh install. An installed
+    // helper additionally supplies its reconnectable favourites, read from its
+    // settings file. Listing never runs the helper or any audio operation. — GPT-6.1 Sol
+    static func available(helper: AudioOutputHelper = Self.helper, connected: () -> [String] = connectedOutputs) -> [String] {
         let devices = Dictionary(grouping: connected(), by: { $0 })
-        let favourites = FileManager.default.isReadableFile(atPath: helper.path) ? configured(helper) : []
+        let favourites = helper.installed ? helper.favourites() : []
         let names = Set(devices.keys).union(favourites)
         return names.filter { devices[$0, default: []].count < 2 }
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -560,48 +562,24 @@ enum SpeakerOutput {
     static func connectedOutputs() -> [String] {
         (try? NativeOutputRouting.Hardware.native.devices().map(\.name)) ?? []
     }
-    private static func configured(_ helper: URL) -> [String] {
-        // Parse constants without importing the helper: opening settings must never execute
-        // future top-level helper code or perform an audio operation.
-        let reader = """
-        import ast, json, sys
-        tree = ast.parse(open(sys.argv[1], encoding='utf-8').read())
-        values = {n.targets[0].id: n.value.value for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)}
-        table = next(n.value for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) and n.targets[0].id == 'BLUETOOTH_ADDRESSES')
-        print(json.dumps([values['DEFAULT'], *[values[k.id] for k in table.keys]]))
-        """
-        guard let data = read(URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-c", reader, helper.path])
-        else { return [] }
-        return (try? JSONDecoder().decode([String].self, from: data)) ?? []
-    }
-    private static func read(_ path: URL, arguments: [String]) -> Data? {
-        let process = Process(), pipe = Pipe()
-        process.executableURL = path
-        process.arguments = arguments
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return process.terminationStatus == 0 ? data : nil
-        } catch { return nil }
-    }
     // Preserve the shared helper's proven Bluetooth reconnect/input policy.
     // Only its absence selects the connected-only native path: an uncertain
     // helper result is never retried through another transport. — GPT-6.1 Sol
-    static func switchTo(_ output: String, dispatchBefore: Double? = nil, helper: URL = Self.helper,
+    static func switchTo(_ output: String, dispatchBefore: Double? = nil, helper: AudioOutputHelper = Self.helper,
                          native: NativeOutputRouting = .init()) -> SpeakerSwitchOutcome {
-        guard FileManager.default.isReadableFile(atPath: helper.path) else {
+        guard helper.installed else {
             return native.switchTo(output, dispatchBefore: dispatchBefore)
         }
         guard available(helper: helper).contains(output) else { return .failure("Output is unavailable or has a duplicate name.", beforeDispatch: true) }
         return run(output, helper: helper, dispatchBefore: dispatchBefore)
     }
-    static func run(_ output: String, helper: URL, dispatchBefore: Double? = nil) -> SpeakerSwitchOutcome {
+    static func run(_ output: String, helper: AudioOutputHelper, dispatchBefore: Double? = nil) -> SpeakerSwitchOutcome {
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = [helper.path, "--", output]
+        // `--config` names the same settings file H Chat listed favourites from. The helper
+        // would otherwise resolve it from its own CODEX_HOME, which a Finder-launched app
+        // may not share. Options go before `--`, so a device name can't become an option.
+        process.arguments = [helper.script.path, "--config", helper.config.path, "--", output]
         process.standardOutput = pipe
         // The helper returns structured errors on stdout. An unread stderr pipe can fill
         // and block both the helper and H Chat's completion receipt. Found and fixed by GPT-6.1 Sol.
@@ -622,5 +600,64 @@ enum SpeakerOutput {
             let errors = (result.errors ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             return .failure(errors.isEmpty ? "Couldn't switch audio." : errors.joined(separator: " "))
         } catch { return .failure("Couldn't start audio switch: \(error.localizedDescription)", beforeDispatch: true) }
+    }
+}
+
+// Where H Chat finds the optional Switch Audio Output skill, which owns microphone-preserving
+// speaker switching and Bluetooth reconnection. Its contract is
+// ~/.codex/skills/switch-audio-output/references/audio-configuration.md:
+//   - helper: <Codex home>/skills/switch-audio-output/scripts/switch-output.py
+//   - settings: <Codex home>/state/switch-audio-output/audio-output.json, private to this Mac
+//     and never in Git. `devices` maps soundcore/sonos/default/bose to exact output names;
+//     `bluetooth_addresses` maps exact output names to verified addresses.
+// <Codex home> is CODEX_HOME when it's an absolute path, otherwise ~/.codex, as in
+// VoiceStartupContract.installBundled. Command fixtures set CODEX_HOME to their private
+// profile, so tests never reach Ethan's real helper. — Claude Opus 5.5
+struct AudioOutputHelper: Equatable {
+    let script: URL
+    let config: URL
+
+    static func resolve(environment: [String: String] = ProcessInfo.processInfo.environment,
+                        home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Self {
+        let codexHome = environment["CODEX_HOME"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
+            ?? home.appendingPathComponent(".codex", isDirectory: true)
+        return Self(script: codexHome.appendingPathComponent("skills/switch-audio-output/scripts/switch-output.py"),
+                    config: codexHome.appendingPathComponent("state/switch-audio-output/audio-output.json"))
+    }
+
+    // Presence of the helper script decides the route, exactly as the old Live Voice path did.
+    // The settings file is optional: without it the helper still switches connected outputs.
+    var installed: Bool { FileManager.default.isReadableFile(atPath: script.path) }
+
+    // Reconnectable favourites shown in Speaker settings even while disconnected: the configured
+    // default output plus every output with a verified Bluetooth address. This matches the old
+    // DEFAULT + BLUETOOTH_ADDRESSES constants, which are now placeholders in the helper itself.
+    //
+    // Read in Swift, never by running Python: opening settings must not run helper code or
+    // touch audio. Validation mirrors the helper's load_local_configuration. When the helper
+    // would refuse the file ("Invalid local audio configuration; no routing attempted"),
+    // nothing is offered from it, so H Chat never lists a device the helper won't route. A
+    // missing file or missing section simply adds nothing; placeholder names are never listed.
+    // Values are never logged. — Claude Opus 5.5
+    func favourites() -> [String] {
+        guard let handle = try? FileHandle(forReadingFrom: config) else { return [] }
+        defer { try? handle.close() }
+        // Bound the read: this is a tiny hand-edited file, so anything larger isn't it.
+        guard let data = try? handle.read(upToCount: 65_537), data.count <= 65_536,
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return [] }
+        let devices = root["devices"] ?? [String: Any]()
+        let addresses = root["bluetooth_addresses"] ?? [String: Any]()
+        guard let names = devices as? [String: Any], let verified = addresses as? [String: Any] else { return [] }
+        let roles: Set<String> = ["soundcore", "sonos", "default", "bose"]
+        guard Set(names.keys).isSubset(of: roles),
+              names.values.allSatisfy({ ($0 as? String).map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } == true })
+        else { return [] }
+        // The helper's own pattern: six hex pairs separated by colons or hyphens.
+        let address = #"^(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$"#
+        guard verified.values.allSatisfy({ ($0 as? String)?.range(of: address, options: .regularExpression) != nil })
+        else { return [] }
+        let defaultOutput = names["default"] as? String
+        return ([defaultOutput].compactMap { $0 } + verified.keys)
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 }

@@ -218,7 +218,14 @@ enum CodexChatSpeed {
 
     // Only this retained native surface can start a call in an existing chat.
     // Both configured Voice keyboard shortcuts create a new chat in Codex.
-    @MainActor static func prepareVoiceReuse(pid: Int32) async throws -> VoiceChatReuseTarget? {
+    // Regression: WakeReuseDispatchTests demonstrates that reuse navigation plus its
+    // bounded picker read can outlast a spoken Start's first-effect deadline. The
+    // 7 Dec 2026 live wakes logged key preparation after 2–4 s, then CancellationError;
+    // their exact expiry/invalidation branch is unrecorded. Count a freshly accepted
+    // navigation as the first native effect, as cold launch and Show Chat already do.
+    // End, revision and stop invalidation still cancel. — Claude Opus 5.5; clarified by GPT-6.1 Sol
+    @MainActor static func prepareVoiceReuse(pid: Int32, beforeNavigate: (() throws -> Void)? = nil,
+                                             didNavigate: (() -> Void)? = nil) async throws -> VoiceChatReuseTarget? {
         let settings = VoiceChatReuseSettings()
         guard settings.enabled, let thread = settings.rememberedThread,
               let url = URL(string: "codex://threads/" + thread.uuidString.lowercased()),
@@ -236,7 +243,8 @@ enum CodexChatSpeed {
         guard let lease = try? NativeReuseLease() else { return nil }
         let input = NativePicker.inputCounters()
         guard VoiceBridge.currentApplication()?.processIdentifier == pid,
-              await VoiceBridge.openChat(pid, url) else { return nil }
+              try await reuseNavigation(pid, url, beforeNavigate: beforeNavigate, didNavigate: didNavigate,
+                                        open: VoiceBridge.openChat) else { return nil }
         try Task.checkCancellation()
         guard NativePicker.inputCounters() == input else { throw Failure.interrupted }
         let prepared = await Task.detached { () -> NativePicker? in
@@ -265,6 +273,23 @@ enum CodexChatSpeed {
                 catch { throw VoiceChatReusePressAttempted(underlying: error) }
             }.value
         })
+    }
+
+    // The only effect before a reuse press is this navigation. A stale or withdrawn spoken
+    // Start throws here (no navigation, no fallback Start); the injected `open` re-checks at
+    // its own effect boundary and reports the accepted link through `didOpen`. Testable with
+    // an inert `open`; production passes VoiceBridge.openChat. — Claude Opus 5.5
+    @MainActor static func reuseNavigation(_ pid: Int32, _ url: URL, beforeNavigate: (() throws -> Void)?,
+                                           didNavigate: (() -> Void)?,
+                                           open: @MainActor (Int32?, URL, Bool, () -> Bool, () -> Void) async -> Bool) async throws -> Bool {
+        try beforeNavigate?()
+        // Not `(try? beforeNavigate?()) != nil`: with no guard that is nil, which would refuse
+        // every no-handler (manual/button) caller. No guard permits; only a throwing guard refuses.
+        // Found in review by the coordinator, 7 Dec 2026. — Claude Opus 5.5
+        return await open(pid, url, true, {
+            guard let beforeNavigate else { return true }
+            do { try beforeNavigate(); return true } catch { return false }
+        }, { didNavigate?() })
     }
 
     private final class NativeReuseLease {

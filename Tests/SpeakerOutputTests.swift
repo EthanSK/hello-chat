@@ -135,7 +135,7 @@ import Foundation
                 guard case .run(let id) = try! journal.begin("speakerOutput", target: output.lowercased(), session: call, at: stamp - 3.5) else { fatalError() }
                 precondition(receipt(claim: true) == "attempted")
                 calls += 1
-                let outcome = SpeakerOutput.run(output, helper: helper)
+                let outcome = SpeakerOutput.run(output, helper: AudioOutputHelper(script: helper, config: fixture.appendingPathComponent("audio-output.json")))
                 journal.finish(id, outcome.verified ? .confirmed : .unknown)
             }
         }
@@ -232,12 +232,48 @@ import Foundation
         precondition(original.upgradingDefaultPrefixes(in: isolatedDefaults, avoiding: defaults) == nil, "Keep custom prefixes")
         settings.save(to: isolatedDefaults)
         precondition(SpeakerOutputSettings.load(from: isolatedDefaults) == settings)
-        let fake = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".py")
-        defer { try? FileManager.default.removeItem(at: fake) }
-        try! "DEFAULT = 'Computer'\nFIRST = 'Kitchen'\nSECOND = 'Bose'\nBLUETOOTH_ADDRESSES = {FIRST: 'a', SECOND: 'b'}\nraise Exception('must not execute')\n".write(to: fake, atomically: true, encoding: .utf8)
-        precondition(SpeakerOutput.available(helper: fake, connected: { [] }) == ["Bose", "Computer", "Kitchen"], "Device choices are read without executing the helper")
-        let connected = SpeakerOutput.available(helper: fake, connected: { ["Computer", "Mac Speakers", "Duplicate", "Duplicate"] })
-        precondition(connected == ["Bose", "Computer", "Kitchen", "Mac Speakers"], "Connected outputs and reconnectable presets merge, excluding duplicate names")
+        // Switch Audio Output owner (7 December 2026): favourites come from its private settings
+        // file, read without running the helper. The fake helper raises if it is ever executed,
+        // and every check uses a disposable Codex home with synthetic names. — Claude Opus 5.5
+        let audioHome = FileManager.default.temporaryDirectory.appendingPathComponent("HChatAudioHelper-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: audioHome) }
+        let audio = AudioOutputHelper.resolve(environment: ["CODEX_HOME": audioHome.path], home: URL(fileURLWithPath: "/nonexistent-home"))
+        precondition(audio.script.path == audioHome.path + "/skills/switch-audio-output/scripts/switch-output.py"
+                     && audio.config.path == audioHome.path + "/state/switch-audio-output/audio-output.json", "An absolute CODEX_HOME owns both helper paths")
+        let homeOnly = URL(fileURLWithPath: "/fixture-home", isDirectory: true)
+        for environment in [[:], ["CODEX_HOME": ""], ["CODEX_HOME": "relative/codex"]] {
+            precondition(AudioOutputHelper.resolve(environment: environment, home: homeOnly).script.path
+                         == "/fixture-home/.codex/skills/switch-audio-output/scripts/switch-output.py", "A missing or relative CODEX_HOME uses ~/.codex")
+        }
+        precondition(!audio.installed && !audio.script.path.contains("live-voice-mode"), "The old Live Voice forwarder is no longer the helper")
+        precondition(SpeakerOutput.available(helper: audio, connected: { ["Computer"] }) == ["Computer"], "Without the helper only connected outputs are listed")
+        try! FileManager.default.createDirectory(at: audio.script.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try! FileManager.default.createDirectory(at: audio.config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let marker = audioHome.appendingPathComponent("executed")
+        try! "open(\(String(reflecting: marker.path)), 'w').write('ran')\nraise Exception('must not execute')\n".write(to: audio.script, atomically: true, encoding: .utf8)
+        func favourites(_ json: String?, connected: [String] = []) -> [String] {
+            try? FileManager.default.removeItem(at: audio.config)
+            if let json { try! json.write(to: audio.config, atomically: true, encoding: .utf8) }
+            return SpeakerOutput.available(helper: audio, connected: { connected })
+        }
+        let valid = #"{"devices":{"default":"Computer","sonos":"Kitchen"},"bluetooth_addresses":{"Kitchen":"02:00:00:00:00:01","Bose":"02-00-00-00-00-02"}}"#
+        precondition(favourites(valid) == ["Bose", "Computer", "Kitchen"], "Default output and verified Bluetooth outputs are reconnectable favourites")
+        precondition(favourites(valid, connected: ["Computer", "Mac Speakers", "Duplicate", "Duplicate"]) == ["Bose", "Computer", "Kitchen", "Mac Speakers"],
+                     "Connected outputs and favourites merge once, excluding duplicate connected names")
+        precondition(favourites(valid, connected: ["Kitchen", "Kitchen"]) == ["Bose", "Computer"], "A favourite whose name is connected twice stays ambiguous and unlisted")
+        precondition(favourites(#"{"devices":{"sonos":"Kitchen"}}"#) == [], "A role without a Bluetooth address or default isn't reconnectable")
+        precondition(favourites(#"{"bluetooth_addresses":{"Kitchen":"02:00:00:00:00:01"}}"#) == ["Kitchen"], "A missing devices section adds no placeholder default")
+        precondition(favourites(nil, connected: ["Computer"]) == ["Computer"], "A missing settings file lists connected outputs only")
+        for malformed in ["", "not json", "[]", #"{"devices":[]}"#, #"{"devices":null}"#, #"{"bluetooth_addresses":"Kitchen"}"#,
+                          #"{"devices":{"kitchen":"Kitchen"}}"#, #"{"devices":{"default":"  "}}"#, #"{"devices":{"default":7}}"#,
+                          #"{"bluetooth_addresses":{"Kitchen":"not-an-address"}}"#, #"{"bluetooth_addresses":{"Kitchen":"02:00:00:00:00"}}"#,
+                          #"{"devices":{"default":"Computer"},"bluetooth_addresses":{"Kitchen":"02:00:00:00:00:01","Bad":"zz:00:00:00:00:01"}}"#] {
+            precondition(favourites(malformed, connected: ["Mac Speakers"]) == ["Mac Speakers"], "A file the helper would refuse offers nothing from it: " + malformed)
+        }
+        precondition(favourites(String(repeating: " ", count: 70_000) + valid) == [], "An oversized settings file is ignored")
+        precondition(!FileManager.default.fileExists(atPath: marker.path), "Listing never executed the helper")
+        let fake = audio.script
+        try? FileManager.default.removeItem(at: audio.config)
         var edited = SpeakerOutputSettings(prefixes: "Switch audio\n", destinations: [.init(names: "Kitchen\n", output: "Device")],
                                            prefixSpellings: ["deletedphrase": ["Retired"]])
         edited = edited.cleaned()
@@ -262,18 +298,18 @@ import Foundation
 
 
         try! "import json,sys\nprint(json.dumps({'status':'ok','output':sys.argv[-1], 'warnings':['Input kept']}))\n".write(to: fake, atomically: true, encoding: .utf8)
-        let success = SpeakerOutput.run("Example device", helper: fake)
+        let success = SpeakerOutput.run("Example device", helper: audio)
         precondition(success.verified && success.message == "Switched speakers to Example device. Input kept")
         try! "import json,sys\nsys.stderr.write('diagnostic' * 131072)\nprint(json.dumps({'status':'ok','output':sys.argv[-1]}))\n".write(to: fake, atomically: true, encoding: .utf8)
-        precondition(SpeakerOutput.run("Example device", helper: fake).verified, "Verbose helper diagnostics must not block completion")
+        precondition(SpeakerOutput.run("Example device", helper: audio).verified, "Verbose helper diagnostics must not block completion")
         try! "import json\nprint(json.dumps({'status':'ok','output':'Wrong device'}))\n".write(to: fake, atomically: true, encoding: .utf8)
-        precondition(SpeakerOutput.run("Example device", helper: fake).phase == .unknown)
+        precondition(SpeakerOutput.run("Example device", helper: audio).phase == .unknown)
         precondition(SpeakerSwitchOutcome.failure("Missing helper", beforeDispatch: true).phase == .failedBeforeDispatch)
         try! "import json,sys\nprint(json.dumps({'status':'failed','errors':['Output unavailable']})); sys.exit(1)\n".write(to: fake, atomically: true, encoding: .utf8)
-        let failure = SpeakerOutput.run("Example device", helper: fake)
+        let failure = SpeakerOutput.run("Example device", helper: audio)
         precondition(!failure.verified && failure.message == "Output unavailable")
         try! "import json\nprint(json.dumps({'status':'failed','errors':[]}))\n".write(to: fake, atomically: true, encoding: .utf8)
-        precondition(SpeakerOutput.run("Example device", helper: fake).message == "Couldn't switch audio.")
+        precondition(SpeakerOutput.run("Example device", helper: audio).message == "Couldn't switch audio.")
         // Destination actions use harmless child processes and an injected route,
         // never the live output helper or CoreAudio. — GPT-6.1 Sol
         let oldJSON = Data("{\"id\":\"00000000-0000-0000-0000-000000000001\",\"names\":\"Headset\",\"output\":\"Fixture\"}".utf8)

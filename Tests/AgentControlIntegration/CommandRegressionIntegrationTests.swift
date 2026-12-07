@@ -257,7 +257,7 @@ import XCTest
         transport.audioTargetPID = { nil }
         transport.prepareNewVoiceSpeed = { _, _ in ledger.deny("voice.prepareNewVoiceSpeed"); throw Denied(name: "voice.prepareNewVoiceSpeed") }
         transport.finishLaunchDefaults = { _, _ in ledger.deny("voice.finishLaunchDefaults"); throw Denied(name: "voice.finishLaunchDefaults") }
-        transport.prepareReuse = { _ in ledger.deny("voice.prepareReuse"); throw Denied(name: "voice.prepareReuse") }
+        transport.prepareReuse = { _, _ in ledger.deny("voice.prepareReuse"); throw Denied(name: "voice.prepareReuse") }
         transport.currentCall = { ledger.deny("voice.currentCall"); return VoicePeerReceipt(status: .disabled) }
         transport.physicalInput = { ledger.deny("voice.physicalInput"); return [0] }
         let microphone = MicrophoneInput(id: 9_100, uid: "fixture.regression.microphone", name: "Fixture regression microphone")

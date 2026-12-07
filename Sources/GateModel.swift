@@ -48,7 +48,7 @@ struct CommandFixtureChatAudioPorts {
         transport.audioTargetPID = { forbidden("chatOwner.audioTargetPID") }
         transport.prepareNewVoiceSpeed = { _, _ in forbidden("chatOwner.prepareNewVoiceSpeed") }
         transport.finishLaunchDefaults = { _, _ in forbidden("chatOwner.finishLaunchDefaults") }
-        transport.prepareReuse = { _ in forbidden("chatOwner.prepareReuse") }
+        transport.prepareReuse = { _, _ in forbidden("chatOwner.prepareReuse") }
         transport.currentCall = { forbidden("chatOwner.currentCall") }
         transport.startSession = session
         transport.now = clock

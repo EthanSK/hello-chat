@@ -61,7 +61,10 @@ import Foundation
         var audioTargetPID: () -> Int32? = { nil }
         var prepareNewVoiceSpeed: (@MainActor (Int32?, VoiceStartContext) async throws -> Void)? = nil
         var finishLaunchDefaults: (@MainActor (VoiceStartContext, Date?) async throws -> Void)? = nil
-        var prepareReuse: ((Int32) async throws -> ReuseTarget?)? = nil
+        // The opening is passed so the reuse navigation can apply the same spoken-command
+        // freshness check before it moves Codex, and hand off that freshness once the
+        // navigation (the first native effect) has happened. See prepareVoiceReuse. — Claude Opus 5.5
+        var prepareReuse: ((Int32, VoiceStartContext) async throws -> ReuseTarget?)? = nil
         var currentCall: (() async -> VoicePeerReceipt)? = nil
         var physicalInput: () -> [UInt32] = CodexChatSpeed.physicalInputCounters
         // OI-187 passive reads of both Voice audio channels; nil refuses Mute Chat / Unmute Chat.
@@ -126,7 +129,10 @@ import Foundation
                         })
                     }.value
                  }, audioTargetPID: { VoiceBridge.currentApplication()?.processIdentifier },
-                 prepareReuse: { pid in try await CodexChatSpeed.prepareVoiceReuse(pid: pid) },
+                 prepareReuse: { pid, opening in
+                    try await CodexChatSpeed.prepareVoiceReuse(pid: pid, beforeNavigate: opening.beforeRemoteDispatch,
+                                                               didNavigate: opening.didLaunchApplication)
+                 },
                  currentCall: { await Task.detached { VoicePeerControl.localStatus() }.value },
                  readCallAudio: { budget in
                     await Task.detached(priority: .userInitiated) { VoiceCallAudioReading.live(budget: budget) }.value
@@ -325,7 +331,7 @@ import Foundation
                 pendingUntil = Date().addingTimeInterval(confirmationTimeout)
                 pendingOpeningID = opening.id
                 do {
-                    let reuse = try await transport.prepareReuse?(pid)
+                    let reuse = try await transport.prepareReuse?(pid, opening)
                     try checkStartAllowed()
                     if transport.prepareReuse != nil {
                         let afterSelection = await snapshot()

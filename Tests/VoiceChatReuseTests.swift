@@ -21,8 +21,10 @@ import SQLite3
         }
         let active = VoicePeerReceipt(status: .active, call: call, startedAtMilliseconds: 100_200)
         var settings = VoiceChatReuseSettings(defaults: defaults)
-        check(settings.enabled && settings.pinnedOnly && settings.rememberedThread == nil,
-              "Fresh profiles default reuse and pinned-only on without inventing a remembered chat")
+        // 7 Dec 2026: a fresh profile keeps reuse on but the pinned-only condition OFF.
+        check(settings.enabled && !settings.pinnedOnly && settings.rememberedThread == nil,
+              "Fresh profiles default reuse on and pinned-only off without inventing a remembered chat")
+        check(settings.eligibility(metadata: metadata(), pinned: nil) == .noRememberedChat, "Absent value: no remembered chat still uses the new-chat path")
         check(settings.eligibility(metadata: metadata(), pinned: true) == .noRememberedChat, "Missing remembered identity still uses the normal new-chat path")
         defaults.set(false, forKey: VoiceChatReuseSettings.enabledKey)
         check(!VoiceChatReuseSettings(defaults: defaults).enabled, "An existing explicit off choice survives the new default")
@@ -33,6 +35,13 @@ import SQLite3
         check(VoiceChatReuseSettings(defaults: defaults).rememberedThread == nil, "Malformed saved identity is ineligible")
         defaults.set(thread.uuidString, forKey: VoiceChatReuseSettings.rememberedKey)
         settings = .init(defaults: defaults)
+        // Absent pinned-only value (fresh default off): a valid unpinned or unresolved-pin chat qualifies.
+        check(settings.eligibility(metadata: metadata(), pinned: false) == .eligible(thread), "Fresh default: a valid unpinned chat qualifies")
+        check(settings.eligibility(metadata: metadata(), pinned: nil) == .eligible(thread), "Fresh default: no pin lookup is needed")
+        // An explicit saved true is preserved exactly (the prior on-default users and anyone who opts in).
+        defaults.set(true, forKey: VoiceChatReuseSettings.pinnedOnlyKey)
+        settings = .init(defaults: defaults)
+        check(settings.pinnedOnly, "An explicit saved pinned-only true survives the new off default")
         check(settings.eligibility(metadata: metadata(), pinned: true) == .eligible(thread), "Exact available Voice-created pinned chat qualifies")
         check(settings.eligibility(metadata: metadata(), pinned: false) == .notPinned, "Unpinning disables reuse with pinned-only on")
         check(settings.eligibility(metadata: metadata(), pinned: nil) == .pinUnknown, "Unresolved current-account pin cannot authorize reuse")

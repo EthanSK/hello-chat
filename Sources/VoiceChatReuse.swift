@@ -13,6 +13,7 @@ struct VoiceChatReuseSettings: Equatable {
     static let enabledKey = "reuseLastCreatedVoiceChat"
     static let pinnedOnlyKey = "reuseVoiceChatOnlyIfPinned"
     static let rememberedKey = "lastHChatCreatedVoiceChat"
+    static let pinnedOnlyDefault = false
     let enabled: Bool
     let pinnedOnly: Bool
     let rememberedThread: UUID?
@@ -21,7 +22,12 @@ struct VoiceChatReuseSettings: Equatable {
         // Ethan wants reuse on by default. An explicit saved off choice still wins.
         // — GPT-6.1 Sol
         enabled = defaults.object(forKey: Self.enabledKey) as? Bool ?? true
-        pinnedOnly = defaults.object(forKey: Self.pinnedOnlyKey) as? Bool ?? true
+        // Ethan, 7 Dec 2026: the experimental "Only if still pinned" condition now
+        // defaults OFF for fresh installs (this overrides the 28 Nov on-default for
+        // this one switch only). A saved true or false is still read unchanged, and
+        // reuse's own default above is separate. Keep `pinnedOnlyDefault` as the one
+        // source: Settings' @AppStorage fallback reads it too. — Claude Opus 5.5
+        pinnedOnly = defaults.object(forKey: Self.pinnedOnlyKey) as? Bool ?? Self.pinnedOnlyDefault
         rememberedThread = defaults.string(forKey: Self.rememberedKey).flatMap(UUID.init(uuidString:))
     }
 

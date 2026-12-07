@@ -14,7 +14,9 @@ struct VoiceChatReuseSettingsRows: View {
             // Ethan's nested option uses the same return arrow as his response
             // preferences; keep a real labeled checkbox beside it. — GPT-6.1 Sol
             Text("⮑").accessibilityHidden(true)
-            Toggle("Only if still pinned", isOn: $pinnedOnly)
+            // Ethan, 7 Dec 2026: label this option experimental (off by default for fresh
+            // installs). Binding, identifier and tooltip stay unchanged.
+            Toggle("Only if still pinned (experimental)", isOn: $pinnedOnly)
                 .toggleStyle(.checkbox)
                 .disabled(!enabled).accessibilityIdentifier("reuseVoiceChatOnlyIfPinned")
                 .help("Reuse that chat only while it’s pinned in the Codex sidebar.")

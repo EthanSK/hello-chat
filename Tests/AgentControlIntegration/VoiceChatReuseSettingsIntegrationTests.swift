@@ -16,7 +16,7 @@ import XCTest
         defer { for (key, value) in zip(keys, old) { UserDefaults.standard.set(value, forKey: key) } }
         keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
         XCTAssertTrue(VoiceChatReuseSettings().enabled)
-        XCTAssertTrue(VoiceChatReuseSettings().pinnedOnly)
+        XCTAssertFalse(VoiceChatReuseSettings().pinnedOnly) // fresh default off since 7 Dec 2026
         let model = GateModel(enableSpotifyControl: false)
         let control = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
         func snapshot() async throws -> [String: Any] {
@@ -28,7 +28,7 @@ import XCTest
         let fresh = try await snapshot()
         let values = try XCTUnwrap(fresh["settings"] as? [String: Any])
         XCTAssertEqual(values["reuseLastCreatedVoiceChat"] as? Bool, true)
-        XCTAssertEqual(values["reuseVoiceChatOnlyIfPinned"] as? Bool, true)
+        XCTAssertEqual(values["reuseVoiceChatOnlyIfPinned"] as? Bool, false)
         _ = NSApplication.shared
         for (enabled, pinned, name) in [(false, true, "explicit-off"), (true, true, "pinned"), (true, false, "unpinned")] {
             UserDefaults.standard.set(enabled, forKey: keys[0]); UserDefaults.standard.set(pinned, forKey: keys[1])
@@ -50,7 +50,11 @@ import XCTest
             let current = try await snapshot(), settings = try XCTUnwrap(current["settings"] as? [String: Any])
             XCTAssertEqual(settings["reuseLastCreatedVoiceChat"] as? Bool, enabled)
             XCTAssertEqual(settings["reuseVoiceChatOnlyIfPinned"] as? Bool, pinned)
-            if !enabled || !pinned { XCTAssertNotEqual(current["revision"] as? String, fresh["revision"] as? String) }
+            if !enabled || pinned {
+                XCTAssertNotEqual(current["revision"] as? String, fresh["revision"] as? String)
+            } else {
+                XCTAssertEqual(current["revision"] as? String, fresh["revision"] as? String)
+            }
         }
         XCTAssertFalse(model.enabled)
         await model.notificationReplies.shutdown()
