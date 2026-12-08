@@ -203,6 +203,20 @@ struct DesktopCommandResult: Equatable {
     }
 
     var zoomTarget: pid_t? { environment.zoom.frontmost() }
+    // OI-178/OI-186 (Percentage Zoom). Every target is unsupported today: no app H Chat can reach
+    // has a supported read of its exact current zoom plus an exact set (see GateModel's
+    // requestZoomPercent). Nothing is sent. A future target needs both, read fresh per command,
+    // and must report the read-back value, never a computed one. — Claude Opus 5.5
+    func zoomPercent(_ direction: ZoomDirection, percent: Int, pid: pid_t?) -> DesktopCommandResult {
+        // Name the app only while it is still the frozen target, through the injected ports
+        // (no extra process lookup); otherwise say “the front app”.
+        let name = pid != nil && environment.zoom.frontmost() == pid ? environment.frontmostName() : nil
+        return DesktopCommandResult(message: Self.zoomPercentUnsupported(direction, percent: percent, app: name),
+                                    diagnostic: "percent-unsupported")
+    }
+    static func zoomPercentUnsupported(_ direction: ZoomDirection, percent: Int, app: String?) -> String {
+        "Can't read \(app ?? "the front app")'s zoom, so \(direction.title) \(percent)% wasn't sent."
+    }
     func zoom(_ direction: ZoomDirection, expectedPID: pid_t? = nil, dispatched: () -> Void = {}) -> DesktopCommandResult {
         let target = environment.frontmostName() ?? "the front app"
         switch environment.zoom.perform(direction, expectedPID: expectedPID) {

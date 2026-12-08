@@ -201,6 +201,9 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     // The scheduler's admission and the transcript's argument colour read this one rule (formerly
     // inline in GateModel.reserveSpeech; unchanged). — Claude Opus 5.5
     var repeatCountRequiresTimes: Bool { isRewind || [.spotifyVolumePhrase, .outputVolumePhrase, .youtubeVolumePhrase].contains(self) }
+    // OI-178/OI-186 (Percentage Zoom): “Zoom in 20” means 20 percent, so only “N times” repeats
+    // these commands; a bare number is the command's own percentage (ZoomPercent). — Claude Opus 5.5
+    var bareNumberIsArgument: Bool { [.zoomInPhrase, .zoomOutPhrase].contains(self) }
     // Commands whose trigger is followed by a spoken argument (an app, title, value or rewind
     // duration). One list shared by GateModel's continuation forms and StandaloneWake's
     // same-owner collapse; formerly GateModel's local `argumentSlots`. — Claude Opus 5.5

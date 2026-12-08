@@ -171,12 +171,39 @@ enum CommandRepetition {
     // The scheduler's count after a command, once its caller has found the written or physical
     // boundary (`limit`). Extracted unchanged from RepeatedCommands.count(after:requiresTimes:) so
     // the transcript's argument colour (OI-196) reads the same count rule as admission. — Claude Opus 5.5
-    static func scheduledCount(in words: [String], after end: Int, limit: Int, invalidCounts: Set<Int>, requiresTimes: Bool) -> Count {
+    // OI-178/OI-186 (Percentage Zoom, Ethan's contract, 8 December 2026): for a command whose
+    // bare number is its own argument (`bareNumberIsArgument`, Zoom in/out), only “N times” is a
+    // repeat count. A bare “N” or “N percent” is a percentage, never N steps, so the scheduler
+    // refuses it as a count (.invalid): it can't silently become N key presses. The owner reads
+    // the percentage through ZoomPercent before admission. — Claude Opus 5.5
+    static func scheduledCount(in words: [String], after end: Int, limit: Int, invalidCounts: Set<Int>, requiresTimes: Bool,
+                               bareNumberIsArgument: Bool = false) -> Count {
         guard limit > end else { return .absent }
         guard !invalidCounts.contains(end) else { return .invalid }
         let count = CommandRepetition.count(in: Array(words.prefix(limit)), after: end)
         if requiresTimes, case .value(_, let used) = count, words[end + used - 1] != "times" { return .absent }
+        if bareNumberIsArgument, case .value(_, let used) = count, words[end + used - 1] != "times" { return .invalid }
         return count
+    }
+}
+
+// OI-178/OI-186 (Percentage Zoom). The percentage after Zoom in/out, read from the same words
+// and boundary (`limit`) the scheduler uses for its count: a positive number, optionally
+// “percent” or “per cent”, optionally a closing “please”, and nothing else before the boundary.
+// “Zoom in three times” (a repeat) and “Zoom in three ideas” (ordinary speech) return nil, as
+// do signed, zero or decimal values (already refused by the tokenizer's invalid counts).
+// Returns the value and the words it covers, so the transcript can colour it. — Claude Opus 5.5
+enum ZoomPercent {
+    static func argument(in words: [String], after end: Int, limit: Int, invalidCounts: Set<Int>) -> (value: Int, words: Int)? {
+        let limit = min(limit, words.count)
+        guard end < limit, !invalidCounts.contains(end), let number = CommandNumber.read(Array(words.prefix(limit)), at: end),
+              number.value > 0 else { return nil }
+        var used = number.words
+        if end + used < limit, words[end + used] == "percent" { used += 1 }
+        else if end + used + 1 < limit, words[end + used] == "per", words[end + used + 1] == "cent" { used += 2 }
+        var tail = end + used
+        if tail < limit, words[tail] == "please" { tail += 1 }
+        return tail == limit ? (number.value, used) : nil
     }
 }
 
@@ -213,6 +240,8 @@ enum CommandRepetition {
         var audio: ClosedRange<Double>?
         let repeats: Bool
         let requiresTimes: Bool
+        // OI-178/OI-186: Zoom in/out; a bare number is a percentage, not a count (see scheduledCount).
+        var bareNumberIsArgument = false
         let valueArgument: Bool
         let run: (UUID) -> Void
         // OI194/OI199: the owner's start, frozen with run (matched cue, label and spoken time),
@@ -357,7 +386,7 @@ enum CommandRepetition {
         guard let record = records.first(where: { $0.id == root }), record.valueArgument, !record.stopped,
               record.acceptsRevisions || (finishingUtterance && contextFinal),
               range.lowerBound >= 0, range.upperBound <= words.count, !range.isEmpty else { return false }
-        if record.repeats, count(after: range.upperBound, requiresTimes: record.requiresTimes) == .invalid { return false }
+        if record.repeats, count(after: range.upperBound, requiresTimes: record.requiresTimes, bareNumberIsArgument: record.bareNumberIsArgument) == .invalid { return false }
         guard authorize() else { return false }
         onFeedbackRevision(root, range)
         record.range = range; record.words = Array(words[range])
@@ -416,7 +445,7 @@ enum CommandRepetition {
     }
 
     @discardableResult func begin(id: UUID, range: Range<Int>, repeats: Bool, requiresTimes: Bool = false,
-                                 valueArgument: Bool = false,
+                                 bareNumberIsArgument: Bool = false, valueArgument: Bool = false,
                                  discard: Bool = false, command: String? = nil, revisionOwner: String? = nil,
                                  revisionCheck: ((Range<Int>) -> Bool)? = nil, sealedArgument: Bool = false, serialGroup: String? = nil, firstDispatchBefore: Double? = nil,
                                  spokenAt: Double? = nil, onInvalidCount: () -> Void = {},
@@ -427,7 +456,7 @@ enum CommandRepetition {
         // Keep all requested actions in spoken order; a later request cannot silently turn
         // two three-step rewinds into four steps. Explicit End still cancels the queue. — GPT-6.1 Sol
         records.forEach { $0.acceptsRevisions = false }
-        let count = repeats ? count(after: range.upperBound, requiresTimes: requiresTimes) : .absent
+        let count = repeats ? count(after: range.upperBound, requiresTimes: requiresTimes, bareNumberIsArgument: bareNumberIsArgument) : .absent
         // An invalid supplied count must not become one live action. Found and fixed by GPT-6.1 Sol.
         // Command feedback (8 December 2026): report this typed denial to the caller, which shows a
         // skip with its reason. Reporting only; the refusal itself is unchanged. — Claude Opus 5.5
@@ -437,6 +466,7 @@ enum CommandRepetition {
         let audio = occurrenceClock.hasMeasuredWords(in: range) ? occurrenceClock.audioRange(in: range) : nil
         let record = Record(id: id, command: command, serialGroup: serialGroup, words: Array(words[range]), range: range, audio: audio,
                             repeats: repeats, requiresTimes: requiresTimes, valueArgument: valueArgument, requested: requested, run: run)
+        record.bareNumberIsArgument = bareNumberIsArgument
         record.dispatchPermission = .init(expires: firstDispatchBefore, clock: clock)
         record.start = onStart
         record.spokenAt = spokenAt
@@ -529,7 +559,10 @@ enum CommandRepetition {
         return record.range.upperBound <= words.count && words[record.range].elementsEqual(record.words) ? record.range : nil
     }
     private func revise(_ record: Record, after end: Int) {
-        let count = count(after: end, requiresTimes: record.requiresTimes)
+        // OI-178/OI-186: a percentage heard after Zoom's first step was already sent (“Zoom out”,
+        // then “twenty”) is .invalid here, so the root stops as unknown below: no further keys,
+        // never N steps, and the one sent step is not relabelled as not sent. — Claude Opus 5.5
+        let count = count(after: end, requiresTimes: record.requiresTimes, bareNumberIsArgument: record.bareNumberIsArgument)
         let value: Int
         switch count {
         case .absent: value = 1
@@ -573,12 +606,24 @@ enum CommandRepetition {
         publish(record, nil)
         record.run(step)
     }
-    private func count(after end: Int, requiresTimes: Bool) -> CommandRepetition.Count {
+    private func count(after end: Int, requiresTimes: Bool, bareNumberIsArgument: Bool = false) -> CommandRepetition.Count {
+        guard end < words.count else { return .absent }
+        return CommandRepetition.scheduledCount(in: words, after: end, limit: countLimit(after: end), invalidCounts: invalidCounts,
+                                                requiresTimes: requiresTimes, bareNumberIsArgument: bareNumberIsArgument)
+    }
+    // OI-178/OI-186: the Zoom percentage after `end`, within exactly the boundary the count uses.
+    // — Claude Opus 5.5
+    func zoomPercent(after end: Int) -> (value: Int, words: Int)? {
+        guard end < words.count else { return nil }
+        return ZoomPercent.argument(in: words, after: end, limit: countLimit(after: end), invalidCounts: invalidCounts)
+    }
+    // Where a count after `end` must stop. Extracted unchanged from count(after:requiresTimes:)
+    // so the Zoom percentage reads the same boundary. — Claude Opus 5.5
+    private func countLimit(after end: Int) -> Int {
         // A physical gap ends the preceding count before parsing, just as a written
         // boundary does. Thus “zoom in three [pause] also…” stays three and an
         // unrelated later zero cannot veto it. No new wait. Found by Claude Opus 5.5
         // and GPT-6.2 Astra. Fixed by GPT-6.2 Astra.
-        guard end < words.count else { return .absent }
         var limit = boundaries.filter { $0 >= end }.min() ?? words.count
         if let timings, end > 0 {
             for i in end..<limit where occurrenceClock.hasMeasuredWords(in: (i - 1)..<(i + 1)) {
@@ -588,7 +633,7 @@ enum CommandRepetition {
                 }
             }
         }
-        return CommandRepetition.scheduledCount(in: words, after: end, limit: limit, invalidCounts: invalidCounts, requiresTimes: requiresTimes)
+        return limit
     }
     private func publish(_ record: Record, _ outcome: Outcome?) {
         let progress = Progress(id: record.id, requested: record.requested, completed: record.completed, outcome: outcome)

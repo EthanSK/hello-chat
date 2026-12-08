@@ -293,6 +293,9 @@ import Foundation
             ("Zoom in three ideas", "[Zoom in] three ideas"),
             ("Zoom in three play video", "[Zoom in] {three} [play video]"),
             ("Zoom in -3", "[Zoom in] -3"),
+            // OI-178/OI-186: Zoom's percentage is its own argument. — Claude Opus 5.5
+            ("Zoom in 20 percent", "[Zoom in] {20 percent}"),
+            ("Zoom in twenty please", "[Zoom in] {twenty} please"),
             // Non-arguments: a fixed literal with a number, and a prefix awaiting its argument.
             ("Rewind video five seconds", "[Rewind video five seconds]"),
             ("Switch app Chrome two times", "[Switch app] Chrome two times") ]

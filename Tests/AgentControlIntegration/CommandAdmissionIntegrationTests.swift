@@ -280,10 +280,37 @@ import XCTest
         let effects = Effects(), engine = RepeatedCommands()
         let model = try model(effects, repetitions: engine)
         effects.switchAfterZoom = true
-        XCTAssertTrue(model.commandFixtureFrame("Zoom in three", reset: true))
+        XCTAssertTrue(model.commandFixtureFrame("Zoom in three times", reset: true)) // OI-178: a bare number is a percentage
         for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
         XCTAssertEqual(effects.zoomTargets, [117])
         XCTAssertFalse(engine.hasPendingWork)
+        await model.notificationReplies.shutdown()
+    }
+
+    // OI-178/OI-186 (Percentage Zoom, Ethan's contract): through the real speech owner, a bare
+    // number or “N percent” after Zoom is a percentage. No front app has a supported read and
+    // set of its exact zoom, so no key is sent, the receipt is failedBeforeDispatch and the
+    // status says why. “N times” and bare Zoom keep their native steps. — Claude Opus 5.5
+    func testZoomPercentSendsNothingWithoutSupportedReadback() async throws {
+        for (phrase, percent, direction) in [("Zoom in twenty", 20, "zoom in"), ("Zoom out 50 percent", 50, "zoom out")] {
+            let effects = Effects(), engine = RepeatedCommands()
+            let model = try model(effects, repetitions: engine)
+            let before = Set(try journalEntries().map(\.id))
+            XCTAssertTrue(model.commandFixtureFrame(phrase, reset: true, finalized: true))
+            for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+            XCTAssertEqual(effects.zoomTargets, [], "\(phrase): no key for a percentage")
+            let claims = try journalEntries().filter { !before.contains($0.id) }
+            XCTAssertEqual(claims.map(\.phase), [.failedBeforeDispatch], "\(phrase): one root, nothing sent")
+            XCTAssertEqual(claims.first?.target, "\(percent)%")
+            XCTAssertEqual(model.desktopCommandStatus, "Can't read Fixture's zoom, so \(direction) \(percent)% wasn't sent.")
+            XCTAssertFalse(engine.hasPendingWork)
+            await model.notificationReplies.shutdown()
+        }
+        let effects = Effects(), engine = RepeatedCommands()
+        let model = try model(effects, repetitions: engine)
+        XCTAssertTrue(model.commandFixtureFrame("Zoom in", reset: true, finalized: true))
+        for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+        XCTAssertEqual(effects.zoomTargets, [117], "Bare Zoom in keeps one native step")
         await model.notificationReplies.shutdown()
     }
 
@@ -294,7 +321,7 @@ import XCTest
         model.commandFixtureRefuseChat = { preparations += 1 }
         let before = Set(try journalEntries().map(\.id))
         // Keep the earlier repeated operation in flight while a distinct utterance finalizes.
-        XCTAssertTrue(model.commandFixtureFrame("Zoom out three", reset: true, finalized: true))
+        XCTAssertTrue(model.commandFixtureFrame("Zoom out three times", reset: true, finalized: true)) // OI-178: “times” repeats
         XCTAssertTrue(engine.hasPendingWork)
         XCTAssertTrue(model.commandFixtureFrame("Show chat Purple Lantern", finalized: true))
         XCTAssertEqual(preparations, 0)

@@ -35,12 +35,20 @@ private final class Probe {
             zoomPosts += 1; return true
         }
         let repeated = RepeatedCommands()
-        repeated.update(["zoom", "in", "five"], timings: nil)
-        repeated.begin(id: UUID(), range: 0..<2, repeats: true) { step in
+        repeated.update(["zoom", "in", "five", "times"], timings: nil)
+        repeated.begin(id: UUID(), range: 0..<2, repeats: true, bareNumberIsArgument: true) { step in
             if case .success = repeatedZoom.perform(.zoomIn) { repeated.finish(step, .submitted) }
             else { repeated.finish(step, .failedBeforeDispatch) }
         }
-        check(zoomPosts == 5, "Zoom in five submits exactly five injected native actions")
+        check(zoomPosts == 5, "Zoom in five times submits exactly five injected native actions")
+        // OI-178/OI-186: a bare number after Zoom is a percentage, so the scheduler never turns it
+        // into native presses; its owner reports the percentage instead. — Claude Opus 5.5
+        let percent = RepeatedCommands()
+        percent.update(["zoom", "in", "five"], timings: nil)
+        check(percent.begin(id: UUID(), range: 0..<2, repeats: true, bareNumberIsArgument: true) { _ in zoomPosts += 1 } == nil
+              && zoomPosts == 5 && percent.zoomPercent(after: 2)?.value == 5, "Zoom in five is five percent, never five presses")
+        check(DesktopCommands.zoomPercentUnsupported(.zoomIn, percent: 20, app: "Codex") == "Can't read Codex's zoom, so zoom in 20% wasn't sent.",
+              "Percentage refusal names the app, the request and that nothing was sent")
         var mediaPosts = 0, mediaCues = 0
         var mediaEnvironment = DesktopCommands.Environment()
         mediaEnvironment.mediaPlayPause.session = { .interactive }

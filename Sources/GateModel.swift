@@ -1094,7 +1094,7 @@ extension GateModel {
                         repeatAction(step)
                     }
                 }
-                let step = repetitions.begin(id: id, range: range, repeats: repeatCounts ?? CommandRepetition.enabled(command), requiresTimes: PhraseSlot(rawValue: action)?.repeatCountRequiresTimes == true, valueArgument: [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue, PhraseSlot.setSpeedPhrase.rawValue].contains(action), discard: discard, command: command,
+                let step = repetitions.begin(id: id, range: range, repeats: repeatCounts ?? CommandRepetition.enabled(command), requiresTimes: PhraseSlot(rawValue: action)?.repeatCountRequiresTimes == true, bareNumberIsArgument: PhraseSlot(rawValue: action)?.bareNumberIsArgument == true, valueArgument: [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue, PhraseSlot.setSpeedPhrase.rawValue].contains(action), discard: discard, command: command,
                     revisionOwner: action, revisionCheck: check, sealedArgument: finalizedArgument && (action == PhraseSlot.showChatPhrase.rawValue || action == PhraseSlot.switchInputPhrase.rawValue),
                     serialGroup: serialGroup, firstDispatchBefore: dispatchBefore, spokenAt: spokenAt,
                     onInvalidCount: { invalidRepeatCount = true },
@@ -3134,6 +3134,13 @@ extension GateModel {
     // One shortcut pair to the frontmost app. Reports dispatch, not whether the app zoomed.
     private func requestZoom(_ direction: ZoomDirection, range: Range<Int>, pid: pid_t?, receipt: UUID? = nil) {
         guard !quitting else { finishCommand(receipt, .superseded); return }
+        // OI-178/OI-186 (Percentage Zoom): “Zoom in 20” asks for 20 percent of the target's
+        // actual current zoom. It never becomes 20 key presses. The percentage is part of this
+        // command, so the reservation covers its words and the scheduler sees no count after it.
+        if receipt == nil, let percent = repetitions.zoomPercent(after: range.upperBound) {
+            requestZoomPercent(direction, percent: percent.value, range: range.lowerBound..<(range.upperBound + percent.words), pid: pid)
+            return
+        }
         guard let id = receipt ?? reserveSpeech(direction.slot.rawValue, range: range, startsAtOwner: true,
             repeatAction: { [weak self] id in self?.requestZoom(direction, range: range, pid: pid, receipt: id) }) else { return }
         // Like history navigation, repeats belong to the app that heard the original
@@ -3143,6 +3150,21 @@ extension GateModel {
         let result = desktopCommands.zoom(direction, expectedPID: pid) // OI194: cued at its start.
         finishCommand(id, result.diagnostic == "sent" ? .submitted : .failedBeforeDispatch, detail: result.message)
         Diagnostics.shared.record("desktop.zoom", info: ["direction": direction.rawValue, "outcome": result.diagnostic])
+        if let message = result.message { desktopCommandStatus = message }
+    }
+    // OI-178/OI-186. A percentage needs the target's exact current zoom and an exact way to set
+    // it. No front app has a supported read and set today (Codex's zoom is private, Chrome has
+    // no page-zoom AppleScript, Safari none, Agent Flow Bridge no zoom command), so this
+    // reports why nothing was sent. No keys, no guessed value, no stored counter; the receipt is
+    // failedBeforeDispatch because no effect was attempted. Bare Zoom in/out and “N times” keep
+    // their native steps above. — Claude Opus 5.5
+    private func requestZoomPercent(_ direction: ZoomDirection, percent: Int, range: Range<Int>, pid: pid_t?) {
+        guard let id = reserveSpeech(direction.slot.rawValue, target: "\(percent)%", range: range, startsAtOwner: true,
+            repeatAction: { [weak self] id in self?.finishCommand(id, .failedBeforeDispatch) }) else { return }
+        let result = desktopCommands.zoomPercent(direction, percent: percent, pid: pid)
+        finishCommand(id, .failedBeforeDispatch, detail: result.message)
+        Diagnostics.shared.record("desktop.zoom.percent", numbers: ["percent": Double(percent)],
+                                  info: ["direction": direction.rawValue, "outcome": result.diagnostic])
         if let message = result.message { desktopCommandStatus = message }
     }
     private func requestSpeakerOutput(_ output: String, range: Range<Int>, receipt: UUID? = nil) {

@@ -320,8 +320,16 @@ enum PhraseHighlights {
         guard written.words == tokens else { return nil }
         let boundaries = written.boundaries.union(context.repeatBoundaries)
         let limit = boundaries.filter { $0 >= end }.min() ?? tokens.count
+        let slot = PhraseSlot(rawValue: action)
+        // OI-178/OI-186: Zoom's own percentage (“Zoom in {20 percent}”) is coloured as its
+        // argument, whatever the repeat-count choice. — Claude Opus 5.5
+        if slot?.bareNumberIsArgument == true,
+           let percent = ZoomPercent.argument(in: tokens, after: end, limit: limit, invalidCounts: written.invalidCounts) {
+            return end..<(end + percent.words)
+        }
         guard case .value(_, let used) = CommandRepetition.scheduledCount(in: tokens, after: end, limit: limit,
-                  invalidCounts: written.invalidCounts, requiresTimes: PhraseSlot(rawValue: action)?.repeatCountRequiresTimes == true),
+                  invalidCounts: written.invalidCounts, requiresTimes: slot?.repeatCountRequiresTimes == true,
+                  bareNumberIsArgument: slot?.bareNumberIsArgument == true),
               repeatCountsEnabled(HomeCommand.forAction(action)?.id ?? action) else { return nil }
         return end..<(end + used)
     }
