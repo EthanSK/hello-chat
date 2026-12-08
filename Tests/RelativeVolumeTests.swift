@@ -63,6 +63,22 @@ import CoreAudio
         revised.update("Set volume plus twenty",at:3,timings:nil);let next=revised.poll(at:3,prefixes:[output])
         check(next.first?.id==first.first?.id && next.first?.revised==true && next.first?.value == .relative(20),"Changed amount stays on same occurrence for controller retirement")
 
+        // A new short alias must not take a saved script's complete words or its
+        // still-unfinished numeric prefix. Existing Set volume keeps precedence.
+        let scripts = ["Video volume fifty", "Video volume forty and save", "Please video volume twenty and save", "Volume plus ten and save", "Set volume thirty"]
+        let guardedOutput = [output, PhrasePattern(slot: .outputVolumePhrase, text: "Volume", similar: false, dictionaries: dict)]
+            .map { $0.reservingCustomVolumePhrases(scripts) }
+        func guardedMac(_ text: String) -> [VolumeAdjustment] {
+            var parser = OutputCommandVolumePhrase()
+            parser.audio(level: 0.2, seconds: 0.1, at: 0); parser.update(text, at: 1, timings: nil)
+            return parser.poll(at: 1, prefixes: guardedOutput).map(\.value)
+        }
+        for text in ["Video volume fifty", "Video volume forty", "Video volume forty and save", "Please video volume twenty", "Please video volume twenty and save", "Volume plus ten", "Volume plus ten and save"] {
+            check(guardedMac(text).isEmpty, "Saved script keeps its complete or unfinished argument: " + text)
+        }
+        check(guardedMac("Volume seventy") == [.absolute(70)], "Unrelated new short amount stays available")
+        check(guardedMac("Set volume thirty") == [.absolute(30)], "Pre-existing Set volume precedence is unchanged")
+
         // The short row is a new name for the existing system command, not another volume
         // controller. Exercise actual seeded rows, typed ownership and both spelling modes.
         func withDefaults(_ body: (UserDefaults) -> Void) {
@@ -75,7 +91,8 @@ import CoreAudio
             defaults.set(["outputVolumePhrase": ["Loudness"], "futurePhrase": ["Keep"]], forKey: PhraseList.defaultsKey)
             PhraseList.seedDefaults(in: defaults)
             let aliases = PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))
-            check(aliases[.outputVolumePhrase] == ["Loudness", "Volume"], "Existing aliases retain order; short volume is added once")
+            check(PhraseSlot.outputVolumePhrase.savedValue(in: defaults) == "Volume", "Volume is the stock primary")
+            check(aliases[.outputVolumePhrase] == ["Loudness", "Set volume"], "Existing aliases retain order; former stock wording remains editable")
             check((defaults.dictionary(forKey: PhraseList.defaultsKey)?["futurePhrase"] as? [String]) == ["Keep"], "Unknown settings survive")
             let rows = PhraseConfiguration(rows: Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.map {
                 ($0, [$0.savedValue(in: defaults)] + (aliases[$0] ?? []))
@@ -132,7 +149,7 @@ import CoreAudio
             }
             defaults.set(["outputVolumePhrase": ["Loudness"]], forKey: PhraseList.defaultsKey)
             PhraseList.seedDefaults(in: defaults)
-            check(PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))[.outputVolumePhrase] == ["Loudness"], "A removed short row stays removed")
+            check(PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))[.outputVolumePhrase] == ["Loudness"], "Later explicit alias deletion stays effective")
         }
         for customized in ["Level", ""] {
             withDefaults { defaults in
@@ -154,7 +171,57 @@ import CoreAudio
             PhraseList.seedDefaults(in: defaults, customPhrases: nil)
             check(!defaults.bool(forKey: PhraseList.outputVolumeShortPhraseDefaultsKey), "Unreadable custom configuration defers the new batch")
             PhraseList.seedDefaults(in: defaults, customPhrases: [])
-            check(PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))[.outputVolumePhrase] == ["Volume"], "Recovered configuration can seed the short row once")
+            check(PhraseSlot.outputVolumePhrase.savedValue(in: defaults) == "Volume"
+                && PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))[.outputVolumePhrase] == ["Set volume"], "Recovered configuration promotes Volume and retains old wording")
+        }
+
+        for primary in [nil, "Set volume", "set volume"] as [String?] {
+            withDefaults { defaults in
+                if let primary { defaults.set(primary, forKey: PhraseSlot.outputVolumePhrase.rawValue) }
+                PhraseList.seedDefaults(in: defaults)
+                check(PhraseSlot.outputVolumePhrase.savedValue(in: defaults) == "Volume", "Only absent/old stock primary is promoted")
+                check(PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))[.outputVolumePhrase] == ["Set volume"], "Old stock wording is retained exactly once")
+                PhraseList.seedDefaults(in: defaults)
+                check(PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))[.outputVolumePhrase] == ["Set volume"], "Primary migration is idempotent")
+            }
+        }
+        for primary in ["Loudness", "", "Volume"] {
+            withDefaults { defaults in
+                defaults.set(primary, forKey: PhraseSlot.outputVolumePhrase.rawValue)
+                defaults.set(["outputVolumePhrase": ["My old row"]], forKey: PhraseList.defaultsKey)
+                PhraseList.seedDefaults(in: defaults)
+                check(PhraseSlot.outputVolumePhrase.savedValue(in: defaults) == primary, "Explicit custom/empty/already Volume primary stays unchanged")
+                check(PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))[.outputVolumePhrase] == ["My old row"], "Explicit primary retains its exact alias choices")
+            }
+        }
+        withDefaults { defaults in
+            defaults.set("Set volume", forKey: PhraseSlot.outputVolumePhrase.rawValue)
+            defaults.set(true, forKey: PhraseList.outputVolumeShortPhraseDefaultsKey)
+            defaults.set(["outputVolumePhrase": ["Loudness"]], forKey: PhraseList.defaultsKey)
+            PhraseList.seedDefaults(in: defaults)
+            check(PhraseSlot.outputVolumePhrase.savedValue(in: defaults) == "Set volume", "Deleted short row never becomes a primary by fallback")
+            check(PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))[.outputVolumePhrase] == ["Loudness"], "Deleted short row is not re-added")
+        }
+        withDefaults { defaults in
+            defaults.set("Set volume", forKey: PhraseSlot.outputVolumePhrase.rawValue)
+            defaults.set(true, forKey: PhraseList.outputVolumeShortPhraseDefaultsKey)
+            defaults.set(["outputVolumePhrase": ["Loudness", "Volume", "Keep"]], forKey: PhraseList.defaultsKey)
+            defaults.set(["outputVolumePhrase": ["Old level"], "outputVolumePhrase:volume": [], "future-key": ["Retain"]], forKey: "phraseDictionaries")
+            PhraseList.seedDefaults(in: defaults)
+            let saved = defaults.dictionary(forKey: "phraseDictionaries") as! [String: [String]]
+            check(PhraseSlot.outputVolumePhrase.savedValue(in: defaults) == "Volume", "Existing short row becomes primary")
+            check(PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))[.outputVolumePhrase] == ["Loudness", "Keep", "Set volume"], "Promotion removes only the duplicate short row")
+            check(saved["outputVolumePhrase:setvolume"] == ["Old level"] && saved["outputVolumePhrase"] == [], "Each spelling override follows its own old row, including explicit empty lists")
+            check(saved["outputVolumePhrase:volume"] == nil && saved["future-key"] == ["Retain"], "Only the migrated spelling key moves; future data stays")
+        }
+        withDefaults { defaults in
+            defaults.set(["showVoicePhrase": ["Volume"]], forKey: "phraseDictionaries")
+            PhraseList.seedDefaults(in: defaults)
+            check(PhraseSlot.outputVolumePhrase.savedValue(in: defaults) == "Set volume", "An existing other-action spelling keeps Volume")
+        }
+        withDefaults { defaults in
+            PhraseList.seedDefaults(in: defaults, conflictsWithSpeaker: { PhraseList.key($0.text) == "volume" })
+            check(PhraseSlot.outputVolumePhrase.savedValue(in: defaults) == "Set volume", "An existing speaker owner keeps Volume")
         }
 
         final class Player {

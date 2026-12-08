@@ -4092,6 +4092,224 @@
           "youtubeVolumePhrase:50"
         ]
       }
+    },
+    {
+      "id": "OVOL-SHORT-LITERAL",
+      "slot": "outputVolumePhrase",
+      "polarity": "positive",
+      "text": "So yeah, I got volume plus fifteen",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "ownership"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "outputVolumePhrase:relative:15"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-SHORT-DISABLED",
+      "slot": "outputVolumePhrase",
+      "polarity": "negative",
+      "text": "So yeah, I got volume plus fifteen",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "ownership"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "disabled command or saved-script continuation"
+      },
+      "setup": {
+        "disabled": [
+          "outputVolumePhrase"
+        ]
+      }
+    },
+    {
+      "id": "OVOL-SHORT-CUST1",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Video volume fifty",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "ownership"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1"
+        ]
+      },
+      "customRoute": "native",
+      "setup": {
+        "existingCustomCommands": [
+          [
+            "Video volume fifty"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "OVOL-SHORT-CUST2",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Video volume forty and save",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "ownership"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1"
+        ]
+      },
+      "customRoute": "native",
+      "setup": {
+        "existingCustomCommands": [
+          [
+            "Video volume forty and save"
+          ]
+        ]
+      },
+      "frames": [
+        "Video volume forty"
+      ]
+    },
+    {
+      "id": "OVOL-SHORT-CUST3",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Please video volume twenty and save",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "ownership"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1"
+        ]
+      },
+      "customRoute": "native",
+      "setup": {
+        "existingCustomCommands": [
+          [
+            "Please video volume twenty and save"
+          ]
+        ]
+      },
+      "frames": [
+        "Please video volume twenty"
+      ]
+    },
+    {
+      "id": "OVOL-SHORT-CUST4",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Volume plus ten and save",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "ownership"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:#1"
+        ]
+      },
+      "customRoute": "native",
+      "setup": {
+        "existingCustomCommands": [
+          [
+            "Volume plus ten and save"
+          ]
+        ]
+      },
+      "frames": [
+        "Volume plus ten"
+      ]
+    },
+    {
+      "id": "OVOL-SHORT-CUST-N1",
+      "slot": "customScript",
+      "polarity": "negative",
+      "text": "Volume plus ten",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "ownership"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "disabled command or saved-script continuation"
+      },
+      "setup": {
+        "existingCustomCommands": [
+          [
+            "Volume plus ten and save"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "OVOL-SHORT-STOCK1",
+      "slot": "outputVolumePhrase",
+      "polarity": "positive",
+      "text": "Set volume thirty",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "ownership"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "outputVolumePhrase:30"
+        ]
+      },
+      "setup": {
+        "existingCustomCommands": [
+          [
+            "Set volume thirty"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "OVOL-SHORT-STOCK2",
+      "slot": "spotifyVolumePhrase",
+      "polarity": "positive",
+      "text": "Spotify volume plus ten",
+      "final": true,
+      "tags": [
+        "short-system-volume",
+        "ownership"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "spotifyVolumePhrase:relative:10"
+        ]
+      },
+      "setup": {
+        "existingCustomCommands": [
+          [
+            "Spotify volume plus ten"
+          ]
+        ]
+      }
     }
   ]
 }

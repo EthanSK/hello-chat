@@ -123,6 +123,37 @@ import SwiftUI
         await model.notificationReplies.shutdown()
     }
 
+    func testVolumePrimaryPromotionIsPublishedInTheSameConstructor() async throws {
+        try isolatedHome()
+        let defaults = UserDefaults.standard
+        let keys = [PhraseSlot.outputVolumePhrase.rawValue, PhraseList.defaultsKey,
+                    PhraseList.outputVolumePrimaryDefaultsKey, PhraseList.outputVolumeShortPhraseDefaultsKey, "phraseDictionaries"]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        let file = CustomScriptPhrases.file, previous = try? Data(contentsOf: file)
+        defer {
+            for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) }
+            if let previous { try? previous.write(to: file) } else { try? FileManager.default.removeItem(at: file) }
+        }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode([CustomScriptPhrases.Command]()).write(to: file)
+        defaults.set("Set volume", forKey: PhraseSlot.outputVolumePhrase.rawValue)
+        defaults.removeObject(forKey: PhraseList.outputVolumePrimaryDefaultsKey)
+        defaults.removeObject(forKey: PhraseList.outputVolumeShortPhraseDefaultsKey)
+        var aliases = PhraseList.decode(defaults.object(forKey: PhraseList.defaultsKey))
+        aliases[.outputVolumePhrase] = ["Loudness"]
+        defaults.set(PhraseList.encode(aliases, preserving: defaults.object(forKey: PhraseList.defaultsKey)), forKey: PhraseList.defaultsKey)
+        defaults.set(["outputVolumePhrase": ["Old level"]], forKey: "phraseDictionaries")
+        let model = GateModel(enableSpotifyControl: false)
+        XCTAssertEqual(model.outputVolumePhrase, "Volume", "The first running model publishes the migrated primary")
+        XCTAssertEqual(model.phraseAliases[.outputVolumePhrase]?.map(\.text), ["Loudness", "Set volume"])
+        XCTAssertEqual(model.phraseDictionaries["outputVolumePhrase:setvolume"], ["Old level"], "The legacy row keeps its own spelling choice")
+        let patterns = model.patterns(for: .outputVolumePhrase)
+        XCTAssertTrue(patterns.contains { $0.text == "Volume" })
+        XCTAssertTrue(patterns.contains { $0.text == "Set volume" })
+        XCTAssertFalse(model.runningCustomScript)
+        await model.notificationReplies.shutdown()
+    }
+
     func testLiveTranscriptionScrollsActualHomeWithoutShowingAWindow() async throws {
         try isolatedHome()
         _ = NSApplication.shared

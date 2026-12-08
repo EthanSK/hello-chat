@@ -65,6 +65,9 @@ import XCTest
         struct Setup: Decodable {
             var dictionaries: [String: [String]]?; var speakers: [Speaker]?; var inputs: [Input]?; var custom: [String]?
             var customCommands: [[String]]?; var disabled: [String]?
+            // Old saved data is loaded normally rather than passed through new-command
+            // conflict validation. Effects still use the constructor-armed sink.
+            var existingCustomCommands: [[String]]?
         }
         struct Expect: Decodable { var owner: String; var dispatch: [String]; var refusal: String?; var repeats: Int?; var progress: Double?; var beforeFinalDispatch: [String]? }
         // R11: `customRoute` sends the final (and its republications) through the listener's real
@@ -1078,7 +1081,12 @@ import XCTest
         }
         // R11: every synthetic saved command, in order; `customScript:#N` expects the Nth one's
         // exact sound identity (the reservation target), never a wildcard.
-        let savedPhrases: [[String]] = ((item.setup?.custom).map { [$0] } ?? []) + (item.setup?.customCommands ?? [])
+        let newPhrases: [[String]] = ((item.setup?.custom).map { [$0] } ?? []) + (item.setup?.customCommands ?? [])
+        let existingPhrases = item.setup?.existingCustomCommands ?? []
+        guard newPhrases.isEmpty || existingPhrases.isEmpty else {
+            throw CommandFixtureProfile.Refusal(description: "A row must distinguish new editor commands from existing saved data")
+        }
+        let savedPhrases = existingPhrases.isEmpty ? newPhrases : existingPhrases
         var customTargets: [String] = []
         var customControls: [String: String] = [:]
         if !savedPhrases.isEmpty {
@@ -1087,10 +1095,13 @@ import XCTest
             let script = row.directory.appendingPathComponent("never-run.sh")
             try Data("#!/bin/sh\nexit 97\n".utf8).write(to: script)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+            var existingCommands: [CustomScriptPhrases.Command] = []
             for (index, phrases) in savedPhrases.enumerated() {
                 let command = CustomScriptPhrases.Command(name: "Fixture regression \(item.id)" + (index == 0 ? "" : " \(index + 1)"),
                     phrases: phrases, executable: script.path, arguments: [], workingDirectory: nil)
-                try model.saveCustomCommand(command, at: nil, replacing: try XCTUnwrap(model.customCommands))
+                if existingPhrases.isEmpty {
+                    try model.saveCustomCommand(command, at: nil, replacing: try XCTUnwrap(model.customCommands))
+                } else { existingCommands.append(command) }
                 customTargets.append(try command.soundIdentity.key())
                 customControls[try command.soundIdentity.key()] = command.soundIdentity.control
                 // The wide matrix owns an explicit static override, so no generated Task can
@@ -1098,6 +1109,13 @@ import XCTest
                 // fake-player tests in CustomCommandFeedbackTests. — GPT-6.1 Sol
                 UserDefaults.standard.set(FeedbackSounds.Cue.customScript.rawValue,
                     forKey: FeedbackSounds.preferenceKey(command.soundIdentity.control))
+            }
+            if !existingCommands.isEmpty {
+                let file = CustomScriptPhrases.file // The validated fixture profile owns this path.
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONEncoder().encode(existingCommands).write(to: file)
+                model.loadCustomScriptPhrases()
+                XCTAssertEqual(model.customCommands, existingCommands, "Old saved commands retain their exact identities")
             }
         }
         let customGrouping: Bool? = item.customRoute == "native" ? false : item.customRoute == "timed" ? true : nil

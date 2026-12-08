@@ -272,6 +272,162 @@ import Foundation
               "Shared video volume parser preserves its exact prefix")
         check(shared(ChatSpeedPhrase(), "Set", "speed fast", prefix: .init(text: "Set speed", similar: false)) == [.fast],
               "Shared named-value parser preserves its exact prefix")
+        // A discarded target can refuse only its adjacent continuation, never authorise
+        // a joined effect. Exercise the actual context and shared ownership resolver.
+        do {
+            typealias Form = CommandRecognitionContext.Form
+            let output = PhrasePattern(slot: .outputVolumePhrase, text: "Volume", similar: false, dictionaries: .init())
+            func form(_ phrase: String, _ slot: PhraseSlot) -> Form {
+                let pattern = PhrasePattern(slot: slot, text: phrase, similar: false, dictionaries: .init())
+                return Form(words: PhraseMatcher.words(phrase), takesArgument: true,
+                    argument: ValueArgumentContinuation.predicate(for: slot), slot: slot, owner: pattern.ownerKey)
+            }
+            let forms = [form("Spotify volume", .spotifyVolumePhrase), form("Volume", .outputVolumePhrase)]
+            func discarded(_ text: String, native: Bool, forms: [Form], continuous: Bool = true) -> CommandRecognitionContext {
+                var view = CommandRecognitionContext()
+                let words = native ? spans(text, start: 1) : PhraseMatcher.words(text).map { (word: $0, start: 1.0, end: 1.0) }
+                _ = view.update(text, timings: words, capturedAt: 100, inputTime: words.last!.end, nativePoints: native, forms: forms)
+                return view.discardedBoundaryContext(forms: forms, continuous: continuous, quiet: nil)
+            }
+            func outputRun(_ view: inout CommandRecognitionContext, capture: Double = 100.9,
+                           native: Bool = true, text: String = "Volume plus ten", start: Double = 1, forms: [Form]) -> [VolumeAdjustment] {
+                let words = native ? spans(text, start: start) : PhraseMatcher.words(text).map { (word: $0, start: 1.0, end: 1.0) }
+                _ = view.update(text, timings: words, capturedAt: capture, inputTime: words.last!.end, nativePoints: native, forms: forms)
+                let arguments = ValueArgumentEvidence.arguments(in: view.text, timings: view.spans, patterns: [output])
+                let refused = view.contestedVolumeArguments(arguments)
+                let sequence = DirectCommandSequence(text: view.text, timings: view.spans, patterns: [output], arguments: arguments, refusing: refused)
+                for argument in refused { check(sequence.ownership(of: argument.range, owner: output.ownerKey) == .conflict, "Contested Output reports conflict") }
+                var parser = OutputCommandVolumePhrase()
+                parser.audio(level: 0.2, seconds: 0.1, at: 0)
+                parser.update(view.text, at: capture, timings: view.spans, commandSequence: sequence)
+                return parser.poll(at: capture, prefixes: [output], freshWordsFrom: view.prefixCount, utteranceEnded: true).map(\.value)
+            }
+            for continuous in [false, true] {
+                for native in [false, true] {
+                    var view = discarded("Spotify", native: native, forms: forms, continuous: continuous)
+                    check(outputRun(&view, native: native, forms: forms).isEmpty, "An adjacent discarded Spotify head cannot change Output")
+                    check(outputRun(&view, capture: 110, native: native, text: "Volume plus twenty.", forms: forms).isEmpty,
+                        "A late same-group revision cannot reopen the contested occurrence")
+                }
+            }
+            for oldNative in [false, true] {
+                for newNative in [false, true] {
+                    var view = discarded("Spotify", native: oldNative, forms: forms)
+                    check(outputRun(&view, native: oldNative, forms: forms).isEmpty, "Acquire first contested occurrence")
+                    view = view.discardedBoundaryContext(forms: forms, continuous: true, quiet: nil)
+                    check(outputRun(&view, capture: 110, native: newNative, forms: forms) == [.relative(10)],
+                        "A new group outside the ORIGINAL gap stays independent (\(oldNative),\(newNative))")
+                }
+            }
+            for head in ["Weather", "Wrong", "Spotify unrelated"] {
+                var view = discarded(head, native: false, forms: forms)
+                check(outputRun(&view, forms: forms) == [.relative(10)], "Unrelated history never vetoes Output: " + head)
+            }
+            var stale = discarded("Spotify", native: false, forms: forms)
+            check(outputRun(&stale, capture: 103, forms: forms) == [.relative(10)], "Outside the existing continuation gap is independent")
+            var disabled = discarded("Spotify", native: false, forms: [forms[1]])
+            check(outputRun(&disabled, forms: [forms[1]]) == [.relative(10)], "Disabled media owner leaves no contention")
+            var restarted = CommandRecognitionContext()
+            check(outputRun(&restarted, forms: forms) == [.relative(10)], "True capture restart has no old contention")
+            for (head, phrase, slot) in [("YouTube", "YouTube volume", PhraseSlot.youtubeVolumePhrase),
+                                         ("Video", "Video volume", .youtubeVolumePhrase),
+                                         ("Spot a five", "Spot a five volume", .spotifyVolumePhrase),
+                                         ("Player", "Player volume", .spotifyVolumePhrase)] {
+                let active = [form(phrase, slot), forms[1]]
+                var view = discarded(head, native: false, forms: active)
+                check(outputRun(&view, forms: active).isEmpty, "Registered media/spelling owner keeps its tail: " + phrase)
+            }
+            // A measured head may keep waiting while the provider publishes an untimed
+            // first word. Its first arrival bounds refusal, even if the revision is later.
+            func retainedHead() -> CommandRecognitionContext {
+                var view = CommandRecognitionContext()
+                let old = spans("Spotify", start: 1)
+                _ = view.update("Spotify", timings: old, capturedAt: 100, inputTime: old.last!.end, forms: forms)
+                let refusal = view.discardedBoundaryContext(forms: forms, continuous: true, quiet: nil)
+                check(view.boundary(rollover: true, quiet: nil, forms: forms), "Retain the measured Spotify head")
+                view.retainBoundaryRefusals(from: refusal)
+                return view
+            }
+            for alignLater in [false, true] {
+                var view = retainedHead()
+                check(outputRun(&view, capture: 101.9, native: false, text: "Volume", forms: forms).isEmpty,
+                    "First untimed related arrival never authorises Output")
+                check(view.needsFreshWords && view.text == "Spotify", "Untimed arrival does not join recognized text")
+                check(outputRun(&view, capture: 102.1, native: false, forms: forms).isEmpty,
+                    "The same untimed revision after the old-head gap stays refused")
+                if alignLater {
+                    _ = outputRun(&view, capture: 102.7, forms: forms)
+                    // The untimed revision has already refused continuity; measured clocks
+                    // arriving afterwards cannot fabricate the discarded old head.
+                    check(view.text == "Volume plus ten", "A refused join cannot later invent old words")
+                }
+            }
+            var measuredRevision = retainedHead()
+            _ = outputRun(&measuredRevision, capture: 101.9, native: false, text: "Volume", forms: forms)
+            check(outputRun(&measuredRevision, capture: 102.7, forms: forms).isEmpty,
+                "A genuinely aligned later revision still cannot run Output")
+            check(measuredRevision.text == "Spotify Volume plus ten", "Native alignment keeps the original Spotify owner")
+            var spotifyParser = SpotifyCommandVolumePhrase()
+            spotifyParser.audio(level: 0.2, seconds: 0.1, at: measuredRevision.commandTime(1.8))
+            spotifyParser.update(measuredRevision.text, at: 102.7, timings: measuredRevision.spans)
+            check(spotifyParser.poll(at: 102.7, prefixes: [prefix], freshWordsFrom: measuredRevision.prefixCount,
+                utteranceEnded: true).map(\.value) == [.relative(10)], "Only native alignment may complete Spotify")
+            var firstLate = retainedHead()
+            check(outputRun(&firstLate, capture: 103, native: false, forms: forms) == [.relative(10)],
+                "The FIRST fresh arrival outside the head gap is independent Output")
+            for head in ["Show chat Spotify", "Open app Spotify"] {
+                var view = CommandRecognitionContext()
+                let words = PhraseMatcher.words(head).map { (word: $0, start: 1.0, end: 1.0) }
+                _ = view.update(head, timings: words, capturedAt: 100, inputTime: 1, forms: forms)
+                view = view.discardedBoundaryContext(forms: forms, continuous: true, quiet: nil,
+                    protectedTitle: head.hasPrefix("Show") ? 0..<2 : nil,
+                    pendingAppName: head.hasPrefix("Open") ? 0..<3 : nil)
+                check(outputRun(&view, forms: forms) == [.relative(10)],
+                    "A protected title/app-name suffix never seeds a media refusal: " + head)
+            }
+            // Inert review witness: these are revisions of one recognition hypothesis,
+            // with no second listener boundary. Host arrival can refuse, never join.
+            for intermediate in [false, true] {
+                var sameHypothesis = retainedHead()
+                _ = outputRun(&sameHypothesis, capture: 101.9, native: false, text: "Volume", forms: forms)
+                if intermediate {
+                    _ = outputRun(&sameHypothesis, capture: 102.5, native: false, text: "Volume plus", forms: forms)
+                }
+                check(outputRun(&sameHypothesis, capture: 104, native: false, forms: forms).isEmpty,
+                    "WITNESS: late same-hypothesis completion stays refused, intermediate=\(intermediate)")
+            }
+            var realBoundary = retainedHead()
+            _ = outputRun(&realBoundary, capture: 101.9, native: false, text: "Volume", forms: forms)
+            let evidence = realBoundary.discardedBoundaryContext(forms: forms, continuous: true, quiet: nil)
+            if realBoundary.boundary(rollover: true, quiet: nil, forms: forms) {
+                realBoundary.retainBoundaryRefusals(from: evidence)
+            } else { realBoundary = evidence }
+            check(outputRun(&realBoundary, capture: 104, native: false, forms: forms) == [.relative(10)],
+                "WITNESS: a real new listener boundary outside the original gap releases a fresh occurrence")
+            var measuredIndependent = discarded("Spotify", native: false, forms: forms)
+            check(outputRun(&measuredIndependent, forms: forms).isEmpty, "WITNESS: first measured argument acquired contention")
+            check(outputRun(&measuredIndependent, capture: 104, start: 4.1, forms: forms) == [.relative(10)],
+                "WITNESS: nonoverlapping measured occurrence in one stream remains independent")
+            // Detached claims preserve the exact old physical recording for ALL owners,
+            // while adjacent half-open intervals and genuinely later words remain fresh.
+            let whole = spans("Spotify volume plus ten", start: 1)
+            var completed = CommandRecognitionContext()
+            _ = completed.update("Spotify volume plus ten", timings: whole, capturedAt: 100, inputTime: whole.last!.end, forms: forms)
+            completed.claim(0..<whole.count, action: PhraseSlot.spotifyVolumePhrase.rawValue)
+            completed.endUtterance()
+            for tail in [false, true] {
+                var replay = completed.discardedBoundaryContext(forms: forms, continuous: true, quiet: nil)
+                let words = tail ? Array(whole.dropFirst()) : whole
+                let text = tail ? "Volume plus ten" : "Spotify volume plus ten"
+                _ = replay.update(text, timings: words, capturedAt: 100, inputTime: whole.last!.end, forms: forms)
+                check(!replay.permitsNewOccurrence(in: 0..<words.count), "Same recorded full/suffix audio never replays")
+            }
+            for delay in [whole.last!.end - whole.first!.start, 10] {
+                var fresh = completed.discardedBoundaryContext(forms: forms, continuous: true, quiet: nil)
+                _ = fresh.update("Spotify volume plus ten", timings: whole, capturedAt: 100 + delay, inputTime: whole.last!.end, forms: forms)
+                check(fresh.permitsNewOccurrence(in: 0..<whole.count), "Adjacent or later distinct measured speech remains eligible")
+            }
+        }
         if !failed.isEmpty { print(failed.joined(separator: "\n")); exit(1) }
         print("Value rollover: \(checks) checks passed")
         #endif

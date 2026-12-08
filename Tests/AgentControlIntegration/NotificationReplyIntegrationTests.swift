@@ -144,12 +144,23 @@ import SwiftUI
         }
     }
 
-    func testUnclaimedVolumeReportsNoActionThroughActualFrame() async throws {
+    func testDeletedShortVolumeAliasReportsNoActionThroughActualFrame() async throws {
         guard ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"] != nil else {
             throw XCTSkip("Requires the isolated control fixture profile")
         }
         let model = GateModel(enableSpotifyControl: false)
         model.openHome = {}; model.bringHomeForward = false
+        // Keep the near-miss path under the supported deleted-row state. The normal
+        // default-profile counterpart is strict fixture OVOL-SHORT-LITERAL.
+        let keys = [PhraseList.defaultsKey, "phraseDictionaries", PhraseSlot.outputVolumePhrase.rawValue]
+        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { UserDefaults.standard.set(value, forKey: key) } }
+        model.outputVolumePhrase = "Set volume" // An explicit supported legacy primary, with the short wording deleted.
+        for row in model.phraseAliases[.outputVolumePhrase] ?? [] where ["volume", "setvolume"].contains(PhraseList.key(row.text)) {
+            model.removePhraseRow(.outputVolumePhrase, id: row.id)
+        }
+        XCTAssertTrue(model.commandAvailability.isEnabled(.outputVolumePhrase))
+        XCTAssertFalse(model.patterns(for: .outputVolumePhrase).contains { PhraseList.key($0.text) == "volume" })
         XCTAssertTrue(model.commandFixtureFrame("", reset: true))
         let priorMessage = model.lastCommandMessage, priorDetail = model.lastCommandDetail
         XCTAssertTrue(model.commandFixtureFrame("So yeah, I got volume plus fifteen", finalized: true,

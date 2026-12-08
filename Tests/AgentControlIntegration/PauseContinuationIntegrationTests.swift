@@ -620,6 +620,166 @@ import FluidAudio
             }
         }
     }
+    // Controlled reproduction consistent with the 7 December 23:33:16 miss on build 1245;
+    // the historical log did not retain per-update words/loudness. Here a fresh “Show voice”
+    // follows a recognizer re-prime on an unfinished command word. The fresh words
+    // could not join that word, so every detector was reset, and the streaming model delivered the
+    // words on a frame decoded after he had stopped (a quiet frame). The reset had erased the
+    // detectors' “speech heard” evidence, so nothing evaluated “Show voice” until the next loud
+    // speech about five seconds later, when its admission expired and showed “Couldn't run”.
+    // This feeds that controlled frame order through the real listener and admission path for three
+    // detector families. Old code: no on-time Show Voice, Zoom In or app request, then an
+    // expired receipt when later speech arrives. Fixed: exactly one on-time run, no
+    // duplicate and no expired receipt when later speech continues the context.
+    // Inert: the dispatch sink records admission only; no Voice, window, app or route changes.
+    // — Claude Opus 5.5
+    func testShortCommandAfterRefusedJoinRunsWhenItsTextArrivesOnAQuietFrame() async throws {
+        try await withModel { model in
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            var desktop = DesktopCommands.Environment()
+            desktop.session = { .interactive }
+            desktop.running = { [AppCandidate(id: "fixture.editor", names: ["Fixture Editor", "Safari"], url: nil, pid: 123)] }
+            desktop.installed = { [] }
+            desktop.activate = { _ in XCTFail("No activation"); return false }
+            desktop.open = { _ in XCTFail("No launch"); return false }
+            model.desktopCommands = DesktopCommands(environment: desktop)
+            let cases: [(String, String, String)] = [
+                ("Next", "Show voice", PhraseSlot.showVoicePhrase.rawValue),   // StandaloneWake family
+                ("Next", "Zoom in", PhraseSlot.zoomInPhrase.rawValue),          // CommandPhraseDetectors family
+                // App requests share the cause (old code: no on-time run, then an expired receipt).
+                // The held word is “Next”: a held “Show” is itself an open-app verb, so “Show …
+                // Open Safari” literally names a second app request, which is a separate question.
+                ("Next", "Open Safari", "app")                                  // AppCommandDetector
+            ]
+            for backend in [SpeechModel.nemotron560, .parakeet320] {
+                model.commandFixtureRunningModel(backend)
+                for (left, right, action) in cases {
+                    runs.removeAll()
+                    let before = Set(try self.entries().map(\.id))
+                    let label = "\(left) | \(right), \(backend.rawValue)"
+                    let now = Diagnostics.now, old = self.prefixSpans(left)
+                    // 1. An unfinished command word ends the previous utterance.
+                    _ = model.commandFixtureFrame("", reset: true)
+                    XCTAssertTrue(model.commandFixtureFrame(left, timings: old, capturedAt: now - 2,
+                        inputAudioTime: old.last!.end, liveDeadline: now + 5))
+                    model.commandFixtureQuiet(seconds: 1.5, capturedAt: now - 0.5,
+                        inputTime: old.last!.end + 1.5, deadline: now + 5)
+                    // 2. The recognizer re-primes at the next onset; the old word is kept for a join.
+                    XCTAssertTrue(model.commandFixtureBoundary(pause: 1.5, capturedAt: now - 0.5,
+                        inputAudioTime: old.last!.end + 1.5))
+                    // 3. The new utterance is loud before its words are decoded.
+                    model.commandFixtureQuiet(seconds: 0.4, capturedAt: now - 0.1, inputTime: 0.4,
+                        deadline: now + 5, level: 0.2)
+                    // 4. The words arrive on a quiet frame, decoded after the speaker stopped.
+                    let words = PhraseMatcher.words(right)
+                    let fresh = words.enumerated().map { (word: $0.element, start: 0.1 + Double($0.offset) * 0.3,
+                                                          end: 0.35 + Double($0.offset) * 0.3) }
+                    let end = fresh.last!.end, capture = Diagnostics.now
+                    XCTAssertTrue(model.commandFixtureFrame(right, timings: fresh, capturedAt: capture,
+                        inputAudioTime: end + 0.1, liveDeadline: capture + 5, level: 0))
+                    // 5. Ordinary quiet and the model's own utterance end follow.
+                    model.commandFixtureQuiet(seconds: 0.5, capturedAt: capture + 0.5, inputTime: end + 0.6, deadline: capture + 5)
+                    _ = model.commandFixtureFrame(right, timings: fresh, finalized: true, capturedAt: capture + 0.6,
+                        inputAudioTime: end + 0.7, liveDeadline: capture + 5, level: 0)
+                    model.commandFixtureQuiet(seconds: 0.9, capturedAt: capture + 1.5, inputTime: end + 1.6, deadline: capture + 5)
+                    let ready = Diagnostics.now + 2
+                    while model.busy, Diagnostics.now < ready { await Task.yield() }
+                    XCTAssertEqual(runs, [action], "Runs on time from its own words: \(label)")
+                    // 6. About five seconds later, loud speech continues the same context, as at
+                    // 23:33:15. It must not evaluate the old command again or expire it.
+                    let later = Diagnostics.now
+                    let more = fresh + [(word: "switch", start: end + 4.6, end: end + 4.9)]
+                    XCTAssertTrue(model.commandFixtureFrame(right + " switch", timings: more, capturedAt: later,
+                        inputAudioTime: end + 5, liveDeadline: later + 2))
+                    model.commandFixtureQuiet(seconds: 0.5, capturedAt: later + 0.5, inputTime: end + 5.5, deadline: later + 2)
+                    while model.busy, Diagnostics.now < later + 2 { await Task.yield() }
+                    XCTAssertEqual(runs, [action], "No duplicate from later speech: \(label)")
+                    let failed = try self.newEntries(before).filter { $0.phase == .failedBeforeDispatch }
+                    XCTAssertTrue(failed.isEmpty, "No expired “Couldn't run” receipt: \(label) \(failed.map(\.action))")
+                }
+            }
+        }
+    }
+
+    // The refused-join fix restores only speech actually MEASURED in the current recognizer
+    // segment. Words alone never count as heard speech: if every frame since the boundary was
+    // quiet, a quiet unrelated first revision followed by a quiet “Show voice” must not run.
+    // (Astra delta review, 8 December: a synthesized level overreached here.) — Claude Opus 5.5
+    func testRefusedJoinWithoutMeasuredSpeechInTheSegmentDoesNotRun() async throws {
+        try await withModel { model in
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            for backend in [SpeechModel.nemotron560, .parakeet320] {
+                model.commandFixtureRunningModel(backend)
+                runs.removeAll()
+                let now = Diagnostics.now, old = self.prefixSpans("Next")
+                _ = model.commandFixtureFrame("", reset: true)
+                XCTAssertTrue(model.commandFixtureFrame("Next", timings: old, capturedAt: now - 2,
+                    inputAudioTime: old.last!.end, liveDeadline: now + 5))
+                model.commandFixtureQuiet(seconds: 1.5, capturedAt: now - 0.5,
+                    inputTime: old.last!.end + 1.5, deadline: now + 5)
+                XCTAssertTrue(model.commandFixtureBoundary(pause: 1.5, capturedAt: now - 0.5,
+                    inputAudioTime: old.last!.end + 1.5))
+                // No loud frame after the boundary: the unrelated first revision refuses the join.
+                let capture = Diagnostics.now
+                XCTAssertTrue(model.commandFixtureFrame("Okay", timings: [(word: "okay", start: 0.1, end: 0.35)],
+                    capturedAt: capture, inputAudioTime: 0.45, liveDeadline: capture + 5, level: 0))
+                let fresh: [(word: String, start: Double, end: Double)] = [("show", 0.1, 0.35), ("voice", 0.4, 0.65)]
+                XCTAssertTrue(model.commandFixtureFrame("Show voice", timings: fresh, capturedAt: capture + 0.3,
+                    inputAudioTime: 0.75, liveDeadline: capture + 5, level: 0))
+                model.commandFixtureQuiet(seconds: 0.9, capturedAt: capture + 1.2, inputTime: 1.65, deadline: capture + 5)
+                _ = model.commandFixtureFrame("Show voice", timings: fresh, finalized: true, capturedAt: capture + 1.3,
+                    inputAudioTime: 1.75, liveDeadline: capture + 5, level: 0)
+                let ready = Diagnostics.now + 2
+                while model.busy, Diagnostics.now < ready { await Task.yield() }
+                XCTAssertTrue(runs.isEmpty, "No measured speech in this segment: \(backend.rawValue) \(runs)")
+            }
+        }
+    }
+
+    // A join that succeeded after a real loud onset, then a contradictory revision in the same
+    // segment: the revision refuses the join and resets the detectors, but the onset measured
+    // in this segment is kept, so the revised complete command runs once, on time. — Claude Opus 5.5
+    func testContradictoryRevisionAfterJoinKeepsTheSegmentsMeasuredOnset() async throws {
+        try await withModel { model in
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            for backend in [SpeechModel.nemotron560, .parakeet320] {
+                model.commandFixtureRunningModel(backend)
+                runs.removeAll()
+                let before = Set(try self.entries().map(\.id))
+                let now = Diagnostics.now, old = self.prefixSpans("Spotify")
+                _ = model.commandFixtureFrame("", reset: true)
+                XCTAssertTrue(model.commandFixtureFrame("Spotify", timings: old, capturedAt: now - 1.8,
+                    inputAudioTime: old.last!.end, liveDeadline: now + 5))
+                model.commandFixtureQuiet(seconds: 1.2, capturedAt: now - 0.5,
+                    inputTime: old.last!.end + 1.2, deadline: now + 5)
+                XCTAssertTrue(model.commandFixtureBoundary(pause: 1.2, capturedAt: now - 0.5,
+                    inputAudioTime: old.last!.end + 1.2))
+                // The real onset of the new speech, before any words are decoded.
+                model.commandFixtureQuiet(seconds: 0.2, capturedAt: now - 0.3, inputTime: 0.2,
+                    deadline: now + 5, level: 0.2)
+                let capture = Diagnostics.now
+                XCTAssertTrue(model.commandFixtureFrame("volume", timings: [(word: "volume", start: 0.1, end: 0.35)],
+                    capturedAt: capture, inputAudioTime: 0.45, liveDeadline: capture + 5, level: 0))
+                XCTAssertFalse(model.transcriptCommandPrefix.isEmpty, "The first revision joins “Spotify”: \(backend.rawValue)")
+                let fresh: [(word: String, start: Double, end: Double)] = [("zoom", 0.1, 0.35), ("in", 0.4, 0.6)]
+                XCTAssertTrue(model.commandFixtureFrame("Zoom in", timings: fresh, capturedAt: capture + 0.25,
+                    inputAudioTime: 0.7, liveDeadline: capture + 5, level: 0))
+                XCTAssertTrue(model.transcriptCommandPrefix.isEmpty, "The contradictory revision refuses the join")
+                model.commandFixtureQuiet(seconds: 0.5, capturedAt: capture + 0.75, inputTime: 1.2, deadline: capture + 5)
+                _ = model.commandFixtureFrame("Zoom in", timings: fresh, finalized: true, capturedAt: capture + 0.85,
+                    inputAudioTime: 1.3, liveDeadline: capture + 5, level: 0)
+                model.commandFixtureQuiet(seconds: 0.9, capturedAt: capture + 1.75, inputTime: 2.2, deadline: capture + 5)
+                let ready = Diagnostics.now + 2
+                while model.busy, Diagnostics.now < ready { await Task.yield() }
+                XCTAssertEqual(runs, [PhraseSlot.zoomInPhrase.rawValue], "Runs once on time: \(backend.rawValue)")
+                XCTAssertTrue(try self.newEntries(before).filter { $0.phase == .failedBeforeDispatch }.isEmpty)
+            }
+        }
+    }
+
     func testSplitSpeakerUsesActualBoundaryAndFreshFragmentReceiptOnce() async throws {
         try await withModel { model in
             let before = Set(try self.entries().map(\.id))
@@ -778,10 +938,279 @@ import FluidAudio
             XCTAssertEqual(runs.map(\.1), ["relative:10"])
             runs.removeAll()
             self.frames(model, ["Spotify volume plus ten", "volume plus ten"])
-            XCTAssertEqual(runs.map(\.1), ["relative:10"])
+            // frames() gives each part distinct captured speech. A new short request
+            // has a new output owner; it is not a revision of the earlier Spotify run.
+            XCTAssertEqual(runs.map(\.0), [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue])
+            XCTAssertEqual(runs.map(\.1), ["relative:10", "relative:10"])
+            XCTAssertEqual(Set(runs.map(\.2)).count, 2)
             runs.removeAll()
             self.frames(model, ["volume plus ten"])
+            XCTAssertEqual(runs.map(\.0), [PhraseSlot.outputVolumePhrase.rawValue])
+            XCTAssertEqual(runs.map(\.1), ["relative:10"])
+        }
+    }
+
+    func testShortVolumeDoesNotReplayTheSameSpotifyAudioAfterRollover() async throws {
+        for suffixOnly in [false, true] {
+        try await withModel { model in
+            var runs: [(String, String)] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, target, _ in runs.append((action, target)) })
+            let now = Diagnostics.now, capture = now - 1.5, words = self.prefixSpans("Spotify volume plus ten")
+            _ = model.commandFixtureFrame("Spotify volume plus ten", reset: true, timings: words,
+                finalized: true, capturedAt: capture, inputAudioTime: words.last!.end, liveDeadline: now + 3)
+            _ = model.commandFixtureBoundary(pause: nil, capturedAt: capture, inputAudioTime: words.last!.end, continuousRollover: true)
+            // These are the same captured word times, not a later spoken Volume request.
+            // Cropping the leading player word must not dispatch the owned audio again.
+            let replayText = suffixOnly ? "Volume plus ten" : "Spotify volume plus ten"
+            for text in [replayText, replayText + "."] {
+                _ = model.commandFixtureFrame(text, timings: suffixOnly ? Array(words.dropFirst()) : words, finalized: true,
+                    capturedAt: capture, inputAudioTime: words.last!.end, liveDeadline: now + 3)
+            }
+            XCTAssertEqual(runs.map(\.0), [PhraseSlot.spotifyVolumePhrase.rawValue])
+            XCTAssertEqual(runs.map(\.1), ["relative:10"])
+            let fresh = self.prefixSpans("Volume plus ten")
+            _ = model.commandFixtureBoundary(pause: nil, capturedAt: capture, inputAudioTime: words.last!.end, continuousRollover: true)
+            let adjacent = capture + fresh.last!.end - fresh.first!.start
+            _ = model.commandFixtureFrame("Volume plus ten", timings: fresh, finalized: true,
+                capturedAt: adjacent, inputAudioTime: fresh.last!.end, liveDeadline: now + 3)
+            XCTAssertEqual(runs.map(\.0), [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue],
+                "Adjacent nonoverlapping measured audio is a genuinely fresh output request")
+        }
+        }
+    }
+
+    func testDiscardedRegisteredMediaPrefixRefusesOnlyItsFirstRelatedOutputOccurrence() async throws {
+        for (head, phrase, slot, spelling) in [("Spotify", "Spotify volume", PhraseSlot.spotifyVolumePhrase, false),
+                                               ("Spot a five", "Spotify volume", .spotifyVolumePhrase, true),
+                                               ("Video", "YouTube volume", .youtubeVolumePhrase, false),
+                                               ("YouTube", "YouTube volume", .youtubeVolumePhrase, false),
+                                               ("Player", "Player volume", .spotifyVolumePhrase, false)] {
+            try await withModel { model in
+                var runs: [(String, String)] = []
+                XCTAssertTrue(model.recordCommandFixtureDispatch { action, target, _ in runs.append((action, target)) })
+                let previous = model.spotifyVolumePhrase
+                defer { model.spotifyVolumePhrase = previous }
+                if slot == .spotifyVolumePhrase { model.spotifyVolumePhrase = phrase }
+                model.similarPhrases = spelling
+                let now = Diagnostics.now, completion = Diagnostics.now - 1.4
+                _ = model.commandFixtureFrame(head, reset: true, capturedAt: completion - 1.2,
+                    inputAudioTime: 0.1, liveDeadline: now + 3)
+                _ = model.commandFixtureBoundary(pause: nil, capturedAt: completion - 1.2, inputAudioTime: 0.1, continuousRollover: true)
+                let whole = self.prefixSpans("Volume plus ten")
+                for count in 1...whole.count {
+                    let words = Array(whole.prefix(count)), text = words.map(\.word).joined(separator: " ")
+                    _ = model.commandFixtureFrame(text, timings: count == 1 ? nil : words,
+                        finalized: count == whole.count, capturedAt: completion - whole.last!.end + words.last!.end,
+                        inputAudioTime: words.last!.end, liveDeadline: now + 3)
+                }
+                _ = model.commandFixtureFrame("Volume plus ten.", timings: whole, finalized: true,
+                    capturedAt: completion, inputAudioTime: whole.last!.end, liveDeadline: now + 3)
+                XCTAssertTrue(runs.isEmpty, "A registered discarded head never changes target: \(head)")
+                // A second actual occurrence in this frame has different captured audio.
+                let second = self.prefixSpans("Volume minus ten").map { (word: $0.word, start: $0.start + 1.4, end: $0.end + 1.4) }
+                _ = model.commandFixtureFrame("Volume plus ten Volume minus ten", timings: whole + second, finalized: true,
+                    capturedAt: now, inputAudioTime: second.last!.end, liveDeadline: now + 3)
+                XCTAssertEqual(runs.map(\.0), [PhraseSlot.outputVolumePhrase.rawValue], "Only the genuinely separate second request runs")
+                XCTAssertEqual(runs.map(\.1), ["relative:-10"])
+            }
+        }
+        for head in ["Wrong", "Weather"] {
+            try await withModel { model in
+                var runs: [String] = []
+                XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+                self.frames(model, [head, "Volume plus ten"])
+                XCTAssertEqual(runs, [PhraseSlot.outputVolumePhrase.rawValue], "An actual unknown transcript head never owns Volume")
+            }
+        }
+    }
+
+    func testUnusableSpotifyPrefixTimesStillRefuseWhenNoIndependentOutputCommandIsEnabled() async throws {
+        try await withModel { model in
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            model.setCommandEnabled(false, command: try XCTUnwrap(HomeCommand.containing(.outputVolumePhrase)))
+            let prefixes: [[CommandRecognitionContext.Span]?] = [nil, [("wrong", 0.1, 0.1)],
+                [("spotify", -0.1, -0.1)], [("spotify", -0.2, -0.1)], [("spotify", .nan, .nan)],
+                [("spotify", 0.2, 0.1)], [("spotify", 0.1, 0.1)]]
+            for (index, prefix) in prefixes.enumerated() {
+                runs.removeAll()
+                let now = Diagnostics.now
+                _ = model.commandFixtureFrame("Spotify", reset: true, timings: prefix,
+                    capturedAt: now - 0.56, inputAudioTime: 0.1, liveDeadline: now + 3)
+                _ = model.commandFixtureBoundary(pause: nil, capturedAt: now - 0.56, inputAudioTime: 0.1, continuousRollover: true)
+                _ = model.commandFixtureFrame("Volume plus ten", timings: [("volume", 1, 1), ("plus", 1.24, 1.24), ("ten", 1.48, 1.48)],
+                    finalized: true, capturedAt: now, inputAudioTime: 1.48, liveDeadline: now + 3)
+                XCTAssertEqual(runs, index == prefixes.count - 1 ? [PhraseSlot.spotifyVolumePhrase.rawValue] : [],
+                    "Only the final valid native prefix can authorize Spotify; there is no enabled short output fallback")
+            }
+        }
+    }
+
+    func testNewRecognitionGroupCannotExtendAnUntimedVolumeRefusalClock() async throws {
+        for measuredFirst in [false, true] {
+            try await withModel { model in
+                var runs: [String] = []
+                XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+                let now = Diagnostics.now, old = now - 10, words = self.prefixSpans("Volume plus ten")
+                _ = model.commandFixtureFrame("Spotify", reset: true, capturedAt: old - 0.6,
+                    inputAudioTime: 0.1, liveDeadline: now + 3)
+                _ = model.commandFixtureBoundary(pause: nil, capturedAt: old - 0.6, inputAudioTime: 0.1, continuousRollover: true)
+                _ = model.commandFixtureFrame("Volume plus ten", timings: measuredFirst ? words : nil, finalized: true,
+                    capturedAt: old, inputAudioTime: words.last!.end, liveDeadline: now + 3, audioTime: words.last!.end)
+                XCTAssertTrue(runs.isEmpty)
+                XCTAssertGreaterThan(model.commandFixtureContestedVolumeOwnerCount, 0, "The first occurrence really acquired refusal evidence")
+                let measured = model.commandFixtureMeasuredContestedVolumeOwnerCount
+                XCTAssertEqual(measured > 0, measuredFirst)
+                _ = model.commandFixtureBoundary(pause: nil, capturedAt: old, inputAudioTime: words.last!.end, continuousRollover: true)
+                _ = model.commandFixtureFrame("Volume plus ten", timings: nil, finalized: true,
+                    capturedAt: now, inputAudioTime: words.last!.end, liveDeadline: now + 3, audioTime: words.last!.end)
+                XCTAssertEqual(runs, [PhraseSlot.outputVolumePhrase.rawValue], "Either missing clock requires the ORIGINAL bounded refusal window")
+                if measuredFirst {
+                    XCTAssertEqual(model.commandFixtureMeasuredContestedVolumeOwnerCount, measured, "Untimed republication never erases measured recording identity")
+                }
+            }
+        }
+    }
+
+    func testPendingMeasuredMediaHeadBindsTheFirstUntimedRelatedArrivalOnlyForRefusal() async throws {
+        for condition in ["untimed revision", "native alignment", "first arrival too late"] {
+            try await withModel { model in
+                var runs: [(String, String)] = []
+                XCTAssertTrue(model.recordCommandFixtureDispatch { action, target, _ in runs.append((action, target)) })
+                let now = Diagnostics.now, headAt = now - 3, old = self.prefixSpans("Spotify")
+                let fresh = self.prefixSpans("Volume plus ten")
+                _ = model.commandFixtureFrame("Spotify", reset: true, timings: old,
+                    capturedAt: headAt, inputAudioTime: old.last!.end, liveDeadline: now + 5)
+                _ = model.commandFixtureBoundary(pause: nil, capturedAt: headAt,
+                    inputAudioTime: old.last!.end, continuousRollover: true)
+                if condition != "first arrival too late" {
+                    _ = model.commandFixtureFrame("Volume", timings: nil, capturedAt: headAt + 1.9,
+                        inputAudioTime: fresh.first!.start, liveDeadline: now + 5)
+                    XCTAssertTrue(runs.isEmpty)
+                    XCTAssertGreaterThan(model.commandFixtureContestedVolumeOwnerCount, 0,
+                        "The pending join must remember the FIRST related arrival without joining words")
+                }
+                let native = condition == "native alignment"
+                // In the native case the real first word is +1.9s after Spotify;
+                // the full hypothesis arrives later because its argument is still spoken.
+                let completion = native ? headAt + 1.9 + fresh.last!.end - fresh.first!.start : headAt + 2.1
+                _ = model.commandFixtureFrame("Volume plus ten", timings: native ? fresh : nil, finalized: true,
+                    capturedAt: completion, inputAudioTime: fresh.last!.end, liveDeadline: now + 5)
+                _ = model.commandFixtureFrame("Volume plus ten.", timings: native ? fresh : nil, finalized: true,
+                    capturedAt: completion, inputAudioTime: fresh.last!.end, liveDeadline: now + 5)
+                let expected = condition == "untimed revision" ? [] : [native ? PhraseSlot.spotifyVolumePhrase.rawValue : PhraseSlot.outputVolumePhrase.rawValue]
+                XCTAssertEqual(runs.map(\.0), expected, condition)
+                XCTAssertEqual(runs.map(\.1), expected.map { _ in "relative:10" }, condition)
+            }
+        }
+    }
+
+    func testProtectedTitleAndAppNameSuffixCannotSeedADiscardedMediaRefusal() async throws {
+        for head in ["Show chat Spotify", "Open app Spotify"] {
+            try await withModel { model in
+                var runs: [(String, String)] = []
+                XCTAssertTrue(model.recordCommandFixtureDispatch { action, target, _ in runs.append((action, target)) })
+                var desktop = DesktopCommands.Environment()
+                desktop.session = { .interactive }; desktop.running = { [] }; desktop.installed = { [] }
+                desktop.activate = { _ in XCTFail("No activation"); return false }
+                desktop.open = { _ in XCTFail("No launch"); return false }
+                model.desktopCommands = DesktopCommands(environment: desktop)
+                let now = Diagnostics.now
+                _ = model.commandFixtureFrame(head, reset: true, timings: nil, capturedAt: now - 0.8,
+                    inputAudioTime: 0.1, liveDeadline: now + 5)
+                XCTAssertTrue(runs.isEmpty, "The title/app name is still unfinished")
+                _ = model.commandFixtureBoundary(pause: nil, capturedAt: now - 0.8,
+                    inputAudioTime: 0.1, continuousRollover: true)
+                let fresh = self.prefixSpans("Volume plus ten")
+                _ = model.commandFixtureFrame("Volume plus ten", timings: fresh, finalized: true,
+                    capturedAt: now, inputAudioTime: fresh.last!.end, liveDeadline: now + 5)
+                _ = model.commandFixtureFrame("Volume plus ten.", timings: fresh, finalized: true,
+                    capturedAt: now, inputAudioTime: fresh.last!.end, liveDeadline: now + 5)
+                XCTAssertEqual(runs.map(\.0), [PhraseSlot.outputVolumePhrase.rawValue], head)
+                XCTAssertEqual(runs.map(\.1), ["relative:10"], "No app, chat or media action may leak from old data")
+                XCTAssertEqual(model.commandFixtureContestedVolumeOwnerCount, 0, "No media refusal from a protected data suffix")
+            }
+        }
+    }
+
+    func testLateUntimedRevisionKeepsItsRefusalUntilAnActualNewListenerBoundary() async throws {
+        for mode in ["single late revision", "three updates", "new listener boundary"] {
+            try await withModel { model in
+                var runs: [String] = []
+                XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+                let now = Diagnostics.now, headAt = now - 5, old = self.prefixSpans("Spotify")
+                _ = model.commandFixtureFrame("Spotify", reset: true, timings: old,
+                    capturedAt: headAt, inputAudioTime: old.last!.end, liveDeadline: now + 5)
+                _ = model.commandFixtureBoundary(pause: nil, capturedAt: headAt,
+                    inputAudioTime: old.last!.end, continuousRollover: true)
+                _ = model.commandFixtureFrame("Volume", timings: nil, capturedAt: headAt + 1.9,
+                    inputAudioTime: 1.9, liveDeadline: now + 5, audioTime: 1.9)
+                XCTAssertTrue(runs.isEmpty)
+                XCTAssertGreaterThan(model.commandFixtureContestedVolumeOwnerCount, 0)
+                if mode != "single late revision" {
+                    _ = model.commandFixtureFrame("Volume plus", timings: nil, capturedAt: headAt + 1.99,
+                        inputAudioTime: 1.99, liveDeadline: now + 5, audioTime: 1.99)
+                    XCTAssertTrue(runs.isEmpty)
+                }
+                if mode == "new listener boundary" {
+                    _ = model.commandFixtureBoundary(pause: nil, capturedAt: headAt + 1.99,
+                        inputAudioTime: 1.99, continuousRollover: true)
+                }
+                // The real SpeechTimingTracker preserves 1.90/1.99 and adds 3.98:
+                // both per-word gaps remain within two seconds; only host arrival is late.
+                for text in ["Volume plus ten", "Volume plus ten."] {
+                    _ = model.commandFixtureFrame(text, timings: nil, finalized: true, capturedAt: headAt + 3.98,
+                        inputAudioTime: 3.98, liveDeadline: now + 5, audioTime: 3.98)
+                }
+                XCTAssertEqual(runs, mode == "new listener boundary" ? [PhraseSlot.outputVolumePhrase.rawValue] : [], mode)
+            }
+        }
+    }
+
+    func testFreshNonoverlappingNativeOutputOccurrenceInOneStreamIsNotAWordPositionVeto() async throws {
+        for points in [false, true] {
+            try await withModel { model in
+                model.commandFixtureRunningModel(points ? .parakeet320 : .nemotron560)
+                var runs: [(String, String)] = []
+                XCTAssertTrue(model.recordCommandFixtureDispatch { action, target, _ in runs.append((action, target)) })
+                let now = Diagnostics.now, headAt = now - 4
+                _ = model.commandFixtureFrame("Spotify", reset: true, timings: nil,
+                    capturedAt: headAt - 0.8, inputAudioTime: 0.1, liveDeadline: now + 5)
+                _ = model.commandFixtureBoundary(pause: nil, capturedAt: headAt - 0.8,
+                    inputAudioTime: 0.1, continuousRollover: true)
+                let words = self.prefixSpans("Volume plus ten").map { (word: $0.word, start: $0.start, end: points ? $0.start : $0.end) }
+                _ = model.commandFixtureFrame("Volume plus ten", timings: words, finalized: true,
+                    capturedAt: headAt, inputAudioTime: words.last!.end, liveDeadline: now + 5)
+                XCTAssertTrue(runs.isEmpty)
+                XCTAssertGreaterThan(model.commandFixtureMeasuredContestedVolumeOwnerCount, 0)
+                let fresh = words.map { (word: $0.word, start: $0.start + 3, end: $0.end + 3) }
+                _ = model.commandFixtureFrame("Volume plus ten", timings: fresh, finalized: true,
+                    capturedAt: headAt + 3, inputAudioTime: fresh.last!.end, liveDeadline: now + 5)
+                _ = model.commandFixtureFrame("Volume plus ten.", timings: fresh, finalized: true,
+                    capturedAt: headAt + 3, inputAudioTime: fresh.last!.end, liveDeadline: now + 5)
+                XCTAssertEqual(runs.map(\.0), [PhraseSlot.outputVolumePhrase.rawValue], "Fresh measured occurrence, points=\(points)")
+                XCTAssertEqual(runs.map(\.1), ["relative:10"])
+            }
+        }
+    }
+
+    func testTrueCaptureGenerationClearsDiscardedVolumeContention() async throws {
+        try await withModel { model in
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            let now = Diagnostics.now, words = self.prefixSpans("Volume plus ten")
+            _ = model.commandFixtureFrame("Spotify", reset: true, capturedAt: now - 0.6,
+                inputAudioTime: 0.1, liveDeadline: now + 3)
+            _ = model.commandFixtureBoundary(pause: nil, capturedAt: now - 0.6, inputAudioTime: 0.1, continuousRollover: true)
+            _ = model.commandFixtureFrame("Volume plus ten", timings: words, finalized: true,
+                capturedAt: now, inputAudioTime: words.last!.end, liveDeadline: now + 3)
             XCTAssertTrue(runs.isEmpty)
+            XCTAssertGreaterThan(model.commandFixtureContestedVolumeOwnerCount, 0)
+            XCTAssertTrue(model.commandFixtureNewCaptureGeneration(), "The fixture changes only the physical-capture identity, not a real microphone")
+            XCTAssertEqual(model.commandFixtureContestedVolumeOwnerCount, 0)
+            _ = model.commandFixtureFrame("Volume plus ten", timings: words, finalized: true,
+                capturedAt: now, inputAudioTime: words.last!.end, liveDeadline: now + 3)
+            XCTAssertEqual(runs, [PhraseSlot.outputVolumePhrase.rawValue], "A true new capture starts with no old refusal")
         }
     }
 
@@ -1273,7 +1702,9 @@ import FluidAudio
                     _ = model.commandFixtureFrame(text, timings: points, finalized: true,
                         capturedAt: now, inputAudioTime: 1.48, liveDeadline: now + 3)
                 }
-                XCTAssertEqual(runs.map(\.1), supplied ? ["relative:10"] : [], "Only aligned native point times carry the old word")
+                XCTAssertEqual(runs.map(\.0), supplied ? [PhraseSlot.spotifyVolumePhrase.rawValue] : [],
+                    "Only aligned native point times carry Spotify; a discarded adjacent target never becomes Output")
+                XCTAssertEqual(runs.map(\.1), supplied ? ["relative:10"] : [])
             }
             let now = Diagnostics.now
             let invalidPrefixes: [[CommandRecognitionContext.Span]] = [
@@ -1287,7 +1718,7 @@ import FluidAudio
                 _ = model.commandFixtureBoundary(pause: nil, capturedAt: now - 0.56, inputAudioTime: 0.1, continuousRollover: true)
                 _ = model.commandFixtureFrame("Volume plus ten", timings: [("volume", 1, 1), ("plus", 1.24, 1.24), ("ten", 1.48, 1.48)],
                     finalized: true, capturedAt: now, inputAudioTime: 1.48, liveDeadline: now + 3)
-                XCTAssertTrue(runs.isEmpty, "Unusable old word clock cannot authorize a join")
+                XCTAssertTrue(runs.isEmpty, "Unusable old Spotify word clock cannot authorize a join or change the target to Output")
             }
             for gap in [0.08, 0.9] {
                 runs.removeAll()
@@ -1782,6 +2213,7 @@ import FluidAudio
                 write: { _, _, _ in XCTFail("No real Spotify write"); throw SpotifyControlError.unavailable },
                 load: { nil }, save: { _ in }),
             spotifyAuthorization: { XCTFail("No Spotify authorization") })
+        XCTAssertTrue(model.commandFixtureRefuseOutputVolumeDevice(), "No parser regression may touch the Mini's output hardware")
         model.bringHomeForward = false; model.openHome = { XCTFail("No window action") }
         model.similarPhrases = false
         var desktop = DesktopCommands.Environment()

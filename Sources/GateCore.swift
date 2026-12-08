@@ -175,7 +175,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .pauseMusicPhrase: return "Pause music"
         case .playMusicPhrase: return "Play music"
         case .spotifyVolumePhrase: return "Spotify volume"
-        case .outputVolumePhrase: return "Set volume"
+        case .outputVolumePhrase: return "Volume"
         case .youtubeVolumePhrase: return "YouTube volume"
         case .nextTrackPhrase: return "Next track"
         case .backPhrase: return "Go back"
@@ -259,12 +259,13 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     var ending: Bool { self == .sleepPhrase }
     var identifier: String { self == .sleepPhrase ? "endPhrase" : rawValue }
     func isDefault(_ text: String) -> Bool { PhraseMatcher.words(text) == PhraseMatcher.words(defaultText) }
-    // Retain the shipped Chat forms as editable alternatives when the stock primary is renamed.
+    // Retain shipped primary forms as editable alternatives when a stock primary is renamed.
     // Custom text and dictionaries remain owned by their existing slot. — GPT-6.1 Sol
     var previousVoiceDefault: String? {
         switch self {
         case .silentPhrase: return "Silent Chat"
         case .unsilencePhrase: return "Unsilence Chat"
+        case .outputVolumePhrase: return "Set volume"
         default: return nil
         }
     }
@@ -627,11 +628,13 @@ enum PhraseList {
     static let defaultsKey = "phraseAliases"
     static let editableShortFormsKey = "appShortFormsAreEditable"
     static let outputVolumeShortPhraseDefaultsKey = "outputVolumeShortPhrase20261207"
+    static let outputVolumePrimaryDefaultsKey = "outputVolumePrimary20261208"
     // Store each batch once. A deleted row stays deleted when a later version adds defaults.
     // Returns the Chat audio split's refused pairs (OI-187) so the caller can log them;
     // existing callers ignore it. — Claude Opus 5.5
     @discardableResult
     static func seedDefaults(in defaults: UserDefaults, customPhrases: [String]? = [], conflictsWithSpeaker: (PhrasePattern) -> Bool = { _ in false }) -> [String] {
+        upgradeOutputVolumePrimary(in: defaults, customPhrases: customPhrases, conflictsWithSpeaker: conflictsWithSpeaker)
         // First, while saved microphone values still carry the previous build's meaning.
         let refused = upgradeChatAudioCommands(in: defaults, customPhrases: customPhrases, conflictsWithSpeaker: conflictsWithSpeaker)
         upgradeVoiceNames(in: defaults, conflictsWithSpeaker: conflictsWithSpeaker)
@@ -1083,6 +1086,57 @@ enum PhraseList {
         defaults.set(encode(aliases, preserving: defaults.object(forKey: defaultsKey)), forKey: defaultsKey)
         if !dictionaries.isEmpty { defaults.set(dictionaries, forKey: "phraseDictionaries") }
     }
+    // Ethan, 8 December 2026: Volume is the main wording. Existing custom/empty
+    // primaries, deleted short rows and other phrase owners stay deliberate choices.
+    // Move each dictionary with its own old row, as the Voice-name upgrade does.
+    private static func upgradeOutputVolumePrimary(in defaults: UserDefaults, customPhrases: [String]?, conflictsWithSpeaker: (PhrasePattern) -> Bool) {
+        guard !defaults.bool(forKey: outputVolumePrimaryDefaultsKey) else { return }
+        let slot = PhraseSlot.outputVolumePhrase, old = slot.previousVoiceDefault!, new = slot.defaultText
+        let primary = defaults.string(forKey: slot.rawValue)
+        guard primary == nil || key(primary!) == key(old) else {
+            defaults.set(true, forKey: outputVolumePrimaryDefaultsKey); return
+        }
+        // An absent value must not acquire the new default while custom ownership is unknown.
+        guard let customPhrases else {
+            if primary == nil { defaults.set(old, forKey: slot.rawValue) }
+            return
+        }
+        defer { defaults.set(true, forKey: outputVolumePrimaryDefaultsKey) }
+        let saved = defaults.object(forKey: defaultsKey)
+        var aliases = decode(saved)
+        var dictionaries = defaults.dictionary(forKey: "phraseDictionaries") as? [String: [String]] ?? [:]
+        func retainOldPrimary() { if primary == nil { defaults.set(old, forKey: slot.rawValue) } }
+        if defaults.bool(forKey: outputVolumeShortPhraseDefaultsKey),
+           !(aliases[slot] ?? []).contains(where: { key($0) == key(new) }) {
+            retainOldPrimary(); return // An earlier short-row deletion stays deleted.
+        }
+        let rows = Dictionary(uniqueKeysWithValues: PhraseSlot.allCases.map { other in
+            (other, [other == slot ? (primary ?? old) : other.savedValue(in: defaults)] + (aliases[other] ?? []))
+        })
+        let configuration = PhraseConfiguration(rows: rows)
+        let active = PhraseDictionaries(savedByTrigger: dictionaries, active: configuration)
+        let occupied = PhraseSlot.allCases.filter { $0.action != slot.action }.contains { other in
+            configuration.phrases(for: other).contains { phrase in
+                PhrasePattern(slot: other, text: phrase, similar: true, dictionaries: active).kind(for: new) != nil
+            }
+        }
+        let pattern = PhrasePattern(slot: slot, text: new, similar: false, dictionaries: .init())
+        guard !occupied, !customPhrases.contains(where: { key($0) == key(new) }), !conflictsWithSpeaker(pattern) else {
+            retainOldPrimary(); return
+        }
+        let legacyKey = slot.rawValue + ":" + key(old), shortKey = slot.rawValue + ":" + key(new)
+        if let legacy = dictionaries[legacyKey], let former = dictionaries[slot.rawValue], legacy != former {
+            retainOldPrimary(); return // Never overwrite a divergent saved row's spelling choice.
+        }
+        if let former = dictionaries[slot.rawValue] { dictionaries[legacyKey] = former }
+        dictionaries[slot.rawValue] = dictionaries[shortKey]
+        dictionaries.removeValue(forKey: shortKey)
+        aliases[slot] = (aliases[slot] ?? []).filter { key($0) != key(new) }
+        if !(aliases[slot] ?? []).contains(where: { key($0) == key(old) }) { aliases[slot, default: []].append(old) }
+        defaults.set(encode(aliases, preserving: saved), forKey: defaultsKey)
+        defaults.set(dictionaries, forKey: "phraseDictionaries")
+        defaults.set(new, forKey: slot.rawValue)
+    }
     static func key(_ text: String) -> String { PhraseMatcher.words(text).joined() }
     // Trimmed, nonempty pieces in typed order.
     static func pieces(_ text: String) -> [String] {
@@ -1388,10 +1442,11 @@ struct PhrasePattern: Equatable {
             return false
         }
     }
-    // Video volume is a newly shipped alias. Preserve saved whole-utterance scripts,
+    // Newly shipped Video volume and bare Volume aliases preserve saved scripts,
     // including a longer script whose numeric prefix is already a valid volume. — GPT-6.1 Sol
     func reservingCustomVolumePhrases(_ phrases: [String]) -> Self {
-        guard slot == .youtubeVolumePhrase, PhraseList.key(text) == "videovolume" else { return self }
+        guard (slot == .youtubeVolumePhrase && PhraseList.key(text) == "videovolume")
+            || (slot == .outputVolumePhrase && PhraseList.key(text) == "volume") else { return self }
         return reservingCustomArguments(phrases, allowEmbeddedPrefix: true) { _, _ in true }
     }
     private func reservingCustomArguments(_ phrases: [String], allowEmbeddedPrefix: Bool = false, accepts: ([String], (start: Int, end: Int)) -> Bool) -> Self {

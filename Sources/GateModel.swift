@@ -558,6 +558,7 @@ extension GateModel {
     private var receiptWordEnds: [Double] = []
     private var commandContext = CommandRecognitionContext()
     private var continuationForms: [CommandRecognitionContext.Form] = []
+    private var commandCaptureGeneration: UUID?
     // F2 reuses the just-polled occurrence's measured wait. These arrays clear on update/poll,
     // and frame starts drain synchronously before another recognizer update. No wall-clock
     // discount, cached wait or new deadline is introduced. — GPT-6.1 Sol
@@ -1704,9 +1705,11 @@ extension GateModel {
     private var configuredPatterns: [PhraseSlot: [PhrasePattern]] = [:]
     private var configuredRewindPatterns: [PhrasePattern] = []
     private var configuredVideoVolumePatterns: [PhrasePattern] = []
+    private var configuredOutputVolumePatterns: [PhrasePattern] = []
     func patterns(for slot: PhraseSlot) -> [PhrasePattern] {
         if slot == .rewindVideoPhrase { return commandAvailability.isEnabled(slot) ? configuredRewindPatterns : [] }
         if slot == .youtubeVolumePhrase { return commandAvailability.isEnabled(slot) ? configuredVideoVolumePatterns : [] }
+        if slot == .outputVolumePhrase { return commandAvailability.isEnabled(slot) ? configuredOutputVolumePatterns : [] }
         guard [.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .switchInputPhrase].contains(slot) else { return compiledPatterns[slot] ?? [] }
         return (compiledPatterns[slot] ?? []).filter { !customOwnsNewStockPhrase($0, slot: slot) }
     }
@@ -1717,16 +1720,18 @@ extension GateModel {
     private func rebuildArgumentOwnership() {
         // Preserve exact saved scripts without overriding pre-existing fixed/built-in owners.
         // Rebuild on phrase/file edits, never scan every custom alias on each audio frame. — GPT-6.1 Sol
+        let scripts = (customScriptPhrases?.entries ?? []).flatMap(\.phrases)
         let previousOwners = configuredPatterns.filter { $0.key != .rewindVideoPhrase }.values.flatMap { $0 }
-        let owners = (customScriptPhrases?.entries ?? []).flatMap(\.phrases).filter { text in
+            .map { $0.reservingCustomVolumePhrases(scripts) }
+        let owners = scripts.filter { text in
             let words = PhraseMatcher.words(text)
             return !previousOwners.contains {
                 !$0.matches(in: words, forReservation: true).isEmpty
             }
         }
         configuredRewindPatterns = (configuredPatterns[.rewindVideoPhrase] ?? []).map { $0.reservingCustomRewinds(owners) }
-        let scripts = (customScriptPhrases?.entries ?? []).flatMap(\.phrases)
         configuredVideoVolumePatterns = (configuredPatterns[.youtubeVolumePhrase] ?? []).map { $0.reservingCustomVolumePhrases(scripts) }
+        configuredOutputVolumePatterns = (configuredPatterns[.outputVolumePhrase] ?? []).map { $0.reservingCustomVolumePhrases(scripts) }
     }
     var transcriptionPhraseConflict: Bool {
         (configuredPatterns[.showTranscriptionPhrase] ?? []).contains { customOwnsNewStockPhrase($0, slot: .showTranscriptionPhrase) }
@@ -2040,6 +2045,7 @@ extension GateModel {
         backPhrase = PhraseSlot.backPhrase.savedValue()
         forwardPhrase = PhraseSlot.forwardPhrase.savedValue()
         switchInputPhrase = PhraseSlot.switchInputPhrase.savedValue()
+        outputVolumePhrase = PhraseSlot.outputVolumePhrase.savedValue()
         switchInputNamedMicrophones = SwitchInputNamedMicrophones.load()
         phraseDictionaries = UserDefaults.standard.dictionary(forKey: "phraseDictionaries") as? [String: [String]] ?? [:]
         phraseAliases = PhraseList.decode(UserDefaults.standard.object(forKey: PhraseList.defaultsKey)).mapValues { $0.map { PhraseRow($0) } }
@@ -2084,6 +2090,8 @@ extension GateModel {
         }
         listener.onSession = { [weak self] in
             guard let self else { return }
+            // A new recognizer segment: its own audio callback (which follows) measures it afresh.
+            self.segmentSpeechLevel = 0
             // Archive and startup follow provider batches. All command owners share
             // a logical context across a measured re-prime or lossless rollover.
             self.pendingTranscriptBatchID = UUID()
@@ -2096,15 +2104,24 @@ extension GateModel {
             }
             let knownEndpoint = self.commandContext.beginsUtteranceAtEndpoint
             let softBoundary = self.listener.boundaryContinuousRollover || self.listener.boundaryPause != nil
-            let continued = self.enabled && self.detectionRunning && !self.quitting && !self.notificationReplies.interceptsSpeech
+            let capture = self.listener.commandCaptureGeneration
+            let canContinue = self.enabled && self.detectionRunning && !self.quitting && !self.notificationReplies.interceptsSpeech
+                && self.commandCaptureGeneration == capture
+            let discarded = canContinue ? self.commandContext.discardedBoundaryContext(forms: forms,
+                continuous: self.listener.boundaryContinuousRollover, quiet: self.listener.boundaryPause,
+                protectedTitle: self.showChatDetector.protectedPrefix, pendingAppName: self.appCommandDetector.pendingNameRange) : CommandRecognitionContext()
+            let continued = canContinue
                 && self.commandContext.boundary(rollover: self.listener.boundaryContinuousRollover, quiet: self.listener.boundaryPause,
                     forms: forms, titlePrefix: self.showChatDetector.protectedPrefix, pendingAppName: self.appCommandDetector.pendingNameRange != nil)
             if continued {
+                self.commandContext.retainBoundaryRefusals(from: discarded)
                 self.updateCommandOwners()
             } else {
                 self.endPhrase.resetContext(); self.standaloneWake.resetContext(); self.resetAudioPhrases()
+                self.commandContext = discarded
                 if self.listener.boundaryLostAudio || (softBoundary && !knownEndpoint) { self.commandContext.lostUtteranceStart() }
             }
+            self.commandCaptureGeneration = capture
             self.detectionRunning = true
             // A context reset is not the end of the opening. Keep both the M5's
             // startup capture and the independent command detector resets.
@@ -2119,7 +2136,7 @@ extension GateModel {
             self.startupSpeech = capture
             if complete { self.finishStartupSpeech(preserveRequested: true, boundary: .utterance) }
         }
-        listener.onWaiting = { [weak self] in self?.localSpeechUpdate?.cancelForListeningStop(); self?.repetitions.cancelPending(); self?.archive.boundary(); self?.standaloneWake.reset(); self?.resetAudioPhrases(); self?.detectionRunning = false; self?.meter.reset() }
+        listener.onWaiting = { [weak self] in self?.segmentSpeechLevel = 0; self?.localSpeechUpdate?.cancelForListeningStop(); self?.repetitions.cancelPending(); self?.archive.boundary(); self?.standaloneWake.reset(); self?.resetAudioPhrases(); self?.detectionRunning = false; self?.meter.reset() }
         listener.onInputNoiseReductionState = { [weak self] in self?.inputNoiseReductionState = $0 }
         listener.onAudioActivity = { [weak self] level, seconds, audioTime in
             self?.latestAudioTime = audioTime
@@ -2127,6 +2144,8 @@ extension GateModel {
             let audioTime = self?.commandContext.commandTime(audioTime) ?? audioTime
             self?.commandContext.observePendingAudio(level: level, seconds: seconds, capturedAt: self?.listener.resultCapturedAt)
             self?.latestCommandLevel = level
+            // Measured evidence only; see segmentSpeechLevel. — Claude Opus 5.5
+            if let self { self.segmentSpeechLevel = max(self.segmentSpeechLevel, level) }
             self?.updateCommandAudio(level: level, seconds: seconds, at: audioTime)
             // Raw speech can resume before its first text hypothesis arrives.
             if level >= 0.02 { self?.startupSpeech?.speechResumed() }
@@ -3179,7 +3198,7 @@ extension GateModel {
         }
         return configuredPatterns.filter { $0.key != slot }.contains { entry in
             if entry.key == .showChatPhrase, customScriptPhrases?.command(for: utterance) != nil { return false }
-            return (entry.key == .rewindVideoPhrase ? configuredRewindPatterns : entry.key == .youtubeVolumePhrase ? configuredVideoVolumePatterns : entry.value).contains { pattern in
+            return (entry.key == .rewindVideoPhrase ? configuredRewindPatterns : entry.key == .youtubeVolumePhrase ? configuredVideoVolumePatterns : entry.key == .outputVolumePhrase ? configuredOutputVolumePatterns : entry.value).contains { pattern in
                 guard !customOwnsNewStockPhrase(pattern, slot: entry.key), !pattern.matches(in: words, forReservation: true).isEmpty else { return false }
                 guard let dictionaries = savedDictionaries else { return true }
                 return !PhrasePattern(slot: entry.key, text: pattern.text, similar: similarPhrases, dictionaries: dictionaries)
@@ -3369,7 +3388,8 @@ extension GateModel {
             return Set(spellings + saved).map {
                     CommandRecognitionContext.Form(words: PhraseMatcher.words($0), takesArgument: takesArgument, preservesDevicePause: preservesDevicePause, acceptsCommandWordsAsArgument: ownsArgument,
                         matchSpan: PhraseMatcher.maximumMatchSpan(expected: PhraseMatcher.words(pattern.text), similar: pattern.similar,
-                            ending: pattern.ending, dictionaries: pattern.dictionaries), argument: argument)
+                            ending: pattern.ending, dictionaries: pattern.dictionaries), argument: argument,
+                        slot: pattern.registeredSlot, owner: pattern.ownerKey)
                 }
         } + customLiteralPhrases.map { .init(words: PhraseMatcher.words($0), takesArgument: false) }
         if cancelPendingApps { cancelAppCommands() }
@@ -4131,6 +4151,14 @@ extension GateModel {
         }
     }
     private var latestCommandLevel = 0.0
+    // The loudest MEASURED input level since the recognizer's current segment began (0 when it
+    // was all quiet). Cleared at every provider boundary (onSession) and listening stop; set only
+    // from real audio frames in onAudioActivity, and kept across revisions inside the segment.
+    // A refused join resets the command detectors mid-segment; this lets them keep speech that
+    // was genuinely heard in this segment, never speech inferred from words. The listener runs
+    // onSession BEFORE the boundary frame's own audio callback, so a re-prime at a loud onset
+    // still records that onset here. — Claude Opus 5.5
+    private var segmentSpeechLevel = 0.0
     private func updateCommandAudio(level: Double, seconds: Double, at audioTime: Double) {
         standaloneWake.audio(level: level, seconds: seconds, at: audioTime)
         for action in VoiceAudioPhrase.allCases { audioPhraseDetectors[action, default: StandaloneWake()].audio(level: level, seconds: seconds, at: audioTime) }
@@ -4186,11 +4214,30 @@ extension GateModel {
             checkStandaloneWake()
         }
         if !commandContext.update(text, timings: timings, capturedAt: listener.resultCapturedAt,
-                                  inputTime: listener.resultInputAudioTime, nativePoints: listener.hasAlignedNativeWordTimes) {
+                                  inputTime: listener.resultInputAudioTime, nativePoints: listener.hasAlignedNativeWordTimes,
+                                  forms: continuationForms) {
             // Missing clocks, elapsed speech, or contradictory new words end a possible join.
             let fresh = commandContext
             endPhrase.resetContext(); standaloneWake.resetContext(); resetAudioPhrases()
             commandContext = fresh
+            // REGRESSION: a refused join resets the speech-heard flag after the new onset.
+            // Words decoded on a quiet frame then waited for later speech and expired. The
+            // controlled reproduction matches the 7 Dec 23:33:16 Show Voice miss; per-frame
+            // loudness from that live event was not retained. Before d6b9cdb this reset ran at the
+            // recognizer boundary, before the onset audio re-armed the detectors.
+            // Restore only the speech actually MEASURED in this recognizer segment (see
+            // segmentSpeechLevel). A segment with no loud frame restores nothing, so words alone
+            // never count as heard speech: a malformed, expired or contradictory revision cannot
+            // fabricate it. No audio duration, clock, deadline or ownership change.
+            // Tests: PauseContinuationIntegrationTests
+            // testShortCommandAfterRefusedJoinRunsWhenItsTextArrivesOnAQuietFrame,
+            // testRefusedJoinWithoutMeasuredSpeechInTheSegmentDoesNotRun and
+            // testContradictoryRevisionAfterJoinKeepsTheSegmentsMeasuredOnset.
+            // Found/fixed by Claude Opus 5.5; historical qualification by GPT-6.1 Sol;
+            // measured-only correction from GPT-6.2 Astra's delta review.
+            if segmentSpeechLevel >= 0.02 {
+                updateCommandAudio(level: segmentSpeechLevel, seconds: 0, at: commandContext.commandTime(latestAudioTime))
+            }
         }
         if wasWaiting && !commandContext.needsFreshWords {
             updateCommandAudio(level: latestCommandLevel, seconds: 0, at: commandContext.commandTime(latestAudioTime))
@@ -4231,7 +4278,7 @@ extension GateModel {
         // every detector below. Saved custom scripts keep their own exact-literal owner and
         // configuration-time conflict checks in this slice. — Claude Opus 5.5
         let commandSequence = DirectCommandSequence(text: text, timings: timings,
-            patterns: registered, arguments: completeArguments)
+            patterns: registered, arguments: completeArguments, refusing: commandContext.contestedVolumeArguments(completeArguments))
         commandContext.sequence = commandSequence
         let fullClock = commandContext.occurrenceTimings
         showChatDetector.update(text, at: Diagnostics.now, patterns: showChatPrefixes, timings: timings) { range in
@@ -4957,6 +5004,20 @@ extension GateModel {
     }
 
 #if DEBUG
+    var commandFixtureContestedVolumeOwnerCount: Int { commandContext.contestedVolumeOwnerCount }
+    var commandFixtureMeasuredContestedVolumeOwnerCount: Int { commandContext.measuredContestedVolumeOwnerCount }
+    func commandFixtureNewCaptureGeneration() -> Bool {
+        guard hasCommandFixtureHome, listener.commandFixtureNewCaptureGeneration() else { return false }
+        commandFixtureTiming = SpeechTimingTracker(); commandFixtureAudioTime = 0
+        return true
+    }
+    // Legacy callback tests exercise a deliberately unavailable Spotify player without
+    // the all-action sink. A regression must still never reach native output hardware.
+    func commandFixtureRefuseOutputVolumeDevice() -> Bool {
+        guard hasCommandFixtureHome else { return false }
+        readOutputVolumeDevice = { throw BridgeError.message("The fixture has no output device.") }
+        return true
+    }
     var inputNoiseReductionFixtureApplied: Bool { listener.inputNoiseReductionEnabled }
     var commandFixtureOrphanedOutputVolumeRequests: Int { outputVolumeRequests.values.filter { $0.root == nil }.count }
     var commandFixtureOutputVolumeRequestCount: Int { outputVolumeRequests.count }
@@ -5112,16 +5173,18 @@ extension GateModel {
                              capturedAt: Double? = nil, inputAudioTime: Double? = nil, liveDeadline: Double? = nil,
                              replyRecognition: NotificationReplyCore.Recognition? = nil,
                              completedCustom: [CustomCommandUtterance] = [], nativeCustomGrouping: Bool? = nil, genuineFinalCount: Int? = nil, finalizedWordCount: Int? = nil,
-                             nativeSegments: Bool = false) -> Bool {
+                             nativeSegments: Bool = false, level: Double = 0.2, audioTime: Double? = nil) -> Bool {
         guard hasCommandFixtureHome else { return false }
         self.enabled = enabled
         if reset { updatePhrases(); listener.onSession?(); commandFixtureTiming = SpeechTimingTracker(); commandFixtureAudioTime = 0 }
-        commandFixtureAudioTime += 0.1
+        commandFixtureAudioTime = audioTime ?? (commandFixtureAudioTime + 0.1)
         // Real onText always receives SpeechTimingTracker's aligned words, even
         // when the backend has no native spans. Empty timings are not that route.
         let aligned = commandFixtureTiming.update(text, at: commandFixtureAudioTime, supplied: timings)
         listener.commandFixtureClock(capturedAt: capturedAt, deadline: liveDeadline, inputAudioTime: inputAudioTime) {
-            listener.onAudioActivity?(0.2, 0.1, aligned.last?.end ?? commandFixtureAudioTime)
+            // `level` lets a fixture publish words on a quiet frame, as a streaming model does
+            // when it decodes the last word after the speaker stops. — Claude Opus 5.5
+            listener.onAudioActivity?(level, 0.1, aligned.last?.end ?? commandFixtureAudioTime)
             // Preserve the real callback order while testing the reply-to-wake
             // handoff; this route exists only in the isolated Debug fixture.
             // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol

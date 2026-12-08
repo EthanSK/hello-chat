@@ -105,7 +105,7 @@ jobs:
           HELLOCHAT_BUILD_DIR="$tests" zsh scripts/test.sh
       # Every command regression fixture at the GateModel owner, with a checked count and no
       # skips, on a disposable profile. — Claude Opus 5.5
-      - name: Run command regression gate
+      - name: Run command and native control regression gates
         if: ${{ !inputs.recover_run_id }}
         shell: bash
         run: |
@@ -113,6 +113,9 @@ jobs:
           tests=$(mktemp -d "$RUNNER_TEMP/HelloChatRegressions.noindex.XXXXXXXX")
           trap 'rm -rf -- "$tests"' EXIT
           HELLOCHAT_BUILD_DIR="$tests" zsh scripts/test-command-regressions.sh
+          # The inventory alone cannot catch saved-command migrations or dropped
+          # recognition-boundary ownership. Both native suites must pass before signing.
+          HELLOCHAT_BUILD_DIR="$tests" zsh scripts/test-control-integration.sh
       - name: Build signed Apple Silicon app
         if: ${{ !inputs.recover_run_id }}
         run: zsh scripts/build.sh

@@ -57,6 +57,22 @@ import Foundation
         }
         precondition(detect("it wouldnt switch speakers kitchen") == "Soundcore", "LITERAL: a report still switches")
         precondition(detect("kitchen") == nil, "A name without its prefix never switches")
+        // Ethan's observed SOS spelling belongs to the output destination, never a
+        // standalone command. Apostrophes reuse the normal name normalization.
+        var kitchenSpellings = settings
+        kitchenSpellings.destinations[0].names += "\nSonos\nSOS"
+        precondition(kitchenSpellings.issue == nil)
+        precondition(kitchenSpellings.receiptTarget("Sono's") == "soundcore")
+        precondition(kitchenSpellings.receiptTarget("Sono’s") == "soundcore")
+        for text in ["switch output SOS", "switch audio SOS", "switch output Sono's", "switch output Sono’s", "switch speakers Sonos"] {
+            let words = PhraseMatcher.words(text)
+            let outputs = Set(kitchenSpellings.commands.filter { !$0.pattern.matches(in: words).isEmpty }.map(\.output))
+            precondition(outputs == ["Soundcore"], "Observed Kitchen spelling resolves uniquely: " + text)
+        }
+        for text in ["SOS", "Sono's", "I heard SOS", "switch. Sono's"] {
+            precondition(kitchenSpellings.commands.allSatisfy { $0.pattern.matches(in: PhraseMatcher.words(text)).isEmpty },
+                         "A name still requires a configured output prefix: " + text)
+        }
         for prefix in ["don't switch speakers", "I should be able to say switch speakers", "the app won't switch speakers"] {
             var paused = StandaloneWake(speakerRoute: true)
             paused.audio(level: 0.2, seconds: 0.2)

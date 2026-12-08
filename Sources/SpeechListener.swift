@@ -66,6 +66,12 @@ import CoreAudio
     // speech model or microphone. Neither port exists in release. — GPT-6.1 Sol
     var recordedBackendFixture: (any SpeechBackend)?
     var inputNoiseReductionFailureFixture: InputNoiseReductionFailure?
+    func commandFixtureNewCaptureGeneration() -> Bool {
+        guard Diagnostics.hasControlFixtureEnvironment, capture == nil else { return false }
+        session = UUID() // The same identity edge as startOnce, with no capture or backend.
+        recognitionBoundary()
+        return true
+    }
     // The existing isolated GateModel callback fixture supplies a real admission
     // clock without opening capture. Release has no test clock or control route. — GPT-6.1 Sol
     func commandFixtureClock(capturedAt: Double?, deadline: Double?, inputAudioTime: Double? = nil,
@@ -311,6 +317,9 @@ import CoreAudio
     }
     private var continuation: AsyncStream<Frame>.Continuation?
     private var session = UUID()
+    // Recognition resets keep this physical capture identity; a real restart changes it.
+    // Read only, for bounded cross-boundary command refusal evidence. — GPT-6.1 Sol
+    var commandCaptureGeneration: UUID { session }
     func recovered(since time: Double) -> Bool { progress.recovered(since: time) }
 
     static func authorize() async throws {

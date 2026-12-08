@@ -17,6 +17,8 @@ struct CommandRecognitionContext {
         // be its value (“Set volume nonsense. Show chat …”) is not an unfinished owner. Nil: any
         // words can be the argument (a title or app name). — Claude Opus 5.5
         var argument: ((ArraySlice<String>) -> Bool)?
+        var slot: PhraseSlot? = nil
+        var owner: String? = nil
         func relation(_ tokens: ArraySlice<String>) -> PhraseMatcher.LiteralPrefix {
             PhraseMatcher.literalPrefix(tokens, compact: words.joined(), maximumSpan: span)
         }
@@ -74,6 +76,153 @@ struct CommandRecognitionContext {
     private var restartForms: [Form] = []
     private struct Claim { let words: Range<Int>; let audio: ClosedRange<Double>?; let action: String? }
     private var claims: [Claim] = []
+    // Refusal evidence only: an unreliable registered media head cannot turn its
+    // adjacent tail into a different volume target. These words are never joined
+    // into text or promoted into measured clocks. — GPT-6.1 Sol
+    private struct PartialOwner {
+        let form: Form
+        let words: [String]
+        let range: Range<Int>
+        let firstObservedAt: Double
+        let audio: ClosedRange<Double>?
+    }
+    private struct ContestedOwner {
+        let partial: PartialOwner
+        let quiet: Double
+        var active = false
+        var group: UUID?
+        var wordStart = 0
+        var triggerEnd: Int?
+        var firstFragmentAt: Double?
+        var permitsUntimedInGroup = true
+        var audio: ClosedRange<Double>?
+    }
+    private var observedPartialOwners: [PartialOwner] = []
+    private var contestedOwners: [ContestedOwner] = []
+    private var enabledVolumeOwners = Set<String>()
+    private var retainedClaimLimit = 64
+#if DEBUG
+    var contestedVolumeOwnerCount: Int { contestedOwners.filter(\.active).count }
+    var measuredContestedVolumeOwnerCount: Int { contestedOwners.filter { $0.audio != nil }.count }
+#endif
+
+    private static func wordLimit(_ forms: [Form]) -> Int {
+        max(64, (forms.map { $0.words.count }.max() ?? 0) + ShowChatPhrase.maximumTitleWords + 4)
+    }
+    // Called before the listener's ordinary boundary/reset. The caller restores only
+    // this empty context if the same physical capture could not retain its words.
+    func discardedBoundaryContext(forms: [Form], continuous: Bool, quiet: Double?, protectedTitle: Range<Int>? = nil, pendingAppName: Range<Int>? = nil) -> Self {
+        var empty = Self()
+        empty.retainedClaimLimit = Self.wordLimit(forms)
+        empty.enabledVolumeOwners = enabledVolumeOwners
+        let dataOwner = protectedTitle != nil || pendingAppName != nil
+        empty.contestedOwners = dataOwner ? [] : contestedOwners
+        let pending = observedPartialOwners.filter { candidate in
+            !claimed(candidate.range)
+                && !(protectedTitle.map { candidate.range.upperBound > $0.lowerBound } ?? false)
+                && !(pendingAppName.map { candidate.range.overlaps($0) } ?? false)
+        }
+        if !pending.isEmpty {
+            empty.contestedOwners = pending.map { .init(partial: $0, quiet: max(0, quiet ?? 0)) }
+        }
+        if continuous {
+            empty.claims = Array(claims.filter { $0.audio != nil }.suffix(empty.retainedClaimLimit))
+                .map { .init(words: 0..<0, audio: $0.audio, action: $0.action) }
+        }
+        return empty
+    }
+    mutating func retainBoundaryRefusals(from context: Self) {
+        // This is an actual listener boundary, even when its measured prefix stays.
+        // Reassess the first new group's audio/original arrival bound once. An internal
+        // failed-join reset below must not impersonate this boundary. — GPT-6.1 Sol
+        contestedOwners = context.contestedOwners.map { original in
+            var candidate = original
+            if candidate.active { candidate.group = nil }
+            return candidate
+        }
+        retainedClaimLimit = context.retainedClaimLimit
+    }
+    private mutating func observePartialOwners(forms: [Form], capturedAt: Double?) {
+        enabledVolumeOwners = Set(forms.filter { $0.slot == .outputVolumePhrase }.compactMap(\.owner))
+        contestedOwners.removeAll { candidate in
+            !forms.contains { $0.slot == candidate.partial.form.slot && $0.owner == candidate.partial.form.owner && $0.words == candidate.partial.form.words }
+        }
+        guard let capturedAt, capturedAt.isFinite else { observedPartialOwners = []; return }
+        let words = PhraseMatcher.words(text), previous = observedPartialOwners
+        observedPartialOwners = forms.compactMap { form in
+            guard let slot = form.slot, [.spotifyVolumePhrase, .youtubeVolumePhrase].contains(slot), form.owner != nil,
+                  !form.words.isEmpty, !words.isEmpty else { return nil }
+            let first = max(0, words.count - (form.matchSpan ?? form.words.count))
+            guard let start = (first..<words.count).first(where: { form.relation(words[$0...]) == .partial }) else { return nil }
+            let range = start..<words.count, tail = Array(words[range])
+            let measured = range.upperBound <= spans.count && spans[range].map(\.word) == tail ? audioRange(range) : nil
+            let old = previous.first { item in
+                guard item.form.slot == form.slot, item.form.words == form.words, item.range.lowerBound == start,
+                      tail.starts(with: item.words) || item.words.starts(with: tail) else { return false }
+                if let a = item.audio, let b = measured { return SpeechOccurrenceTimings.overlaps(a, b) }
+                return true
+            }
+            return PartialOwner(form: form, words: tail, range: range,
+                                firstObservedAt: old?.firstObservedAt ?? capturedAt, audio: measured)
+        }
+    }
+    private mutating func observeContestedFragment(_ words: [String], capturedAt: Double?) {
+        guard !words.isEmpty else { return }
+        let firstAudio = prefixCount < spans.count ? audioRange(prefixCount..<(prefixCount + 1)) : nil
+        contestedOwners = contestedOwners.compactMap { original in
+            var candidate = original
+            guard let owner = candidate.partial.form.owner, !enabledVolumeOwners.contains(owner) else { return nil }
+            if candidate.active {
+                if candidate.group != customGroup {
+                    // Measured identity survives a cropped republication. Without it,
+                    // only another related fragment inside the original gap is contested.
+                    candidate.permitsUntimedInGroup = capturedAt.flatMap { at in candidate.firstFragmentAt.map { first in
+                        at - first >= -0.05 && CommandPhraseTiming.acceptsContinuationGap(at - first, quiet: candidate.quiet)
+                    } } == true && candidate.partial.form.relation((candidate.partial.words + words)[...]) != .different
+                    if candidate.audio == nil && !candidate.permitsUntimedInGroup { return nil }
+                    candidate.group = customGroup; candidate.wordStart = prefixCount
+                }
+                if let end = candidate.partial.form.completeLength((candidate.partial.words + words)[...]) {
+                    candidate.triggerEnd = prefixCount + end - candidate.partial.words.count
+                }
+                return candidate
+            }
+            guard candidate.partial.form.relation((candidate.partial.words + words)[...]) != .different,
+                  let capturedAt, capturedAt.isFinite else { return nil }
+            let gap: Double
+            if let old = candidate.partial.audio, let fresh = firstAudio { gap = fresh.lowerBound - old.upperBound }
+            else { gap = capturedAt - candidate.partial.firstObservedAt }
+            guard gap >= -0.05, CommandPhraseTiming.acceptsContinuationGap(gap, quiet: candidate.quiet) else { return nil }
+            candidate.active = true; candidate.group = customGroup; candidate.wordStart = prefixCount
+            candidate.firstFragmentAt = capturedAt
+            if let end = candidate.partial.form.completeLength((candidate.partial.words + words)[...]) {
+                candidate.triggerEnd = prefixCount + end - candidate.partial.words.count
+            }
+            return candidate
+        }
+    }
+    // The ordinary typed parser supplies the actual Output span. The shared resolver
+    // reports conflict before admission, receipt, cue or effect; no fabricated match.
+    mutating func contestedVolumeArguments(_ arguments: [DirectCommandSequence.Argument]) -> [DirectCommandSequence.Argument] {
+        arguments.filter { argument in
+            guard enabledVolumeOwners.contains(argument.owner) else { return false }
+            for index in contestedOwners.indices {
+                var candidate = contestedOwners[index]
+                guard candidate.active, candidate.partial.form.owner != argument.owner else { continue }
+                if let old = candidate.audio, let fresh = audioRange(argument.trigger) {
+                    if SpeechOccurrenceTimings.overlaps(old, fresh) { return true }
+                    continue
+                }
+                if candidate.group == customGroup, candidate.permitsUntimedInGroup, argument.trigger.upperBound == candidate.triggerEnd,
+                   argument.trigger.lowerBound >= candidate.wordStart {
+                    if candidate.audio == nil { candidate.audio = audioRange(argument.trigger) }
+                    contestedOwners[index] = candidate
+                    return true
+                }
+            }
+            return false
+        }
+    }
     private var pendingQuiet = 0.0
     private(set) var canCompleteFrozen = false
     private(set) var quietCompleted = false
@@ -184,6 +333,9 @@ struct CommandRecognitionContext {
     mutating func claim(_ range: Range<Int>, action: String? = nil) {
         let timing = audioRange(range)
         claims.append(.init(words: range, audio: timing, action: action))
+        // A proven completion resolves its own earlier uncertain head. It cannot
+        // veto a genuinely new Output request after that completed media command.
+        if let action { contestedOwners.removeAll { $0.partial.form.slot?.rawValue == action } }
     }
     private func audioRange(_ range: Range<Int>) -> ClosedRange<Double>? {
         guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= spans.count,
@@ -474,7 +626,8 @@ struct CommandRecognitionContext {
 
     // Ordinary revisions replace the new suffix. Until it arrives, no action can
     // be admitted from frozen old words alone. Return false if continuity failed.
-    mutating func update(_ raw: String, timings: [Span], capturedAt: Double?, inputTime: Double?, nativePoints: Bool = false) -> Bool {
+    mutating func update(_ raw: String, timings: [Span], capturedAt: Double?, inputTime: Double?, nativePoints: Bool = false,
+                         forms: [Form]? = nil) -> Bool {
         anchorClock(capturedAt: capturedAt, inputTime: inputTime)
         let fresh = Self.softLines(raw), words = PhraseMatcher.words(fresh)
         var kept = true
@@ -484,7 +637,12 @@ struct CommandRecognitionContext {
                 && zip(timings, timings.dropFirst()).allSatisfy { $0.start <= $1.start && $0.end <= $1.end }
             // A provider can first publish the right words without reliable spans.
             // Preserve the pending join for a later timed revision of this fragment.
-            if !aligned, let at = capturedAt, let last = previousLastHost, CommandPhraseTiming.acceptsContinuationGap(at - last, quiet: boundaryQuiet) { needsFreshWords = true; return true }
+            if !aligned, let at = capturedAt, let last = previousLastHost, CommandPhraseTiming.acceptsContinuationGap(at - last, quiet: boundaryQuiet) {
+                // Bind only the first related arrival for refusal. No text, measured span
+                // or positive join is created while waiting for native alignment.
+                observeContestedFragment(words, capturedAt: at)
+                needsFreshWords = true; return true
+            }
             let gap = timings.first.flatMap { first in anchor.flatMap { origin in previousLastHost.map { origin + first.start - $0 } } }
             let eligible = eligibleForms.map { forms in
                 let prefix = frozenSpans.dropFirst(eligibleStart).map(\.word), joined = prefix + words
@@ -515,7 +673,23 @@ struct CommandRecognitionContext {
                 }
             } else {
                 let startsKnownUtterance = genuineUtteranceStart == prefixCount
+                let refused = contestedOwners, oldGroup = customGroup, droppedPrefix = prefixCount, ownerKeys = enabledVolumeOwners, limit = retainedClaimLimit
+                let recorded = Array(claims.filter { $0.audio != nil }.suffix(limit))
+                    .map { Claim(words: 0..<0, audio: $0.audio, action: $0.action) }
                 self = Self()
+                // The provider is revising the SAME fresh hypothesis. Keep its refusal
+                // identity when this internal reset drops unjoinable old words; only a
+                // real listener boundary may start a new refusal group. — GPT-6.1 Sol
+                contestedOwners = refused.map { original in
+                    var candidate = original
+                    if candidate.group == oldGroup {
+                        candidate.group = customGroup
+                        candidate.wordStart = max(0, candidate.wordStart - droppedPrefix)
+                        candidate.triggerEnd = candidate.triggerEnd.map { max(0, $0 - droppedPrefix) }
+                    }
+                    return candidate
+                }
+                enabledVolumeOwners = ownerKeys; retainedClaimLimit = limit; claims = recorded
                 if !startsKnownUtterance { lostUtteranceStart() }
                 anchorClock(capturedAt: capturedAt, inputTime: inputTime); kept = false
             }
@@ -535,10 +709,15 @@ struct CommandRecognitionContext {
             guard Self.measured(span, nativePoint: nativePoints) else { return nil }
             return anchor.map { $0 + span.end }
         }
+        if let forms { observePartialOwners(forms: forms, capturedAt: capturedAt) }
+        observeContestedFragment(words, capturedAt: capturedAt)
         return kept
     }
 
     func permitsNewOccurrence(in range: Range<Int>, allowsFreshCount: Bool = false) -> Bool {
+        // Empty lexical ranges are detached measured claims from a completed
+        // continuous context. They suppress replay for the same owner too.
+        if let audio = audioRange(range), claims.contains(where: { $0.words.isEmpty && $0.audio.map { SpeechOccurrenceTimings.overlaps($0, audio) } == true }) { return false }
         if needsFreshWords {
             return canCompleteFrozen && range.upperBound <= prefixCount && audioRange(range) != nil && !claimed(range)
         }

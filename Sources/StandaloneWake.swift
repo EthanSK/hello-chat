@@ -40,15 +40,17 @@ struct DirectCommandSequence {
     private let starts: [Int]
     private let resolved: [Candidate]
     private let unfinishedLongerRanges: Set<Range<Int>>
+    private let refusedArguments: [Argument]
     // `completeArguments` are untyped ranges (older callers and tests); `arguments` carry their
     // parser's real owner. GateModel supplies only typed arguments. — Claude Opus 5.5
     init(text: String, timings: [(word: String, start: Double, end: Double)]? = nil, patterns: [PhrasePattern],
-         completeArguments: [Range<Int>] = [], arguments: [Argument] = []) {
+         completeArguments: [Range<Int>] = [], arguments: [Argument] = [], refusing: [Argument] = []) {
         let words = StandaloneWake.tokenize(text).0
         var matches: [Int: Int] = [:]
         func valid(_ range: Range<Int>) -> Bool { range.lowerBound >= 0 && range.upperBound <= words.count && !range.isEmpty }
         let typedArguments = arguments.filter { valid($0.range) && valid($0.trigger) && $0.range.lowerBound == $0.trigger.lowerBound
             && $0.trigger.upperBound <= $0.range.upperBound && !$0.owner.isEmpty }
+        refusedArguments = refusing.filter { typedArguments.contains($0) }
         let untypedArguments = completeArguments.filter(valid)
         let validArguments = untypedArguments + typedArguments.map(\.range)
         for range in validArguments {
@@ -269,6 +271,7 @@ struct DirectCommandSequence {
     // other range (an unregistered probe, a relocated repeat) keeps the overlap rule below.
     // — Claude Opus 5.5
     func ownership(of range: Range<Int>, owner: String) -> Ownership {
+        if refusedArguments.contains(where: { $0.owner == owner && $0.range == range }) { return .conflict }
         if let own = resolved.first(where: { $0.range == range && $0.owner == owner }) {
             switch own.state {
             case .won: return .owned
