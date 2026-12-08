@@ -164,14 +164,19 @@ final class AgentControlIntegrationTests: XCTestCase {
         try requireIsolatedHome()
         _ = NSApplication.shared
         let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let frame = NSRect(x: -20000, y: -20000, width: 200, height: 120)
+        // The real window starts where AppKit already keeps it, so any move is the presenter's. AppKit put
+        // the old -20000 origin at y 800, then lowered that title bar below the menu bar of the hosted 768pt
+        // display on first show. Transparent and click-through: nothing appears or takes a click. Found and fixed by Claude Opus 5.5.
+        let screen = try XCTUnwrap(NSScreen.screens.first, "No native display")
+        let frame = NSRect(x: screen.visibleFrame.minX + 40, y: screen.visibleFrame.minY + 40, width: 200, height: 120)
         let home = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        home.isReleasedWhenClosed = false
+        home.isReleasedWhenClosed = false; home.alphaValue = 0; home.ignoresMouseEvents = true
         defer { home.close() }
         let presenter = PhraseWindowPresentation()
         XCTAssertFalse(presenter.show(), "A missing window must not open another app or window")
         presenter.attach(home)
         let originalFrame = home.frame
+        XCTAssertEqual(home.constrainFrameRect(originalFrame, to: screen), originalFrame, "The fixture starts where AppKit keeps it")
         XCTAssertTrue(presenter.show())
         XCTAssertTrue(home.isVisible)
         XCTAssertFalse(home.isKeyWindow)

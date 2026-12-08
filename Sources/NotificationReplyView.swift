@@ -268,6 +268,16 @@ struct NotificationReplyControlEditor: View {
     private var beginRequested: UUID?, submitRequested: UUID?, lastTyped: String?
     private final class EditorReference { weak var view: NSTextView?; init(_ view: NSTextView) { self.view = view } }
     private var editors: [CGDirectDisplayID: EditorReference] = [:]
+    // The displays each update sizes a panel for: the real screens. Layout tests give the same refresh
+    // a short or tall visible area instead; the app never replaces it. — Claude Opus 5.5
+    struct Display { let id: CGDirectDisplayID, area: NSRect, key: String, name: String }
+    var displays: @MainActor () -> [Display] = {
+        NSScreen.screens.compactMap { screen in
+            (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber).map {
+                Display(id: $0.uint32Value, area: screen.visibleFrame, key: WindowDisplay.identifier(screen), name: screen.localizedName)
+            }
+        }
+    }
     init(isPreview: Bool = false, defaults: UserDefaults = .standard, showsWindows: Bool = true) {
         self.isPreview = isPreview; self.defaults = defaults; self.showsWindows = showsWindows
         positions = defaults.dictionary(forKey: "notificationReplyHUDPositions") as? [String: [Double]] ?? [:]
@@ -450,13 +460,10 @@ struct NotificationReplyControlEditor: View {
         // Typed replies share their existing action row; other states reserve one compact row. — GPT-6.1 Sol
         let chatRoom: CGFloat = openChat != nil && !editing ? 30 : 0
         var present: Set<CGDirectDisplayID> = []
-        for screen in NSScreen.screens where !isPreview || screen.localizedName == "Built-in Retina Display" {
-            guard let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else { continue }
+        for display in displays() where !isPreview || display.name == "Built-in Retina Display" {
+            let id = display.id, key = display.key
             present.insert(id)
-            let area = screen.visibleFrame, width = min(480, area.width - 32)
-            // Typing adds the editor and its buttons below the same reference, so the cap grows a
-            // little on a laptop screen instead of squeezing the original notification. — Claude Opus 5.5
-            let cap = editing || offersTyping ? min(256 + chatRoom, area.height * 0.35) : min(208 + chatRoom, area.height * 0.3), key = WindowDisplay.identifier(screen)
+            let area = display.area, width = min(480, area.width - 32)
             func textHeight(_ text: String, size: CGFloat, limit: CGFloat, inset: CGFloat = 36) -> CGFloat {
                 let bounds = (text as NSString).boundingRect(with: NSSize(width: width - inset, height: .greatestFiniteMagnitude),
                     options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: NSFont.systemFont(ofSize: size)])
@@ -476,8 +483,17 @@ struct NotificationReplyControlEditor: View {
                 let voice: CGFloat = 112 + (presentation.phase == .composing ? detailRoom : max(0, detailHeight - 18))
                 chrome = voice + (offersTyping ? 34 + errorHeight : 0) + chatRoom
             }
+            // Typing adds the editor and its buttons below the same reference, so the cap grows a
+            // little on a laptop screen instead of squeezing the original notification. — Claude Opus 5.5
+            // On a short display 35% couldn't hold that chrome, the editor's two lines and one line of the
+            // notification, and the editor shrank to 26pt. Typing may take that much room, never more
+            // than the compact cap or the visible screen. Found and fixed by Claude Opus 5.5.
+            let typingRoom = editing ? min(chrome + 46 + 18, area.height - 16) : 0
+            let cap = editing || offersTyping ? min(256 + chatRoom, max(area.height * 0.35, typingRoom)) : min(208 + chatRoom, area.height * 0.3)
             let textBudget = max(36, cap - chrome)
-            let referenceLimit = min(44, textBudget * 0.45)
+            // While typing, the editor's two lines come before the notification's share. The notification
+            // keeps at least one line and still scrolls through the whole text. — Claude Opus 5.5
+            let referenceLimit = min(44, textBudget * 0.45, editing ? max(18, textBudget - 46) : .greatestFiniteMagnitude)
             // The editor grows with the draft from two lines, then scrolls inside its share.
             let editorHeight = min(textBudget - referenceLimit,
                 max(46, textHeight(presentation.replyText, size: 14, limit: .greatestFiniteMagnitude, inset: 60) + 12))

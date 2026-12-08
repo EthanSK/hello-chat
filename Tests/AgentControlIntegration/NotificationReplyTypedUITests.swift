@@ -319,9 +319,8 @@ import SwiftUI
     }
 
     // Compact laptop layout: short/long original × short/long typed reply, with and without an error and video line.
-    func testTypingLayoutFitsCompactly() throws {
-        let (hud, defaults, suite) = try makeHUD("layout"); defer { hud.clear(); defaults.removePersistentDomain(forName: suite) }
-        let cases: [(String, Presentation)] = [
+    private var layoutCases: [(String, Presentation)] {
+        [
             ("offer-short", value(UUID(), phase: .waiting, canType: true)),
             ("offer-long-live", value(UUID(), spoken: longReference, reply: longReply, canType: true)),
             ("offer-error", value(UUID(), phase: .waiting, canType: true, error: "Typing isn't available right now.")),
@@ -335,7 +334,10 @@ import SwiftUI
             ("waiting-typing", value(UUID(), phase: .waiting, typing: true)),
             ("announcing-typing", value(UUID(), phase: .announcing, spoken: longReference, typing: true)),
         ]
-        for (name, v) in cases {
+    }
+    func testTypingLayoutFitsCompactly() throws {
+        let (hud, defaults, suite) = try makeHUD("layout"); defer { hud.clear(); defaults.removePersistentDomain(forName: suite) }
+        for (name, v) in layoutCases {
             hud.show(v)
             try assertFits(hud, name)
             if NotificationReplyHUD.editing(v) {
@@ -346,6 +348,29 @@ import SwiftUI
                 }
             }
             hud.clear()
+        }
+    }
+
+    // The hosted runner's short display (about 672pt visible) capped typing at 35% and left the editor 26pt
+    // with a video line and an error. The same refresh gets that short area and a laptop's here, with nothing
+    // shown: the editor keeps its full two lines and the panel stays compact on that display. — Claude Opus 5.5
+    func testTypingLayoutKeepsTwoLinesOnShortAndLaptopDisplays() throws {
+        for (display, area) in [("short", NSRect(x: 0, y: 65, width: 1024, height: 672)), ("laptop", NSRect(x: 0, y: 0, width: 1470, height: 919))] {
+            let (hud, defaults, suite) = try makeHUD("layout-" + display); defer { hud.clear(); defaults.removePersistentDomain(forName: suite) }
+            hud.displays = { [.init(id: 1, area: area, key: "fixture-" + display, name: "Fixture " + display)] }
+            for (name, v) in layoutCases {
+                hud.show(v)
+                try assertFits(hud, display + "-" + name)
+                let panel = try XCTUnwrap(hud.panels[1], name)
+                XCTAssertEqual(hud.panels.count, 1, name)
+                XCTAssertTrue(area.contains(panel.frame), display + "-" + name + " stays on its display")
+                if NotificationReplyHUD.editing(v) {
+                    let editor = try XCTUnwrap(editors(panel).first, name)
+                    XCTAssertEqual(editor.string, v.replyText, name)
+                    XCTAssertGreaterThanOrEqual(editor.enclosingScrollView?.frame.height ?? 0, 46, display + "-" + name + " editor keeps two lines")
+                }
+                hud.clear()
+            }
         }
     }
 }
