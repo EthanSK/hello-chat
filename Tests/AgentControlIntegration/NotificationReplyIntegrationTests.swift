@@ -1119,6 +1119,13 @@ import SwiftUI
                 XCTAssertEqual(other.optionalFields.keys.sorted(), ["microphone"])
                 XCTAssertEqual(other.optionalFields["microphone"]?.schema["format"] as? String, "uuid")
                 XCTAssertTrue(other.fields.isEmpty)
+            } else if name == "commands.list" {
+                XCTAssertEqual(other.kind, "read")
+                XCTAssertTrue(other.fields.isEmpty)
+                XCTAssertEqual(other.optionalFields.keys.sorted(), ["cursor", "profile", "view"])
+                XCTAssertEqual(other.optionalFields["profile"]?.schema["enum"] as? [String], ["local-private", "shareable"])
+                XCTAssertEqual(other.optionalFields["view"]?.schema["enum"] as? [String], ["json", "voice"])
+                XCTAssertEqual(other.optionalFields["cursor"]?.schema["type"] as? String, "string")
             } else if name == "app.quit" {
                 // Only the explicit prepared-update UUID is new; the ordinary
                 // empty Quit request and every other strict schema stay valid.

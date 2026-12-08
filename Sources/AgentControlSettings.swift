@@ -9,6 +9,22 @@ extension HAgentControl {
             operations[name] = Operation(kind: kind, fields: fields, run: run)
         }
         add("settings.read") { [unowned self] _ in .init(.confirmed, try self.settingsSnapshot()) }
+        operations["commands.list"] = Operation(kind: "read", fields: [:], optionalFields: [
+            "profile": .oneOf(CommandInventory.Profile.allCases.map(\.rawValue)),
+            "view": .oneOf(CommandInventory.View.allCases.map(\.rawValue)), "cursor": .text
+        ]) { [unowned self] request in
+            guard let profile = CommandInventory.Profile(rawValue: request.arguments["profile"] as? String ?? "local-private"),
+                  let view = CommandInventory.View(rawValue: request.arguments["view"] as? String ?? "json"),
+                  profile == .local || view == .json else { throw HControlFailure.invalid("Invalid profile or view.") }
+            let revision = profile == .local ? try self.settingsSnapshot()["revision"] as? String : nil
+            let snapshot = model.commandInventory(settingsRevision: revision ?? "")
+            do {
+                let result = try snapshot.result(profile: profile, view: view, cursor: request.arguments["cursor"] as? String)
+                try request.checkExpiry()
+                return .init(.confirmed, result)
+            } catch CommandInventory.Failure.invalidPage { throw HControlFailure.invalid("Invalid or stale cursor.") }
+            catch CommandInventory.Failure.size { throw HControlFailure.unavailable("The result exceeds the control response limit.") }
+        }
         func write(_ name: String, _ fields: Fields, _ change: @escaping @MainActor (HControlRequest) throws -> Void) {
             var arguments = fields
             arguments["revision"] = .text

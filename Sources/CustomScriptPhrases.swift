@@ -97,8 +97,14 @@ struct CustomScriptPhrases {
     // CUST-R12 above. — Claude Opus 5.5
 
     static func load(from file: URL = file) throws -> Self {
-        guard FileManager.default.fileExists(atPath: file.path) else { return try .init() }
-        return try .init(data: Data(contentsOf: file))
+        try readIfPresent(from: file) ?? .init()
+    }
+
+    // A permissions failure is not an empty registry. One read supplies both the runtime
+    // and commands.list. The inventory never opens the script file. — GPT-6.2 Astra
+    static func readIfPresent(from file: URL = file) throws -> Self? {
+        do { return try .init(data: Data(contentsOf: file)) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
     }
 
     // An editor may be open while the JSON file is changed or reloaded elsewhere.

@@ -775,7 +775,7 @@ struct SpeakerOutputSettings: Codable, Equatable {
     }
     // “Switch back now to the kitchen speakers” must still name a configured output.
     // A bare “switch back” never chooses a previous or inferred device.
-    private static func connectors(for prefix: String) -> [String] {
+    static func connectors(for prefix: String) -> [String] {
         PhraseMatcher.words(prefix) == ["switch", "back"]
             ? [" to", " to the", " now to", " now to the"]
             : ["", " to"]

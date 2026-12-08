@@ -394,3 +394,231 @@ final class AgentControlIntegrationTests: XCTestCase {
         XCTAssertFalse(model.enabled)
     }
 }
+
+// A real GateModel with inert profile data. Do not open the GUI, probe a target or run a script.
+// Enumeration is not the command-admission path. — GPT-6.2 Astra
+extension AgentControlIntegrationTests {
+    @MainActor func testLoadedCommandsInventoryAndPrivacy() async throws {
+        try requireIsolatedHome()
+        let file = CustomScriptPhrases.file
+        let fm = FileManager.default
+        try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let previous = fm.fileExists(atPath: file.path) ? try Data(contentsOf: file) : nil
+        if previous != nil { try fm.removeItem(at: file) }
+        defer {
+            if let previous { try? previous.write(to: file) }
+            else { try? fm.removeItem(at: file) }
+        }
+        let model = GateModel(enableSpotifyControl: false)
+        model.openHome = { XCTFail("Enumeration opened Home") }
+        let control = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
+        typealias Object = [String: Any]
+        @MainActor func page(_ arguments: Object, _ name: String) async throws -> Object {
+            let request = try HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
+                "expiresAt": Date().timeIntervalSince1970 + 20, "operation": name, "arguments": arguments]))
+            let outcome = try await control.handle(request)
+            XCTAssertEqual(outcome.state.rawValue, "confirmed")
+            XCTAssertLessThan(try outcome.receipt(for: request.id).count, HControlOutcome.receiptLimit)
+            return try XCTUnwrap(outcome.result as? Object)
+        }
+        // A stock vocabulary can span multiple pages. Exercise the same cursor contract as a
+        // real consumer and refuse missing rows, replayed cursors and changing revisions.
+        @MainActor func read(_ arguments: Object = [:], _ name: String = "commands.list") async throws -> Object {
+            var result = try await page(arguments, name)
+            guard name == "commands.list" else { return result }
+            let voice = arguments["view"] as? String == "voice"
+            let counts = try XCTUnwrap(result["counts"] as? [String: Int])
+            let expected = try XCTUnwrap(counts[voice ? "active" : "rows"])
+            let revision = try XCTUnwrap(result["commandRevision"] as? String)
+            var rows: [Object] = [], lines: [String] = [], seen = Set<String>()
+            while true {
+                XCTAssertEqual(result["commandRevision"] as? String, revision)
+                XCTAssertEqual(result["privacyScope"] as? String, arguments["profile"] as? String ?? "local-private")
+                XCTAssertEqual(result["view"] as? String, arguments["view"] as? String ?? "json")
+                XCTAssertEqual(result["counts"] as? [String: Int], counts)
+                XCTAssertFalse(try XCTUnwrap(result["omittedFields"] as? [String]).contains { $0.hasPrefix("oversizedRow") })
+                if voice {
+                    lines += try XCTUnwrap(result["text"] as? String).split(separator: "\n").map(String.init)
+                } else {
+                    rows += try XCTUnwrap(result["commands"] as? [Object])
+                }
+                guard let cursor = result["nextCursor"] as? String else { break }
+                XCTAssertEqual(result["truncated"] as? Bool, true)
+                guard seen.insert(cursor).inserted, seen.count <= expected else { throw HControlFailure.unavailable("Repeated page") }
+                var next = arguments
+                next["cursor"] = cursor
+                result = try await page(next, name)
+            }
+            XCTAssertEqual(result["truncated"] as? Bool, false)
+            XCTAssertTrue(result["nextCursor"] is NSNull)
+            XCTAssertEqual(voice ? lines.count : rows.count, expected)
+            if voice { result["text"] = lines.joined(separator: "\n") }
+            else { result["commands"] = rows }
+            return result
+        }
+        func serialized(_ object: Object) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
+        }
+        let baseline = try await read()
+        let settings = try await read([:], "settings.read")
+        XCTAssertEqual(baseline["customLoadStatus"] as? String, "absent")
+        XCTAssertEqual(baseline["settingsRevision"] as? String, settings["revision"] as? String)
+        XCTAssertEqual(baseline["privacyScope"] as? String, "local-private")
+        XCTAssertEqual(baseline["configComplete"] as? Bool, true)
+        XCTAssertFalse(fm.fileExists(atPath: file.path))
+        let catalog = try await read([:], "capabilities")
+        let operations = try XCTUnwrap(catalog["operations"] as? [String: Object])
+        XCTAssertEqual(operations["commands.list"]?["kind"] as? String, "read")
+        XCTAssertEqual(operations.count, 108)
+        for bad: Object in [["profile": "Shareable"], ["profile": NSNull()], ["profile": 1], ["view": NSNull()],
+                            ["view": "html"], ["extra": true], ["profile": "shareable", "view": "voice"],
+                            ["cursor": NSNull()], ["cursor": ""], ["cursor": "malformed"]] {
+            do { _ = try await read(bad); XCTFail("Invalid arguments yielded an inventory") }
+            catch HControlFailure.invalid {}
+        }
+        let oldNamed = model.switchInputNamedMicrophones, oldSpeaker = model.speakerOutputSettings
+        let oldApps = model.appNameSpellings, oldReply = model.notificationReplies.settings.enabled
+        let oldSimilar = model.similarPhrases, oldSpellings = model.phraseDictionaries
+        let endGroup = try XCTUnwrap(HomeCommand.containing(.sleepPhrase))
+        let oldEndEnabled = model.commandAvailability.isEnabled(endGroup), oldEnd = model.sleepPhrase
+        let group = try XCTUnwrap(HomeCommand.containing(.zoomInPhrase))
+        let oldEnabled = model.commandAvailability.isEnabled(group)
+        let alias = model.addPhraseRow(.zoomInPhrase)
+        var currentAlias = alias
+        let conflict = model.addPhraseRow(.zoomOutPhrase)
+        defer {
+            model.removePhraseRow(.zoomInPhrase, id: currentAlias)
+            model.removePhraseRow(.zoomOutPhrase, id: conflict)
+            model.setCommandEnabled(oldEnabled, command: group)
+            model.setCommandEnabled(oldEndEnabled, command: endGroup)
+            model.sleepPhrase = oldEnd
+            model.notificationReplies.settings.enabled = oldReply
+            model.appNameSpellings = oldApps
+            model.switchInputNamedMicrophones = oldNamed
+            model.similarPhrases = oldSimilar
+            _ = model.saveSpeakerOutputSettings(oldSpeaker)
+            model.phraseDictionaries = oldSpellings
+        }
+        model.similarPhrases = true
+        model.setCommandEnabled(true, command: group)
+        model.setCommandEnabled(true, command: endGroup)
+        model.sleepPhrase = PhraseSlot.sleepPhrase.defaultText
+        model.setPhraseRow(.zoomInPhrase, id: alias, text: "Zelora lens")
+        model.setPhraseRow(.zoomOutPhrase, id: conflict, text: "Zelora lens")
+        model.notificationReplies.settings.enabled = true
+        model.phraseDictionaries[NotificationReplyCore.Commands.replySpellingKey] = ["Zelora reply"]
+        model.appNameSpellings.overrides["example.Zelora"] = ["Zelora app"]
+        let microphone = SwitchInputMicrophone(names: ["Zelora microphone"], uid: "FORBIDDEN_UID", deviceName: "Zelora input")
+        model.switchInputNamedMicrophones = .init(microphones: [microphone])
+        var speaker = SpeakerOutputSettings()
+        let destination = SpeakerDestination(names: "Zelora speaker", output: "Zelora output",
+            command: .init(executable: "/FORBIDDEN_OUTPUT", arguments: ["FORBIDDEN_ARGS"], workingDirectory: "/FORBIDDEN_CWD"))
+        speaker.destinations = [destination]
+        XCTAssertTrue(model.saveSpeakerOutputSettings(speaker))
+        let first = try await read()
+        model.removePhraseRow(.zoomInPhrase, id: alias)
+        currentAlias = model.addPhraseRow(.zoomInPhrase)
+        model.setPhraseRow(.zoomInPhrase, id: currentAlias, text: "Zelora lens")
+        let replacedAlias = try await read()
+        XCTAssertNotEqual(first["settingsRevision"] as? String, replacedAlias["settingsRevision"] as? String)
+        XCTAssertEqual(first["commandRevision"] as? String, replacedAlias["commandRevision"] as? String)
+        XCTAssertNotEqual(first["commandRevision"] as? String, baseline["commandRevision"] as? String)
+        func definitions(_ hidden: String) throws -> Data {
+            try JSONEncoder().encode([
+                CustomScriptPhrases.Command(name: "Zelora one", phrases: ["Zelora twilight", "Zelora coast"],
+                    executable: "/FORBIDDEN_BIN", arguments: ["FORBIDDEN_ENV=" + hidden], workingDirectory: "/FORBIDDEN_DIR"),
+                CustomScriptPhrases.Command(name: "Zelora one", phrases: ["Zelora ember"],
+                    executable: "/FORBIDDEN_SECOND", arguments: nil, workingDirectory: nil)])
+        }
+        let originalFile = try definitions("first")
+        try originalFile.write(to: file)
+        let unloaded = try await read()
+        XCTAssertEqual(unloaded["commandRevision"] as? String, first["commandRevision"] as? String)
+        XCTAssertEqual(unloaded["diskSyncStatus"] as? String, "unknown")
+        model.loadCustomScriptPhrases()
+        let inventory = try await read()
+        model.loadCustomScriptPhrases()
+        let same = try await read()
+        XCTAssertEqual(inventory["commandRevision"] as? String, same["commandRevision"] as? String)
+        XCTAssertEqual(inventory["loadedGeneration"] as? UInt64, same["loadedGeneration"] as? UInt64)
+        XCTAssertNotEqual(inventory["commandRevision"] as? String, first["commandRevision"] as? String)
+        let voice = try await read(["view": "voice"])
+        let shared = try await read(["profile": "shareable"])
+        let text = try XCTUnwrap(voice["text"] as? String)
+        XCTAssertEqual(voice["commandRevision"] as? String, inventory["commandRevision"] as? String)
+        XCTAssertTrue(text.contains("Zelora coast") && text.contains("Zelora lens"))
+        XCTAssertTrue(text.contains("Zelora speaker") && text.contains("Zelora microphone"))
+        XCTAssertTrue(text.contains("Zelora app") && text.lowercased().contains("zelora reply"))
+        for result in [inventory, voice, shared] {
+            XCTAssertFalse(try serialized(result).contains("FORBIDDEN"))
+        }
+        let sharedBytes = try serialized(shared)
+        for sentinel in ["zelora", microphone.id.uuidString.lowercased(), destination.id.uuidString.lowercased(),
+                         try XCTUnwrap(inventory["settingsRevision"] as? String), try XCTUnwrap(inventory["commandRevision"] as? String)] {
+            XCTAssertFalse(sharedBytes.lowercased().contains(sentinel))
+        }
+        XCTAssertNil(shared["settingsRevision"])
+        let rows = try XCTUnwrap(inventory["commands"] as? [Object])
+        XCTAssertEqual(Set(rows.compactMap { $0["id"] as? String }).count, rows.count)
+        XCTAssertEqual(rows.filter { $0["kind"] as? String == "independent" }.count, 4)
+        XCTAssertEqual(rows.filter { $0["recognition"] as? String == "retired" }.count, 2)
+        XCTAssertEqual(rows.filter { $0["kind"] as? String == "custom" }.count, 2)
+        XCTAssertEqual(Set(rows.compactMap { $0["groupID"] as? String }), Set(HomeCommand.all.map(\.id)))
+        for row in rows {
+            for operation in row["operationRefs"] as? [String] ?? [] { XCTAssertNotNil(operations[operation], operation) }
+        }
+        func row(_ id: String) throws -> Object { try XCTUnwrap(rows.first { $0["id"] as? String == id }) }
+        let conditional = try XCTUnwrap(row("sleepPhrase")["conditionalSpellings"] as? [[String: String]])
+        XCTAssertEqual(conditional.first?["text"], FinalizedEndSpelling.spelling)
+        let lines = try text.split(separator: "\n").map { try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0.utf8)) as? Object) }
+        let endLine = try XCTUnwrap(lines.first { $0["owner"] as? String == "sleepPhrase" })
+        XCTAssertEqual(endLine["conditional"] as? [[String: String]], conditional)
+        XCTAssertFalse(try XCTUnwrap(endLine["say"] as? [[String]]).joined().contains(FinalizedEndSpelling.spelling))
+        for scope in ["nextNotificationAnnouncement", "nextNotificationReply"] {
+            XCTAssertTrue(rows.contains { $0["scope"] as? String == scope })
+            XCTAssertTrue(lines.contains { $0["scope"] as? String == scope })
+        }
+        XCTAssertTrue(try serialized(row("zoomOutPhrase")).contains("conflict"))
+        XCTAssertTrue(try serialized(row("rewindVideoPhrase")).contains("3600"))
+        XCTAssertTrue(try serialized(row("outputVolumePhrase")).contains("percentage points"))
+        XCTAssertEqual(try (row("spotifyVolumePhrase")["repeats"] as? Object)?["requiresTimes"] as? Bool, true)
+        XCTAssertEqual(try (row("zoomInPhrase")["repeats"] as? Object)?["maximum"] as? Int, CommandRepetition.maximum)
+        XCTAssertFalse(model.runningCustomScript)
+        XCTAssertFalse(model.enabled)
+        XCTAssertEqual(try Data(contentsOf: file), originalFile)
+        try definitions("second").write(to: file)
+        model.loadCustomScriptPhrases()
+        let updated = try await read()
+        XCTAssertNotEqual(updated["commandRevision"] as? String, inventory["commandRevision"] as? String)
+        let updatedShared = try await read(["profile": "shareable"])
+        XCTAssertEqual(updatedShared["commandRevision"] as? String, shared["commandRevision"] as? String)
+        model.setCommandEnabled(false, command: group)
+        let disabled = try await read(["view": "voice"])
+        XCTAssertFalse(try XCTUnwrap(disabled["text"] as? String).contains("Zelora lens"))
+        model.similarPhrases = false
+        let exactOnly = try await read()
+        XCTAssertFalse(try serialized(exactOnly).contains("conditionalSpellings"))
+        model.similarPhrases = true
+        try JSONEncoder().encode([CustomScriptPhrases.Command(name: "Zelora owner", phrases: [FinalizedEndSpelling.spelling],
+            executable: "/FORBIDDEN_RESERVED", arguments: nil, workingDirectory: nil)]).write(to: file)
+        model.loadCustomScriptPhrases()
+        let claimed = try await read()
+        XCTAssertEqual(claimed["customLoadStatus"] as? String, "loaded")
+        XCTAssertFalse(try serialized(claimed).contains("conditionalSpellings"))
+        try Data("[FORBIDDEN_LOAD_ERROR".utf8).write(to: file)
+        model.loadCustomScriptPhrases()
+        let failed = try await read()
+        XCTAssertEqual(failed["customLoadStatus"] as? String, "invalid")
+        XCTAssertEqual(failed["configComplete"] as? Bool, false)
+        let after = try XCTUnwrap(failed["commands"] as? [Object])
+        XCTAssertTrue(after.contains { $0["id"] as? String == "showVoicePhrase" })
+        XCTAssertFalse(after.contains { $0["kind"] as? String == "custom" })
+        XCTAssertFalse(try serialized(failed).contains("FORBIDDEN"))
+        try Data("[]".utf8).write(to: file)
+        model.loadCustomScriptPhrases()
+        let recovered = try await read()
+        XCTAssertEqual(recovered["customLoadStatus"] as? String, "loaded")
+        XCTAssertEqual(recovered["configComplete"] as? Bool, true)
+        await model.notificationReplies.shutdown()
+    }
+}

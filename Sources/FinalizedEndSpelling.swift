@@ -7,7 +7,13 @@ struct FinalizedEndSpelling {
     static let spelling = "pie chart"
     static func enabled(presence: VoiceCallPresence, hasCallIdentity: Bool, eligible: Bool,
                         alternativesEnabled: Bool, endPatterns: [PhrasePattern]) -> Bool {
-        presence == .active && hasCallIdentity && eligible && alternativesEnabled
+        presence == .active && hasCallIdentity && eligible
+            && isConfigured(alternativesEnabled: alternativesEnabled, endPatterns: endPatterns)
+    }
+
+    // Configuration is reportable without inventing a current call or a final utterance.
+    static func isConfigured(alternativesEnabled: Bool, endPatterns: [PhrasePattern]) -> Bool {
+        alternativesEnabled
             && endPatterns.contains { PhraseMatcher.words($0.text) == PhraseMatcher.words(PhraseSlot.sleepPhrase.defaultText) }
     }
     static func pattern(in text: String, finalized: Bool, presence: VoiceCallPresence, hasCallIdentity: Bool,

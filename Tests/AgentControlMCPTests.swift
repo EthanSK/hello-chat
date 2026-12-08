@@ -85,6 +85,7 @@ import Foundation
         let operations: [String: Any] = [
             "capabilities": ["kind": "read", "arguments": ["type": "object", "additionalProperties": false, "properties": [:]]],
             "status": ["kind": "read", "arguments": ["type": "object", "additionalProperties": false, "properties": [:]]],
+            "commands.list": ["kind": "read", "arguments": ["type": "object", "additionalProperties": false, "properties": ["view": ["type": "string"]]]],
             "settings.read": ["kind": "read", "arguments": ["type": "object", "additionalProperties": false, "properties": [:]]],
             "settings.commandPlurals": ["kind": "settings", "arguments": ["type": "object", "additionalProperties": false,
                 "required": ["command", "enabled", "revision"], "properties": ["command": ["type": "string"], "enabled": ["type": "boolean"], "revision": ["type": "string"]]]],
@@ -101,6 +102,7 @@ import Foundation
             switch request.operation {
             case "capabilities": outcome = .init(.confirmed, ["version": "fixture", "protocol": 1, "operations": operations])
             case "status": outcome = .init(.confirmed, ["listening": false, "status": "Off"])
+            case "commands.list": outcome = .init(.confirmed, ["view": request.arguments["view"] ?? "json"])
             case "settings.read": outcome = .init(.confirmed, ["revision": "r1", "settings": ["plurals": ["speakerOutput": true]]])
             case "settings.commandPlurals":
                 outcome = request.arguments["revision"] as? String == "r1" ? .init(.confirmed) : .init(.conflict, message: "Settings changed. Read settings.read again.")
@@ -179,6 +181,13 @@ import Foundation
         check(fake.submitted.last?.operation == "capabilities" && fake.submitted.last?.arguments.isEmpty == true, "Capabilities is one ordinary read")
         check(call(server, 11, "hchat_capabilities", ["extra": 1])["isError"] as? Bool == true, "hchat_capabilities takes no arguments")
 
+        check(visible["commands.list"] != nil && guide.contains("commands.list"), "The same native inventory is discoverable")
+        fake.submitted.removeAll()
+        let inventory = call(server, 104, "hchat_read", ["operation": "commands.list", "arguments": ["view": "voice"]])
+        check((receipt(inventory)["result"] as? [String: String])?["view"] == "voice"
+              && fake.submitted.map(\.operation) == ["capabilities", "commands.list"], "Only the native inventory read is submitted")
+        check(call(server, 105, "hchat_run", ["operation": "commands.list"])["isError"] as? Bool == true,
+              "The inventory is never an action")
         // Reads: one typed envelope with the protocol's id, expiry and canonical shape.
         fake.submitted.removeAll()
         result = call(server, 12, "hchat_read", ["operation": "status"])

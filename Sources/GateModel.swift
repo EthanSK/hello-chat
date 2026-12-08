@@ -443,6 +443,8 @@ extension GateModel {
     @Published private(set) var customScriptStatus = ""
     @Published private(set) var runningCustomScript = false
     @Published private var customScriptPhrases: CustomScriptPhrases?
+    private(set) var customLoadStatus: CommandInventory.Load = .notLoaded
+    private(set) var customGeneration: UInt64 = 0
     var customCommands: [CustomScriptPhrases.Command]? { customScriptPhrases?.entries }
     private var customScript: Process?
     private var customCommandNames: [UUID: String] = [:]
@@ -1815,6 +1817,11 @@ extension GateModel {
     private var activeSpeakerCommands: [(pattern: PhrasePattern, output: String)] = []
     private var configuredSpeakerCommands: [(pattern: PhrasePattern, output: String)] = []
     private var activeSpeakerPrefixes: [PhrasePattern] = []
+    // Read the actual accepted prefix/name combinations. Recompiling from saved settings
+    // here would miss exclusions and could multiply the destination list. — GPT-6.2 Astra
+    func inventoryDestinations(speakers: Bool) -> [(pattern: PhrasePattern, output: String)] {
+        speakers ? activeSpeakerCommands : activeSwitchInputCommands
+    }
     // Recognition checks each audio frame. Compile speaker combinations only when settings
     // change, not on that hot path, and share the result with highlighting and cancellation.
     private func rebuildSpeakerCommands() {
@@ -3430,11 +3437,19 @@ extension GateModel {
     // Home's Custom Commands owns CustomPhrases.json. The status is empty while the file loads;
     // otherwise it explains a load or open failure beside that section's file controls.
     func loadCustomScriptPhrases() {
+        let previous = customCommands, previousStatus = customLoadStatus
+        defer {
+            // Includes hidden action-only changes, without exposing a digest of executable data.
+            if previous != customCommands || previousStatus != customLoadStatus { customGeneration &+= 1 }
+        }
         do {
-            customScriptPhrases = try CustomScriptPhrases.load()
+            let loaded = try CustomScriptPhrases.readIfPresent()
+            customScriptPhrases = try loaded ?? .init()
+            customLoadStatus = loaded == nil ? .absent : .loaded
             customScriptStatus = ""
         } catch {
             customScriptPhrases = nil
+            customLoadStatus = error is DecodingError || error is CustomScriptPhrases.ConfigError ? .invalid : .unreadable
             customScriptStatus = "Couldn't load custom commands. " + error.localizedDescription
         }
         // Generated plurals yield to script phrases, so a changed script list rebuilds them
@@ -3497,6 +3512,11 @@ extension GateModel {
             throw error
         }
         loadCustomScriptPhrases()
+    }
+
+    func isFinalEndReserved(_ text: String) -> Bool {
+        customScriptPhrases?.command(for: text) != nil ||
+            reservesCustomPhrase(text, includeDisabledSpeakers: true, excluding: .sleepPhrase)
     }
 
     // Saved built-in phrases keep precedence even when their command is disabled.
@@ -4792,8 +4812,7 @@ extension GateModel {
                 presence: observedVoicePresence, hasCallIdentity: receiptSession != nil,
                 eligible: !busy && !endingVoice, alternativesEnabled: similarPhrases,
                 endPatterns: endPatterns,
-                ownedElsewhere: customScriptPhrases?.command(for: final.text) != nil ||
-                    reservesCustomPhrase(final.text, includeDisabledSpeakers: true, excluding: .sleepPhrase)) {
+                ownedElsewhere: isFinalEndReserved(final.text)) {
                 spelling.finalizedOccurrence = final.wordRange
                 endPatterns.append(spelling)
             }
