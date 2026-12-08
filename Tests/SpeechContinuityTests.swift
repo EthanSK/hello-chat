@@ -97,6 +97,33 @@ import Foundation
         var resumed = AudioProgressWatchdog(now: 50)
         resumed.captured(at: 60); resumed.processed(at: 60)
         precondition(resumed.stalled(at: 64) == nil, "New session resets timeout")
+        // Fable finding 1, with no added wait: the owner's existing 350 ms check counts the
+        // loop's real progress after the stall, not only a fully published frame. — Claude Opus 5.5
+        var heldActor = AudioProgressWatchdog(now: 0)
+        heldActor.captured(at: 25.9)
+        precondition(heldActor.stalled(at: 26) == "processing")
+        precondition(!heldActor.recovered(since: 26), "The stall report itself proves nothing")
+        heldActor.advanced(at: 26.2)  // the loop took the next frame; reset and inference still to come
+        precondition(heldActor.recovered(since: 26), "Real loop progress within 350 ms: the restart is skipped")
+        precondition(!heldActor.recovered(since: 26.2), "Progress counts only after the stall time")
+        precondition(heldActor.stalled(at: 40) == nil, "Re-armed from that progress, not from the old frame")
+        heldActor.captured(at: 41)
+        precondition(heldActor.stalled(at: 41.2) == "processing",
+                     "Still nothing published 15 s after the progress: a later genuine stall is reported")
+        heldActor.processed(at: 41.5)
+        precondition(heldActor.stalled(at: 50) == nil, "A published frame is healthy")
+        // A never-returning decoder: no progress, so the owner restarts, and only once.
+        var stuckBackend = AudioProgressWatchdog(now: 0)
+        stuckBackend.captured(at: 25.9)
+        precondition(stuckBackend.stalled(at: 26) == "processing")
+        stuckBackend.captured(at: 26.3)
+        precondition(!stuckBackend.recovered(since: 26), "Capture alone is not processing progress")
+        precondition(stuckBackend.stalled(at: 60) == nil, "One restart request per stall without progress")
+        // Progress before the stall never counts as recovery from it.
+        var early = AudioProgressWatchdog(now: 0)
+        early.advanced(at: 10)
+        precondition(early.stalled(at: 15) == "capture")
+        precondition(!early.recovered(since: 15))
         var continuity = SpeechContinuity()
         precondition(!continuity.hasGap(sequence: 0))
         precondition(!continuity.hasGap(sequence: 1))

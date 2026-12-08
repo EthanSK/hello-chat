@@ -182,16 +182,42 @@ struct SpeechCallScope {
 
 // Watch frame progress, never recognized words: silence is valid live audio.
 // One recovery per session prevents a stalled source from spamming restarts.
+//
+// Fable finding 1 (8 Dec), with NO added wait. — Claude Opus 5.5
+//
+// The bug: after a long MainActor stall the watchdog asks its owner to restart. The owner's
+// existing 350 ms check asked only whether a frame had been fully published since. A healthy
+// listener needs up to 256 ms for the next frame, ~104 ms for the decoder reset and one
+// inference before it publishes, so it was torn down and reloaded.
+//
+// The fix keeps that same 350 ms check but counts real loop progress as recovery:
+// `advanced(at:)` is called by the listener's own loop when it takes the next frame for its
+// current capture. That proves every decoder call before it returned, so the loop is no
+// longer stuck, even before fresh words are published. The watchdog's own discard never
+// calls it, so a stall can't prove its own recovery. A never-returning decoder, or capture
+// that delivers nothing, makes no progress and still gets the original restart.
+//
+// Staying armed: stall detection still needs a fully PUBLISHED frame (`processedAt`), so a
+// loop that only discards stale frames is not called healthy. After a report, the first real
+// progress re-arms detection from that moment. If the loop then stops publishing again for
+// the full timeout, a new stall is reported. Without any progress there is still exactly one
+// report per capture.
 struct AudioProgressWatchdog {
     private var captureAt: Double
     private var processedAt: Double
+    private var advancedAt = -Double.infinity
     private var reported = false
+    private var rearmedAt = -Double.infinity
     init(now: Double) { captureAt = now; processedAt = now }
     mutating func captured(at now: Double) { captureAt = now }
-    mutating func processed(at now: Double) { processedAt = now; reported = false }
-    func recovered(since time: Double) -> Bool { processedAt > time }
+    mutating func processed(at now: Double) { processedAt = now; advancedAt = max(advancedAt, now); reported = false }
+    mutating func advanced(at now: Double) {
+        advancedAt = max(advancedAt, now)
+        if reported { reported = false; rearmedAt = now }
+    }
+    func recovered(since time: Double) -> Bool { max(processedAt, advancedAt) > time }
     mutating func stalled(at now: Double, timeout: Double = 15) -> String? {
-        guard !reported, now - processedAt >= timeout else { return nil }
+        guard !reported, now - max(processedAt, rearmedAt) >= timeout else { return nil }
         reported = true
         return now - captureAt >= timeout ? "capture" : "processing"
     }

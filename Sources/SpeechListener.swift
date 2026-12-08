@@ -66,6 +66,25 @@ import CoreAudio
     // speech model or microphone. Neither port exists in release. — GPT-6.1 Sol
     var recordedBackendFixture: (any SpeechBackend)?
     var inputNoiseReductionFailureFixture: InputNoiseReductionFailure?
+    // Recorded-only "live" fixture (DEBUG). The real loop and the real watchdog run with an
+    // injected clock, the live audio horizon of a microphone at `sampleRate`, and a
+    // test-controlled watchdog sleep. Frames come only from `commandFixtureFeed`; no file
+    // producer, microphone, model or audio device is involved. Release has none of this.
+    // — Claude Opus 5.5
+    struct RecordedLiveFixture {
+        let clock: () -> Double
+        let sampleRate: Double
+        let sleep: (UInt64) async throws -> Void
+    }
+    var recordedLiveFixture: RecordedLiveFixture?
+    private var liveFixtureActive = false
+    @discardableResult func commandFixtureFeed(_ buffer: AVAudioPCMBuffer) -> UInt64? {
+        guard liveFixtureActive, let continuation else { return nil }
+        let mark = captureCursor.capture()
+        continuation.yield(Frame(buffer: buffer, sequence: mark.sequence, capturedAt: mark.capturedAt, audioEnd: nil))
+        return mark.sequence
+    }
+    var commandFixtureRecoveringStaleAudio: Bool { recoveringStaleAudio }
     func commandFixtureNewCaptureGeneration() -> Bool {
         guard Diagnostics.hasControlFixtureEnvironment, capture == nil else { return false }
         session = UUID() // The same identity edge as startOnce, with no capture or backend.
@@ -321,6 +340,14 @@ import CoreAudio
     // Read only, for bounded cross-boundary command refusal evidence. — GPT-6.1 Sol
     var commandCaptureGeneration: UUID { session }
     func recovered(since time: Double) -> Bool { progress.recovered(since: time) }
+    // The loop's freshness, progress and watchdog clock. Always the uptime clock in
+    // release; only an active DEBUG recorded-live fixture substitutes its own. — Claude Opus 5.5
+    private var now: Double {
+#if DEBUG
+        if liveFixtureActive, let fixture = recordedLiveFixture { return fixture.clock() }
+#endif
+        return Diagnostics.now
+    }
 
     static func authorize() async throws {
 #if DEBUG
@@ -362,8 +389,18 @@ import CoreAudio
         let token = UUID(); session = token
         await cleanup?.value
         guard session == token else { throw CancellationError() }
+#if DEBUG
+        let liveFixture = recording == nil ? nil : recordedLiveFixture
+        liveFixtureActive = liveFixture != nil
+        let captureCursor = liveFixture.map { SpeechCaptureCursor(clock: $0.clock) } ?? SpeechCaptureCursor()
+#else
         let captureCursor = SpeechCaptureCursor()
+#endif
         self.captureCursor = captureCursor
+        // A new physical capture is a fresh recognition context. A stale-audio recovery left
+        // pending by the previous capture (loop discard followed by a restart) must not fire a
+        // late onRecovery, or block update handoff, in this one. — Claude Opus 5.5
+        recoveringStaleAudio = false
         lastCommittedCaptureAt = nil
         resultSourceCapturedAt = nil
         contextBoundary = SpeechContextBoundary()
@@ -497,13 +534,20 @@ import CoreAudio
         replyUsesAnalyzer = selectedModel == .appleLocal
         diagnostics?.record("speech.capture.started", numbers: ["sample_rate": format.sampleRate, "channels": Double(format.channelCount)])
         if let capture { diagnostics?.record("speech.capture.route", numbers: ["current_device": Double(capture.currentDevice ?? 0)], info: ["engine_running": String(capture.isRunning)]) }
+        // The live audio horizon applies to a microphone, or to the DEBUG recorded-live fixture
+        // standing in for one; ordinary recorded checks keep no horizon. — Claude Opus 5.5
+#if DEBUG
+        let liveSampleRate: Double? = liveFixture?.sampleRate ?? (capture == nil ? nil : format.sampleRate)
+#else
+        let liveSampleRate: Double? = capture == nil ? nil : format.sampleRate
+#endif
         processing = Task(priority: capture == nil ? .utility : .userInitiated) { [weak self] in
             var noiseProcessor: InputNoiseReductionProcessor?
             var noiseRevision = self?.inputNoiseReductionRevision ?? 0
             var noiseFailed = false
             var noiseTotalMS = 0.0, noiseMaxMS = 0.0
             var continuity = SpeechContinuity()
-            let freshness = SpeechFrameFreshness(liveSampleRate: capture == nil ? nil : format.sampleRate)
+            let freshness = SpeechFrameFreshness(liveSampleRate: liveSampleRate)
             var timing = SpeechTimingTracker()
             var frames = 0, textUpdates = 0, gaps = 0
             var modelAudioTime = 0.0
@@ -513,9 +557,14 @@ import CoreAudio
                 for await frame in stream {
                     try Task.checkCancellation()
                     guard let self, self.session == token else { break }
+                    // The loop only takes the next frame once every await of the previous one (decoder,
+                    // reset, finalize) has returned, so this is real progress for this capture
+                    // (Fable finding 1). While capture runs, a frame is already queued when the
+                    // decoder returns, so no separate mark is needed there. — Claude Opus 5.5
+                    self.progress.advanced(at: self.now)
                     guard let admission = continuity.admit(sequence: frame.sequence, capturedAt: frame.capturedAt,
                                                            boundary: &self.contextBoundary) else { continue }
-                    guard freshness.accepts(capturedAt: frame.capturedAt, now: Diagnostics.now) else {
+                    guard freshness.accepts(capturedAt: frame.capturedAt, now: self.now) else {
                         self.discardStaleRecognition(capturedAt: frame.capturedAt, stage: "before-consume")
                         continue
                     }
@@ -552,6 +601,15 @@ import CoreAudio
                         let resetting = Diagnostics.now
                         try await worker.resetForDiscontinuity()
                         guard self.session == token else { break }
+                        // A newer boundary during this reset (for example the watchdog discarding
+                        // stale audio while the reset was held) owns its own reset at the next
+                        // frame. Completing this one would fire onRecovery early, and the stale
+                        // frame's own discard would then need a second one. — Claude Opus 5.5
+                        // A real gap's lost audio carries over to that next completion.
+                        guard self.contextBoundary.accepts(sequence: frame.sequence, capturedAt: frame.capturedAt) else {
+                            if gap { self.recoveringStaleAudio = true }
+                            continue
+                        }
                         self.completeDiscontinuity(missingBuffers: gap)
                         timing = SpeechTimingTracker()
                         if gap { self.onReplyInterruption?("recognition-audio-gap") }
@@ -563,7 +621,7 @@ import CoreAudio
                             continue
                         }
                     }
-                    guard freshness.accepts(capturedAt: frame.capturedAt, now: Diagnostics.now) else {
+                    guard freshness.accepts(capturedAt: frame.capturedAt, now: self.now) else {
                         self.discardStaleRecognition(capturedAt: frame.capturedAt, stage: "after-reset")
                         continue
                     }
@@ -587,7 +645,7 @@ import CoreAudio
                             let elapsed = (Diagnostics.now - processingNoise) * 1000
                             noiseTotalMS += elapsed; noiseMaxMS = max(noiseMaxMS, elapsed)
                             self.reportInputNoiseReduction(.active(latency: output.latency))
-                            guard freshness.accepts(capturedAt: signalCapturedAt, now: Diagnostics.now) else {
+                            guard freshness.accepts(capturedAt: signalCapturedAt, now: self.now) else {
                                 self.discardStaleRecognition(capturedAt: frame.capturedAt, stage: "after-input-processing")
                                 continue
                             }
@@ -615,7 +673,7 @@ import CoreAudio
                     let result = try await worker.consume(input)
                     guard self.session == token else { break }
                     guard self.contextBoundary.accepts(sequence: frame.sequence, capturedAt: frame.capturedAt) else { continue }
-                    guard freshness.accepts(capturedAt: signalCapturedAt, now: Diagnostics.now) else {
+                    guard freshness.accepts(capturedAt: signalCapturedAt, now: self.now) else {
                         self.discardStaleRecognition(capturedAt: frame.capturedAt, stage: "after-consume")
                         continue
                     }
@@ -656,7 +714,7 @@ import CoreAudio
                                 let final = try await finalize(modelTime)
                                 guard self.session == token else { break }
                                 guard self.contextBoundary.accepts(sequence: frame.sequence, capturedAt: frame.capturedAt) else { continue }
-                                guard freshness.accepts(capturedAt: signalCapturedAt, now: Diagnostics.now) else {
+                                guard freshness.accepts(capturedAt: signalCapturedAt, now: self.now) else {
                                     self.discardStaleRecognition(capturedAt: frame.capturedAt, stage: "after-finalize")
                                     continue
                                 }
@@ -687,7 +745,7 @@ import CoreAudio
                     }
                     guard self.session == token else { break }
                     guard self.contextBoundary.accepts(sequence: frame.sequence, capturedAt: frame.capturedAt) else { continue }
-                    guard freshness.accepts(capturedAt: signalCapturedAt, now: Diagnostics.now) else {
+                    guard freshness.accepts(capturedAt: signalCapturedAt, now: self.now) else {
                         self.discardStaleRecognition(capturedAt: frame.capturedAt, stage: "before-callbacks")
                         continue
                     }
@@ -699,7 +757,7 @@ import CoreAudio
                         self.diagnostics?.record("speech.utterance.ended", info: ["source": "model_eou"])
                         self.onUtteranceEnd?()
                     }
-                    self.progress.processed(at: Diagnostics.now)
+                    self.progress.processed(at: self.now)
                     let frameSequence = frame.sequence, frameCapturedAt = frame.capturedAt
                     self.deliverCommandFrame(result, usesNativeSegments: selectedModel == .appleLocal,
                         customGrouping: selectedModel.usesTimedCommandGrouping, recorded: recording != nil,
@@ -745,29 +803,59 @@ import CoreAudio
         }
         recognitionBoundary()
         reportInputNoiseReduction(inputNoiseReductionEnabled ? .waiting : .off)
-        if capture != nil {
-            progress = AudioProgressWatchdog(now: Diagnostics.now)
+#if DEBUG
+        let watchdogSleep: ((UInt64) async throws -> Void)? = liveFixture?.sleep
+#else
+        let watchdogSleep: ((UInt64) async throws -> Void)? = nil
+#endif
+        if capture != nil || watchdogSleep != nil {
+            progress = AudioProgressWatchdog(now: now)
+            // The same live horizon the loop uses for stale frames (≈2 s). A watchdog that wakes
+            // later than this was itself held by the shared actor. — Claude Opus 5.5
+            let horizon = SpeechFrameFreshness(liveSampleRate: liveSampleRate).maximumAge
             watchdog = Task { [weak self] in
                 while !Task.isCancelled {
-                    do { try await Task.sleep(nanoseconds: 5_000_000_000) }
-                    catch { return }
+                    // When this tick should wake. Its lateness is the measured oversleep.
+                    guard let due = self.map({ $0.now + 5 }) else { return }
+                    do {
+                        if let watchdogSleep { try await watchdogSleep(5_000_000_000) }
+                        else { try await Task.sleep(nanoseconds: 5_000_000_000) }
+                    } catch { return }
                     guard let self, self.session == token else { return }
+                    let woke = self.now, late = woke - due
                     // The heartbeat is the actual capture callback, never a delayed UI hop.
                     if let captured = captureCursor.lastCapturedAt { self.progress.captured(at: captured) }
-                    guard let stage = self.progress.stalled(at: Diagnostics.now) else { continue }
-                    self.diagnostics?.record("speech.pipeline.stalled", info: ["stage": stage])
-                    self.onDelay?()
-                    self.discardPendingRecognition()
-                    self.onReplyInterruption?("recognition-stalled")
-                    self.recognitionBoundary()
-                    self.onWaiting?()
-                    if let onStall = self.onStall { onStall(Diagnostics.now) }
+                    // Fable finding 4: make the next main-thread stall attributable. Logged only
+                    // when the oversleep exceeds the live horizon, never on a normal tick.
+                    if let horizon, late > horizon {
+                        self.diagnostics?.record("speech.watchdog.late", numbers: ["late_ms": late * 1_000])
+                    }
+                    guard let stage = self.progress.stalled(at: woke) else { continue }
+                    self.diagnostics?.record("speech.pipeline.stalled", numbers: ["late_ms": late * 1_000], info: ["stage": stage])
+                    // Fable finding 2: use the loop's own stale-audio owner, so lost audio is marked
+                    // and onRecovery fires once at the next real frame. If the loop already
+                    // discarded the held frame (loop-first), recovery is already pending:
+                    // discarding again would only drop fresh audio. — Claude Opus 5.5
+                    if !self.recoveringStaleAudio {
+                        self.discardStaleRecognition(capturedAt: self.lastCommittedCaptureAt ?? woke,
+                                                     stage: "watchdog", reason: "recognition-stalled")
+                    }
+                    // The existing restart request. Its owner's existing 350 ms check skips the
+                    // restart if this loop has made real progress since (see AudioProgressWatchdog).
+                    if let onStall = self.onStall { onStall(self.now) }
                     else { self.onConfigurationChange?() }
-                    return
+                    // Stay armed: a real restart stops this capture and cancels this task. If the
+                    // owner skipped the restart, a later genuine stall must still be reported.
+                    continue
                 }
             }
         }
-        if let file {
+#if DEBUG
+        let fileProducer = liveFixture == nil ? file : nil  // The live fixture feeds its own frames.
+#else
+        let fileProducer = file
+#endif
+        if let file = fileProducer {
             let start = Diagnostics.now
             recordingProducer = Task { [weak self] in
                 do {
@@ -820,12 +908,14 @@ import CoreAudio
         completeDiscontinuity(missingBuffers: false)
     }
 #endif
-    private func discardStaleRecognition(capturedAt: Double, stage: String) {
+    // The one owner for discarding expired audio. The watchdog passes its own reason, so a
+    // notification reply still says recognition stopped responding. — Claude Opus 5.5
+    private func discardStaleRecognition(capturedAt: Double, stage: String, reason: String = "recognition-audio-gap") {
         recoveringStaleAudio = true
         discardPendingRecognition()
         recognitionBoundary(lostAudio: true)
-        onWaiting?(); onDelay?(); onReplyInterruption?("recognition-audio-gap")
-        diagnostics?.record("speech.audio.expired", numbers: ["age_ms": (Diagnostics.now - capturedAt) * 1_000], info: ["stage": stage])
+        onWaiting?(); onDelay?(); onReplyInterruption?(reason)
+        diagnostics?.record("speech.audio.expired", numbers: ["age_ms": (now - capturedAt) * 1_000], info: ["stage": stage])
     }
     func waitUntilStopped() async { await cleanup?.value }
     private static func recordedChannel(_ buffer: AVAudioPCMBuffer, channels: Int) throws -> AVAudioPCMBuffer {
