@@ -20,7 +20,43 @@ import Foundation
     }
 
     enum Decision { case declined, eligible, uncertainPress }
-    struct Outcome { var navigations = 0, keyPrepared = 0, starts = 0, presses = 0, ends = 0; var error: Error? }
+    struct Outcome { var navigations = 0, keyPrepared = 0, starts = 0, presses = 0, ends = 0, reads = 0; var error: Error? }
+
+    // Ethan's manual Ctrl+Shift+V worked while spoken Start expired in repeated AX reads.
+    // Reproduce the installed read timings without touching Codex or sending a real key.
+    // Found and fixed by GPT-6.1 Sol.
+    @MainActor static func runWithoutReuse(appearsOnRead: Int? = nil, cancelOnRead: Int? = nil,
+                                         startAt: Double = 0) async -> Outcome {
+        var now = startAt, out = Outcome(), active = false
+        let permission = SpokenDispatchPermission(expires: 2, clock: { now })
+        let context = VoiceStartContext()
+        context.beforeRemoteDispatch = { try permission.check() }
+        let native = NativeVoice(transport: .init(
+            snapshot: {
+                out.reads += 1
+                if !active { now += 0.65 }
+                if out.reads == appearsOnRead { active = true }
+                if out.reads == cancelOnRead { permission.invalidate() }
+                var result = VoiceSnapshot(pid: 123, inputRunning: active, recorderRunning: false,
+                    microphone: active ? .listening : nil, accessibilityAllowed: true)
+                result.controlsComplete = active
+                return result
+            },
+            send: { _, _ in fatalError("The guarded shortcut must own Start") },
+            activate: { _ in fatalError("No activation") },
+            requestEnd: { out.ends += 1; return nil },
+            guardedShortcut: { command, _, check in
+                precondition(command == VoiceBridge.startCommand)
+                out.keyPrepared += 1
+                try check()
+                out.starts += 1; active = true
+            },
+            prepareReuse: { _, _ in nil },
+            physicalInput: { [1] }), confirmationTimeout: 0.3)
+        do { _ = try await native.start(context: context) }
+        catch { out.error = error; await native.recoverFromStartFailure(error, context: context) }
+        return out
+    }
 
     // nav/read: seconds the navigation and the bounded picker read take (injected clock).
     // startAt: clock when the reuse step begins. deadline: the spoken first-dispatch deadline
@@ -83,6 +119,19 @@ import Foundation
     }
 
     @MainActor static func main() async {
+        let noReuse = await runWithoutReuse()
+        check(noReuse.starts == 1 && noReuse.keyPrepared == 1 && noReuse.error == nil,
+              "reuse off: slow incomplete controls still send one guarded native Start before expiry")
+        let appeared = await runWithoutReuse(appearsOnRead: 2)
+        check(appeared.starts == 0 && appeared.error == nil,
+              "reuse off: a call appearing during the final fresh read is adopted without a toggle")
+        let cancelled = await runWithoutReuse(cancelOnRead: 2)
+        check(cancelled.starts == 0 && cancelled.error is CancellationError,
+              "reuse off: an explicit cancellation before dispatch still prevents Start")
+        let expired = await runWithoutReuse(startAt: 2.1)
+        check(expired.starts == 0 && expired.reads == 0 && expired.error is CancellationError,
+              "reuse off: already expired speech never starts native preparation")
+
         // 1. Incident ordering: reuse declined after 0.5 s navigation + 2.5 s read (3 s > 2 s).
         let incident = await run(.declined, nav: 0.5, read: 2.5)
         check(incident.navigations == 1, "incident: H Chat navigated to the remembered chat once")

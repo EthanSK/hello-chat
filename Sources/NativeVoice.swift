@@ -173,7 +173,12 @@ import Foundation
                  }, audioTargetPID: { VoiceBridge.currentApplication()?.processIdentifier },
                  prepareReuse: { pid, opening in
                     try await CodexChatSpeed.prepareVoiceReuse(pid: pid, beforeNavigate: opening.beforeRemoteDispatch,
-                                                               didNavigate: opening.didLaunchApplication)
+                        didNavigate: {
+                            MainActor.assumeIsolated {
+                                opening.didDispatchEffect()
+                                opening.didLaunchApplication?()
+                            }
+                        })
                  },
                  currentCall: { await Task.detached { VoicePeerControl.localStatus() }.value },
                  readCallAudio: { budget in
@@ -237,11 +242,14 @@ import Foundation
         connected = false
         var state = await snapshot()
         try checkStartAllowed()
-        // Electron can replace an AX node during a read. Retry a bounded,
-        // incomplete result before falling back to the explicit wake request.
+        // Retry a missing process, but don't spend the spoken Start's deadline
+        // repeatedly scanning an already identified app. The fresh pre-dispatch
+        // scan below still adopts a call that appears meanwhile. Ethan's manual
+        // Ctrl+Shift+V worked while these redundant reads expired spoken Start.
+        // Found and fixed by GPT-6.1 Sol.
         for _ in 0..<2 where state.accessibilityAllowed
             && state.microphone == nil && !state.endControlAvailable
-            && (state.pid == nil || !state.controlsComplete) {
+            && state.pid == nil {
             try await Task.sleep(nanoseconds: 120_000_000)
             try checkStartAllowed()
             state = await snapshot()
@@ -383,7 +391,11 @@ import Foundation
                 do {
                     let reuse = try await transport.prepareReuse?(pid, opening)
                     try checkStartAllowed()
-                    if transport.prepareReuse != nil {
+                    // A configured reuse hook also returns nil when reuse is off.
+                    // Re-read only after a real preparation effect or an eligible
+                    // reuse target; the existing fresh scan already covers the
+                    // ordinary shortcut path. Found and fixed by GPT-6.1 Sol.
+                    if reuse != nil || opening.hasDispatched {
                         let afterSelection = await snapshot()
                         try checkStartAllowed()
                         guard afterSelection.pid == pid, afterSelection.accessibilityAllowed else {
