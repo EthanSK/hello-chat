@@ -221,7 +221,12 @@ import Foundation
         let argumentPatterns = [PhraseSlot.spotifyVolumePhrase, .outputVolumePhrase, .youtubeVolumePhrase, .setSpeedPhrase,
                                 .showChatPhrase, .rewindVideoPhrase, .rewindFivePhrase, .playVideoPhrase, .zoomInPhrase,
                                 .muteChatPhrase, .switchAppPhrase, .openAppPhrase, .switchInputPhrase]
-            .map { PhrasePattern(slot: $0, text: $0.defaultText, similar: true, dictionaries: .init()) } + [speaker, speakerTo, microphone]
+            .flatMap { slot in
+                // Include the retained legacy output row, as the migrated app configuration does.
+                ([slot.defaultText] + (slot.previousVoiceDefault.map { [$0] } ?? [])).map {
+                    PhrasePattern(slot: slot, text: $0, similar: true, dictionaries: .init())
+                }
+            } + [speaker, speakerTo, microphone]
         let streamed: [(String, String)] = [
             // Ethan's 7 December Spotify requests, streamed and revised through one cache.
             ("Spotify volume", "[Spotify volume]"),
@@ -231,6 +236,14 @@ import Foundation
             ("Spotify volume, plus ten.", "[Spotify volume], {plus ten}."),
             ("Spotify volume minus ten", "[Spotify volume] {minus ten}"),
             ("Spotify volume minus ten percent", "[Spotify volume] {minus ten percent}"),
+            // The promoted primary shares those same exact argument roles.
+            ("Volume", "[Volume]"),
+            ("Volume +", "[Volume] +"),
+            ("Volume +10", "[Volume] {+10}"),
+            ("Volume - 5", "[Volume] {- 5}"),
+            ("Volume to fifty percent", "[Volume] to {fifty percent}"),
+            ("Volume plus ten", "[Volume] {plus ten}"),
+            ("Volume minus ten", "[Volume] {minus ten}"),
             // Streaming prefix → written sign → amount, then punctuation-only corrections.
             ("Set volume", "[Set volume]"),
             ("Set volume +", "[Set volume] +"),
