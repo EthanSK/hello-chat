@@ -3451,8 +3451,14 @@ import XCTest
     // or End activation can be held (off the main thread only) while the test moves the scheduler's
     // injected clock, cancels or replaces the call; close releases it. — Claude Opus 5.5
     private final class VoiceCallWorld: @unchecked Sendable {
-        enum Hold { case none, endActivation, identity }
+        // `retryControls` (finding 7 residual): inside the automatic End retry, after the End
+        // control is found and before the production guard and press. — Claude Opus 5.5
+        enum Hold { case none, endActivation, identity, retryControls }
         struct Call { let name: String; var microphone: MicrophoneState }
+        // What the End send does to the call: it disappears (default), it lingers (slow teardown,
+        // so NativeVoice's 2 s confirmation retry runs), or it is replaced in the SAME Codex
+        // process by another call before its absence is ever read. — Claude Opus 5.5
+        enum AfterEnd { case gone, lingers, replacedBy(Call) }
         static let pid: Int32 = 55_101
         static func token(_ name: String) -> String {
             let n = name == "A" ? "A" : "B"
@@ -3464,7 +3470,11 @@ import XCTest
         private var hold = Hold.none
         private var held: (arrived: XCTestExpectation, release: DispatchSemaphore)?
         private var closed = false
-        init(_ call: Call?) { current = call }
+        private var afterEnd = AfterEnd.gone
+        private var identityReadable = true
+        init(_ call: Call?, afterEnd: AfterEnd = .gone) { current = call; self.afterEnd = afterEnd }
+        // The End ledger can't identify the current call (identity read returns nil).
+        func loseIdentity() { locked { identityReadable = false } }
         private func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
         func hold(_ point: Hold, _ arrived: XCTestExpectation) { locked { hold = point; held = (arrived, DispatchSemaphore(value: 0)) } }
         func release() { locked { held }?.release.signal() }
@@ -3492,13 +3502,25 @@ import XCTest
                                      accessibilityAllowed: true, endControlAvailable: call != nil, controlsComplete: true)
             }, identity: { [self] in
                 pause(at: .identity)
-                return locked { current.map { Self.token($0.name) } }
+                return locked { identityReadable ? current.map { Self.token($0.name) } : nil }
             }, activateForEnd: { [self] in
                 locked { effects.append("activate") }
                 pause(at: .endActivation)
             }, sendEnd: { [self] in
-                locked { effects.append("end-" + (current?.name ?? "none")); current = nil }
-            }, pressEnd: { [self] _ in
+                locked {
+                    effects.append("end-" + (current?.name ?? "none"))
+                    switch afterEnd {
+                    case .gone: current = nil
+                    case .lingers: break
+                    case .replacedBy(let next): current = next
+                    }
+                }
+            }, pressEnd: { [self] _, beforePress in
+                // Like VoiceBridge.pressEnd: find a usable End control, run the caller's check, then
+                // press. The press is logged against the call present at that moment.
+                guard locked({ current != nil }) else { throw BridgeError.message("Couldn't find End Voice in Codex.") }
+                pause(at: .retryControls)
+                try beforePress()
                 locked { effects.append("pressEnd-" + (current?.name ?? "none")); current = nil }
             }, unmute: { [self] _ in
                 locked { effects.append("unmute-" + (current?.name ?? "none")); current?.microphone = .listening }
@@ -3535,7 +3557,9 @@ import XCTest
     // Bounded yield-only drain of the Voice task and scheduled steps. NativeVoice's own End
     // confirmation sleeps 0.3 s per read; nothing here adds a delay.
     private func settleVoiceCall(_ row: Row) async {
-        let end = Diagnostics.now + 8
+        // 14 s: an unconfirmed End waits NativeVoice's full 8 s confirmation timeout (finding 7
+        // residual variants). The loop still returns as soon as the work drains.
+        let end = Diagnostics.now + 14
         while (row.engine.hasPendingWork || row.model.busy) && Diagnostics.now < end { await Task.yield() }
         for _ in 0..<50 { await Task.yield() }
         XCTAssertFalse(row.engine.hasPendingWork)
@@ -3663,6 +3687,68 @@ import XCTest
                 default: // replaced: the existing same-call check still refuses
                     XCTAssertEqual(world.log, ["activate"]); XCTAssertEqual(world.call?.name, "B")
                     XCTAssertEqual(entry.phase, .unknown)
+                }
+            }
+        }
+    }
+
+    // Finding 7 residual (root, 8 December 2026; original finding GPT-6.2 Astra, retry edge found by
+    // GPT-6.1 Sol). After a spoken “Bye Chat” really sends End to call A, NativeVoice keeps reading for
+    // A's absence and, after 2 s, retries the End button once. That retry must reach only A.
+    //  same-call-slow:   A tears down slowly; the retry presses A again and the End confirms.
+    //  replacement:      call B replaces A in the same Codex process before any absence is read; the
+    //                    retry must not press B. The first End was really sent, so the honest
+    //                    result is unknown (End unconfirmed), never “failed before dispatch”.
+    //  replaced-at-retry: A lingers; B replaces it after the retry found its End control; the
+    //                    production check right before the press refuses B.
+    //  identity-lost:    A lingers but can no longer be identified at the retry: no press.
+    //  cancelled:        the occurrence is cancelled before the retry presses: no press.
+    //  manual-slow / manual-replaced: the End button keeps its unbound behaviour and retries the
+    //                    current End control, exactly as before.
+    // — Claude Opus 5.5
+    func testSpokenEndRetryPressesOnlyTheOriginalCall() async throws {
+        let end = PhraseSlot.sleepPhrase.rawValue
+        let b = VoiceCallWorld.Call(name: "B", microphone: .listening)
+        for variant in ["same-call-slow", "replacement", "replaced-at-retry", "identity-lost", "cancelled",
+                        "manual-slow", "manual-replaced"] {
+            let after: VoiceCallWorld.AfterEnd = variant.hasSuffix("replacement") || variant == "manual-replaced" ? .replacedBy(b) : .lingers
+            let world = VoiceCallWorld(.init(name: "A", microphone: .listening), afterEnd: after)
+            try await withVoiceCallOwner("spoken-end-retry-" + variant, world: world) { row, speech, _ in
+                let held = ["replaced-at-retry", "identity-lost", "cancelled"].contains(variant)
+                let arrived = self.expectation(description: "\(variant): the End retry found its control")
+                if held { world.hold(.retryControls, arrived) } else { arrived.fulfill() }
+                if variant.hasPrefix("manual") {
+                    speech.hear("thanks", row: row)
+                    row.model.manualMute()
+                    await self.fulfillment(of: [arrived], timeout: 10)
+                    await self.settleVoiceCall(row)
+                    print("SPOKEN-END-RETRY variant=\(variant) log=\(world.log)")
+                    XCTAssertEqual(world.log, ["activate", "end-A", variant == "manual-slow" ? "pressEnd-A" : "pressEnd-B"],
+                                   "\(variant): the End button's retry is unchanged")
+                    return
+                }
+                let root = try speech.say("Bye Chat", row: row, action: end, deadline: Diagnostics.now + 30, streaming: true)
+                await self.fulfillment(of: [arrived], timeout: 10)
+                switch variant {
+                case "replaced-at-retry": world.set(b)
+                case "identity-lost": world.loseIdentity()
+                case "cancelled": row.engine.cancelPending()
+                default: break
+                }
+                world.release()
+                await self.settleVoiceCall(row)
+                let entry = try self.speakerOwnerEntry(root, row: row)
+                print("SPOKEN-END-RETRY variant=\(variant) phase=\(entry.phase) log=\(world.log)")
+                self.assertSpokenAdmission(root, phrase: "Bye Chat", row: row)
+                XCTAssertFalse(world.log.contains("pressEnd-B"), "\(variant): never End a replacement call")
+                XCTAssertFalse(world.log.contains("start"))
+                if variant == "same-call-slow" {
+                    XCTAssertEqual(world.log, ["activate", "end-A", "pressEnd-A"], "The same slow call keeps its one retry")
+                    XCTAssertNil(world.call); XCTAssertEqual(entry.phase, .confirmed)
+                } else {
+                    XCTAssertEqual(world.log, ["activate", "end-A"], "\(variant): the original End only, no retry press")
+                    XCTAssertEqual(world.call?.name, variant == "replacement" || variant == "replaced-at-retry" ? "B" : "A")
+                    XCTAssertEqual(entry.phase, .unknown, "\(variant): End was sent but not confirmed; never a pre-dispatch failure")
                 }
             }
         }

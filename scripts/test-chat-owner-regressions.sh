@@ -49,6 +49,7 @@ methods=(
   # the same private-profile binder. — Claude Opus 5.5
   testSpokenEndBindsItsFirstCallAndOnlyARealEndRetiresTheDeadline
   testSpokenEndRechecksPermissionAtTheEndSend
+  testSpokenEndRetryPressesOnlyTheOriginalCall
   testSpokenWakeRepeatsActOnlyOnTheFirstCall
   testSpokenWakeRechecksPermissionAtTheUnmute
   testSpokenSpotifyVolumeKeepsItsDeadlineAndPlayerBetweenSteps

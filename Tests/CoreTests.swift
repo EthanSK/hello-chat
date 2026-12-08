@@ -73,6 +73,28 @@ import CoreGraphics
             identity: { nil }, send: { _ in endSends += 1 }), "An unidentifiable call can still be ended by the first step")
         check(!unidentified.binding.admit(nil) && !unidentified.binding.admit("A"), "…but never by a later count")
         check(endSends == beforeEnd + 3, "Exactly the three admitted spoken Ends were sent")
+        // Finding 7 residual: the automatic End retry's guard. `bound` ended call A above (claimed,
+        // so expiry no longer applies); only A, still owned, may get the retry press. — Claude Opus 5.5
+        spokenNow = 50
+        try VoiceBridge.admitEndRetry(bound, identity: { "A" })
+        for (identity, why) in [("B" as String?, "a replacement call"), (nil, "an unreadable identity")] {
+            do { try VoiceBridge.admitEndRetry(bound, identity: { identity }); preconditionFailure("Retry admitted \(why)") }
+            catch is SpokenCallReplaced {}
+        }
+        spokenNow = 0 // Inside every deadline, so these refusals isolate the binding, not expiry.
+        for (request, why) in [(unidentified, "an unidentified occurrence"), (absentRequest, "a no-call occurrence"),
+                               (SpokenEndRequest(permission: SpokenDispatchPermission(expires: nil, clock: { 0 }), binding: SpokenCallBinding()), "an unbound occurrence")] {
+            do { try VoiceBridge.admitEndRetry(request, identity: { "A" }); preconditionFailure("Retry admitted \(why)") }
+            catch is SpokenCallReplaced {}
+        }
+        check(bound.binding.state == .call("A"), "A refused retry never rebinds the occurrence")
+        bound.permission?.invalidate()
+        do { try VoiceBridge.admitEndRetry(bound, identity: { "A" }); preconditionFailure("Retry admitted after cancellation") }
+        catch is CancellationError {}
+        do {
+            try VoiceBridge.admitEndRetry(SpokenEndRequest(permission: nil, binding: bound.binding), identity: { "A" })
+            preconditionFailure("Retry admitted without a permission")
+        } catch is CancellationError {}
         for (phrase, ending) in [("Hello Chat", false), ("Bye Chat", true), ("Mute Chat", false),
                                  ("Unmute Chat", false), ("Silent Chat", false), ("Silence Chat", false),
                                  ("Unsilence Chat", false), ("Hey Lantern", false), ("Stop Lantern", true)] {

@@ -102,7 +102,9 @@ struct CommandFixtureVoiceCallPorts {
     let identity: @Sendable () -> String?
     let activateForEnd: @Sendable () throws -> Void
     let sendEnd: @Sendable () throws -> Void
-    let pressEnd: @Sendable (Int32) throws -> Void
+    // `beforePress` is the production check run after the End control is found and before the
+    // press (VoiceBridge.pressEnd's contract); the fake must call it at that point. — Claude Opus 5.5
+    let pressEnd: @Sendable (Int32, () throws -> Void) throws -> Void
     let unmute: @Sendable (Int32) throws -> Void
     let start: @Sendable () throws -> Void
     let clock: @Sendable () -> TimeInterval
@@ -130,7 +132,14 @@ struct CommandFixtureVoiceCallPorts {
             activate: { _ in try ports.activateForEnd() })
         transport.requestEnd = { try await Task.detached { try Self.directEnd(ports, request: nil) }.value }
         transport.requestBoundEnd = { request in try await Task.detached { try Self.directEnd(ports, request: request) }.value }
-        transport.retryEnd = { pid in try await Task.detached { try ports.pressEnd(pid) }.value }
+        transport.retryEnd = { pid in try await Task.detached { try ports.pressEnd(pid, {}) }.value }
+        // Finding 7 residual: the production retry guard, with this fixture's identity port standing
+        // in for the End ledger. — Claude Opus 5.5
+        transport.retryBoundEnd = { pid, request in
+            try await Task.detached {
+                try ports.pressEnd(pid, { try VoiceBridge.admitEndRetry(request, identity: ports.identity) })
+            }.value
+        }
         transport.launch = { try await Task.detached { try ports.start() }.value }
         transport.unmute = { pid in try await Task.detached { try ports.unmute(pid) }.value }
         transport.guardedShortcut = { _, _, check in

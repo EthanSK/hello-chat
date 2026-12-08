@@ -221,6 +221,24 @@ struct VoiceBridge {
     //     or the 0.2 s activation therefore sends nothing.
     // request == nil (button, menu, App Shortcut, Agent Control, cleanup) keeps the exact previous
     // behaviour. The within-invocation sameCall check is unchanged. — Claude Opus 5.5
+    // Finding 7 residual (8 December 2026; original finding GPT-6.2 Astra, this retry edge found by
+    // GPT-6.1 Sol): the guard for a spoken End's one automatic confirmation retry. It runs after the
+    // End control has been found, immediately before the AXPress (pressEnd's `beforePress`), and
+    // admits the press only when:
+    //   • the occurrence still owns its permission. The first End claimed it, so expiry no longer
+    //     applies, but cancellation (a newer command, Stop, reset) still refuses;
+    //   • the occurrence is bound to one positively identified call, and the call present now has
+    //     exactly that identity. An unbound, “no call” or unidentified occurrence, an unreadable
+    //     identity (nil), or a replacement call all refuse.
+    // `identity` must be the same source the original End was bound with (live:
+    // VoiceCallMembership.identity). Throws SpokenCallReplaced or CancellationError; changes
+    // nothing. — Claude Opus 5.5
+    static func admitEndRetry(_ request: SpokenEndRequest, identity: () -> String?) throws {
+        guard let permission = request.permission else { throw CancellationError() }
+        try permission.check()
+        guard case .call = request.binding.state, request.binding.admit(identity()) else { throw SpokenCallReplaced() }
+    }
+
     static func revalidateEnd(initial: EndEvidence, activate: () throws -> Void, read: () -> EndEvidence,
                               sameCall: (() -> Bool)?, request: SpokenEndRequest? = nil, identity: (() -> String?)? = nil,
                               send: (EndEvidence) throws -> Void) throws -> Bool {

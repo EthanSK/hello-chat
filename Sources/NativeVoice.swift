@@ -72,6 +72,13 @@ import Foundation
         // When it is nil (older fixtures), a spoken End uses requestEnd unchanged. — Claude Opus 5.5
         var requestBoundEnd: ((SpokenEndRequest) async throws -> Int32?)? = nil
         var retryEnd: ((Int32) async throws -> Void)? = nil
+        // Finding 7 residual (8 December 2026; original finding GPT-6.2 Astra, this retry edge found
+        // by GPT-6.1 Sol): a spoken End's single automatic confirmation retry. It runs
+        // VoiceBridge.admitEndRetry AFTER the End control is found, immediately before the AXPress,
+        // so the press reaches only the call this occurrence actually ended, while it still owns
+        // its permission. nil means a spoken End gets no automatic retry at all; it never falls
+        // back to the unbound retryEnd. — Claude Opus 5.5
+        var retryBoundEnd: ((Int32, SpokenEndRequest) async throws -> Void)? = nil
         var launch: (() async throws -> Void)? = nil
         var unmute: ((Int32) async throws -> Void)? = nil
         var startSession: () -> DesktopSessionState = { .interactive }
@@ -141,6 +148,14 @@ import Foundation
                  }, retryEnd: { pid in
                     try await Task.detached(priority: .userInitiated) {
                         try VoiceBridge.pressEnd(pid: pid)
+                    }.value
+                 }, retryBoundEnd: { pid, request in
+                    // The same End-ledger identity source the original End was bound with
+                    // (requestBoundEnd above), never the differently formatted VoicePeerCall token.
+                    try await Task.detached(priority: .userInitiated) {
+                        try VoiceBridge.pressEnd(pid: pid, beforePress: {
+                            try VoiceBridge.admitEndRetry(request, identity: VoiceCallMembership.identity)
+                        })
                     }.value
                  }, launch: { try await VoiceBridge.launchCodex() }, unmute: { pid in
                     try await Task.detached(priority: .userInitiated) {
@@ -994,7 +1009,7 @@ import Foundation
             }
             connected = true
             diagnostics?.record("voice.end.sent", numbers: ["ms_since_request": (Diagnostics.now - starting) * 1000], info: ["path": "direct_native_end"])
-            try await confirmEnd(pid: pid, starting: starting, retryIfPresent: true)
+            try await confirmEnd(pid: pid, starting: starting, retryIfPresent: true, request: request)
             return true
         }
         // A cancelled native opening may finish late. Wait for its actual Voice
@@ -1045,7 +1060,8 @@ import Foundation
         return true
     }
 
-    private func confirmEnd(pid: Int32, starting: Double, retryIfPresent: Bool = false) async throws {
+    // `request` (finding 7 residual) is the spoken End's occurrence ownership; nil for a manual End.
+    private func confirmEnd(pid: Int32, starting: Double, retryIfPresent: Bool = false, request: SpokenEndRequest? = nil) async throws {
         let deadline = Date().addingTimeInterval(endConfirmationTimeout)
         var absentWhileInputRunning = 0
         var canRetry = retryIfPresent
@@ -1073,7 +1089,26 @@ import Foundation
                 diagnostics?.record("voice.end.fresh_control_retry")
                 // Retrying the keyboard toggle could reopen a call whose UI
                 // is slow to disappear. The exact End action is idempotent.
-                try await transport.retryEnd?(pid)
+                if let request {
+                    // Finding 7 residual: the original End already went to call A. If a replacement
+                    // call B appeared in the same Codex process before A's absence was confirmed, the
+                    // unbound retry used to press B's End. A spoken End now retries only through its
+                    // own binding and permission. A refusal sends nothing and is NOT a pre-dispatch
+                    // failure (the first End was really sent), so it is absorbed here and the loop
+                    // keeps confirming: a later absence still confirms; otherwise the existing
+                    // timeout reports “unknown”. — Claude Opus 5.5
+                    if let retryBound = transport.retryBoundEnd {
+                        do { try await retryBound(pid, request) }
+                        catch let refusal where refusal is SpokenCallReplaced || refusal is CancellationError {
+                            diagnostics?.record("voice.end.retry_refused",
+                                                info: ["reason": refusal is SpokenCallReplaced ? "different_call" : "permission"])
+                        }
+                    } else {
+                        diagnostics?.record("voice.end.retry_refused", info: ["reason": "no_bound_retry"])
+                    }
+                } else {
+                    try await transport.retryEnd?(pid)
+                }
             }
         }
         diagnostics?.record("voice.end.confirmation_timeout")
