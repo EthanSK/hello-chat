@@ -3,7 +3,7 @@
 
 Only JSON, text logs and inert Mach-O metadata are made in a private temporary
 directory. No XCTest/app/native product, UI, recording or host effect runs.
-The native six-method gate remains root-owned and separately qualified.
+The native speaker-owner method gate remains root-owned and separately qualified.
 — GPT-6.1 Sol
 """
 from __future__ import annotations
@@ -33,7 +33,9 @@ def valid_payloads() -> dict[str, object]:
         values = dict.fromkeys(contract.RECEIPT_FIELDS, 0)
         values.update(executed=1, teardownDismissals=2, fakeSelectorCalls=scenario.selector_calls,
                       speakerOwnerInvocations=scenario.selector_calls, startedRoots=scenario.started_roots,
-                      startCueRequests=scenario.started_roots, playedFakeCues=scenario.started_roots, sinkRoots=scenario.sink_roots)
+                      startCueRequests=scenario.started_roots, playedFakeCues=scenario.started_roots, sinkRoots=scenario.sink_roots,
+                      relayStatusCalls=scenario.relay_status, relayStopCalls=scenario.relay_stops,
+                      nativeRouteCalls=scenario.native_routes, nativeOutputWrites=scenario.native_writes)
         rows[scenario.identifier] = values
     return rows
 
@@ -44,7 +46,7 @@ def passing_log() -> str:
         _, method = selector.split('/')
         lines += [f"Test Case '-[{contract.CLASS} {method}]' started.",
                   f"Test Case '-[{contract.CLASS} {method}]' passed (0.001 seconds)."]
-    return '\n'.join(lines) + '\nExecuted 6 tests, with 0 failures (0 unexpected) in 0.006 seconds\n'
+    return '\n'.join(lines) + f'\nExecuted {len(contract.SELECTORS)} tests, with 0 failures (0 unexpected) in 0.006 seconds\n'
 
 
 class ReceiptTests(unittest.TestCase):
@@ -52,11 +54,33 @@ class ReceiptTests(unittest.TestCase):
         self.payloads = valid_payloads()
         self.first = self.payloads[contract.SCENARIOS[0].identifier]
 
-    def test_exact_eight_scenarios_six_methods_and_independent_review_totals(self):
+    # Twenty-seven scenarios / seventeen methods after the first-write review (8 December 2026): the original
+    # eight/six, seven relay scenarios in six methods, and ten review-r3 scenarios in four methods
+    # (F1 two, F2 native four, F2 typed Stop three, F4 one), plus the observed/real-write pair. — Claude Opus 5.5; GPT-6.1 Sol
+    def test_exact_scenarios_methods_and_independent_review_totals(self):
         result = contract.validate_receipts(self.payloads)
-        self.assertEqual((result['scenarios'], result['methods']), (8, 6))
-        self.assertEqual(result['totals'], dict(selectorCalls=11, startedRoots=17, startCueRequests=17, playedFakeCues=17, sinkRoots=1))
-        self.assertEqual(len(set(contract.SELECTORS)), 6)
+        self.assertEqual((result['scenarios'], result['methods']), (27, 17))
+        self.assertEqual(result['totals'], dict(selectorCalls=20, startedRoots=45, startCueRequests=45, playedFakeCues=45, sinkRoots=1,
+                                                relayStatusCalls=15, relayStopCalls=6, nativeRouteCalls=7, nativeOutputWrites=2))
+        self.assertEqual(len(set(contract.SELECTORS)), 17)
+
+    def test_native_route_and_write_counts_must_match_row(self):
+        native = next(row for row in contract.SCENARIOS if row.native_routes)
+        for field in ('nativeRouteCalls', 'nativeOutputWrites'):
+            for change in ((-1, 1) if field == 'nativeRouteCalls' else (1,)):
+                with self.subTest(field=field, change=change):
+                    data = copy.deepcopy(self.payloads)
+                    data[native.identifier][field] += change
+                    with self.assertRaisesRegex(ValueError, 'native router'): contract.validate_receipts(data)
+
+    def test_relay_status_and_stop_counts_must_match_row(self):
+        relay = next(row for row in contract.SCENARIOS if row.relay_stops)
+        for field in ('relayStatusCalls', 'relayStopCalls'):
+            for change in (-1, 1):
+                with self.subTest(field=field, change=change):
+                    data = copy.deepcopy(self.payloads)
+                    data[relay.identifier][field] += change
+                    with self.assertRaisesRegex(ValueError, 'status/Stop'): contract.validate_receipts(data)
 
     def test_zero_capture_refusals_is_valid_without_restart_probes(self):
         self.assertTrue(all(row['refusedCaptureStarts'] == 0 for row in self.payloads.values()))
@@ -68,7 +92,7 @@ class ReceiptTests(unittest.TestCase):
                 data = copy.deepcopy(self.payloads)
                 if extra: data['speaker-owner-unreviewed'] = copy.deepcopy(self.first)
                 else: del data[contract.SCENARIOS[-1].identifier]
-                with self.assertRaisesRegex(ValueError, 'eight'): contract.validate_receipts(data)
+                with self.assertRaisesRegex(ValueError, 'declared'): contract.validate_receipts(data)
 
     def test_missing_or_unknown_receipt_key_is_refused(self):
         for extra in (False, True):
@@ -121,16 +145,16 @@ class ReceiptTests(unittest.TestCase):
             data[contract.SCENARIOS[0].identifier][field] = value
             with self.assertRaisesRegex(ValueError, 'incomplete'): contract.validate_receipts(data)
 
-    def test_four_fixed_mutations_use_same_validator_and_preserve_input(self):
+    def test_six_fixed_mutations_use_same_validator_and_preserve_input(self):
         before = copy.deepcopy(self.payloads)
-        self.assertEqual(contract.mutation_proof(self.payloads), 4)
+        self.assertEqual(contract.mutation_proof(self.payloads), 6)
         self.assertEqual(self.payloads, before)
         with patch.object(contract, 'validate_receipts', return_value={}):
             with self.assertRaisesRegex(ValueError, 'deliberately broken actual payload'): contract.mutation_proof(self.payloads)
 
 
 class LogTests(unittest.TestCase):
-    def test_six_exact_objc_methods_pass(self):
+    def test_exact_objc_methods_pass(self):
         contract.validate_log(passing_log())
 
     def test_swift_style_names_pass_same_closed_selection(self):
@@ -141,8 +165,10 @@ class LogTests(unittest.TestCase):
         contract.validate_log(text)
 
     def test_skip_failed_method_missing_method_or_wrong_total_fail(self):
+        wrong_total = passing_log().replace(f'Executed {len(contract.SELECTORS)} tests', f'Executed {len(contract.SELECTORS) - 1} tests')
+        self.assertNotEqual(wrong_total, passing_log(), 'The wrong-total witness must really change the log')
         variants = [passing_log().replace('passed', 'skipped', 1), passing_log().replace('passed', 'failed', 1),
-                    '\n'.join(passing_log().splitlines()[2:]), passing_log().replace('Executed 6 tests', 'Executed 5 tests')]
+                    '\n'.join(passing_log().splitlines()[2:]), wrong_total]
         for text in variants:
             with self.assertRaises(ValueError): contract.validate_log(text)
 
@@ -195,14 +221,14 @@ class FileAndSourceTests(unittest.TestCase):
     def test_actual_directory_payloads_pass_and_mutations_are_refused(self):
         profile = self.profile()
         result = contract.validate_run(profile, profile / contract.LOG_NAME)
-        self.assertEqual(result['brokenActualPayloadsRefused'], 4)
+        self.assertEqual(result['brokenActualPayloadsRefused'], 6)
 
     def test_missing_extra_stale_or_symlink_receipts_fail(self):
         profile = self.profile()
         path = contract.receipt_path(profile, contract.SCENARIOS[0])
         original = path.read_bytes()
         path.unlink()
-        with self.assertRaisesRegex(ValueError, 'eight fresh'): contract.read_receipts(profile)
+        with self.assertRaisesRegex(ValueError, 'declared fresh'): contract.read_receipts(profile)
         path.write_bytes(original); path.chmod(0o600)
         os.utime(path, (1, 1))
         with self.assertRaisesRegex(ValueError, 'predates'): contract.read_receipts(profile)
@@ -221,7 +247,7 @@ class FileAndSourceTests(unittest.TestCase):
         profile = self.profile()
         extra = profile / (contract.RECEIPT_PREFIX + '-speaker-owner-unreviewed.json')
         extra.write_text('{}'); extra.chmod(0o600)
-        with self.assertRaisesRegex(ValueError, 'eight fresh'): contract.read_receipts(profile)
+        with self.assertRaisesRegex(ValueError, 'declared fresh'): contract.read_receipts(profile)
 
     def test_source_changes_unknown_pins_and_boolean_version_refused(self):
         pins = self.sources()

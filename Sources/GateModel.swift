@@ -68,7 +68,14 @@ enum CommandFixtureExecution {
     // shortcuts. The sender is mandatory and never receives a real Codex process.
     // Found by GPT-6.1 Sol. Fixed by GPT-6.2 Astra. — GPT-6.2 Astra
     case singleChannelOwner(post: (String) -> Void)
-    case speakerOutputOwner(select: @Sendable (String, SpeakerDestinationCommand?, Double?) async -> SpeakerSwitchOutcome)
+    // `transport` is the injected relay status/Stop port for the real Headset departure that now
+    // runs before this final edge (review r2, 8 December 2026). Without one, any provider launch
+    // is a counted refusal, never a real relayctl. — Claude Opus 5.5
+    // `nativeRoute` (review r3, F2): when given, the final edge is the REAL CoreAudio router with
+    // these injected fake devices instead of `select`, so owner tests reach its no-write "already
+    // uses" path and its write count. A destination's own saved command is still refused there.
+    case speakerOutputOwner(select: @Sendable (String, SpeakerDestinationCommand?, Double?) async -> SpeakerSwitchOutcome,
+                            transport: SpeakerModeTransport? = nil, nativeRoute: SpeakerFixtureRouter? = nil)
 
     func ownsChatAudio(_ action: String) -> Bool {
         guard case .chatAudioOwner = self else { return false }
@@ -105,6 +112,23 @@ enum CommandFixtureExecution {
         guard case .speakerOutputOwner = self else { return false }
         return action == HomeCommand.speakerOutput.id
     }
+}
+
+// Counts relay launches a speaker-owner fixture refused because it supplied no relay port. Read
+// back on the main actor after the detached departure. — Claude Opus 5.5
+final class SpeakerFixtureRefusals: @unchecked Sendable {
+    private let lock = NSLock()
+    private var refused = 0
+    func count() { lock.lock(); refused += 1; lock.unlock() }
+    var value: Int { lock.lock(); defer { lock.unlock() }; return refused }
+}
+
+// The real NativeOutputRouting with a speaker-owner fixture's injected fake devices (review r3,
+// F2). The hardware closures are the test's own fakes; this box only carries them to the detached
+// selection. Nothing here reads or writes real CoreAudio. — Claude Opus 5.5
+final class SpeakerFixtureRouter: @unchecked Sendable {
+    let router: NativeOutputRouting
+    init(_ hardware: NativeOutputRouting.Hardware) { router = NativeOutputRouting(hardware: hardware) }
 }
 
 // REGRESSION-ISOLATION: the no-live-capture, no-live-effect boundary of one command regression
@@ -150,6 +174,8 @@ final class CommandFixtureIsolation { // Main-actor use only, through its GateMo
     fileprivate(set) var lifecycle: [(event: String, action: String, root: UUID)] = []
     fileprivate(set) var startCues: [(action: String, cue: String?, root: UUID)] = []
     fileprivate(set) var speakerOwnerInvocations = 0
+    // Final edges finished by the injected real router instead of the selector (review r3, F2).
+    fileprivate(set) var speakerOwnerNativeRoutes = 0
     // Read-only witnesses at the actual owner: not injected results or another dispatch path.
     // The frozen intent is observed before setChatAudio; the actual returned outcome follows it.
     // Proposal by GPT-6.1 Sol.
@@ -443,10 +469,10 @@ extension GateModel {
     }
 
     private func finishCommand(_ id: UUID?, _ phase: SpokenCommandJournal.Phase, message: String? = nil, detail: String? = nil,
-                               repetition: RepeatedCommands.Progress? = nil) {
+                               repetition: RepeatedCommands.Progress? = nil, hasDispatched: Bool = true) {
         if repetition == nil, let id, let root = repetitions.root(for: id), let outcome = RepeatedCommands.Outcome(rawValue: phase.rawValue) {
             if message != nil || detail != nil { repetitionDetails[root] = (message, detail) }
-            if repetitions.finish(id, outcome) { return }
+            if repetitions.finish(id, outcome, hasDispatched: hasDispatched) { return }
         }
         let entry: SpokenCommandJournal.Entry?
         if let repetition {
@@ -1553,6 +1579,9 @@ extension GateModel {
     private var speakerOutputDetector = StandaloneWake(speakerRoute: true)
     private var speakerQueue = SpeakerOutputQueue()
     private var speakerOutputTask: Task<Void, Never>?
+    // The live permissions of the selection now in flight, so a matching in-flight join adds its
+    // own permission (review r2). Nil between selections. — Claude Opus 5.5
+    private var speakerAuthority: SpeakerDispatchAuthority?
     @Published private(set) var switchingSpeakerOutput = false
     // App prefixes are handled by the overlapping-prefix suppression below. All other
     // commands retain ownership even when they are contained inside a speaker phrase.
@@ -2562,10 +2591,23 @@ extension GateModel {
         // Freeze the saved action at admission; a later settings edit cannot turn
         // queued speech into a different script. — GPT-6.1 Sol
         let command = speakerOutputSettings.destinations.first { $0.output.trimmingCharacters(in: .whitespacesAndNewlines) == output }?.command
+        // Review r3 (F4): an enabled command naming a relay this build can't use would be left out
+        // of the plan below, so refuse before any status, Stop or route (same as output.switch).
+        guard !speakerOutputSettings.hasUnresolvedModeProvider else {
+            finishCommand(id, .failedBeforeDispatch, detail: SpeakerSwitchText.unsupportedRelay)
+            return
+        }
+        // Headset mode departure (8 December 2026): the configured relay modes to leave are frozen
+        // here too. See SpeakerModeDeparture. — Claude Opus 5.5
+        let modes = speakerOutputSettings.modeEndpoints
         // An in-flight join is an attempt now. A waiting join starts only if it survives to
         // selection. A refused late join must not replace a different waiting destination.
-        if speakerQueue.joinsSelection(output, command: command), !transferSpeech(id) { return }
-        for superseded in speakerQueue.enqueue(output, command: command, receipt: id) { finishCommand(superseded, .superseded) }
+        // The whole frozen plan (output, command, modes) must match to join (review r1).
+        let joinsInFlight = speakerQueue.joinsSelection(output, command: command, modes: modes)
+        if joinsInFlight, !transferSpeech(id) { return }
+        for superseded in speakerQueue.enqueue(output, command: command, modes: modes, receipt: id) { finishCommand(superseded, .superseded) }
+        // Its own live permission keeps counting for the steps still to come (review r2).
+        if joinsInFlight, let permission = repetitions.dispatchPermission(for: id) { speakerAuthority?.join(id, permission) }
         guard speakerOutputTask == nil else { return }
         speakerOutputStatus = "Switching speakers…"
         switchingSpeakerOutput = true
@@ -2592,9 +2634,23 @@ extension GateModel {
                 // across the request and completion without copying its name into diagnostics.
                 let destination = speakerOutputSettings.destinations.first { $0.output.trimmingCharacters(in: .whitespacesAndNewlines) == request.output }?.id.uuidString ?? "unknown"
                 Diagnostics.shared.record("speaker.output.requested", info: ["receipt": first, "destination": destination])
-                let expires = admitted.compactMap { repetitions.dispatchDeadline(for: $0) }.max()
-                let outcome = await selectSpeakerOutputForOwner(request.output, command: request.command, dispatchBefore: expires)
-                for receipt in speakerQueue.finished() { finishCommand(receipt, outcome.phase, detail: outcome.message) }
+                // Review r2: hand the participants' EXISTING locked permissions to every launch,
+                // not just their largest numeric deadline, so End or turning the command off during
+                // the relay status read stops everything after it. See SpeakerDispatchAuthority.
+                let authority = SpeakerDispatchAuthority(admitted.compactMap { id in repetitions.dispatchPermission(for: id).map { (id, $0) } })
+                speakerAuthority = authority
+                let outcome = await selectSpeakerOutputForOwner(request.output, command: request.command, modes: request.modes, authority: authority)
+                speakerAuthority = nil
+                // A participant that had expired or been cancelled before the first real effect
+                // never carried it: finish it as superseded, never with that later result.
+                for receipt in speakerQueue.finished() {
+                    // Only the authority's actual launch retires capture age; an already-selected
+                    // success still confirms its live receipt. Found by GPT-6.2 Astra. Fixed by GPT-6.1 Sol.
+                    if authority.owns(receipt) {
+                        finishCommand(receipt, outcome.phase, detail: outcome.message, hasDispatched: authority.hasLaunched)
+                    }
+                    else { finishCommand(receipt, .superseded) }
+                }
                 Diagnostics.shared.record("speaker.output.completed", numbers: ["elapsed_ms": (Diagnostics.now - started) * 1000],
                                           info: ["verified": String(outcome.verified), "receipt": first, "destination": destination])
                 if !quitting { speakerOutputStatus = outcome.message; lastEvent = outcome.message }
@@ -2607,33 +2663,74 @@ extension GateModel {
     // must hold its validated typed capability; a missing mode/boundary is a counted refusal, never
     // native routing, a helper process or a configured script. The ordinary Release edge is unchanged.
     // — GPT-6.1 Sol
-    private func selectSpeakerOutputForOwner(_ output: String, command: SpeakerDestinationCommand?,
-                                             dispatchBefore: Double?) async -> SpeakerSwitchOutcome {
+    private func selectSpeakerOutputForOwner(_ output: String, command: SpeakerDestinationCommand?, modes: [SpeakerModeEndpoint],
+                                             authority: SpeakerDispatchAuthority, requireKnownOutput: Bool = false) async -> SpeakerSwitchOutcome {
 #if DEBUG
         if commandFixtureDispatch != nil || commandFixtureIsolation != nil {
             guard let isolation = commandFixtureIsolation,
-                  case .speakerOutputOwner(let select) = commandFixtureExecution else {
+                  case .speakerOutputOwner(let select, let injected, let nativeRoute) = commandFixtureExecution else {
                 if let isolation = commandFixtureIsolation { isolation.refusedEffects.append("speakerOutput.selector") }
                 else { commandFixtureUnarmedEdges += 1 }
                 return .failure("Fixture speaker selector refused.", beforeDispatch: true)
             }
-            isolation.speakerOwnerInvocations += 1
-            return await select(output, command, dispatchBefore)
+            // The real Headset departure runs here with the injected relay port (review r2), so
+            // fixtures exercise status/Stop, cancellation and the plan they carry. A missing port
+            // is counted, never replaced by a real relayctl.
+            let refused = SpeakerFixtureRefusals()
+            let transport = injected ?? SpeakerModeTransport { _, _, _, _ in refused.count(); return .notExecutable }
+            let departure = await Task.detached { SpeakerOutput.depart(output, command: command, leaving: modes, authority: authority, transport: transport) }.value
+            if refused.value > 0 { isolation.refusedEffects.append("speakerOutput.modeTransport") }
+            switch departure {
+            case .done(let outcome): return outcome
+            case .arrive(let arrival):
+                if let nativeRoute {
+                    // Review r3 (F2): production's own `arrive` and router, with fake devices. A
+                    // saved destination command would run a real process, so it is refused here.
+                    guard arrival.command?.isEnabled != true else {
+                        isolation.refusedEffects.append("speakerOutput.command")
+                        return .failure("Fixture speaker command refused.", beforeDispatch: true)
+                    }
+                    isolation.speakerOwnerNativeRoutes += 1
+                    let routed = await Task.detached {
+                        SpeakerOutput.arrive(output, command: nil, authority: authority) { nativeRoute.router.switchTo($0, gate: $1) }
+                    }.value
+                    guard let routed else { return arrival.ended(expired: authority.expired) }
+                    return arrival.finish(routed)
+                }
+                // The injected selector stands in for the final write, so its gate is admitted
+                // immediately before it and records the participants as it starts, exactly like
+                // the production runner and router (review r2 follow-up). — Claude Opus 5.5
+                guard let gate = authority.gate(effect: true), gate.admit() else { return arrival.ended(expired: authority.expired) }
+                gate.started()
+                isolation.speakerOwnerInvocations += 1
+                let outcome = await select(output, arrival.command, gate.deadline)
+                return arrival.finish(outcome)
+            }
         }
 #endif
-        return await Task.detached { SpeakerOutput.select(output, command: command, dispatchBefore: dispatchBefore) }.value
+        return await Task.detached {
+            if requireKnownOutput, command?.isEnabled != true, !SpeakerOutput.available().contains(output) {
+                return .failure("Unknown speaker output.", beforeDispatch: true)
+            }
+            return SpeakerOutput.select(output, command: command, leaving: modes, authority: authority)
+        }.value
     }
     // Agent actions and speech share the existing output transaction indicator;
     // a control script cannot race a spoken route change. — GPT-6.1 Sol
+    // It also shares the speaker owner edge (and its DEBUG fixture port) with speech, so the
+    // Headset departure and its launch checks are identical. Its permission is its own request
+    // deadline. — Claude Opus 5.5
     func selectSpeakerOutputFromControl(_ output: String, dispatchBefore: Double) async -> SpeakerSwitchOutcome {
         guard !quitting, !switchingSpeakerOutput else { return .failure("Another output command is still running.", beforeDispatch: true) }
+        // Review r3 (F4): only this narrow provider check, not the whole settings issue, so an
+        // unrelated spelling conflict still leaves typed selection working. — Claude Opus 5.5
+        guard !speakerOutputSettings.hasUnresolvedModeProvider else { return .failure(SpeakerSwitchText.unsupportedRelay, beforeDispatch: true) }
         let command = speakerOutputSettings.destinations.first { $0.output.trimmingCharacters(in: .whitespacesAndNewlines) == output }?.command
+        let modes = speakerOutputSettings.modeEndpoints // Same Headset departure as speech. — Claude Opus 5.5
         switchingSpeakerOutput = true
         defer { switchingSpeakerOutput = false }
-        return await Task.detached {
-            guard command?.isEnabled == true || SpeakerOutput.available().contains(output) else { return .failure("Unknown speaker output.", beforeDispatch: true) }
-            return SpeakerOutput.select(output, command: command, dispatchBefore: dispatchBefore)
-        }.value
+        return await selectSpeakerOutputForOwner(output, command: command, modes: modes,
+                                                 authority: SpeakerDispatchAuthority(deadline: dispatchBefore), requireKnownOutput: true)
     }
     // Speech, repeats and the ordinary control API share the same pointer-event owner.
     // Yield our own Home after phrase feedback and before the unchanged Mouse HID pair.

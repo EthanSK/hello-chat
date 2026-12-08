@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Run only the reviewed six speaker-owner methods from one validated prebuilt
+# Run only the reviewed speaker-owner methods (seventeen after the first-write review, 8 December 2026) from one validated prebuilt
 # bundle. test-command-regressions.sh calls this AFTER its unchanged four-method
 # gate, sharing code only: this child gets a new private env-i/profile. Scenario
 # names, selectors, exact counters and broken-payload checks live in the single

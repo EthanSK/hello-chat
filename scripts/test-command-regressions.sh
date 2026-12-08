@@ -33,7 +33,7 @@ build_dir="${HELLOCHAT_BUILD_DIR:-$PWD/.build.noindex}"
 mkdir -p "$build_dir"
 inventory="$PWD/Tests/Fixtures/CommandRegressions.json"
 total=$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["cases"]))' "$inventory")
-# Snapshot before the one shared build. The separate six-method child refuses
+# Snapshot before the one shared build. The separate speaker-owner child refuses
 # any source drift instead of rebuilding or broadening its selection. — GPT-6.1 Sol
 speaker_owner_source_pins="$(python3 -I scripts/speaker-owner-regressions.py snapshot-sources)"
 swift build --build-tests --scratch-path "$build_dir" --jobs 3

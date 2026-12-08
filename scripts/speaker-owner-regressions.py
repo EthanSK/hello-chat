@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Own the six-selector/eight-receipt speaker regression contract.
+"""Own the seventeen-selector/twenty-seven-receipt speaker regression contract (six original methods, six relay-departure methods and five reviewed follow-up methods, 8 December 2026).
 
 scripts/test-speaker-owner-regressions.sh uses this pure checker on a fresh
 private XCTest profile and a source-bound prebuilt product. No app, test product,
@@ -29,6 +29,14 @@ class Scenario(NamedTuple):
     selector_calls: int
     started_roots: int
     sink_roots: int
+    # Injected relay status/Stop calls made by the real Headset departure inside the owner
+    # (review r1/r2, 8 December 2026). Zero for scenarios with no bound relay. — Claude Opus 5.5
+    relay_status: int = 0
+    relay_stops: int = 0
+    # Review r3 (F2): final edges finished by the REAL router on fake devices, and the writes it
+    # made. A no-write "already uses" success must stay at zero writes. — Claude Opus 5.5
+    native_routes: int = 0
+    native_writes: int = 0
 
 
 CLASS = 'AgentControlIntegrationTests.CommandRegressionIntegrationTests'
@@ -43,6 +51,29 @@ SCENARIOS = (
     Scenario('speaker-owner-failure-unknown', 'testSpeakerOwnerFailureRemainsTruthfulForEveryParticipant', 1, 2, 0),
     Scenario('speaker-owner-later-occurrence', 'testSpeakerOwnerLaterOccurrenceNeedsANewSelection', 2, 2, 0),
     Scenario('speaker-owner-construction-action', 'testSpeakerOwnerChangedActionRequiresValidatedExactCapability', 2, 3, 1),
+    Scenario('speaker-owner-relay-departure', 'testSpeakerOwnerRelayStopsBeforeOneOrdinarySelection', 2, 2, 0, 1, 1),
+    Scenario('speaker-owner-relay-cancel-running', 'testSpeakerOwnerRelayCancelledDuringStatusChangesNothing', 0, 1, 0, 1, 0),
+    Scenario('speaker-owner-relay-cancel-stopped', 'testSpeakerOwnerRelayCancelledDuringStatusChangesNothing', 0, 1, 0, 1, 0),
+    Scenario('speaker-owner-relay-cancel-after-stop', 'testSpeakerOwnerRelayCancelledAfterStopIsTruthful', 0, 1, 0, 1, 1),
+    Scenario('speaker-owner-relay-join-expired', 'testSpeakerOwnerRelayJoinCarriesWhileExpiredContributorDoesNot', 1, 2, 0, 1, 1),
+    Scenario('speaker-owner-relay-plan-change', 'testSpeakerOwnerRelayChangedPlanNeverJoins', 2, 2, 0, 1, 1),
+    Scenario('speaker-owner-relay-control', 'testSpeakerOwnerRelayControlUsesTheSameDeparture', 1, 0, 0, 1, 1),
+    # Review r3 (8 December 2026): F1 failed-Start recovery, F2 no-write ownership at the real
+    # router and for a typed Stop row, F4 unresolved provider. — Claude Opus 5.5
+    Scenario('speaker-owner-relay-error-recovers', 'testSpeakerOwnerRelayFailedStartRecoversOnce', 1, 1, 0, 1, 1),
+    Scenario('speaker-owner-relay-error-owned-mute', 'testSpeakerOwnerRelayFailedStartRecoversOnce', 0, 1, 0, 1, 0),
+    Scenario('speaker-owner-native-already-mixed', 'testSpeakerOwnerNativeNoWriteOwnsOnlyLiveParticipants', 0, 2, 0, 1, 0, 1, 0),
+    Scenario('speaker-owner-native-already-expired', 'testSpeakerOwnerNativeNoWriteOwnsOnlyLiveParticipants', 0, 2, 0, 1, 0, 1, 0),
+    Scenario('speaker-owner-native-already-cancelled', 'testSpeakerOwnerNativeNoWriteOwnsOnlyLiveParticipants', 0, 2, 0, 1, 0, 1, 0),
+    Scenario('speaker-owner-native-already-counted', 'testSpeakerOwnerNativeNoWriteOwnsOnlyLiveParticipants', 0, 2, 0, 0, 0, 1, 0),
+    # An observed-only success keeps its first-write deadline; a real write retires it for
+    # an intentional count revision. Found by GPT-6.2 Astra. Fixed by GPT-6.1 Sol.
+    Scenario('speaker-owner-expiry-observed', 'testSpeakerOwnerFirstWriteDeadlineAfterNoChange', 0, 1, 0, native_routes=1),
+    Scenario('speaker-owner-expiry-launched', 'testSpeakerOwnerFirstWriteDeadlineAfterNoChange', 0, 1, 0, native_routes=2, native_writes=2),
+    Scenario('speaker-owner-typed-stop-mixed', 'testSpeakerOwnerTypedStopCleanStatusOwnsOnlyLiveParticipants', 0, 2, 0, 1, 0),
+    Scenario('speaker-owner-typed-stop-expired', 'testSpeakerOwnerTypedStopCleanStatusOwnsOnlyLiveParticipants', 0, 2, 0, 1, 0),
+    Scenario('speaker-owner-typed-stop-cancelled', 'testSpeakerOwnerTypedStopCleanStatusOwnsOnlyLiveParticipants', 0, 2, 0, 1, 0),
+    Scenario('speaker-owner-unresolved-provider', 'testSpeakerOwnerUnresolvedProviderRefusesSpeechAndControl', 2, 1, 0),
 )
 SELECTORS = tuple(dict.fromkeys(CLASS + '/' + row.method for row in SCENARIOS))
 FORBIDDEN_COUNTERS = (
@@ -52,11 +83,11 @@ FORBIDDEN_COUNTERS = (
 RECEIPT_FIELDS = frozenset((*FORBIDDEN_COUNTERS, 'outputVolumeReads', 'inputCounterReads', 'refusedCaptureStarts',
     'syntheticCues', 'teardownDismissals', 'startedRoots', 'sinkRoots', 'staticCueRequests', 'staticCues',
     'speakerOwnerInvocations', 'fakeSelectorCalls', 'pendingSelectorContinuations', 'startCueRequests',
-    'playedFakeCues', 'executed', 'bodyThrew'))
+    'playedFakeCues', 'executed', 'bodyThrew', 'relayStatusCalls', 'relayStopCalls', 'nativeRouteCalls', 'nativeOutputWrites'))
 SOURCE_PATHS = (
     'Sources/GateModel.swift', 'Sources/CommandFixtureProfile.swift',
     'Tests/AgentControlIntegration/CommandRegressionIntegrationTests.swift',
-    'Sources/SpeakerOutput.swift', 'Sources/CommandRepetition.swift', 'Sources/SpokenCommandJournal.swift',
+    'Sources/SpeakerOutput.swift', 'Sources/NativeOutputRouting.swift', 'Sources/CommandRepetition.swift', 'Sources/SpokenCommandJournal.swift',
     'Sources/SpeechContinuity.swift', 'Sources/FeedbackSounds.swift',
     'scripts/command-test-product.py', 'scripts/speaker-owner-regressions.py',
     'scripts/test-speaker-owner-regressions.sh',
@@ -76,8 +107,9 @@ def require(condition: bool, message: str) -> None:
 def validate_receipts(payloads: dict[str, object]) -> dict[str, object]:
     """Require actual owner calls, per-participant start/cue and complete isolation. — GPT-6.1 Sol"""
     require(type(payloads) is dict and set(payloads) == {row.identifier for row in SCENARIOS},
-            'Exactly the eight declared scenario receipts are required')
-    totals = dict(selectorCalls=0, startedRoots=0, startCueRequests=0, playedFakeCues=0, sinkRoots=0)
+            'Exactly the declared scenario receipts are required')
+    totals = dict(selectorCalls=0, startedRoots=0, startCueRequests=0, playedFakeCues=0, sinkRoots=0,
+                  relayStatusCalls=0, relayStopCalls=0, nativeRouteCalls=0, nativeOutputWrites=0)
     rows: dict[str, dict[str, int]] = {}
     for scenario in SCENARIOS:
         raw = payloads[scenario.identifier]
@@ -92,10 +124,16 @@ def validate_receipts(payloads: dict[str, object]) -> dict[str, object]:
         require(raw['startedRoots'] == raw['startCueRequests'] == raw['playedFakeCues'] == scenario.started_roots,
                 scenario.identifier + ': a participant start or start cue is missing/duplicated')
         require(raw['sinkRoots'] == scenario.sink_roots, scenario.identifier + ': unexpected sink ownership')
-        # These six methods do not drive the old four-method restart probes.
+        require(raw['relayStatusCalls'] == scenario.relay_status and raw['relayStopCalls'] == scenario.relay_stops,
+                scenario.identifier + ': the relay departure did not make exactly its declared status/Stop calls')
+        require(raw['nativeRouteCalls'] == scenario.native_routes and raw['nativeOutputWrites'] == scenario.native_writes,
+                scenario.identifier + ': the injected native router did not make exactly its declared calls/writes')
+        # These methods do not drive the old four-method restart probes.
         # refusedCaptureStarts is visible/type-checked, with no invented >=3 rule.
         measured = dict(selectorCalls=raw['fakeSelectorCalls'], startedRoots=raw['startedRoots'],
-                        startCueRequests=raw['startCueRequests'], playedFakeCues=raw['playedFakeCues'], sinkRoots=raw['sinkRoots'])
+                        startCueRequests=raw['startCueRequests'], playedFakeCues=raw['playedFakeCues'], sinkRoots=raw['sinkRoots'],
+                        relayStatusCalls=raw['relayStatusCalls'], relayStopCalls=raw['relayStopCalls'],
+                        nativeRouteCalls=raw['nativeRouteCalls'], nativeOutputWrites=raw['nativeOutputWrites'])
         rows[scenario.identifier] = measured
         for key in totals:
             totals[key] += measured[key]
@@ -107,7 +145,7 @@ def mutation_proof(payloads: dict[str, object]) -> int:
     """The SAME validator must reject fixed corruptions of actual read receipts. — GPT-6.1 Sol"""
     validate_receipts(payloads)
     refused = 0
-    for mutation in ('host-effect', 'missing-key', 'wrong-start', 'wrong-selector-count'):
+    for mutation in ('host-effect', 'missing-key', 'wrong-start', 'wrong-selector-count', 'extra-relay-stop', 'extra-native-write'):
         broken = copy.deepcopy(payloads)
         row = broken[SCENARIOS[0].identifier]
         if mutation == 'host-effect':
@@ -118,6 +156,10 @@ def mutation_proof(payloads: dict[str, object]) -> int:
             row['startedRoots'] += 1
         elif mutation == 'wrong-selector-count':
             row['fakeSelectorCalls'] += 1
+        elif mutation == 'extra-relay-stop':
+            row['relayStopCalls'] += 1
+        elif mutation == 'extra-native-write':
+            row['nativeOutputWrites'] += 1
         else:
             raise AssertionError('Unowned mutation')
         try:
@@ -148,7 +190,7 @@ def validate_log(log: str) -> None:
             passed[name] += 1
         else:
             raise ValueError('A selected XCTest method did not pass')
-    require(all(started[name] == passed[name] == 1 for name in expected), 'Each of the six exact methods must start and pass once')
+    require(all(started[name] == passed[name] == 1 for name in expected), 'Each exact declared method must start and pass once')
 
 
 def real_owned(path: Path, *, directory: bool = False, private: bool = False) -> None:
@@ -224,7 +266,7 @@ def read_receipts(profile: Path) -> dict[str, object]:
     real_owned(marker, private=True)
     expected = {receipt_path(profile, row) for row in SCENARIOS}
     actual = set(profile.glob(RECEIPT_PREFIX + '-speaker-owner-*.json'))
-    require(actual == expected, 'All eight fresh scenario receipt files, and no extra scenario, are required')
+    require(actual == expected, 'All declared fresh scenario receipt files, and no extra scenario, are required')
     result = {}
     for row in SCENARIOS:
         file = receipt_path(profile, row)

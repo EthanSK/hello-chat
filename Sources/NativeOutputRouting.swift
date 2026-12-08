@@ -28,7 +28,10 @@ struct NativeOutputRouting {
     init(hardware: Hardware = .native, now: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }) {
         self.hardware = hardware; self.now = now
     }
-    func switchTo(_ name: String, dispatchBefore: Double? = nil) -> SpeakerSwitchOutcome {
+    // `gate` (speaker owner, review r2 follow-up) is admitted after every device read, right
+    // before the one write, and before claiming an already-selected output as Confirmed. A
+    // request cancelled while devices were being listed therefore writes nothing. — Claude Opus 5.5
+    func switchTo(_ name: String, dispatchBefore: Double? = nil, gate: SpeakerLaunchGate? = nil) -> SpeakerSwitchOutcome {
         var attempted = false
         do {
             guard dispatchBefore.map({ $0.isFinite && now() <= $0 }) != false else {
@@ -40,6 +43,11 @@ struct NativeOutputRouting {
             }
             let before = try hardware.snapshot()
             if before.output == Identity(id: target.id, uid: target.uid) {
+                // No write is needed, but a cancelled request must not be reported Confirmed.
+                if let gate, !gate.admit() { return .failure("The speaker request expired.", beforeDispatch: true) }
+                // Nothing is written, so only the participants live at this check own the
+                // Confirmed result (review r3, F2). — Claude Opus 5.5
+                gate?.observed()
                 return .init(phase: .confirmed, message: "Mac output already uses \(name).")
             }
             // Device IDs can be reused after a disconnect. Freeze the UID too;
@@ -51,7 +59,9 @@ struct NativeOutputRouting {
             guard dispatchBefore.map({ $0.isFinite && now() <= $0 }) != false else {
                 return .failure("The speaker request expired.", beforeDispatch: true)
             }
+            if let gate, !gate.admit() { return .failure("The speaker request expired.", beforeDispatch: true) }
             attempted = true
+            gate?.started()
             try hardware.setOutput(target) // One write to ordinary default output only.
             let after = try hardware.snapshot()
             guard after.output == Identity(id: target.id, uid: target.uid) else {

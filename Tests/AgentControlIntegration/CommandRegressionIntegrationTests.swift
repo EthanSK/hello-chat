@@ -599,6 +599,79 @@ import XCTest
         func set(_ value: Double) { lock.lock(); self.value = value; lock.unlock() }
     }
 
+    // Review r1/r2 (8 December 2026): the injected relay port for the real Headset departure now
+    // running inside the owner. It records argv only and never launches anything. A gated call
+    // blocks its detached caller until the test releases it, so End can land during status or
+    // Stop. Close releases every gate, so a failing assertion cannot strand teardown.
+    // — Claude Opus 5.5
+    private final class SpeakerRelayProbe: @unchecked Sendable {
+        static let running = #"{"ok":true,"state":"running","running":true,"busy":false,"ownsMonitorMute":true,"muteMonitors":true}"#
+        static let stopped = #"{"ok":true,"state":"stopped","running":false,"busy":false,"ownsMonitorMute":false}"#
+        private let lock = NSLock()
+        private var calls: [[String]] = []
+        private var answers: [String]
+        private var gates: [Int: (arrived: XCTestExpectation, release: DispatchSemaphore)] = [:]
+        private var closed = false
+        init(_ answers: [String]) { self.answers = answers }
+        func gate(_ call: Int, _ arrived: XCTestExpectation) {
+            lock.lock(); gates[call] = (arrived, DispatchSemaphore(value: 0)); lock.unlock()
+        }
+        func release(_ call: Int) { lock.lock(); let gate = gates[call]; lock.unlock(); gate?.release.signal() }
+        var transport: SpeakerModeTransport {
+            SpeakerModeTransport { [self] _, arguments, launch, _ in
+                // Like the real runner: last live check at launch; a refused launch runs nothing and
+                // isn't counted. The launch is recorded as it starts, before the scripted wait.
+                guard launch.admit() else { return .expired }
+                launch.started()
+                lock.lock()
+                calls.append(arguments)
+                let gate = gates[calls.count], isClosed = closed
+                let answer = answers.isEmpty ? nil : answers.removeFirst()
+                lock.unlock()
+                if let gate { gate.arrived.fulfill(); if !isClosed { gate.release.wait() } }
+                // Running out of scripted answers is a refusal the scenario's counts will expose.
+                return answer.map { .exited(status: 0, output: Data($0.utf8)) } ?? .notExecutable
+            }
+        }
+        func close() { lock.lock(); closed = true; let all = gates.values.map(\.release); lock.unlock(); all.forEach { $0.signal() } }
+        var snapshot: [[String]] { lock.lock(); defer { lock.unlock() }; return calls }
+        var statusCalls: Int { snapshot.filter { $0 == SpeakerModeProvider.statusArguments }.count }
+        var stopCalls: Int { snapshot.filter { $0 == SpeakerModeProvider.stopArguments }.count }
+    }
+
+    // Review r3 (F2, 8 December 2026): fake CoreAudio devices for the REAL NativeOutputRouting at
+    // the owner, so a no-write "already uses" success is observed exactly as in production. Three
+    // fixture outputs; `current` is the Mac output. Writes are counted, never performed. The first
+    // device read can be held until the test releases it, so participants can expire or be
+    // cancelled during the router's reads. Close releases it. — Claude Opus 5.5
+    private final class SpeakerNativeProbe: @unchecked Sendable {
+        private static let all = ["alpha", "beta", "gamma"].enumerated().map { index, name in
+            NativeOutputRouting.Device(id: UInt32(900 + index), uid: "fixture-" + name, name: "Fixture output " + name)
+        }
+        private let lock = NSLock()
+        private var current: NativeOutputRouting.Device
+        private var writeCount = 0, readCount = 0
+        private var hold: (arrived: XCTestExpectation, release: DispatchSemaphore)?
+        private var closed = false
+        init(current name: String) { current = Self.all.first { $0.name == name }! }
+        func holdFirstRead(_ arrived: XCTestExpectation) { lock.lock(); hold = (arrived, DispatchSemaphore(value: 0)); lock.unlock() }
+        func release() { lock.lock(); let held = hold; lock.unlock(); held?.release.signal() }
+        func close() { lock.lock(); closed = true; let held = hold; lock.unlock(); held?.release.signal() }
+        var hardware: NativeOutputRouting.Hardware {
+            .init(devices: { [self] in
+                lock.lock(); readCount += 1; let held = readCount == 1 ? hold : nil, isClosed = closed; lock.unlock()
+                if let held { held.arrived.fulfill(); if !isClosed { held.release.wait() } }
+                return Self.all
+            }, snapshot: { [self] in
+                lock.lock(); defer { lock.unlock() }
+                return .init(output: .init(id: current.id, uid: current.uid), input: nil, alerts: nil)
+            }, setOutput: { [self] device in lock.lock(); writeCount += 1; current = device; lock.unlock() })
+        }
+        var writes: Int { lock.lock(); defer { lock.unlock() }; return writeCount }
+        func changeFixtureOutputToGamma() { lock.lock(); defer { lock.unlock() }; current = Self.all[2] }
+        var fakeUID: String { lock.lock(); defer { lock.unlock() }; return current.uid }
+    }
+
     @MainActor private final class SpeakerOwnerRunning {
         private(set) var values: [String] = []
         private var observer: AnyCancellable?
@@ -615,7 +688,7 @@ import XCTest
         private var text = "", timings: Spans = []
         private var audio = 1.0, first = true
         func say(_ phrase: String, row: Row, action: String = HomeCommand.speakerOutput.id,
-                 deadline: Double? = nil, expired: Bool = false, reset: Bool = false) throws -> UUID {
+                 deadline: Double? = nil, expired: Bool = false, reset: Bool = false, streaming: Bool = false) throws -> UUID {
             if reset { text = ""; timings = [] }
             let path = row.directory.appendingPathComponent("CommandReceipts/recent.json")
             let prior = (try? JSONDecoder().decode([SpokenCommandJournal.Entry].self, from: Data(contentsOf: path))) ?? []
@@ -626,7 +699,7 @@ import XCTest
                 timings.append((word, audio, audio + 0.1)); audio += 0.15
             }
             let now = Diagnostics.now
-            XCTAssertTrue(row.model.commandFixtureFrame(text, reset: first || reset, timings: timings, finalized: true,
+            XCTAssertTrue(row.model.commandFixtureFrame(text, reset: first || reset, timings: timings, finalized: !streaming,
                 capturedAt: expired ? now - 30 : now, inputAudioTime: timings.last?.end,
                 liveDeadline: expired ? now - 20 : (deadline ?? now + 600)))
             first = false
@@ -637,6 +710,19 @@ import XCTest
         func republish(row: Row) {
             XCTAssertTrue(row.model.commandFixtureFrame(text, timings: timings, finalized: true,
                 capturedAt: Diagnostics.now, inputAudioTime: timings.last?.end, liveDeadline: Diagnostics.now + 600))
+        }
+        // Review r3 (F4): words that must NOT create a speaker receipt (speaker commands are off).
+        func hear(_ phrase: String, row: Row, reset: Bool = false) {
+            if reset { text = ""; timings = [] }
+            if !text.isEmpty { text += " " }
+            text += phrase
+            for word in PhraseMatcher.words(phrase) {
+                timings.append((word, audio, audio + 0.1)); audio += 0.15
+            }
+            let now = Diagnostics.now
+            XCTAssertTrue(row.model.commandFixtureFrame(text, reset: first || reset, timings: timings, finalized: true,
+                capturedAt: now, inputAudioTime: timings.last?.end, liveDeadline: now + 600))
+            first = false
         }
     }
 
@@ -683,7 +769,11 @@ import XCTest
     // effect checks. The only new positive counter is the explicitly injected selector; a physical
     // routing/helper/script fallback remains an unconditional refusal. Always drain before teardown.
     // — GPT-6.1 Sol
-    private func withSpeakerOwner(_ id: String, calls expectedCalls: Int,
+    // `native` (review r3, F2) finishes the owner with the real router on fake devices instead of
+    // the injected selector. `preset` (review r3, F4) is written as the raw saved list before the
+    // model is constructed, so a list the editor would refuse to save can still be loaded.
+    private func withSpeakerOwner(_ id: String, calls expectedCalls: Int, relay: SpeakerRelayProbe? = nil,
+        native: SpeakerNativeProbe? = nil, preset: SpeakerOutputSettings? = nil,
         constructionProbe: (@MainActor (CommandFixtureDependencies, CommandFixtureConstruction, CommandFixtureProfile) throws -> Void)? = nil,
         _ body: @MainActor (Row, SpeakerOwnerProbe, [XCTestExpectation], SpeakerOwnerSpeech, SpeakerOwnerRunning, Runs) async throws -> Void) async throws {
         guard let profile = try regressionProfile() else { return }
@@ -693,16 +783,20 @@ import XCTest
         let probe = SpeakerOwnerProbe(arrivals: arrivals), runs = Runs()
         let execution = CommandFixtureExecution.speakerOutputOwner(select: { output, command, deadline in
             await probe.select(output, command: command, dispatchBefore: deadline)
-        })
+        }, transport: relay?.transport, nativeRoute: native.map { SpeakerFixtureRouter($0.hardware) })
         let row = try makeRow(id, profile: profile, execution: execution, soundEffects: true,
+            preparePreferences: { preset?.save() },
             constructionProbe: { dependencies, construction in try constructionProbe?(dependencies, construction, profile) },
             sink: runs.record)
         let running = SpeakerOwnerRunning(row.model), speech = SpeakerOwnerSpeech()
         var caught: Error?
         do {
-            XCTAssertTrue(row.model.saveSpeakerOutputSettings(speakerOwnerSettings()))
+            if let preset { XCTAssertEqual(row.model.speakerOutputSettings, preset, "The raw saved list loads unchanged") }
+            else { XCTAssertTrue(row.model.saveSpeakerOutputSettings(speakerOwnerSettings())) }
             try await body(row, probe, arrivals, speech, running, runs)
         } catch { caught = error }
+        relay?.close()
+        native?.close()
         await probe.close()
         await awaitSpeakerOwnerIdle(row)
         let pending = await probe.pendingCount
@@ -726,6 +820,11 @@ import XCTest
         receipt["speakerOwnerInvocations"] = row.boundary.speakerOwnerInvocations
         receipt["fakeSelectorCalls"] = calls.count
         receipt["pendingSelectorContinuations"] = pending
+        receipt["relayStatusCalls"] = relay?.statusCalls ?? 0
+        receipt["relayStopCalls"] = relay?.stopCalls ?? 0
+        receipt["nativeRouteCalls"] = row.boundary.speakerOwnerNativeRoutes
+        receipt["nativeOutputWrites"] = native?.writes ?? 0
+        if native == nil { XCTAssertEqual(row.boundary.speakerOwnerNativeRoutes, 0, "Only an injected router finishes natively") }
         receipt["teardownResidue"] = teardown.residue
         receipt["startedRoots"] = row.boundary.lifecycle.filter { $0.event == "start" }.count
         receipt["startCueRequests"] = row.boundary.startCues.count
@@ -909,6 +1008,415 @@ import XCTest
             XCTAssertEqual(running.count, 2)
             await self.completeSpeakerOwner(probe, 1, .init(phase: .confirmed, message: "Fixture confirmed."))
             await self.awaitSpeakerOwnerIdle(row)
+        }
+    }
+
+    // Review r1/r2 (8 December 2026): the real Headset relay departure at the actual GateModel
+    // owner, with an injected relay port. Alpha is the bound Headset; Beta and Gamma are ordinary
+    // rows with no command. Nothing launches a relayctl, a helper or a route. — Claude Opus 5.5
+    private var relayStart: SpeakerDestinationCommand {
+        SpeakerDestinationCommand(executable: "/fixture/relayctl", arguments: ["start", "--prepare-source", "--mute-monitors"],
+                                  expectedState: "running", thenSelectOutput: false, provider: SpeakerModeProvider.scarlettRelayV1.rawValue)
+    }
+
+    func testSpeakerOwnerRelayStopsBeforeOneOrdinarySelection() async throws {
+        let relay = SpeakerRelayProbe([SpeakerRelayProbe.running, SpeakerRelayProbe.stopped])
+        try await withSpeakerOwner("speaker-owner-relay-departure", calls: 2, relay: relay) { row, probe, arrivals, speech, running, _ in
+            XCTAssertTrue(row.model.saveSpeakerOutputSettings(self.speakerOwnerSettings(self.relayStart)))
+            let computer = try speech.say("Switch audio Beta fixture", row: row)
+            await self.fulfillment(of: [arrivals[0]], timeout: 3)
+            XCTAssertEqual(relay.snapshot, [["status"], ["stop"]], "Status then exactly one Stop before the ordinary selection")
+            var calls = await probe.snapshot()
+            XCTAssertEqual(calls.first?.output, "Fixture output beta")
+            XCTAssertNil(calls.first?.command, "The ordinary row stays command-free")
+            XCTAssertNil(calls.first?.dispatchBefore, "The Stop was the first effect, so the route carries no capture age")
+            await self.completeSpeakerOwner(probe, 0, .init(phase: .confirmed, message: "Fixture confirmed."))
+            await self.awaitSpeakerOwnerIdle(row)
+            XCTAssertEqual(try self.speakerOwnerEntry(computer, row: row).phase, .confirmed)
+            XCTAssertEqual(row.model.speakerOutputStatus, "Stopped Scarlett to Headset Relay. Fixture confirmed.")
+            // Selecting the Headset itself keeps its relay: no status, no Stop, its Start reaches the edge.
+            let headset = try speech.say("Switch audio Alpha fixture", row: row)
+            await self.fulfillment(of: [arrivals[1]], timeout: 3)
+            XCTAssertEqual(relay.snapshot.count, 2)
+            calls = await probe.snapshot()
+            XCTAssertEqual(calls.last?.command, self.relayStart)
+            await self.completeSpeakerOwner(probe, 1, .init(phase: .confirmed, message: "Fixture confirmed."))
+            await self.awaitSpeakerOwnerIdle(row)
+            XCTAssertEqual(try self.speakerOwnerEntry(headset, row: row).phase, .confirmed)
+            for root in [computer, headset] { self.assertSpeakerParticipant(root, row: row, started: true) }
+            XCTAssertEqual(row.ledger.cues, ["SpeakerOutput", "SpeakerOutput"], "One start cue per request, no success cue")
+            XCTAssertEqual(running.count, 2)
+        }
+    }
+
+    // End (the engine's real cancelPending) while the status read is blocked: zero effects, for a
+    // running answer and for a cleanly stopped one.
+    func testSpeakerOwnerRelayCancelledDuringStatusChangesNothing() async throws {
+        for answer in [SpeakerRelayProbe.running, SpeakerRelayProbe.stopped] {
+            let relay = SpeakerRelayProbe([answer])
+            let id = answer == SpeakerRelayProbe.running ? "speaker-owner-relay-cancel-running" : "speaker-owner-relay-cancel-stopped"
+            try await withSpeakerOwner(id, calls: 0, relay: relay) { row, probe, _, speech, _, _ in
+                XCTAssertTrue(row.model.saveSpeakerOutputSettings(self.speakerOwnerSettings(self.relayStart)))
+                let statusArrived = self.expectation(description: "status is running")
+                relay.gate(1, statusArrived)
+                let computer = try speech.say("Switch audio Beta fixture", row: row)
+                await self.fulfillment(of: [statusArrived], timeout: 3)
+                row.engine.cancelPending()
+                relay.release(1)
+                await self.awaitSpeakerOwnerIdle(row)
+                XCTAssertEqual(relay.snapshot, [["status"]], "No Stop after cancellation")
+                await self.assertSpeakerOwnerCount(probe, 0)
+                XCTAssertEqual(try self.speakerOwnerEntry(computer, row: row).phase, .superseded)
+                XCTAssertEqual(row.model.speakerOutputStatus, SpeakerSwitchText.ended)
+                self.assertSpeakerParticipant(computer, row: row, started: true)
+                XCTAssertEqual(row.ledger.cues, ["SpeakerOutput"])
+            }
+        }
+    }
+
+    // Turning the command off (its real cancelPending(command:)) while the Stop runs: the relay is
+    // stopped, nothing is selected, and the result says exactly that.
+    func testSpeakerOwnerRelayCancelledAfterStopIsTruthful() async throws {
+        let relay = SpeakerRelayProbe([SpeakerRelayProbe.running, SpeakerRelayProbe.stopped])
+        try await withSpeakerOwner("speaker-owner-relay-cancel-after-stop", calls: 0, relay: relay) { row, probe, _, speech, _, _ in
+            XCTAssertTrue(row.model.saveSpeakerOutputSettings(self.speakerOwnerSettings(self.relayStart)))
+            let stopArrived = self.expectation(description: "Stop is running")
+            relay.gate(2, stopArrived)
+            let computer = try speech.say("Switch audio Beta fixture", row: row)
+            await self.fulfillment(of: [stopArrived], timeout: 3)
+            row.engine.cancelPending(command: HomeCommand.speakerOutput.id)
+            relay.release(2)
+            await self.awaitSpeakerOwnerIdle(row)
+            XCTAssertEqual(relay.snapshot, [["status"], ["stop"]])
+            await self.assertSpeakerOwnerCount(probe, 0)
+            XCTAssertEqual(try self.speakerOwnerEntry(computer, row: row).phase, .unknown, "A Stop ran, so the result is never Confirmed or before-dispatch")
+            XCTAssertEqual(row.model.speakerOutputStatus, SpeakerSwitchText.endedAfterStop(["Scarlett to Headset Relay"]))
+            XCTAssertEqual(row.ledger.cues, ["SpeakerOutput"])
+        }
+    }
+
+    // The original contributor expires while status is blocked; a matching request joins in
+    // flight and carries the Stop and selection alone. The expired one is never Confirmed.
+    func testSpeakerOwnerRelayJoinCarriesWhileExpiredContributorDoesNot() async throws {
+        let relay = SpeakerRelayProbe([SpeakerRelayProbe.running, SpeakerRelayProbe.stopped])
+        try await withSpeakerOwner("speaker-owner-relay-join-expired", calls: 1, relay: relay) { row, probe, arrivals, speech, running, _ in
+            let clock = SpeakerOwnerClock(); row.engine.clock = clock.read
+            XCTAssertTrue(row.model.saveSpeakerOutputSettings(self.speakerOwnerSettings(self.relayStart)))
+            let statusArrived = self.expectation(description: "status is running")
+            relay.gate(1, statusArrived)
+            let deadline = Diagnostics.now + 30
+            let original = try speech.say("Switch audio Beta fixture", row: row, deadline: deadline)
+            await self.fulfillment(of: [statusArrived], timeout: 3)
+            let joiner = try speech.say("Switch audio Beta fixture", row: row)
+            XCTAssertEqual(running.count, 2, "The matching in-flight request joins as an attempt")
+            clock.set(deadline + 1)
+            relay.release(1)
+            await self.fulfillment(of: [arrivals[0]], timeout: 3)
+            XCTAssertEqual(relay.snapshot, [["status"], ["stop"]])
+            await self.completeSpeakerOwner(probe, 0, .init(phase: .confirmed, message: "Fixture confirmed."))
+            await self.awaitSpeakerOwnerIdle(row)
+            XCTAssertEqual(try self.speakerOwnerEntry(joiner, row: row).phase, .confirmed)
+            XCTAssertEqual(try self.speakerOwnerEntry(original, row: row).phase, .superseded, "An expired contributor never inherits the later result")
+            for root in [original, joiner] { self.assertSpeakerParticipant(root, row: row, started: true) }
+        }
+    }
+
+    // A Beta request admitted before the Headset was bound is in flight; Beta is requested again
+    // after binding. The plans differ, so the second never joins the first: it runs its own
+    // departure afterwards.
+    func testSpeakerOwnerRelayChangedPlanNeverJoins() async throws {
+        let relay = SpeakerRelayProbe([SpeakerRelayProbe.running, SpeakerRelayProbe.stopped])
+        try await withSpeakerOwner("speaker-owner-relay-plan-change", calls: 2, relay: relay) { row, probe, arrivals, speech, running, _ in
+            let first = try speech.say("Switch audio Beta fixture", row: row)
+            await self.fulfillment(of: [arrivals[0]], timeout: 3)
+            XCTAssertTrue(relay.snapshot.isEmpty, "Nothing was bound when the first request was admitted")
+            XCTAssertTrue(row.model.saveSpeakerOutputSettings(self.speakerOwnerSettings(self.relayStart)))
+            // A new utterance after the settings change, as in the changed-action test: the earlier
+            // words must not be re-read as another request.
+            let second = try speech.say("Switch audio Beta fixture", row: row, reset: true)
+            self.assertSpeakerParticipant(second, row: row, started: false)
+            XCTAssertEqual(running.count, 1, "A changed plan waits instead of joining")
+            await self.completeSpeakerOwner(probe, 0, .init(phase: .confirmed, message: "Fixture confirmed."))
+            await self.fulfillment(of: [arrivals[1]], timeout: 3)
+            XCTAssertEqual(relay.snapshot, [["status"], ["stop"]], "The bound request runs its own departure")
+            XCTAssertEqual(try self.speakerOwnerEntry(first, row: row).phase, .confirmed)
+            XCTAssertEqual(try self.speakerOwnerEntry(second, row: row).phase, .attempted)
+            await self.completeSpeakerOwner(probe, 1, .init(phase: .confirmed, message: "Fixture confirmed."))
+            await self.awaitSpeakerOwnerIdle(row)
+            XCTAssertEqual(try self.speakerOwnerEntry(second, row: row).phase, .confirmed)
+            for root in [first, second] { self.assertSpeakerParticipant(root, row: row, started: true) }
+            XCTAssertEqual(row.ledger.cues, ["SpeakerOutput", "SpeakerOutput"])
+            XCTAssertEqual(running.count, 2)
+        }
+    }
+
+    // Agent Control shares the same owner edge and departure.
+    func testSpeakerOwnerRelayControlUsesTheSameDeparture() async throws {
+        let relay = SpeakerRelayProbe([SpeakerRelayProbe.running, SpeakerRelayProbe.stopped])
+        try await withSpeakerOwner("speaker-owner-relay-control", calls: 1, relay: relay) { row, probe, arrivals, _, running, _ in
+            XCTAssertTrue(row.model.saveSpeakerOutputSettings(self.speakerOwnerSettings(self.relayStart)))
+            let model = row.model
+            let result = Task { @MainActor in await model.selectSpeakerOutputFromControl("Fixture output beta", dispatchBefore: Diagnostics.now + 600) }
+            await self.fulfillment(of: [arrivals[0]], timeout: 3)
+            XCTAssertEqual(relay.snapshot, [["status"], ["stop"]])
+            await self.completeSpeakerOwner(probe, 0, .init(phase: .confirmed, message: "Fixture confirmed."))
+            let outcome = await result.value
+            XCTAssertEqual(outcome.phase, .confirmed)
+            XCTAssertEqual(outcome.message, "Stopped Scarlett to Headset Relay. Fixture confirmed.")
+            XCTAssertEqual(running.count, 0, "No spoken root")
+            XCTAssertTrue(row.ledger.cues.isEmpty)
+        }
+    }
+
+    // Review r3 (F1, 8 December 2026): after a failed Headset Start the relay reports a fully known
+    // idle error. The next ordinary switch takes ONE Stop with the full stopped acknowledgement,
+    // then routes. The same error while the relay still owns the monitor mute stays refused, with
+    // no Stop. — Claude Opus 5.5
+    private static let relayIdleError =
+        #"{"ok":true,"state":"error","running":false,"busy":false,"ownsMonitorMute":false,"message":"EPOS output did not start sending audio"}"#
+
+    func testSpeakerOwnerRelayFailedStartRecoversOnce() async throws {
+        for ownsMute in [false, true] {
+            let status = ownsMute ? Self.relayIdleError.replacingOccurrences(of: #""ownsMonitorMute":false"#, with: #""ownsMonitorMute":true"#)
+                                  : Self.relayIdleError
+            let relay = SpeakerRelayProbe(ownsMute ? [status] : [status, SpeakerRelayProbe.stopped])
+            let id = ownsMute ? "speaker-owner-relay-error-owned-mute" : "speaker-owner-relay-error-recovers"
+            try await withSpeakerOwner(id, calls: ownsMute ? 0 : 1, relay: relay) { row, probe, arrivals, speech, running, _ in
+                XCTAssertTrue(row.model.saveSpeakerOutputSettings(self.speakerOwnerSettings(self.relayStart)))
+                let kitchen = try speech.say("Switch audio Beta fixture", row: row)
+                if !ownsMute {
+                    await self.fulfillment(of: [arrivals[0]], timeout: 3)
+                    XCTAssertEqual(relay.snapshot, [["status"], ["stop"]], "One Stop clears the failed Start before the selection")
+                    let calls = await probe.snapshot()
+                    XCTAssertNil(calls.first?.dispatchBefore, "The Stop was the first effect")
+                    await self.completeSpeakerOwner(probe, 0, .init(phase: .confirmed, message: "Fixture confirmed."))
+                }
+                await self.awaitSpeakerOwnerIdle(row)
+                if ownsMute {
+                    XCTAssertEqual(relay.snapshot, [["status"]], "An error that owns the monitor mute is never stopped blindly")
+                    XCTAssertEqual(try self.speakerOwnerEntry(kitchen, row: row).phase, .failedBeforeDispatch)
+                    XCTAssertEqual(row.model.speakerOutputStatus,
+                                   SpeakerSwitchText.relayDetail("Scarlett to Headset Relay", "EPOS output did not start sending audio"))
+                } else {
+                    XCTAssertEqual(try self.speakerOwnerEntry(kitchen, row: row).phase, .confirmed)
+                    XCTAssertEqual(row.model.speakerOutputStatus, "Stopped Scarlett to Headset Relay. Fixture confirmed.")
+                }
+                self.assertSpeakerParticipant(kitchen, row: row, started: true)
+                XCTAssertEqual(row.ledger.cues, ["SpeakerOutput"])
+                XCTAssertEqual(running.count, 1)
+            }
+        }
+    }
+
+    // The same measured command may grow a count while ASR is revising it. A successful
+    // read alone must not retire the first physical write's deadline. — GPT-6.2 Astra
+    func testSpeakerOwnerFirstWriteDeadlineAfterNoChange() async throws {
+        for wroteFirst in [false, true] {
+            let kind = wroteFirst ? "launched" : "observed"
+            let native = SpeakerNativeProbe(current: wroteFirst ? "Fixture output alpha" : "Fixture output beta")
+            try await withSpeakerOwner("speaker-owner-expiry-" + kind, calls: 0, native: native) { row, _, _, speech, running, _ in
+                let clock = SpeakerOwnerClock()
+                row.engine.clock = clock.read
+                let arrived = self.expectation(description: "First device read is held")
+                native.holdFirstRead(arrived)
+                let horizon = Diagnostics.now + 30
+                let root = try speech.say("Switch audio Beta fixture", row: row, deadline: horizon, streaming: true)
+                await self.fulfillment(of: [arrived], timeout: 3)
+                // Test-only enumeration of privately held step IDs. Read the actual scheduler's
+                // permission through its existing getter, without changing production code.
+                let all = try XCTUnwrap(Mirror(reflecting: row.engine).children.first { $0.label == "steps" }?.value as? [UUID: Any])
+                let ids = all.keys.filter { row.engine.root(for: $0) == root }
+                XCTAssertEqual(ids.count, 1)
+                let step = try XCTUnwrap(ids.first)
+                let permission = try XCTUnwrap(row.engine.dispatchPermission(for: step))
+                let deadline = try XCTUnwrap(permission.deadline)
+                XCTAssertTrue(permission.permits())
+                print("WITNESS before kind=\(kind) root=\(root) step=\(step) now=\(clock.read()) admittedDeadline=\(deadline) frameDeadline=\(horizon) writes=\(native.writes)")
+                native.release()
+                await self.awaitSpeakerOwnerIdle(row)
+                let initial = try self.speakerOwnerEntry(root, row: row)
+                print("WITNESS afterFirst kind=\(kind) root=\(root) phase=\(initial.phase) requested=\(String(describing: initial.requestedCount)) completed=\(String(describing: initial.completedCount)) expiry=\(String(describing: permission.deadline)) writes=\(native.writes) routes=\(row.boundary.speakerOwnerNativeRoutes) target=\(native.fakeUID)")
+                XCTAssertEqual(initial.phase, .confirmed)
+                XCTAssertEqual(native.writes, wroteFirst ? 1 : 0)
+                XCTAssertEqual(native.fakeUID, "fixture-beta")
+                XCTAssertEqual(permission.deadline, wroteFirst ? nil : deadline, "Only a real launch retires the first-write deadline")
+                clock.set(deadline + 1)
+                native.changeFixtureOutputToGamma()
+                print("WITNESS revised kind=\(kind) root=\(root) now=\(clock.read()) permits=\(permission.permits()) target=\(native.fakeUID) append=two-times")
+                XCTAssertEqual(permission.permits(), wroteFirst, "A read cannot authorize a later first physical write")
+                speech.hear("two times", row: row)
+                let end = Diagnostics.now + 3
+                while row.engine.hasPendingWork && Diagnostics.now < end { await Task.yield() }
+                await self.awaitSpeakerOwnerIdle(row)
+                let final = try self.speakerOwnerEntry(root, row: row)
+                print("WITNESS final kind=\(kind) root=\(root) phase=\(final.phase) requested=\(String(describing: final.requestedCount)) completed=\(String(describing: final.completedCount)) starts=\(running.count) writes=\(native.writes) routes=\(row.boundary.speakerOwnerNativeRoutes) target=\(native.fakeUID) pending=\(row.engine.hasPendingWork)")
+                XCTAssertFalse(row.engine.hasPendingWork)
+                XCTAssertEqual(row.boundary.lifecycle.filter { $0.event == "start" }.count, 1, "Same measured occurrence retains exactly one start")
+                XCTAssertEqual(row.boundary.startCues.count, 1, "A count revision cannot request a second start cue")
+                XCTAssertEqual(row.ledger.cues.count, 1, "The fake cue player confirms exactly one start cue")
+                XCTAssertEqual(final.requestedCount, 2, "The same spoken receipt gained a trailing count")
+                XCTAssertEqual(final.completedCount, wroteFirst ? 2 : 1, "Expired no-op must not complete a first write")
+                XCTAssertEqual(native.writes, wroteFirst ? 2 : 0, "Never overwrite a changed output after only an expired no-op")
+                XCTAssertEqual(native.fakeUID, wroteFirst ? "fixture-beta" : "fixture-gamma")
+            }
+        }
+    }
+
+    // Review r3 (F2): a success with no write ("Mac output already uses …") belongs only to the
+    // participants live at the router's final check. The REAL NativeOutputRouting runs on fake
+    // devices, with Beta already the Mac output; its first device read is held while the second
+    // participant joins. Each variant asserts per-receipt phases, zero writes, one router call and
+    // no Stop. "counted": the excluded participant asked for "two times"; superseding it means its
+    // count never starts a second selection. — Claude Opus 5.5
+    func testSpeakerOwnerNativeNoWriteOwnsOnlyLiveParticipants() async throws {
+        for variant in ["mixed", "expired", "cancelled", "counted"] {
+            let native = SpeakerNativeProbe(current: "Fixture output beta")
+            // A bound relay that is already cleanly stopped: one status read, never a Stop.
+            let relay = variant == "counted" ? nil : SpeakerRelayProbe([SpeakerRelayProbe.stopped])
+            try await withSpeakerOwner("speaker-owner-native-already-" + variant, calls: 0, relay: relay, native: native) { row, _, _, speech, running, _ in
+                let clock = SpeakerOwnerClock(); row.engine.clock = clock.read
+                if relay != nil { XCTAssertTrue(row.model.saveSpeakerOutputSettings(self.speakerOwnerSettings(self.relayStart))) }
+                let readArrived = self.expectation(description: "the router is reading devices")
+                native.holdFirstRead(readArrived)
+                let deadline = Diagnostics.now + 30
+                let first = try speech.say("Switch audio Beta fixture", row: row, deadline: variant == "expired" ? deadline : nil)
+                await self.fulfillment(of: [readArrived], timeout: 3)
+                let second = try speech.say(variant == "counted" ? "Switch audio Beta fixture two times" : "Switch audio Beta fixture", row: row,
+                                            deadline: variant == "cancelled" ? nil : deadline)
+                XCTAssertEqual(running.count, 2, "The matching in-flight request joins as an attempt")
+                if variant == "cancelled" { row.engine.cancelPending() } else { clock.set(deadline + 1) }
+                native.release()
+                await self.awaitSpeakerOwnerIdle(row)
+                if variant == "counted" {
+                    speech.republish(row: row)
+                    await self.awaitSpeakerOwnerIdle(row)
+                }
+                XCTAssertEqual(native.writes, 0, "Already the Mac output: nothing is written")
+                XCTAssertEqual(row.boundary.speakerOwnerNativeRoutes, 1, "One router call, no repeat")
+                XCTAssertEqual(relay?.snapshot ?? [], relay == nil ? [] : [["status"]], "A clean status takes no Stop")
+                let phases = try [first, second].map { try self.speakerOwnerEntry($0, row: row).phase }
+                switch variant {
+                case "mixed", "counted":
+                    XCTAssertEqual(phases, [.confirmed, .superseded], "Expired during the read: never Confirmed")
+                    XCTAssertEqual(row.model.speakerOutputStatus, "Mac output already uses Fixture output beta.")
+                case "expired":
+                    XCTAssertEqual(phases, [.failedBeforeDispatch, .failedBeforeDispatch], "Nobody live: nothing Confirmed")
+                    XCTAssertEqual(row.model.speakerOutputStatus, SpeakerSwitchText.expired)
+                default:
+                    XCTAssertEqual(phases, [.superseded, .superseded], "Cancelled during the read: nothing Confirmed")
+                    XCTAssertEqual(row.model.speakerOutputStatus, SpeakerSwitchText.ended)
+                }
+                if variant == "counted" {
+                    let entry = try self.speakerOwnerEntry(second, row: row)
+                    XCTAssertEqual(entry.requestedCount, 2, "The excluded participant really asked for two")
+                    XCTAssertEqual(entry.completedCount ?? 0, 0, "and none of them ran")
+                }
+                for root in [first, second] { self.assertSpeakerParticipant(root, row: row, started: true) }
+                XCTAssertEqual(row.ledger.cues, ["SpeakerOutput", "SpeakerOutput"], "One start cue each, no success cue")
+            }
+        }
+    }
+
+    // Review r3 (F2): a typed Stop row without "Then select this output" whose relay is already
+    // cleanly stopped launches nothing. Its Confirmed result belongs only to the participants still
+    // live after the (held) status read. No Stop, no route, no selector. — Claude Opus 5.5
+    private var typedStopOnly: SpeakerDestinationCommand {
+        SpeakerDestinationCommand(executable: "/fixture/relayctl", arguments: ["stop"], expectedState: "stopped",
+                                  thenSelectOutput: false, provider: SpeakerModeProvider.scarlettRelayV1.rawValue)
+    }
+
+    func testSpeakerOwnerTypedStopCleanStatusOwnsOnlyLiveParticipants() async throws {
+        for variant in ["mixed", "expired", "cancelled"] {
+            let relay = SpeakerRelayProbe([SpeakerRelayProbe.stopped])
+            try await withSpeakerOwner("speaker-owner-typed-stop-" + variant, calls: 0, relay: relay) { row, _, _, speech, running, _ in
+                let clock = SpeakerOwnerClock(); row.engine.clock = clock.read
+                var settings = self.speakerOwnerSettings(self.relayStart)
+                settings.destinations[2].command = self.typedStopOnly
+                XCTAssertTrue(row.model.saveSpeakerOutputSettings(settings))
+                XCTAssertEqual(row.model.speakerOutputSettings.modeEndpoints.count, 1, "Headset Start and the typed Stop are one relay")
+                let statusArrived = self.expectation(description: "status is running")
+                relay.gate(1, statusArrived)
+                let deadline = Diagnostics.now + 30
+                let first = try speech.say("Switch audio Gamma fixture", row: row, deadline: variant == "expired" ? deadline : nil)
+                await self.fulfillment(of: [statusArrived], timeout: 3)
+                let second = try speech.say("Switch audio Gamma fixture", row: row, deadline: variant == "cancelled" ? nil : deadline)
+                XCTAssertEqual(running.count, 2)
+                if variant == "cancelled" { row.engine.cancelPending() } else { clock.set(deadline + 1) }
+                relay.release(1)
+                await self.awaitSpeakerOwnerIdle(row)
+                XCTAssertEqual(relay.snapshot, [["status"]], "Already stopped: no Stop, and the row's own Stop never runs")
+                let phases = try [first, second].map { try self.speakerOwnerEntry($0, row: row).phase }
+                switch variant {
+                case "mixed":
+                    XCTAssertEqual(phases, [.confirmed, .superseded], "Expired during status: never Confirmed")
+                    XCTAssertEqual(row.model.speakerOutputStatus, "Scarlett to Headset Relay is already stopped.")
+                case "expired":
+                    XCTAssertEqual(phases, [.failedBeforeDispatch, .failedBeforeDispatch])
+                    XCTAssertEqual(row.model.speakerOutputStatus, SpeakerSwitchText.expired)
+                default:
+                    XCTAssertEqual(phases, [.superseded, .superseded])
+                    XCTAssertEqual(row.model.speakerOutputStatus, SpeakerSwitchText.ended)
+                }
+                for root in [first, second] { self.assertSpeakerParticipant(root, row: row, started: true) }
+                XCTAssertEqual(row.ledger.cues, ["SpeakerOutput", "SpeakerOutput"])
+            }
+        }
+    }
+
+    // Review r3 (F4): an ENABLED Headset command naming a relay this build doesn't know (a newer
+    // build or a hand edit), plus an ordinary Computer row. The saved list loads unchanged and stays
+    // editable, but speech, the receipt lookup and typed output.switch all refuse before any relay
+    // call or route. Turning that row off keeps it, unused, and both paths work again. — Claude Opus 5.5
+    func testSpeakerOwnerUnresolvedProviderRefusesSpeechAndControl() async throws {
+        var unresolved = speakerOwnerSettings(relayStart)
+        unresolved.destinations[0].command?.provider = "someRelayV9"
+        let relay = SpeakerRelayProbe([])
+        try await withSpeakerOwner("speaker-owner-unresolved-provider", calls: 2, relay: relay, preset: unresolved) { row, probe, arrivals, speech, running, runs in
+            let model = row.model
+            XCTAssertTrue(model.speakerOutputSettings.hasUnresolvedModeProvider)
+            XCTAssertNotNil(model.speakerOutputSettings.issue, "The editor shows the issue; the list is not dropped")
+            // Speech: no speaker command, so no receipt and no start.
+            speech.hear("Switch audio Beta fixture", row: row)
+            let path = row.directory.appendingPathComponent("CommandReceipts/recent.json")
+            let entries = (try? JSONDecoder().decode([SpokenCommandJournal.Entry].self, from: Data(contentsOf: path))) ?? []
+            XCTAssertFalse(entries.contains { $0.action == HomeCommand.speakerOutput.id }, "No spoken speaker receipt")
+            XCTAssertNil(SpeakerOutputSettings.load().receiptTarget("Beta fixture"), "The receipt lookup can't resolve a speaker")
+            // Typed output.switch: refused before any status, Stop or route. Bounded wait: if it ever
+            // reached the selector it would suspend there, and the test must fail, not hang.
+            @MainActor final class Answer { var outcome: SpeakerSwitchOutcome? }
+            let answer = Answer(), answered = self.expectation(description: "output.switch answers at once")
+            Task { @MainActor in
+                answer.outcome = await model.selectSpeakerOutputFromControl("Fixture output beta", dispatchBefore: Diagnostics.now + 600)
+                answered.fulfill()
+            }
+            await self.fulfillment(of: [answered], timeout: 3)
+            XCTAssertEqual(answer.outcome?.phase, .failedBeforeDispatch)
+            XCTAssertEqual(answer.outcome?.message, SpeakerSwitchText.unsupportedRelay)
+            XCTAssertTrue(relay.snapshot.isEmpty, "No relay call")
+            await self.assertSpeakerOwnerCount(probe, 0)
+            XCTAssertFalse(model.switchingSpeakerOutput)
+            // The same row turned off: kept and unused; speech and output.switch work again.
+            var disabled = unresolved
+            disabled.destinations[0].command?.enabled = false
+            XCTAssertTrue(model.saveSpeakerOutputSettings(disabled))
+            XCTAssertFalse(model.speakerOutputSettings.hasUnresolvedModeProvider)
+            XCTAssertEqual(SpeakerOutputSettings.load().destinations[0].command?.provider, "someRelayV9", "Kept for correction")
+            XCTAssertEqual(SpeakerOutputSettings.load().receiptTarget("Beta fixture"), "fixture output beta")
+            let spoken = try speech.say("Switch audio Beta fixture", row: row, reset: true)
+            await self.fulfillment(of: [arrivals[0]], timeout: 3)
+            await self.completeSpeakerOwner(probe, 0, .init(phase: .confirmed, message: "Fixture confirmed."))
+            await self.awaitSpeakerOwnerIdle(row)
+            XCTAssertEqual(try self.speakerOwnerEntry(spoken, row: row).phase, .confirmed)
+            let typed = Task { @MainActor in await model.selectSpeakerOutputFromControl("Fixture output beta", dispatchBefore: Diagnostics.now + 600) }
+            await self.fulfillment(of: [arrivals[1]], timeout: 3)
+            await self.completeSpeakerOwner(probe, 1, .init(phase: .confirmed, message: "Fixture confirmed."))
+            let typedOutcome = await typed.value
+            XCTAssertEqual(typedOutcome.phase, .confirmed)
+            XCTAssertTrue(relay.snapshot.isEmpty, "A disabled row is never consulted")
+            XCTAssertTrue(runs.values.isEmpty)
+            self.assertSpeakerParticipant(spoken, row: row, started: true)
+            XCTAssertEqual(running.count, 1)
+            XCTAssertEqual(row.ledger.cues, ["SpeakerOutput"])
         }
     }
 

@@ -444,7 +444,9 @@ enum HControlField {
                 "properties": ["executable": ["type": "string", "maxLength": 4096],
                     "arguments": ["type": "array", "maxItems": 64, "items": ["type": "string", "maxLength": 4096]] as [String: Any],
                     "workingDirectory": ["type": "string", "maxLength": 4096], "expectedState": ["type": "string", "maxLength": 128],
-                    "thenSelectOutput": ["type": "boolean"], "enabled": ["type": "boolean"]]]
+                    "thenSelectOutput": ["type": "boolean"], "enabled": ["type": "boolean"],
+                    // Typed Headset mode binding; see SpeakerModeDeparture. — Claude Opus 5.5
+                    "provider": ["type": "string", "enum": SpeakerModeProvider.allCases.map(\.rawValue)] as [String: Any]]]
             let destination: [String: Any] = ["type": "object", "additionalProperties": false, "required": ["id", "names", "output"],
                 "properties": ["id": ["type": "string", "format": "uuid"], "names": ["type": "string"], "output": ["type": "string"], "command": command]]
             return ["type":"object", "additionalProperties": false, "required": ["prefixes", "destinations"], "properties": [
@@ -465,8 +467,20 @@ enum HControlField {
                   let rows = object["destinations"] as? [[String: Any]], rows.allSatisfy({ row in
                       guard Set(row.keys).isSubset(of: ["id","names","output","command"]), Set(["id","names","output"]).isSubset(of: Set(row.keys)) else { return false }
                       guard let raw = row["command"] else { return true }
-                      guard let command = raw as? [String: Any], Set(command.keys).isSubset(of: ["executable","arguments","workingDirectory","expectedState","thenSelectOutput","enabled"]),
+                      guard let command = raw as? [String: Any], Set(command.keys).isSubset(of: ["executable","arguments","workingDirectory","expectedState","thenSelectOutput","enabled","provider"]),
                             let data = try? JSONSerialization.data(withJSONObject: command), let decoded = try? JSONDecoder().decode(SpeakerDestinationCommand.self, from: data) else { return false }
+                      // Review r3 (8 December 2026): a SUPPLIED provider must be a known string even
+                      // on a disabled command. JSON null would otherwise decode as "absent", and
+                      // `issue` skips disabled commands. The settings reader stays tolerant, so an
+                      // unknown value already saved by another build never drops the list, which
+                      // stays editable. It is not ignored, though (review r3, F4): on an ENABLED
+                      // command it is a settings issue, so spoken speaker commands and receipt
+                      // lookup are off, and both spoken and output.switch selection refuse before
+                      // any Stop or route until it is corrected. On a disabled command it is kept
+                      // and unused. — Claude Opus 5.5
+                      if let provider = command["provider"] {
+                          guard let text = provider as? String, SpeakerModeProvider(rawValue: text) != nil else { return false }
+                      }
                       return decoded.issue == nil
                   }) else { return false }
             return true

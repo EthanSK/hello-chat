@@ -18,6 +18,9 @@ final class SpokenDispatchPermission: @unchecked Sendable {
     var deadline: Double? { lock.lock(); defer { lock.unlock() }; return expires }
     func didDispatch() { lock.lock(); defer { lock.unlock() }; expires = nil }
     func invalidate() { lock.lock(); defer { lock.unlock() }; active = false }
+    // Read-only: lets the speaker owner tell a cancelled request from an expired one in its
+    // result text. Changes nothing. — Claude Opus 5.5
+    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return !active }
     func check() throws { if !permits() { throw CancellationError() } }
 }
 
@@ -384,7 +387,10 @@ enum CommandRepetition {
     }
 
     // Returns true only for a step owned here; ordinary button/shortcut results stay independent.
-    @discardableResult func finish(_ id: UUID, _ outcome: Outcome) -> Bool {
+    // A confirmed speaker read can finish without a write. Keep its first-write deadline so
+    // a later count cannot overwrite a newer route after expiry. Other owners retain their
+    // existing completion behavior. Found by GPT-6.2 Astra. Fixed by GPT-6.1 Sol.
+    @discardableResult func finish(_ id: UUID, _ outcome: Outcome, hasDispatched: Bool = true) -> Bool {
         guard let record = steps[id] else { return false }
         // Native completion and its teardown can both report a result. Each physical run has
         // its own token, while all runs still share one user-facing ownership receipt. — GPT-6.1 Sol
@@ -415,7 +421,7 @@ enum CommandRepetition {
         }
         switch outcome {
         case .confirmed, .submitted:
-            record.dispatchPermission.didDispatch()
+            if hasDispatched { record.dispatchPermission.didDispatch() }
             record.completed += 1
             record.confirmed = record.confirmed && outcome == .confirmed
             if record.stopped { publish(record, .superseded) }

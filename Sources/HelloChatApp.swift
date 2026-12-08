@@ -1319,6 +1319,17 @@ struct SpeakerDestinationCommandFields: View {
                 .help("Require a successful JSON result with ok true and this exact state. Without it, only a successful exit is confirmed.")
             Toggle("Then select this output", isOn: Binding(get: { command?.thenSelectOutput == true }, set: { command?.thenSelectOutput = $0 }))
                 .help("After the command succeeds, select the saved output. Leave off when the command handles routing itself.")
+            // Headset mode departure (8 December 2026): an explicit, typed binding, never inferred
+            // from the path or arguments. Switching to any other speaker then runs this executable's
+            // fixed status/stop commands first. Turning it off leaves the saved command unchanged.
+            // — Claude Opus 5.5
+            Toggle(SpeakerModeProvider.scarlettRelayV1.title, isOn: Binding(
+                get: { command?.modeProvider == .scarlettRelayV1 },
+                set: { command?.provider = $0 ? SpeakerModeProvider.scarlettRelayV1.rawValue : nil }))
+                .help("Only for Scarlett to Headset Relay's relayctl. H Chat also runs it with status and stop. Spoken words are never added.")
+                .accessibilityIdentifier("speakerDestinationModeProvider")
+            Text("Switching to another speaker stops the relay first. H Chat won't switch if the relay doesn't confirm it stopped.")
+                .font(.caption).foregroundStyle(.secondary)
             Text("This replaces output selection. H Chat won't switch devices if the command fails.")
                 .foregroundStyle(.secondary)
         }
