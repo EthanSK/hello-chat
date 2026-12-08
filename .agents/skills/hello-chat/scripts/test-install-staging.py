@@ -429,6 +429,8 @@ class InstallTransactionTests(unittest.TestCase):
 
     def test_public_record_parent_refuses_before_allocating(self):
         self.record.parent.mkdir(mode=0o755)
+        # Make the fixture public even under a private worker umask. — GPT-6.1 Sol
+        self.record.parent.chmod(0o755)
         with self.assertRaisesRegex(RuntimeError, "private and owned"):
             self.install(prepare=lambda: self.fail("must not quit"))
         self.assertFalse(self.staging.exists())
