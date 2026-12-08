@@ -298,8 +298,16 @@ import Foundation
             let repeated = await ShowVoiceCommand.perform(ports: w.ports, binding: binding)
             check(repeated.stage == .refused && w.urls.count == 1, "later count refuses the launched replacement process")
         }
-        // Copy: every refusal message is an existing string or the new changed message.
-        check(ShowVoiceCommand.Result.refused(.changed).message == "Voice changed. Try Show voice again.", "changed wording")
+        // Copy: every refusal message is an existing string. A changed target, including new
+        // physical input alone, claims no cause it hasn't established. — Claude Opus 5.5
+        check(ShowVoiceCommand.Result.refused(.changed).message == "Couldn’t open the Voice chat.", "changed wording")
+        check(ShowVoiceCommand.Result.refused(.changed).diagnostic == "refused_changed", "changed diagnostic kept")
+        do {
+            let w = world { $0.input = [1, 2, 3, 4] }
+            w.afterTitle = { w.input = [9, 9, 9, 9] }
+            let r = await ShowVoiceCommand.perform(ports: w.ports)
+            check(r.refusal == .changed && r.message == "Couldn’t open the Voice chat.", "input-only change shows the generic refusal")
+        }
         check(ShowVoiceCommand.Result.refused(.expired).message == "Couldn’t open the Voice chat.", "expired wording")
 
         print(failures == 0 ? "Show Voice R6 checks passed (\(checks))" : "Show Voice R6 checks: \(failures) of \(checks) failed")

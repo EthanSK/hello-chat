@@ -48,8 +48,10 @@ enum ShowVoiceCommand {
                 switch refusal ?? .failed {
                 case .inactive: return "No previous Voice chat found."
                 case .unknown: return "Couldn’t identify the Voice chat."
-                case .changed: return "Voice changed. Try Show voice again."
-                case .expired, .cancelled, .failed: return "Couldn’t open the Voice chat."
+                // `changed` also covers new keyboard or mouse input and an unreadable recheck, so
+                // the visible text claims no cause; the diagnostic keeps `refused_changed`.
+                // — Claude Opus 5.5
+                case .changed, .expired, .cancelled, .failed: return "Couldn’t open the Voice chat."
                 }
             }
         }
