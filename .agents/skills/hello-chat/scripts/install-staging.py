@@ -192,10 +192,22 @@ def restore_transaction(
             require_identity(installed, state["incoming"])
             stop_failed_candidate()
             require_identity(installed, state["incoming"])
-            shutil.rmtree(installed)
+            # Keep the prepared speech helper's inode available until the
+            # restored app authenticates retirement. Cleanup below owns deletion.
+            # R3's real post-swap refusal exposed this ordering invariant. — Codex
+            staged = work / installed.name
+            require_identity(Path(state["root"]), state["root_identity"])
+            require_identity(work, state["work_identity"])
+            require_identity(staged, None)
+            require_identity(installed, state["incoming"])
+            installed.rename(staged)
+            require_identity(staged, state["incoming"])
+            require_identity(installed, None)
         if state["before"] is not None:
+            require_identity(installed, None)
             require_identity(outgoing, state["before"])
             outgoing.rename(installed)
+            require_identity(installed, state["before"])
     if installed.exists():
         require_identity(installed, state["before"])
         if resume_intact:

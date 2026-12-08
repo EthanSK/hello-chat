@@ -972,3 +972,37 @@ Both the admitted warm-update target and Sparkle's own installation lifecycle su
 ## 2026-12-07 — Pair fixture speech and call clocks before owner construction
 
 The hosted combined Voice-owner gate caught a fixture that sampled its fake call start before filesystem-backed owner construction but sampled the supposed older speech afterward. Setup taking half a second could make that call genuinely older than the speech; the production newer-call guard correctly allowed it. Freeze the paired host and wall samples before construction, pass the captured host time through the existing speech fixture, and assert the actual timestamp ordering as well as the no-post outcome. One- and two-second delayed-delivery cases exercise the boundary without sleeping. The maintained eleven-method isolated Chat-owner gate passed after this test-only correction; no production guard or deadline changed.
+
+## 2026-12-08 — A confirmed observation is not the first physical effect
+
+An already-selected speaker can truthfully finish Confirmed without changing anything. Retiring its original dispatch deadline at that success let a later count revision make its first write after expiry and overwrite a newer output. Keep the existing success receipt and completed count, but carry the authority's actual launch state through `GateModel.finishCommand` to `RepeatedCommands.finish`. Real writes still retire capture age; cancellation and other command owners keep their existing handling.
+
+The actual speaker-owner fixture retains the same measured occurrence, advances its injected clock past the original deadline, changes the fake route and appends a count. An observed-only success must preserve that changed route; a paired genuine first write must still permit its intentional repeat. Reverting only the three production propagation lines reproduced five failures. The maintained gate covers seventeen speaker methods and twenty-seven receipts, including independent lifecycle, cue and native-write counts. Running-message updates are progress, not start counts. No live routing is needed for this regression.
+
+## 2026-12-08 — Native exit, restoration and recovery evidence
+
+A local update committed the speech handoff and exited the original GUI normally, then failed before swapping the app. Its recovery reopened the unchanged old build. An obsolete original-PID check during preparation retirement then hid the earlier error. The first failed predicate was not retained; the observed sequence supports an exit-observation race without proving its exact internal error.
+
+Keep exact-incarnation exit observation separate from the full strict process census. The latter remains necessary after exit and immediately before a swap. A recovery launch is an attempt until the restored signed app's new identity is verified; that identity may retire the old reservation without becoming the original or candidate owner. Retain the original error when recovery also fails. Wrapped subprocess messages can contain arguments even inside an ordinary RuntimeError, so new diagnostic rows and formatting fallbacks must not stringify arbitrary messages. Derive allowed fixed diagnostics from pinned runtime literals and retain only bounded type, phase, code site and numeric OS/process metadata for unknown errors.
+
+Recheck the same own-operation timestamp after the final census: a bounded three-second read can otherwise carry a valid 14.9-second check beyond its unchanged fifteen-second limit. Injected tests cover the exact limit, late refusal and post-launch candidate failure through the maintained staging rollback. A separate two-child native kqueue check qualifies the kernel port only; it does not establish real GUI unregister/relaunch timing or installed warm adoption.
+
+## 2026-12-08 — Small displays and shared-account native fixtures
+
+AppKit can relocate a titled window requested far offscreen and fit it again on first show. A presenter non-repositioning test must start inside the real visible area, retain its ordinary NSWindow, and prove AppKit accepts the starting frame. A transparent, click-through fixture preserves focus while the same frame assertions still detect an actual presenter move.
+
+Typed Reply's percentage height cap left a one-line editor when video and error rows shared a short display. Size its existing fixed rows, two-line editor and one scrollable reference line within the compact/display bounds. Deterministic short/laptop areas exercise the same layout owner; old sizing reproduces the clipped editor, while unmodified spoken and offer layouts remain separate.
+
+Concurrent native H Chat XCTest jobs on one shared account exhibited carried preference rows and missing fake cues. Identical source passed with Fleet's exclusive admission, including the unchanged older-source counterfactual. This does not prove the interference mechanism. Preserve failed receipts, obtain exclusive native qualification before attributing these failures to production code, and do not weaken assertions merely to make a shared run pass. Pure checks remain independently parallelizable.
+
+## 2026-12-08 — Keep prepared code available through failed-swap retirement
+
+A real post-swap refusal left the prepared helper running while the original GUI was absent. Deleting the incoming bundle before restoring the original would remove the helper's recorded source before authenticated retirement. Reverse the exact incoming rename into its vacant journal-owned staging slot, restore the original, verify its fresh owner, and retire the exact ticket before cleanup. A temporarily busy restored app is a pre-dispatch refusal, not a sent cancellation; a separate retirement-only continuation must forbid another launch or swap.
+
+The maintained staging tests check the same helper inode during resume and retirement, occupied and symlinked stage refusal, interrupted reverse rename, and preservation after uncertain retirement. The former deletion order fails those tests. The actual recovery restored the original signed build, retired the helper, closed the same journal and removed the transaction's temporary staging. It did not qualify the attempted newer build.
+
+## 2026-12-08 — Process invocation and kernel image location differ after rename
+
+Existing metadata-only CLI processes kept their original canonical invocation and full arguments when an app update moved the executable's inode into outgoing staging. The kernel-reported image path followed that rename. After unlink, an owned signed fixture kept running with a missing kernel path while its invocation remained readable. Requiring both paths to stay canonical after a controlled rename falsely rejects these processes and can also obstruct recovery.
+
+The public `task_name_for_pid` and `task_info(TASK_AUDIT_TOKEN)` APIs allow fresh process-version observations. Native fixtures verified that the version stayed unchanged across rename, replacement and unlink, but changed on same-PID exec. Reacquire the task name for every observation, bind the boot identity, UID, start time, complete allowlisted role and independently verified signed code, and keep actual path failures explicit. Missing files alone never establish a trusted CLI or successful installation. The producer qualification is separate from integration of these facts into the installation policy.

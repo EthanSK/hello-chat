@@ -38,11 +38,11 @@ class InstallTransactionTests(unittest.TestCase):
     def tearDown(self):
         self.scratch.cleanup()
 
-    def install(self, verify=lambda app: None, copy=shutil.copytree, prepare=lambda: None, stop=lambda: None, retire=None):
+    def install(self, verify=lambda app: None, copy=shutil.copytree, prepare=lambda: None, stop=lambda: None, retire=None, resume=None):
         for path in [self.candidate, self.installed, self.staging]:
             self.assertTrue(path.is_relative_to(self.root))
         installer.install_transaction(self.candidate, self.installed, copy, prepare, verify, stop,
-                                      lambda app: self.events.append((app / "version").read_text()),
+                                      resume or (lambda app: self.events.append((app / "version").read_text())),
                                       transaction_record=self.record, allocate_staging=self.allocate_staging,
                                       applications_roots=(self.root / "Applications",), retire_preparation=retire)
 
@@ -62,15 +62,85 @@ class InstallTransactionTests(unittest.TestCase):
         self.assertFalse(self.staging.exists())
 
     def test_failed_candidate_restores_before_retiring_preparation(self):
+        helper_identity = None
+        def file_identity(path):
+            facts = path.lstat()
+            return facts.st_dev, facts.st_ino
         def failed(app):
+            nonlocal helper_identity
+            helper_identity = file_identity(app / "version")
             raise RuntimeError("not ready")
+        def resume(app):
+            self.assertEqual((app / "version").read_text(), "old")
+            self.assertEqual(file_identity(self.work / self.installed.name / "version"), helper_identity)
+            self.events.append("old")
         def retire():
             self.assertEqual(self.events, ["old"])
             self.assertEqual((self.installed / "version").read_text(), "old")
+            self.assertEqual(file_identity(self.work / self.installed.name / "version"), helper_identity)
             self.events.append("retired")
         with self.assertRaisesRegex(RuntimeError, "not ready"):
-            self.install(verify=failed, retire=retire)
+            self.install(verify=failed, retire=retire, resume=resume)
         self.assertEqual(self.events, ["old", "retired"])
+
+    def test_postswap_retirement_refusal_keeps_exact_staged_helper(self):
+        def failed(app):
+            raise RuntimeError("not ready")
+        def unconfirmed():
+            raise RuntimeError("worker exit unconfirmed")
+        with self.assertRaisesRegex(RuntimeError, "worker exit unconfirmed"):
+            self.install(verify=failed, retire=unconfirmed)
+        state = json.loads(self.record.read_text())
+        self.assertEqual((self.installed / "version").read_text(), "old")
+        self.assertEqual(installer.directory_identity(self.work / self.installed.name), state["incoming"])
+        self.assertEqual((self.work / self.installed.name / "version").read_text(), "new")
+        self.assertEqual(self.events, ["old"])
+        with self.assertRaisesRegex(RuntimeError, "Interrupted installation reconciled"):
+            self.install(retire=lambda: self.events.append("retired"))
+        self.assertEqual(self.events, ["old", "retired"])
+        self.assertEqual(json.loads(self.record.read_text()), {})
+        self.assertFalse(self.staging.exists())
+
+    def test_postswap_restore_refuses_occupied_staged_slot(self):
+        self.interrupt("placed")
+        staged = self.work / self.installed.name
+        staged.mkdir()
+        (staged / "foreign").write_text("keep")
+        raw = self.record.read_bytes()
+        with self.assertRaises(RuntimeError):
+            self.install()
+        self.assertEqual(self.record.read_bytes(), raw)
+        self.assertEqual((self.installed / "version").read_text(), "new")
+        self.assertEqual((self.work / "outgoing.app/version").read_text(), "old")
+        self.assertEqual((staged / "foreign").read_text(), "keep")
+
+    def test_postswap_restore_refuses_symlink_staged_slot(self):
+        self.interrupt("placed")
+        foreign = self.root / "foreign"
+        foreign.mkdir()
+        staged = self.work / self.installed.name
+        staged.symlink_to(foreign, target_is_directory=True)
+        raw = self.record.read_bytes()
+        with self.assertRaises(RuntimeError):
+            self.install()
+        self.assertEqual(self.record.read_bytes(), raw)
+        self.assertTrue(staged.is_symlink())
+        self.assertEqual((self.installed / "version").read_text(), "new")
+
+    def test_reentry_after_inverse_rename_restores_before_retiring(self):
+        self.interrupt("placed")
+        state = json.loads(self.record.read_text())
+        staged = self.work / self.installed.name
+        self.installed.rename(staged)
+        def retire():
+            self.assertEqual((self.installed / "version").read_text(), "old")
+            self.assertEqual(installer.directory_identity(staged), state["incoming"])
+            self.events.append("retired")
+        with self.assertRaisesRegex(RuntimeError, "Interrupted installation reconciled"):
+            self.install(retire=retire)
+        self.assertEqual(self.events, ["old", "retired"])
+        self.assertEqual(json.loads(self.record.read_text()), {})
+        self.assertFalse(self.staging.exists())
 
     def test_unconfirmed_retirement_preserves_staging_and_reconciles_on_reentry(self):
         def refuse():
