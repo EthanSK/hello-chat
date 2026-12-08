@@ -3475,6 +3475,11 @@ import XCTest
         init(_ call: Call?, afterEnd: AfterEnd = .gone) { current = call; self.afterEnd = afterEnd }
         // The End ledger can't identify the current call (identity read returns nil).
         func loseIdentity() { locked { identityReadable = false } }
+        // Root's follow-up (8 December 2026): the retry's End control is gone or unusable when the
+        // press looks for it, or the AXPress itself returns an error. — Claude Opus 5.5
+        enum RetryFault { case none, controlGone, pressFails }
+        private var retryFault = RetryFault.none
+        func failRetry(_ fault: RetryFault) { locked { retryFault = fault } }
         private func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
         func hold(_ point: Hold, _ arrived: XCTestExpectation) { locked { hold = point; held = (arrived, DispatchSemaphore(value: 0)) } }
         func release() { locked { held }?.release.signal() }
@@ -3518,9 +3523,14 @@ import XCTest
             }, pressEnd: { [self] _, beforePress in
                 // Like VoiceBridge.pressEnd: find a usable End control, run the caller's check, then
                 // press. The press is logged against the call present at that moment.
-                guard locked({ current != nil }) else { throw BridgeError.message("Couldn't find End Voice in Codex.") }
+                guard locked({ current != nil && retryFault != .controlGone }) else { throw BridgeError.message("Couldn't find End Voice in Codex.") }
                 pause(at: .retryControls)
                 try beforePress()
+                if locked({ retryFault == .pressFails }) {
+                    // An attempted AXPress that errors: logged as attempted, the call unchanged.
+                    locked { effects.append("pressFailed-" + (current?.name ?? "none")) }
+                    throw BridgeError.message("Couldn't confirm Codex Voice. Check Voice in Codex.")
+                }
                 locked { effects.append("pressEnd-" + (current?.name ?? "none")); current = nil }
             }, unmute: { [self] _ in
                 locked { effects.append("unmute-" + (current?.name ?? "none")); current?.microphone = .listening }
@@ -3705,12 +3715,15 @@ import XCTest
     //  cancelled:        the occurrence is cancelled before the retry presses: no press.
     //  manual-slow / manual-replaced: the End button keeps its unbound behaviour and retries the
     //                    current End control, exactly as before.
+    //  control-gone / press-fails (root's follow-up): the retry's End control can't be found, or the
+    //                    admitted AXPress of A errors. The first End was sent, so the result stays
+    //                    unknown through GateModel's generic path, never “failed before dispatch”.
     // — Claude Opus 5.5
     func testSpokenEndRetryPressesOnlyTheOriginalCall() async throws {
         let end = PhraseSlot.sleepPhrase.rawValue
         let b = VoiceCallWorld.Call(name: "B", microphone: .listening)
         for variant in ["same-call-slow", "replacement", "replaced-at-retry", "identity-lost", "cancelled",
-                        "manual-slow", "manual-replaced"] {
+                        "control-gone", "press-fails", "manual-slow", "manual-replaced"] {
             let after: VoiceCallWorld.AfterEnd = variant.hasSuffix("replacement") || variant == "manual-replaced" ? .replacedBy(b) : .lingers
             let world = VoiceCallWorld(.init(name: "A", microphone: .listening), afterEnd: after)
             try await withVoiceCallOwner("spoken-end-retry-" + variant, world: world) { row, speech, _ in
@@ -3727,6 +3740,8 @@ import XCTest
                                    "\(variant): the End button's retry is unchanged")
                     return
                 }
+                if variant == "control-gone" { world.failRetry(.controlGone) }
+                if variant == "press-fails" { world.failRetry(.pressFails) }
                 let root = try speech.say("Bye Chat", row: row, action: end, deadline: Diagnostics.now + 30, streaming: true)
                 await self.fulfillment(of: [arrived], timeout: 10)
                 switch variant {
@@ -3745,6 +3760,10 @@ import XCTest
                 if variant == "same-call-slow" {
                     XCTAssertEqual(world.log, ["activate", "end-A", "pressEnd-A"], "The same slow call keeps its one retry")
                     XCTAssertNil(world.call); XCTAssertEqual(entry.phase, .confirmed)
+                } else if variant == "press-fails" {
+                    XCTAssertEqual(world.log, ["activate", "end-A", "pressFailed-A"], "The admitted retry targeted A only")
+                    XCTAssertEqual(world.call?.name, "A")
+                    XCTAssertEqual(entry.phase, .unknown, "A failed retry press after a sent End stays unknown")
                 } else {
                     XCTAssertEqual(world.log, ["activate", "end-A"], "\(variant): the original End only, no retry press")
                     XCTAssertEqual(world.call?.name, variant == "replacement" || variant == "replaced-at-retry" ? "B" : "A")
