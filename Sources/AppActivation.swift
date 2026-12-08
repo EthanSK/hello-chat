@@ -37,14 +37,18 @@ import Foundation
 // Explicit chat navigation additionally checks foreground state, rather than treating an
 // accepted request as success. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
 @MainActor enum AppActivation {
-    static func request(pid: Int32, bundleID: String, url: URL, requireFrontmost: Bool = false) async -> Bool {
+    // `stillValid` (R6): the caller's own validity, folded into every check below, so no AppKit,
+    // AX or foreground wait runs for a request that was cancelled or changed. Default: unchanged.
+    static func request(pid: Int32, bundleID: String, url: URL, requireFrontmost: Bool = false,
+                        stillValid: @escaping () -> Bool = { true },
+                        accessibilityValid: (@Sendable () -> Bool)? = nil) async -> Bool {
         func current() -> NSRunningApplication? {
             guard let running = NSRunningApplication(processIdentifier: pid),
                   !running.isTerminated, running.activationPolicy == .regular,
                   (running.bundleIdentifier ?? "pid:\(pid)") == bundleID, running.bundleURL == url else { return nil }
             return running
         }
-        func valid() -> Bool { !Task.isCancelled && DesktopSessionState.current == .interactive && current() != nil }
+        func valid() -> Bool { !Task.isCancelled && DesktopSessionState.current == .interactive && current() != nil && stillValid() }
         if requireFrontmost, valid(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { return true }
         let accepted = await RunningAppActivation.request(identityMatches: valid, native: {
             let accepted = current()?.activate(options: []) ?? false
@@ -56,6 +60,10 @@ import Foundation
                 guard AXIsProcessTrusted() else { return nil }
                 let target = AXUIElementCreateApplication(pid)
                 AXUIElementSetMessagingTimeout(target, 1)
+                // R6: the caller's detached-safe check immediately before the AX setter, so input or
+                // a process change after this task was scheduled can't still write focus.
+                // — Claude Opus 5.5
+                if let accessibilityValid, !accessibilityValid() { return .cannotComplete }
                 return AXUIElementSetAttributeValue(target, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
             }.value
             Diagnostics.shared.record("desktop.app.activation", numbers: ["target_pid": Double(pid), "ax_result": Double(result?.rawValue ?? 0)],

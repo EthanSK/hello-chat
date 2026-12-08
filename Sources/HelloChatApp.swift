@@ -197,7 +197,10 @@ import Darwin
             Task { @MainActor in
                 let result = await ShowVoiceCommand.perform()
                 print(result.message)
-                exit(result.didOpen ? 0 : 1)
+                // R6: success means macOS accepted the link and Codex is in front (Sent) or the chat
+                // was positively shown (Confirmed); a possible send without that is a failure exit,
+                // and the message says which. — Claude Opus 5.5
+                exit(result.accepted ? 0 : 1)
             }
             RunLoop.main.run()
             return

@@ -109,54 +109,9 @@ private func call(pid: Int32) -> VoicePeerCall { VoicePeerCall(token: "\(UUID())
 @main enum VoicePeerPriorityTests {
     @MainActor static func main() async {
         checkLocalIdentityReasons()
-        let thread = UUID(), session = UUID()
-        let identifier = "\(thread):\(session)"
+        // The Show Voice cases moved to Tests/ShowVoiceTests.swift with R6's injected ports. — Claude Opus 5.5
+        let identifier = "\(UUID()):\(UUID())"
         let local = VoicePeerCall(token: identifier + ":42")!
-        var shown: [URL] = []
-        for status in [VoicePeerReceipt.Status.inactive, .unknown, .changed, .disabled, .ended, .active] {
-            let result = await ShowVoiceCommand.perform(resolve: { .init(status: status) }, recent: {
-                precondition(status == .inactive); return .none
-            }, open: { _, _ in
-                fatalError("A missing or ambiguous call must never navigate")
-            })
-            precondition(result == (status == .inactive ? .inactive : .unknown))
-        }
-        let show = await ShowVoiceCommand.perform(resolve: { .init(status: .active, call: local) }, recent: { fatalError("Do not consult history during a call") }, open: { pid, link in
-            precondition(pid == local.pid)
-            shown.append(link)
-            return true
-        })
-        precondition(show == .opened && shown.map(\.absoluteString) == ["codex://threads/" + thread.uuidString.lowercased()])
-        // Fresh same-call commands must navigate again, even after a previous successful show. — GPT-6.1 Sol
-        for _ in 0..<3 {
-            let next = await ShowVoiceCommand.perform(resolve: { .init(status: .active, call: local) }, open: { pid, link in
-                precondition(pid == local.pid && link.lastPathComponent == thread.uuidString.lowercased())
-                shown.append(link); return true
-            })
-            precondition(next == .opened)
-        }
-        precondition(shown.count == 4, "Show Voice has no once-per-call navigation suppression")
-        let failedShow = await ShowVoiceCommand.perform(resolve: { .init(status: .active, call: local) }, open: { _, _ in false })
-        precondition(failedShow == .failed)
-        let last = UUID()
-        let previous = await ShowVoiceCommand.perform(resolve: { .init(status: .inactive) },
-            recent: { .thread(last) }, open: { pid, link in
-                precondition(pid == nil && link.absoluteString == "codex://threads/" + last.uuidString.lowercased())
-                return true
-            })
-        precondition(previous == .openedPrevious && previous.didOpen)
-        let unavailable = await ShowVoiceCommand.perform(resolve: { .init(status: .inactive) },
-            recent: { .unknown }, open: { _, _ in fatalError("Unknown history cannot navigate") })
-        precondition(unavailable == .unknown)
-        var checks = 0
-        let race = await ShowVoiceCommand.perform(resolve: {
-            checks += 1
-            return checks == 1 ? .init(status: .inactive) : .init(status: .active, call: local)
-        }, recent: { .thread(last) }, open: { pid, link in
-            precondition(pid == local.pid && link.lastPathComponent == thread.uuidString.lowercased())
-            return true
-        })
-        precondition(race == .opened)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("VoicePeerPriority-\(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }
         await checkOrdersAndGaps(in: directory)

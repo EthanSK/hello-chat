@@ -192,6 +192,18 @@ enum CommandFixtureExecution {
     // serial queue, SpotifyVolumeSession) on this injected fake player instead of the sink. The
     // fake never sends an Apple event. — Claude Opus 5.5
     case spotifyVolumeOwner(access: SpotifyVolumeSession.Access)
+    // R6: spoken Show Voice runs its real owner (GateModel.repeatShowVoice and
+    // ShowVoiceCommand.perform) on these injected fake ports: no call read, URL, focus or AX.
+    // Owning tests: CommandRegressionIntegrationTests.testShowVoice*. — Claude Opus 5.5
+    case showVoiceOwner(ports: ShowVoiceCommand.Ports)
+    func ownsShowVoice(_ action: String) -> Bool {
+        guard case .showVoiceOwner = self else { return false }
+        return action == PhraseSlot.showVoicePhrase.rawValue
+    }
+    var fixtureShowVoicePorts: ShowVoiceCommand.Ports? {
+        guard case .showVoiceOwner(let ports) = self else { return nil }
+        return ports
+    }
     func ownsSpotifyVolume(_ action: String) -> Bool {
         guard case .spotifyVolumeOwner = self else { return false }
         return action == PhraseSlot.spotifyVolumePhrase.rawValue
@@ -211,12 +223,12 @@ enum CommandFixtureExecution {
         case .singleChannelOwner: return VoiceAudioAction(rawValue: action)?.controlsSpeakers == true
         case .chatAudioOwner(let ports):
             return ownsChatAudio(action) || (ports.rawSpeakers != nil && VoiceAudioAction(rawValue: action)?.controlsSpeakers == true)
-        case .sink, .speakerOutputOwner, .deviceValueOwner, .voiceCallOwner, .spotifyVolumeOwner: return false
+        case .sink, .speakerOutputOwner, .deviceValueOwner, .voiceCallOwner, .spotifyVolumeOwner, .showVoiceOwner: return false
         }
     }
     @MainActor var fixtureVoice: NativeVoice? {
         switch self {
-        case .sink, .speakerOutputOwner, .deviceValueOwner, .spotifyVolumeOwner: return nil
+        case .sink, .speakerOutputOwner, .deviceValueOwner, .spotifyVolumeOwner, .showVoiceOwner: return nil
         case .voiceCallOwner(let ports): return ports.makeVoice()
         case .chatAudioOwner(let ports): return ports.makeVoice()
         case .singleChannelOwner(let post):
@@ -976,27 +988,50 @@ extension GateModel {
     // Moved without changing its current/previous-chat policy. — GPT-6.1 Sol
     private func repeatShowVoice(receipt id: UUID) {
         guard !quitting, showVoiceTask == nil else { finishCommand(id, .superseded); return }
+        // R6: the root's own first-effect permission and call binding. A retired permission or an
+        // unowned step never navigates. — Claude Opus 5.5
+        guard let permission = repetitions.dispatchPermission(for: id), let binding = repetitions.callBinding(for: id) else {
+            finishCommand(id, .superseded); return
+        }
+#if DEBUG
+        let fixturePorts = commandFixtureIsolation != nil ? commandFixtureExecution.fixtureShowVoicePorts : nil
+        if commandFixtureIsolation != nil, fixturePorts == nil { _ = commandFixtureRefuses("showVoice"); finishCommand(id, .failedBeforeDispatch); return }
+#else
+        let fixturePorts: ShowVoiceCommand.Ports? = nil
+#endif
         guard transferSpeech(id) else { return }
+        let ports = fixturePorts ?? .live
         showVoiceTask = Task { [weak self] in
-            let outcome = await ShowVoiceCommand.perform(valid: { [weak self] in
-                self?.quitting == false && self?.repetitions.shouldRun(id) == true
-            })
+            // `authorize` claims the permission at the true send edge (atomic expiry check plus first
+            // effect); `valid` is this step's ownership and cancellation. — Claude Opus 5.5
+            let result = await ShowVoiceCommand.perform(ports: ports, binding: binding,
+                authorize: { (try? permission.claimDispatch()) != nil },
+                valid: { [weak self] in self?.quitting == false && self?.repetitions.shouldRun(id) == true })
             guard let self else { return }
             // Completion can synchronously dispatch the next requested repetition. Clear the
             // finished task first so the next fresh action is not superseded by it.
             // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
             self.showVoiceTask = nil
-            self.finishCommand(id, outcome.didOpen ? .submitted : .failedBeforeDispatch,
-                               detail: outcome == .inactive && self.observedVoicePresence == .active ? nil : outcome.message)
-            guard !self.quitting else { return }
-            if outcome != .inactive || self.observedVoicePresence != .active {
-                self.desktopCommandStatus = outcome.message
-                self.desktopStatusRequiresInactiveVoice = outcome == .inactive
+            // R6 receipt phases. Anything that may have sent the link stays unknown (stops later
+            // counts, never fallback-eligible); accepted + frontmost is Sent; only a positive
+            // selected-chat readback is Confirmed. A refusal before the send is failedBeforeDispatch,
+            // or superseded when this step was cancelled rather than merely expired. — Claude Opus 5.5
+            let phase: SpokenCommandJournal.Phase
+            switch result.stage {
+            case .confirmed: phase = .confirmed
+            case .sent: phase = .submitted
+            case .attempted: phase = .unknown
+            case .refused: phase = result.refusal == .cancelled && (self.quitting || permission.isCancelled) ? .superseded : .failedBeforeDispatch
             }
-            // OI194/OI199: cued and shown as Running at its start, before resolution. An accepted
-            // open stays Sent (no independent panel readback); a missing target is Couldn’t run
-            // with this outcome's detail; only the latest started root updates Last Command.
-            Diagnostics.shared.record("voice.show", info: ["outcome": outcome.rawValue])
+            let inactiveDuringVoice = result.refusal == .inactive && self.observedVoicePresence == .active
+            self.finishCommand(id, phase, detail: inactiveDuringVoice ? nil : result.message)
+            guard !self.quitting else { return }
+            if !inactiveDuringVoice {
+                self.desktopCommandStatus = result.message
+                self.desktopStatusRequiresInactiveVoice = result.refusal == .inactive
+            }
+            // OI194/OI199: cued and shown as Running at its start, before resolution.
+            Diagnostics.shared.record("voice.show", info: ["outcome": result.diagnostic, "previous": String(result.previous)])
         }
     }
     private func requestSpotifyVolume(_ request: SpotifySpokenVolume, receipt id: UUID) {
@@ -5540,7 +5575,7 @@ extension GateModel {
         guard commandFixtureDispatch != nil else { return false }
         return commandFixtureIsolation == nil || !(commandFixtureExecution.ownsSpeakerOutput(action) || commandFixtureExecution.ownsVoiceAudio(action)
             || commandFixtureExecution.ownsDeviceValue(action) || commandFixtureExecution.ownsVoiceCall(action)
-            || commandFixtureExecution.ownsSpotifyVolume(action))
+            || commandFixtureExecution.ownsSpotifyVolume(action) || commandFixtureExecution.ownsShowVoice(action))
     }
     func recordCommandFixtureDispatch(_ sink: @escaping (String, String, UUID) -> Void) -> Bool {
         guard hasCommandFixtureHome else { return false }

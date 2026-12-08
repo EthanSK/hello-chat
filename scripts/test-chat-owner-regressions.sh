@@ -50,6 +50,7 @@ methods=(
   testSpokenEndBindsItsFirstCallAndOnlyARealEndRetiresTheDeadline
   testSpokenEndRechecksPermissionAtTheEndSend
   testSpokenEndRetryPressesOnlyTheOriginalCall
+  testShowVoiceReportsOnlyWhatItVerified
   testSpokenWakeRepeatsActOnlyOnTheFirstCall
   testSpokenWakeRechecksPermissionAtTheUnmute
   testSpokenSpotifyVolumeKeepsItsDeadlineAndPlayerBetweenSteps

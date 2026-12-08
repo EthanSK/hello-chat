@@ -3773,6 +3773,121 @@ import XCTest
         }
     }
 
+    // R6 Show Voice (finding by GPT-6.2 Astra, Claude Fable 5.2 and Gemini 4 Neon): the real speech
+    // owner (GateModel.repeatShowVoice → ShowVoiceCommand.perform) on fake ports. No call is read,
+    // no URL opened, nothing focused. `open` follows VoiceBridge.openChat's order. — Claude Opus 5.5
+    @MainActor private final class ShowVoiceWorld {
+        var call: VoicePeerCall?
+        var history: VoiceTimeline.RecentChat = .none
+        var app: ShowVoiceCommand.App? = .init(pid: 42, launch: Date(timeIntervalSince1970: 1_000))
+        var input: [UInt32] = [1, 2, 3, 4]
+        var shown = true
+        var throwsAfterSend = false
+        var urls: [String] = []
+        var afterSend: () -> Void = {}
+        var ports: ShowVoiceCommand.Ports {
+            .init(
+                resolve: { [unowned self] in call.map { .init(status: .active, call: $0) } ?? .init(status: .inactive) },
+                recent: { [unowned self] in history },
+                application: { [unowned self] in app },
+                input: { [unowned self] in input },
+                frontmost: { [unowned self] in app?.pid },
+                title: { _ in "Voice chat" },
+                revalidate: { _ in true },
+                open: { [unowned self] _, link, beforeOpen, didOpen, stillValid, beforeFocus, axValid in
+                    guard beforeOpen() else { return false }
+                    urls.append(link.lastPathComponent)
+                    afterSend()
+                    if throwsAfterSend { return false }
+                    didOpen()
+                    guard stillValid(), await beforeFocus(), stillValid(), axValid() else { return false }
+                    return true
+                },
+                processAndInputUnchanged: { _ in { @Sendable in true } },
+                confirm: { [unowned self] _, _, _ in shown })
+        }
+    }
+    //  confirmed:      positive readback → Confirmed.
+    //  wrong-chat:     frontmost but another chat selected → Sent (submitted), not Confirmed.
+    //  thrown:         the URL may have been sent, then threw → unknown; the journal refuses fallback.
+    //  expired:        expiry before the send edge → no URL, failedBeforeDispatch (fallback allowed).
+    //  cancelled:      cancelled before the send → no URL, superseded.
+    //  replaced-count: “Show voice two times”; call B replaces A before the count → one URL (A).
+    //  launched-count: absent-app history launches Codex (Sent); the count refuses the launched
+    //                  process → one URL, root unknown, no fallback.
+    func testShowVoiceReportsOnlyWhatItVerified() async throws {
+        let action = PhraseSlot.showVoicePhrase.rawValue
+        let a = UUID(), b = UUID(), last = UUID()
+        func call(_ thread: UUID) -> VoicePeerCall { VoicePeerCall(token: "\(thread):\(UUID()):42")! }
+        for variant in ["confirmed", "wrong-chat", "thrown", "expired", "cancelled", "replaced-count", "launched-count"] {
+            guard let profile = try regressionProfile() else { return }
+            Diagnostics.beginCommandFixtureScope()
+            defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+            let world = ShowVoiceWorld()
+            world.call = variant == "launched-count" ? nil : call(a)
+            if variant == "launched-count" {
+                world.app = nil; world.history = .thread(last)
+                world.afterSend = { world.app = .init(pid: 99, launch: Date(timeIntervalSince1970: 3_000)) }
+            }
+            if variant == "wrong-chat" { world.shown = false }
+            if variant == "thrown" { world.throwsAfterSend = true }
+            if variant == "replaced-count" { world.afterSend = { world.call = call(b) } }
+            let runs = Runs()
+            let row = try makeRow("show-voice-" + variant, profile: profile, execution: .showVoiceOwner(ports: world.ports), sink: runs.record)
+            let clock = SpeakerOwnerClock()
+            row.engine.clock = clock.read
+            let speech = SpeakerOwnerSpeech()
+            // Active variants record a stable fixture session on the receipt. With a nil session the
+            // journal answers "ambiguous" before reading the phase, so a fallback check would prove
+            // nothing. Absent-app history keeps no session and asserts that ambiguity.
+            // — Claude Opus 5.5
+            let session = variant == "launched-count" ? nil : "fixture-thread:show-voice-call"
+            if let session { row.model.commandFixtureVoicePresence(.active, session: session) }
+            let counted = variant.hasSuffix("-count")
+            let root = try speech.say(counted ? "Show voice two times" : "Show voice", row: row, action: action, deadline: Diagnostics.now + 30)
+            // Before the owner's task runs (same main actor): expire or cancel this root.
+            if variant == "expired", let deadline = try devicePermit(root, row: row).deadline { clock.set(deadline + 1) }
+            if variant == "cancelled" { row.engine.cancelPending() }
+            await settleVoiceCall(row)
+            let entry = try speakerOwnerEntry(root, row: row)
+            let journal = SpokenCommandJournal(directory: row.directory.appendingPathComponent("CommandReceipts", isDirectory: true))
+            XCTAssertEqual(entry.session, session, "\(variant): the receipt carries the fixture session, not a guess")
+            // A matching later claim, anchored to the receipt's own time. decide returns the stored
+            // phase for anything but failedBeforeDispatch, so the exact phase is asserted below.
+            let fallback = try journal.decide(action: action, target: entry.target, session: session ?? "absent-app", frame: UUID(),
+                                              from: entry.at - 1, through: entry.at + 1, allowFallback: true)
+            print("SHOW-VOICE variant=\(variant) phase=\(entry.phase) urls=\(world.urls) fallback=\(fallback)")
+            XCTAssertTrue(runs.values.isEmpty, "The sink never owns Show Voice here")
+            switch variant {
+            case "confirmed": XCTAssertEqual(entry.phase, .confirmed); XCTAssertEqual(world.urls, [a.uuidString.lowercased()])
+            case "wrong-chat": XCTAssertEqual(entry.phase, .submitted, "Frontmost on another chat is Sent, not Confirmed")
+            case "thrown":
+                XCTAssertEqual(entry.phase, .unknown, "A possible send is never failedBeforeDispatch")
+                XCTAssertEqual(world.urls.count, 1)
+            case "expired":
+                XCTAssertEqual(world.urls, [], "Expired before the send edge: no URL")
+                XCTAssertEqual(entry.phase, .failedBeforeDispatch)
+            case "cancelled":
+                XCTAssertEqual(world.urls, [], "Cancelled before the send: no URL")
+                XCTAssertEqual(entry.phase, .superseded)
+            case "replaced-count":
+                XCTAssertEqual(world.urls, [a.uuidString.lowercased()], "The count never navigates to replacement call B")
+                XCTAssertEqual(entry.phase, .unknown, "One real step then a refused count: unknown, not a pre-dispatch failure")
+            default: // launched-count
+                XCTAssertEqual(world.urls, [last.uuidString.lowercased()], "The count refuses the process this request launched")
+                XCTAssertEqual(entry.phase, .unknown)
+            }
+            // Exact journal answers: a possible send is never granted a fallback; only the
+            // pre-dispatch expiry is (the positive control that this claim can succeed at all).
+            let expected = ["confirmed": "confirmed", "wrong-chat": "submitted", "thrown": "unknown", "expired": "fallbackGranted",
+                            "cancelled": "superseded", "replaced-count": "unknown", "launched-count": "ambiguous"]
+            XCTAssertEqual(fallback, expected[variant], "\(variant): the matching later claim's answer")
+            let teardown = await teardownProblems(row, runs: runs)
+            XCTAssertEqual(teardown.residue, 0)
+            XCTAssertTrue(teardown.problems.isEmpty, teardown.problems.joined(separator: "\n"))
+        }
+    }
+
     // Finding 8, between steps. “Hello Chat” streams, then the SAME occurrence gains “two times”.
     //  listening-late:     A already listening → an observation keeps the deadline; after expiry
     //                      (A gone) the count does nothing.

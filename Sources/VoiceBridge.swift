@@ -92,6 +92,19 @@ struct VoiceBridge {
     // Original callers keep their function-value signatures above. — GPT-6.1 Sol
     @MainActor static func openChat(_ pid: Int32?, _ link: URL, activate: Bool,
                                    beforeOpen: () -> Bool, didOpen: () -> Void) async -> Bool {
+        await openChat(pid, link, activate: activate, beforeOpen: beforeOpen, didOpen: didOpen,
+                       stillValid: { true }, beforeFocus: nil, accessibilityValid: nil)
+    }
+    // R6: the same route with post-send guards. Kept as a separate overload with no defaults, so
+    // the five-argument function value above (CodexChatSpeed passes `VoiceBridge.openChat` as
+    // `open:`) keeps its exact type. `stillValid` is checked once macOS returns and guards every
+    // later focus write, so a cancelled request, changed process or newer human input can't bring
+    // Codex forward through AppKit or AX after the link was sent. — Claude Opus 5.5
+    @MainActor static func openChat(_ pid: Int32?, _ link: URL, activate: Bool,
+                                   beforeOpen: () -> Bool, didOpen: () -> Void,
+                                   stillValid: @escaping () -> Bool,
+                                   beforeFocus: (() async -> Bool)?,
+                                   accessibilityValid: (@Sendable () -> Bool)?) async -> Bool {
         guard DesktopSessionState.current == .interactive, !Task.isCancelled,
               let url = try? applicationURL() else { return false }
         if let pid, currentApplication()?.processIdentifier != pid { return false }
@@ -107,8 +120,13 @@ struct VoiceBridge {
             didOpen()
             // The owned relay wake URL is a background route, not a request to bring Codex forward. — GPT-6.1 Sol
             if !activate { return true }
+            guard stillValid() else { return false }
+            // R6: the caller's guarded session read after Workspace returns
+            // and before any focus write; stillValid again after that await. — Claude Opus 5.5
+            if let beforeFocus { guard await beforeFocus(), stillValid() else { return false } }
             let foreground = await AppActivation.request(pid: opened.processIdentifier,
-                bundleID: "com.openai.codex", url: url, requireFrontmost: true)
+                bundleID: "com.openai.codex", url: url, requireFrontmost: true, stillValid: stillValid,
+                accessibilityValid: accessibilityValid)
             Diagnostics.shared.record("voice.chat.navigation", numbers: ["target_pid": Double(opened.processIdentifier)],
                                       info: ["frontmost": String(foreground)])
             return foreground

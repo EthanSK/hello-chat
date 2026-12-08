@@ -124,9 +124,21 @@ import Foundation
             guard !model.busy else { throw HControlFailure.unavailable("H Chat is busy.") }
             model.refreshVoice(); return .init(.accepted, message: "H Chat is refreshing its Voice status.")
         }
-        add("voice.show", "action") { _ in
-            let result = await ShowVoiceCommand.perform()
-            return .init(result.didOpen ? .sent : .unavailable, message: result.message)
+        // R6: the request's expiry is checked at the true send edge (not only on arrival), separately
+        // from what happens after the link was sent. Possibly sent → unknown; accepted + frontmost →
+        // sent; positive selected-chat readback → confirmed; nothing sent → unavailable. — Claude Opus 5.5
+        add("voice.show", "action") { request in
+            try request.checkExpiry()
+            let result = await ShowVoiceCommand.perform(ports: .live,
+                authorize: { request.current(at: Date().timeIntervalSince1970) })
+            let state: HControlOutcome.State
+            switch result.stage {
+            case .confirmed: state = .confirmed
+            case .sent: state = .sent
+            case .attempted: state = .unknown
+            case .refused: state = .unavailable
+            }
+            return .init(state, message: result.message)
         }
         add("paired.configuration") { _ in
             guard let configuration = VoicePeerConfiguration.installed else { return .init(.confirmed, ["enabled": false, "protocol": VoicePeerReceipt.protocolVersion]) }
