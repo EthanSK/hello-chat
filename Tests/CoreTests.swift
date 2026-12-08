@@ -35,6 +35,44 @@ import CoreGraphics
             preconditionFailure("A replaced AX node alone cannot send End")
         } catch {}
         check(endSends == beforeEnd, "Unavailable membership does not infer Voice from process input")
+        // Finding 7 (GPT-6.2 Astra, root-qualified 8 December 2026): a spoken End's occurrence binds
+        // the call its first step saw, and its permission is claimed at the send itself. Pure
+        // decision checks; the GateModel owner tests drive the same function. — Claude Opus 5.5
+        var spokenNow = 0.0
+        let absentRequest = SpokenEndRequest(permission: SpokenDispatchPermission(expires: 1, clock: { spokenNow }), binding: SpokenCallBinding())
+        try check(!VoiceBridge.revalidateEnd(initial: .inactive, activate: { preconditionFailure("No call must not activate") },
+            read: { .active }, sameCall: nil, request: absentRequest, identity: { "B" }, send: { _ in endSends += 1 }), "A spoken End with no call observes")
+        check(absentRequest.binding.state == .none && absentRequest.permission?.deadline == 1, "No call binds “no call” and keeps the deadline")
+        do {
+            _ = try VoiceBridge.revalidateEnd(initial: .active, activate: { preconditionFailure("Refused before activation") },
+                read: { .active }, sameCall: nil, request: absentRequest, identity: { "B" }, send: { _ in endSends += 1 })
+            preconditionFailure("A later count can't end a call that appeared after a no-call observation")
+        } catch is SpokenCallReplaced {}
+        let expiring = SpokenEndRequest(permission: SpokenDispatchPermission(expires: 1, clock: { spokenNow }), binding: SpokenCallBinding())
+        do {
+            _ = try VoiceBridge.revalidateEnd(initial: .active, activate: { spokenNow = 2 }, read: { .active },
+                sameCall: nil, request: expiring, identity: { "A" }, send: { _ in endSends += 1 })
+            preconditionFailure("Expiry during activation refuses at the send")
+        } catch is CancellationError {}
+        check(endSends == beforeEnd, "No spoken End was sent by a refused occurrence")
+        spokenNow = 0
+        let bound = SpokenEndRequest(permission: SpokenDispatchPermission(expires: 1, clock: { spokenNow }), binding: SpokenCallBinding())
+        try check(VoiceBridge.revalidateEnd(initial: .active, activate: {}, read: { .active }, sameCall: nil, request: bound,
+            identity: { "A" }, send: { _ in endSends += 1 }), "The first step ends its call")
+        check(bound.permission?.deadline == nil && endSends == beforeEnd + 1, "The real send claims the permission")
+        spokenNow = 5
+        try check(VoiceBridge.revalidateEnd(initial: .active, activate: {}, read: { .active }, sameCall: nil, request: bound,
+            identity: { "A" }, send: { _ in endSends += 1 }), "A later count may still end the SAME call")
+        do {
+            _ = try VoiceBridge.revalidateEnd(initial: .active, activate: { preconditionFailure("Refused before activation") },
+                read: { .active }, sameCall: nil, request: bound, identity: { "B" }, send: { _ in endSends += 1 })
+            preconditionFailure("A later count can't end a replacement call")
+        } catch is SpokenCallReplaced {}
+        let unidentified = SpokenEndRequest(permission: SpokenDispatchPermission(expires: nil, clock: { spokenNow }), binding: SpokenCallBinding())
+        try check(VoiceBridge.revalidateEnd(initial: .active, activate: {}, read: { .active }, sameCall: nil, request: unidentified,
+            identity: { nil }, send: { _ in endSends += 1 }), "An unidentifiable call can still be ended by the first step")
+        check(!unidentified.binding.admit(nil) && !unidentified.binding.admit("A"), "…but never by a later count")
+        check(endSends == beforeEnd + 3, "Exactly the three admitted spoken Ends were sent")
         for (phrase, ending) in [("Hello Chat", false), ("Bye Chat", true), ("Mute Chat", false),
                                  ("Unmute Chat", false), ("Silent Chat", false), ("Silence Chat", false),
                                  ("Unsilence Chat", false), ("Hey Lantern", false), ("Stop Lantern", true)] {

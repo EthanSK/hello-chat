@@ -12,6 +12,22 @@ import Foundation
     var preserveCallOnCancellation = false
     var beforeRemoteDispatch: (() throws -> Void)?
     var didLaunchApplication: (() -> Void)?
+    // Finding 8 (GPT-6.2 Astra, root-qualified 8 December 2026). A later count of a spoken Wake
+    // may only act on the call its first step saw, so it can never launch Codex, navigate to a
+    // chat or send Start: GateModel.repeatWake sets this false. Every other opening keeps true.
+    // — Claude Opus 5.5
+    var mayCreateCall = true
+    // True once THIS opening performed a real native effect (launch, chat navigation, reuse press,
+    // Start). Observing an already-open call is not an effect, so it can't retire the spoken
+    // repeat deadline. The unmute effect is reported separately by setMicrophone. — Claude Opus 5.5
+    private(set) var hasDispatched = false
+    func didDispatchEffect() { hasDispatched = true }
+    // A refused spoken step leaves the call untouched: recoverFromStartFailure must not stop()
+    // (End) it. Returns the refusal to throw. — Claude Opus 5.5
+    nonisolated func keepCall(refusing error: Error) -> Error {
+        MainActor.assumeIsolated { preserveCallOnCancellation = true }
+        return error
+    }
     var prepareNewCall: (() async -> Void)?
     var sentAt: Date?
     var defaultsExecutable: URL?
@@ -51,6 +67,10 @@ import Foundation
         var send: (String, Int32) async throws -> Void
         var activate: (Int32) throws -> Void
         var requestEnd: (() async throws -> Int32?)? = nil
+        // Finding 7: a spoken End's direct native path. It carries the occurrence's permission and
+        // call binding into VoiceBridge.revalidateEnd, which checks them at the actual End send.
+        // When it is nil (older fixtures), a spoken End uses requestEnd unchanged. — Claude Opus 5.5
+        var requestBoundEnd: ((SpokenEndRequest) async throws -> Int32?)? = nil
         var retryEnd: ((Int32) async throws -> Void)? = nil
         var launch: (() async throws -> Void)? = nil
         var unmute: ((Int32) async throws -> Void)? = nil
@@ -108,6 +128,13 @@ import Foundation
                  }, requestEnd: {
                     try await Task.detached(priority: .userInitiated) {
                         try VoiceBridge.requestActiveEnd(verifyCall: VoiceCallMembership.validator(), record: { event, numbers, info in
+                            Diagnostics.shared.record(event, numbers: numbers, info: info)
+                        })
+                    }.value
+                 }, requestBoundEnd: { request in
+                    try await Task.detached(priority: .userInitiated) {
+                        try VoiceBridge.requestActiveEnd(verifyCall: VoiceCallMembership.validator(), request: request,
+                                                         identity: VoiceCallMembership.identity, record: { event, numbers, info in
                             Diagnostics.shared.record(event, numbers: numbers, info: info)
                         })
                     }.value
@@ -226,6 +253,7 @@ import Foundation
         // A newly launched desktop can read its saved speed as soon as its renderer starts.
         let prepareBeforeLaunch = state.pid == nil && transport.launch != nil
         if prepareBeforeLaunch {
+            try requireNewCallAllowed(opening)
             try opening.beforeRemoteDispatch?()
             try await transport.prepareNewVoiceSpeed?(nil, opening)
             try checkStartAllowed()
@@ -237,8 +265,10 @@ import Foundation
         if openApplication, let launch = transport.launch {
             try checkStartAllowed()
             diagnostics?.record("voice.application.launch_requested")
+            try requireNewCallAllowed(opening)
             try opening.beforeRemoteDispatch?()
             try await launch()
+            opening.didDispatchEffect()
             opening.didLaunchApplication?()
             try checkStartAllowed()
             state = await snapshot()
@@ -268,8 +298,10 @@ import Foundation
                 // five-second settling time must fit inside that window.
                 launchDeadline = launchedAt + launchTimeout
                 diagnostics?.record("voice.application.relaunch_after_exit")
+                try requireNewCallAllowed(opening)
                 try opening.beforeRemoteDispatch?()
                 try await launch()
+                opening.didDispatchEffect()
                 opening.didLaunchApplication?()
                 try checkStartAllowed()
                 state = await snapshot()
@@ -310,7 +342,8 @@ import Foundation
             // navigate a composer. Start is already a global native action.
             // Keep the fresh reuse check, without the old activation delay.
             try opening.beforeRemoteDispatch?()
-            if !prepareBeforeLaunch { try await transport.prepareNewVoiceSpeed?(pid, opening) }
+            // A repeated Wake never prepares a new call's speed: it can't start one. — Claude Opus 5.5
+            if !prepareBeforeLaunch, opening.mayCreateCall { try await transport.prepareNewVoiceSpeed?(pid, opening) }
             try checkStartAllowed()
             let activated = await snapshot()
             try checkStartAllowed()
@@ -328,6 +361,8 @@ import Foundation
             if activated.endControlAvailable || activated.savedVoiceActive == true {
                 lastVoicePID = pid
             } else if activated.controlsComplete || lastVoicePID != pid {
+                // Finding 8: chat navigation, a reuse press and Start all create or select a call.
+                try requireNewCallAllowed(opening)
                 pendingUntil = Date().addingTimeInterval(confirmationTimeout)
                 pendingOpeningID = opening.id
                 do {
@@ -362,6 +397,8 @@ import Foundation
                                 }
                             }, onCancel: { cancellation.invalidate() })
                         } catch let failure as ReusePressAttempted {
+                            // An attempted press has uncertain effects: count it as dispatched.
+                            opening.didDispatchEffect()
                             opening.didRequestNewCall(pid: pid)
                             opening.preserveCallOnCancellation = true
                             if opening.takeNewCallHandoff() { onNewCall?(opening) }
@@ -374,6 +411,7 @@ import Foundation
                         try opening.beforeRemoteDispatch?()
                         try await transport.send(VoiceBridge.startCommand, pid)
                     }
+                    opening.didDispatchEffect()
                     lastVoicePID = pid
                     if reuse == nil, let before = opening.dispatchInput {
                         // The global Start shortcut was posted at the HID event tap, which
@@ -448,9 +486,26 @@ import Foundation
 
     func readStatus() async -> VoiceSnapshot { await snapshot() }
 
-    func setMicrophone(_ state: MicrophoneState) async throws {
+    // Finding 8: the identity of the current Voice call (VoicePeerCall.token), or nil when the
+    // transport can't identify one. Uses the existing currentCall read; no new native read.
+    // — Claude Opus 5.5
+    func currentCallIdentity() async -> String? {
+        guard let receipt = await transport.currentCall?(), receipt.status == .active else { return nil }
+        return receipt.call?.token
+    }
+
+    // Finding 8: a repeated Wake must not act unless it may create or select a call.
+    private func requireNewCallAllowed(_ opening: VoiceStartContext) throws {
+        guard opening.mayCreateCall else { throw SpokenCallReplaced() }
+    }
+
+    // Finding 8: `beforeUnmute` runs immediately before the unmute key, after the fresh read, so a
+    // spoken Wake can check its call binding and claim its permission at the real effect. The
+    // result is true only when this call sent the unmute; an already-listening read is false.
+    // — Claude Opus 5.5
+    @discardableResult func setMicrophone(_ state: MicrophoneState, beforeUnmute: (() async throws -> Void)? = nil) async throws -> Bool {
         try checkAttached()
-        if state == .muted { _ = try await end() }
+        if state == .muted { return try await end() }
         else {
             try checkStartAllowed()
             guard connected else { throw BridgeError.message("Codex Voice is off.") }
@@ -458,13 +513,15 @@ import Foundation
             guard let pid = fresh.pid, let microphone = fresh.microphone else {
                 throw BridgeError.message("Couldn't confirm Codex Voice. Check Voice in Codex.")
             }
-            if microphone == .listening { return }
+            if microphone == .listening { return false }
             try checkStartAllowed() // Waking a muted existing call uses the same background key path as explicit Unmute.
             guard let unmute = transport.unmute else {
                 throw BridgeError.message("Couldn't unmute chat. Use the microphone in Codex.")
             }
+            try await beforeUnmute?()
             try await unmute(pid)
             try await confirmAudio(.unmuteMicrophone, pid: pid)
+            return true
         }
     }
 
@@ -889,29 +946,36 @@ import Foundation
 
     // A spoken end command may address a call opened directly in Codex. Adopt
     // only freshly identified Voice controls; cleanup never takes this path.
-    @discardableResult func endIfPresent() async throws -> Bool {
+    //
+    // Finding 7: `request` is a spoken End's occurrence ownership (nil for every manual End). The
+    // returned Bool is true only when THIS call sent an End; false means it observed no call. A
+    // spoken step that finds no call binds its occurrence to “no call”. — Claude Opus 5.5
+    @discardableResult func endIfPresent(request: SpokenEndRequest? = nil) async throws -> Bool {
         guard !detachedForQuit else { return false }
-        if transport.requestEnd != nil, pendingUntil == nil { return try await end(explicit: true) }
+        if transport.requestEnd != nil, pendingUntil == nil { return try await end(explicit: true, request: request) }
         let state = await snapshot()
         guard state.accessibilityAllowed else { throw BridgeError.message("Allow Accessibility for Hello Chat in System Settings.") }
         if state.microphone != nil || state.endControlAvailable { connected = true }
         guard connected || pendingUntil != nil else {
             guard !state.inputRunning else { throw BridgeError.message("Couldn't confirm Codex Voice. Finish dictation or check Voice in Codex.") }
             guard state.controlsComplete else { throw BridgeError.message("Couldn't confirm Codex Voice. Check Voice in Codex.") }
+            request?.binding.observeAbsent()
             return false
         }
-        return try await end(explicit: true, initial: state)
+        return try await end(explicit: true, initial: state, request: request)
     }
 
-    private func end(explicit: Bool = false, initial: VoiceSnapshot? = nil) async throws -> Bool {
+    private func end(explicit: Bool = false, initial: VoiceSnapshot? = nil, request: SpokenEndRequest? = nil) async throws -> Bool {
+        // GateModel never starts a spoken End while another End is in flight (manualMute's
+        // endingVoice guard), so a joined End keeps its previous result. — Claude Opus 5.5
         if let ending { return try await ending.value }
-        let task = Task { try await self.endOnce(explicit: explicit, initial: initial) }
+        let task = Task { try await self.endOnce(explicit: explicit, initial: initial, request: request) }
         ending = task
         defer { ending = nil }
         return try await task.value
     }
 
-    private func endOnce(explicit: Bool, initial: VoiceSnapshot?) async throws -> Bool {
+    private func endOnce(explicit: Bool, initial: VoiceSnapshot?, request: SpokenEndRequest? = nil) async throws -> Bool {
         try checkAttached()
         guard explicit || connected || pendingUntil != nil else { return false }
         let starting = Diagnostics.now
@@ -920,7 +984,10 @@ import Foundation
         // Recovery cleanup must refresh stale ownership first and must
         // never use Codex's start-capable toggle to dispose of a closed call.
         if explicit, pendingUntil == nil, let requestEnd = transport.requestEnd {
-            guard let pid = try await requestEnd() else {
+            let directEnd: () async throws -> Int32?
+            if let request, let bound = transport.requestBoundEnd { directEnd = { try await bound(request) } }
+            else { directEnd = requestEnd }
+            guard let pid = try await directEnd() else {
                 connected = false
                 lastVoicePID = nil
                 return false
@@ -943,17 +1010,31 @@ import Foundation
             if !state.inputRunning && state.controlsComplete {
                 connected = false
                 lastVoicePID = nil
+                request?.binding.observeAbsent()
                 return false
             }
             throw BridgeError.message("Couldn't confirm Codex Voice. End the call in Codex.")
         }
         try checkAttached()
+        // Finding 7, snapshot path (an End while HelloChat's own opening is pending, or a transport
+        // without the direct path): this path has no call identity, so a spoken occurrence binds
+        // as “unidentified”: its first step may act, a later count never does. The permission is
+        // checked before activation and claimed right before the End send. — Claude Opus 5.5
+        if let request {
+            guard request.binding.admit(nil) else { throw SpokenCallReplaced() }
+            guard let permission = request.permission else { throw CancellationError() }
+            try permission.check()
+        }
         // End retains its app-scoped activation. Speaker recovery is separate.
         // An AXPress acknowledgement is not confirmation that the call ended.
         try transport.activate(pid)
         diagnostics?.record("voice.end.activation_requested")
         try await Task.sleep(nanoseconds: 200_000_000)
         try checkAttached()
+        if let request {
+            guard let permission = request.permission else { throw CancellationError() }
+            try permission.claimDispatch()
+        }
         if !explicit, let pressEnd = transport.retryEnd {
             try await pressEnd(pid)
         } else {

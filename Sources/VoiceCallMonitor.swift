@@ -377,6 +377,19 @@ struct VoiceTimeline {
 // A fresh unique call identity can survive Electron replacing its AX nodes on activation.
 // It is supplementary evidence for an already identified native End, never proof from input IO. — GPT-6.1 Sol
 enum VoiceCallMembership {
+    // Finding 7: the identity of the one active Voice call in the current Codex process, as the
+    // saved ledger's thread:session key plus the process id, or nil when it can't be identified
+    // (no app, no ledger, zero or several active saved calls). Reads the same saved ledger as
+    // validator() below; it adds no polling. A spoken End's first step binds this value, and each
+    // later count of that phrase must read the same value before it may act. Only compared with
+    // itself, so it needs no VoicePeerCall normalisation (this file is also built without that
+    // type in the pure test recipes). — Claude Opus 5.5
+    static func identity() -> String? {
+        guard let app = VoiceBridge.currentApplication(), let launched = app.launchDate,
+              let active = VoiceTimeline.sessions(database: VoiceTimeline.databaseURL(), since: launched)?.startedAtMilliseconds,
+              active.count == 1, let id = active.keys.first else { return nil }
+        return id + ":\(app.processIdentifier)"
+    }
     static func validator() -> (() -> Bool)? {
         guard let app = VoiceBridge.currentApplication(), let launched = app.launchDate,
               let expected = VoiceTimeline.sessions(database: VoiceTimeline.databaseURL(), since: launched)?.startedAtMilliseconds,

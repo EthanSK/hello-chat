@@ -3439,6 +3439,329 @@ import XCTest
         }
     }
 
+
+    // MARK: Spoken End and Wake first effect (findings 7/8)
+
+    // GPT-6.2 Astra's remaining first-effect review (root-qualified 8 December 2026, findings 7 and 8):
+    // a spoken End or Wake, including every count it later gains, may act only on the Codex Voice
+    // call its first step saw; an already-off/already-listening observation must not retire the
+    // first-effect deadline; and the permission is rechecked at the actual End send / unmute. These
+    // drive the REAL GateModel → NativeVoice → VoiceBridge.revalidateEnd owners on fake calls A and
+    // B (CommandFixtureVoiceCallPorts). Nothing reaches Codex, a key, AX or audio. One identity read
+    // or End activation can be held (off the main thread only) while the test moves the scheduler's
+    // injected clock, cancels or replaces the call; close releases it. — Claude Opus 5.5
+    private final class VoiceCallWorld: @unchecked Sendable {
+        enum Hold { case none, endActivation, identity }
+        struct Call { let name: String; var microphone: MicrophoneState }
+        static let pid: Int32 = 55_101
+        static func token(_ name: String) -> String {
+            let n = name == "A" ? "A" : "B"
+            return "\(n)0000000-0000-4000-8000-000000000001:\(n)0000000-0000-4000-8000-000000000002:\(pid)"
+        }
+        private let lock = NSLock()
+        private var current: Call?
+        private var effects: [String] = []
+        private var hold = Hold.none
+        private var held: (arrived: XCTestExpectation, release: DispatchSemaphore)?
+        private var closed = false
+        init(_ call: Call?) { current = call }
+        private func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
+        func hold(_ point: Hold, _ arrived: XCTestExpectation) { locked { hold = point; held = (arrived, DispatchSemaphore(value: 0)) } }
+        func release() { locked { held }?.release.signal() }
+        func close() { let gate = locked { closed = true; return held }; gate?.release.signal() }
+        private func pause(at point: Hold) {
+            guard !Thread.isMainThread else { return }
+            let gate: (arrived: XCTestExpectation, release: DispatchSemaphore)? = locked {
+                guard hold == point, let held, !closed else { return nil }
+                hold = .none
+                return held
+            }
+            guard let gate else { return }
+            gate.arrived.fulfill()
+            gate.release.wait()
+        }
+        // The user (or Codex) changes the call between or during steps.
+        func set(_ call: Call?) { locked { current = call } }
+        var log: [String] { locked { effects } }
+        var call: Call? { locked { current } }
+        private struct StartRefused: Error {}
+        var ports: CommandFixtureVoiceCallPorts {
+            CommandFixtureVoiceCallPorts(snapshot: { [self] in
+                let call = locked { current }
+                return VoiceSnapshot(pid: Self.pid, inputRunning: false, recorderRunning: false, microphone: call?.microphone,
+                                     accessibilityAllowed: true, endControlAvailable: call != nil, controlsComplete: true)
+            }, identity: { [self] in
+                pause(at: .identity)
+                return locked { current.map { Self.token($0.name) } }
+            }, activateForEnd: { [self] in
+                locked { effects.append("activate") }
+                pause(at: .endActivation)
+            }, sendEnd: { [self] in
+                locked { effects.append("end-" + (current?.name ?? "none")); current = nil }
+            }, pressEnd: { [self] _ in
+                locked { effects.append("pressEnd-" + (current?.name ?? "none")); current = nil }
+            }, unmute: { [self] _ in
+                locked { effects.append("unmute-" + (current?.name ?? "none")); current?.microphone = .listening }
+            }, start: { [self] in
+                // Start, launch or chat navigation: a repeat must never get here. Logged, then refused,
+                // so a regression is a visible assertion failure rather than a crash.
+                locked { effects.append("start") }
+                throw StartRefused()
+            }, clock: { ProcessInfo.processInfo.systemUptime })
+        }
+    }
+
+    private func withVoiceCallOwner(_ id: String, world: VoiceCallWorld,
+        _ body: @MainActor (Row, SpeakerOwnerSpeech, SpeakerOwnerClock) async throws -> Void) async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let runs = Runs()
+        let row = try makeRow(id, profile: profile, execution: .voiceCallOwner(ports: world.ports), sink: runs.record)
+        let clock = SpeakerOwnerClock()
+        row.engine.clock = clock.read
+        var caught: Error?
+        do { try await body(row, SpeakerOwnerSpeech(), clock) } catch { caught = error }
+        world.close()
+        await settleVoiceCall(row)
+        XCTAssertTrue(runs.values.isEmpty, "The sink never owns spoken End or Wake here")
+        // Each Voice action refreshes the shortcut notice, which the boundary refuses (counted, never
+        // read from the host). The count depends on the scenario, so it is measured, not asserted.
+        let teardown = await teardownProblems(row, runs: runs, expectedShortcutLookups: row.boundary.refusedShortcutLookups)
+        XCTAssertEqual(teardown.residue, 0)
+        XCTAssertTrue(teardown.problems.isEmpty, teardown.problems.joined(separator: "\n"))
+        if let caught { throw caught }
+    }
+    // Bounded yield-only drain of the Voice task and scheduled steps. NativeVoice's own End
+    // confirmation sleeps 0.3 s per read; nothing here adds a delay.
+    private func settleVoiceCall(_ row: Row) async {
+        let end = Diagnostics.now + 8
+        while (row.engine.hasPendingWork || row.model.busy) && Diagnostics.now < end { await Task.yield() }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertFalse(row.engine.hasPendingWork)
+        XCTAssertFalse(row.model.busy)
+    }
+    // Highlight, admission, one start and its cue request, and one receipt for one spoken root.
+    private func assertSpokenAdmission(_ root: UUID, phrase: String, row: Row) {
+        let shown = PhraseHighlights.Cache().runs(in: row.model.transcript, patterns: row.model.phrasePatterns,
+            accepted: row.model.customTranscriptHighlights, commandPrefix: row.model.transcriptCommandPrefix)
+        XCTAssertTrue(shown.contains { $0.kind != nil && $0.text.lowercased().contains(phrase.lowercased()) },
+                      "\(phrase) is highlighted: \(shown)")
+        XCTAssertEqual(row.boundary.lifecycle.filter { $0.root == root && $0.event == "start" }.count, 1, "One start")
+        XCTAssertEqual(row.boundary.startCues.filter { $0.root == root }.count, 1, "One start cue request")
+        XCTAssertFalse(row.boundary.lifecycle.contains { $0.root == root && $0.event == "sink" })
+    }
+
+    // Finding 7, between steps. “Bye Chat” streams, then the SAME occurrence gains “two times”.
+    //  noCall-late:      no call → an observation, so the deadline stays; after expiry the count can't
+    //                    end newly appeared call B.
+    //  noCall-timely:    no call, then B appears before expiry: the occurrence is bound to “no call”,
+    //                    so the count refuses B (fresh speech is the way to end B).
+    //  ended-continuation: a real End of A retires expiry; the count after expiry runs and finds A
+    //                    gone (a valid no-op continuation, confirmed 2/2).
+    //  ended-replaced:   after a real End of A, replacement B appears; the count refuses B.
+    //  fresh:            no call, B appears, then a NEW “Bye Chat” utterance ends B (its own root).
+    //  manual:           the End button path (no receipt) still ends B; with no call it is a no-op.
+    // — Claude Opus 5.5
+    func testSpokenEndBindsItsFirstCallAndOnlyARealEndRetiresTheDeadline() async throws {
+        let end = PhraseSlot.sleepPhrase.rawValue
+        for variant in ["noCall-late", "noCall-timely", "ended-continuation", "ended-replaced", "fresh", "manual"] {
+            let startsWithA = variant.hasPrefix("ended")
+            let world = VoiceCallWorld(startsWithA ? .init(name: "A", microphone: .listening) : nil)
+            try await withVoiceCallOwner("spoken-end-" + variant, world: world) { row, speech, clock in
+                if variant == "manual" {
+                    // An ordinary non-command frame switches H Chat on, as listening does, before
+                    // the End button is pressed.
+                    speech.hear("thanks", row: row)
+                    row.model.manualMute()
+                    await self.settleVoiceCall(row)
+                    XCTAssertEqual(world.log, [], "A manual End with no call is a no-op")
+                    world.set(.init(name: "B", microphone: .listening))
+                    row.model.manualMute()
+                    await self.settleVoiceCall(row)
+                    XCTAssertEqual(world.log, ["activate", "end-B"], "The End button still ends the current call")
+                    return
+                }
+                let root = try speech.say("Bye Chat", row: row, action: end, deadline: Diagnostics.now + 30, streaming: true)
+                let permit = try self.devicePermit(root, row: row)
+                let deadline = try XCTUnwrap(permit.deadline, "\(variant): a finite first-effect deadline")
+                await self.settleVoiceCall(row)
+                self.assertSpokenAdmission(root, phrase: "Bye Chat", row: row)
+                XCTAssertEqual(try self.speakerOwnerEntry(root, row: row).phase, .confirmed, "\(variant): the first step confirms")
+                XCTAssertEqual(permit.deadline, startsWithA ? nil : deadline,
+                               "\(variant): only a real End send retires the first-effect deadline")
+                world.set(.init(name: "B", microphone: .listening))
+                if variant == "fresh" {
+                    let second = try speech.say("Bye Chat", row: row, action: end, reset: true, streaming: true)
+                    await self.settleVoiceCall(row)
+                    XCTAssertNotEqual(second, root)
+                    self.assertSpokenAdmission(second, phrase: "Bye Chat", row: row)
+                    XCTAssertEqual(world.log, ["activate", "end-B"], "Independent later speech ends the new call")
+                    XCTAssertEqual(try self.speakerOwnerEntry(second, row: row).phase, .confirmed)
+                    return
+                }
+                if variant == "noCall-late" || variant == "ended-continuation" { clock.set(deadline + 1) }
+                if variant == "ended-continuation" { world.set(nil) }
+                speech.hear("two times", row: row, streaming: true)
+                await self.settleVoiceCall(row)
+                let entry = try self.speakerOwnerEntry(root, row: row)
+                print("SPOKEN-END variant=\(variant) phase=\(entry.phase) requested=\(String(describing: entry.requestedCount)) completed=\(String(describing: entry.completedCount)) log=\(world.log)")
+                XCTAssertEqual(row.boundary.lifecycle.filter { $0.event == "start" }.map(\.root), [root], "One root, one start")
+                XCTAssertEqual(entry.requestedCount, 2)
+                switch variant {
+                case "ended-continuation":
+                    XCTAssertEqual(world.log, ["activate", "end-A"], "One real End; the continuation finds A gone")
+                    XCTAssertEqual(entry.phase, .confirmed); XCTAssertEqual(entry.completedCount, 2)
+                case "ended-replaced":
+                    XCTAssertEqual(world.log, ["activate", "end-A"], "The count must not end replacement call B")
+                    XCTAssertEqual(world.call?.name, "B")
+                    XCTAssertEqual(entry.phase, .unknown); XCTAssertEqual(entry.completedCount, 1)
+                default: // noCall-late, noCall-timely
+                    XCTAssertEqual(world.log, [], "\(variant): an observed no-call End never authorizes ending a later call")
+                    XCTAssertEqual(world.call?.name, "B")
+                    XCTAssertEqual(entry.phase, .unknown); XCTAssertEqual(entry.completedCount, 1)
+                }
+            }
+        }
+    }
+
+    // Finding 7, inside one step: the End's permission is rechecked at the send, after the native
+    // read and the 0.2 s activation (held here). The within-step same-call check is unchanged.
+    // — Claude Opus 5.5
+    func testSpokenEndRechecksPermissionAtTheEndSend() async throws {
+        let end = PhraseSlot.sleepPhrase.rawValue
+        for variant in ["expired", "cancelled", "replaced", "inTime"] {
+            let world = VoiceCallWorld(.init(name: "A", microphone: .listening))
+            try await withVoiceCallOwner("spoken-end-send-" + variant, world: world) { row, speech, clock in
+                let arrived = self.expectation(description: "\(variant): End reached its activation")
+                world.hold(.endActivation, arrived)
+                let root = try speech.say("Bye Chat", row: row, action: end, deadline: Diagnostics.now + 30, streaming: true)
+                let deadline = try XCTUnwrap(try self.devicePermit(root, row: row).deadline)
+                await self.fulfillment(of: [arrived], timeout: 5)
+                switch variant {
+                case "expired": clock.set(deadline + 1)
+                case "cancelled": row.engine.cancelPending()
+                case "replaced": world.set(.init(name: "B", microphone: .listening))
+                default: break
+                }
+                world.release()
+                await self.settleVoiceCall(row)
+                let entry = try self.speakerOwnerEntry(root, row: row)
+                print("SPOKEN-END-SEND variant=\(variant) phase=\(entry.phase) log=\(world.log)")
+                self.assertSpokenAdmission(root, phrase: "Bye Chat", row: row)
+                switch variant {
+                case "inTime":
+                    XCTAssertEqual(world.log, ["activate", "end-A"]); XCTAssertEqual(entry.phase, .confirmed)
+                case "expired":
+                    XCTAssertEqual(world.log, ["activate"], "Expired during activation: no End")
+                    XCTAssertEqual(world.call?.name, "A")
+                    XCTAssertEqual(entry.phase, .failedBeforeDispatch)
+                case "cancelled":
+                    XCTAssertEqual(world.log, ["activate"], "Cancelled during activation: no End")
+                    XCTAssertEqual(world.call?.name, "A")
+                    XCTAssertEqual(entry.phase, .superseded)
+                default: // replaced: the existing same-call check still refuses
+                    XCTAssertEqual(world.log, ["activate"]); XCTAssertEqual(world.call?.name, "B")
+                    XCTAssertEqual(entry.phase, .unknown)
+                }
+            }
+        }
+    }
+
+    // Finding 8, between steps. “Hello Chat” streams, then the SAME occurrence gains “two times”.
+    //  listening-late:     A already listening → an observation keeps the deadline; after expiry
+    //                      (A gone) the count does nothing.
+    //  listening-noCall:   A listening, then A ends before expiry: the count may not start a call.
+    //  unmute-continuation: a real unmute of A retires expiry; A is muted again and the count
+    //                      after expiry unmutes the SAME call A.
+    //  unmute-replaced:    after a real unmute of A, replacement B (muted) is never unmuted.
+    //  listening-replaced: A listening (bound), replacement B muted before expiry: refused.
+    //  fresh:              A listening, then B muted and a NEW “Hello Chat” unmutes B (its own root).
+    // Refused counts never end or touch the call. — Claude Opus 5.5
+    func testSpokenWakeRepeatsActOnlyOnTheFirstCall() async throws {
+        let wake = PhraseSlot.wakePhrase.rawValue
+        for variant in ["listening-late", "listening-noCall", "unmute-continuation", "unmute-replaced", "listening-replaced", "fresh"] {
+            let unmutes = variant.hasPrefix("unmute")
+            let world = VoiceCallWorld(.init(name: "A", microphone: unmutes ? .muted : .listening))
+            try await withVoiceCallOwner("spoken-wake-" + variant, world: world) { row, speech, clock in
+                let root = try speech.say("Hello Chat", row: row, action: wake, deadline: Diagnostics.now + 30, streaming: true)
+                let permit = try self.devicePermit(root, row: row)
+                let deadline = try XCTUnwrap(permit.deadline, "\(variant): a finite first-effect deadline")
+                await self.settleVoiceCall(row)
+                self.assertSpokenAdmission(root, phrase: "Hello Chat", row: row)
+                XCTAssertEqual(try self.speakerOwnerEntry(root, row: row).phase, .confirmed, "\(variant): the first step confirms")
+                XCTAssertEqual(permit.deadline, unmutes ? nil : deadline,
+                               "\(variant): only a real unmute/Start retires the first-effect deadline")
+                XCTAssertEqual(world.log, unmutes ? ["unmute-A"] : [])
+                switch variant {
+                case "listening-late": world.set(nil); clock.set(deadline + 1)
+                case "listening-noCall": world.set(nil)
+                case "unmute-continuation": world.set(.init(name: "A", microphone: .muted)); clock.set(deadline + 1)
+                default: world.set(.init(name: "B", microphone: .muted))
+                }
+                if variant == "fresh" {
+                    let second = try speech.say("Hello Chat", row: row, action: wake, reset: true, streaming: true)
+                    await self.settleVoiceCall(row)
+                    XCTAssertNotEqual(second, root)
+                    self.assertSpokenAdmission(second, phrase: "Hello Chat", row: row)
+                    XCTAssertEqual(world.log, ["unmute-B"], "Independent later speech unmutes the new call")
+                    XCTAssertEqual(try self.speakerOwnerEntry(second, row: row).phase, .confirmed)
+                    return
+                }
+                speech.hear("two times", row: row, streaming: true)
+                await self.settleVoiceCall(row)
+                let entry = try self.speakerOwnerEntry(root, row: row)
+                print("SPOKEN-WAKE variant=\(variant) phase=\(entry.phase) requested=\(String(describing: entry.requestedCount)) completed=\(String(describing: entry.completedCount)) log=\(world.log)")
+                XCTAssertEqual(row.boundary.lifecycle.filter { $0.event == "start" }.map(\.root), [root], "One root, one start")
+                XCTAssertEqual(entry.requestedCount, 2)
+                switch variant {
+                case "unmute-continuation":
+                    XCTAssertEqual(world.log, ["unmute-A", "unmute-A"], "A real first unmute keeps its same-call count")
+                    XCTAssertEqual(entry.phase, .confirmed); XCTAssertEqual(entry.completedCount, 2)
+                case "unmute-replaced", "listening-replaced":
+                    XCTAssertEqual(world.log, unmutes ? ["unmute-A"] : [], "\(variant): replacement B is never unmuted")
+                    XCTAssertEqual(world.call?.name, "B"); XCTAssertEqual(world.call?.microphone, .muted)
+                    XCTAssertEqual(entry.phase, .unknown); XCTAssertEqual(entry.completedCount, 1)
+                default: // listening-late, listening-noCall
+                    XCTAssertEqual(world.log, [], "\(variant): a repeat never starts, launches or navigates")
+                    XCTAssertNil(world.call)
+                    XCTAssertEqual(entry.phase, .unknown); XCTAssertEqual(entry.completedCount, 1)
+                }
+            }
+        }
+    }
+
+    // Finding 8, inside one step: the unmute's identity read is held while the scheduler clock
+    // passes the deadline or the occurrence is cancelled. No unmute, and the call is left exactly as
+    // it was: no End. — Claude Opus 5.5
+    func testSpokenWakeRechecksPermissionAtTheUnmute() async throws {
+        let wake = PhraseSlot.wakePhrase.rawValue
+        for variant in ["expired", "cancelled", "inTime"] {
+            let world = VoiceCallWorld(.init(name: "A", microphone: .muted))
+            try await withVoiceCallOwner("spoken-wake-unmute-" + variant, world: world) { row, speech, clock in
+                let arrived = self.expectation(description: "\(variant): the unmute reached its identity read")
+                world.hold(.identity, arrived)
+                let root = try speech.say("Hello Chat", row: row, action: wake, deadline: Diagnostics.now + 30, streaming: true)
+                let deadline = try XCTUnwrap(try self.devicePermit(root, row: row).deadline)
+                await self.fulfillment(of: [arrived], timeout: 5)
+                if variant == "expired" { clock.set(deadline + 1) }
+                if variant == "cancelled" { row.engine.cancelPending() }
+                world.release()
+                await self.settleVoiceCall(row)
+                let entry = try self.speakerOwnerEntry(root, row: row)
+                print("SPOKEN-WAKE-UNMUTE variant=\(variant) phase=\(entry.phase) log=\(world.log)")
+                self.assertSpokenAdmission(root, phrase: "Hello Chat", row: row)
+                if variant == "inTime" {
+                    XCTAssertEqual(world.log, ["unmute-A"]); XCTAssertEqual(entry.phase, .confirmed)
+                } else {
+                    XCTAssertEqual(world.log, [], "\(variant): no unmute, and never an End of the call")
+                    XCTAssertEqual(world.call?.name, "A"); XCTAssertEqual(world.call?.microphone, .muted)
+                    XCTAssertNotEqual(entry.phase, .confirmed)
+                }
+            }
+        }
+    }
+
 }
 
 private extension UserDefaults {

@@ -45,6 +45,12 @@ methods=(
   # fake devices, through the same private-profile binder. — Claude Opus 5.5
   testOutputVolumeFirstWriteKeepsTheSpokenDeadline
   testNamedInputReadbackKeepsTheSpokenDeadline
+  # Remaining first-effect findings 7/8 (GPT-6.2 Astra): spoken End and Wake on fake calls, through
+  # the same private-profile binder. — Claude Opus 5.5
+  testSpokenEndBindsItsFirstCallAndOnlyARealEndRetiresTheDeadline
+  testSpokenEndRechecksPermissionAtTheEndSend
+  testSpokenWakeRepeatsActOnlyOnTheFirstCall
+  testSpokenWakeRechecksPermissionAtTheUnmute
 )
 selectors=()
 for method in "${methods[@]}"; do selectors+=("AgentControlIntegrationTests.CommandRegressionIntegrationTests/$method"); done

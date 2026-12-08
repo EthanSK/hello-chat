@@ -208,10 +208,31 @@ struct VoiceBridge {
 
     // The first native read must identify Voice. After activation, a replaced AX node may
     // fall back only to an unchanged unique native call identity, never process audio. — GPT-6.1 Sol
+    //
+    // Findings 7 (GPT-6.2 Astra, root-qualified 8 December 2026): a spoken End passes `request`
+    // (its scheduler permission plus its occurrence's call binding) and `identity` (a fresh read of
+    // the current call's identity, nil when it can't be identified). Then:
+    //   • no call at the first read → the occurrence is bound to “no call”, so a later count of the
+    //     same phrase can never end a call that appeared afterwards;
+    //   • an active call → it must be the call this occurrence's first step saw (the first step binds
+    //     it), checked BEFORE activating Codex;
+    //   • the permission is checked before activation and claimed (check + clear expiry under one
+    //     lock) immediately before the End shortcut. Cancellation or expiry during the native reads
+    //     or the 0.2 s activation therefore sends nothing.
+    // request == nil (button, menu, App Shortcut, Agent Control, cleanup) keeps the exact previous
+    // behaviour. The within-invocation sameCall check is unchanged. — Claude Opus 5.5
     static func revalidateEnd(initial: EndEvidence, activate: () throws -> Void, read: () -> EndEvidence,
-                              sameCall: (() -> Bool)?, send: (EndEvidence) throws -> Void) throws -> Bool {
-        if initial == .inactive { return false }
+                              sameCall: (() -> Bool)?, request: SpokenEndRequest? = nil, identity: (() -> String?)? = nil,
+                              send: (EndEvidence) throws -> Void) throws -> Bool {
+        if initial == .inactive { request?.binding.observeAbsent(); return false }
         guard initial == .active else { throw BridgeError.message("Couldn't find Voice controls in Codex.") }
+        if let request {
+            // The spoken occurrence may act only on its own call; refuse a replacement before
+            // touching Codex. A nil permission means the scheduler already retired this step.
+            guard request.binding.admit(identity?()) else { throw SpokenCallReplaced() }
+            guard let permission = request.permission else { throw CancellationError() }
+            try permission.check()
+        }
         try activate()
         let current = read()
         if current == .inactive { return false }
@@ -219,16 +240,23 @@ struct VoiceBridge {
         guard current == .active || (current == .replaced && sameCall != nil) else {
             throw BridgeError.message("Couldn't find Voice controls in Codex.")
         }
+        // The real first effect: claim the spoken permission at the send itself. — Claude Opus 5.5
+        if let request {
+            guard let permission = request.permission else { throw CancellationError() }
+            try permission.claimDispatch()
+        }
         try send(current)
         return true
     }
 
-    static func requestActiveEnd(verifyCall: (() -> Bool)? = nil,
+    // `request`/`identity` are a spoken End's occurrence ownership; see revalidateEnd. — Claude Opus 5.5
+    static func requestActiveEnd(verifyCall: (() -> Bool)? = nil, request: SpokenEndRequest? = nil, identity: (() -> String?)? = nil,
                                  record: ((String, [String: Double], [String: String]) -> Void)? = nil) throws -> pid_t? {
         guard AXIsProcessTrusted() else { throw BridgeError.message("Allow Accessibility for Hello Chat, then try again.") }
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
             .filter { !$0.isTerminated && codexProcess($0.processIdentifier) }
-        guard !apps.isEmpty else { return nil }
+        // No Codex process is “no call”: bind a spoken occurrence to that, too. — Claude Opus 5.5
+        guard !apps.isEmpty else { request?.binding.observeAbsent(); return nil }
         guard apps.count == 1 else { throw BridgeError.message("Couldn't identify the active Codex window.") }
         let app = apps[0], pid = app.processIdentifier
         func currentVoice() -> EndEvidence {
@@ -248,7 +276,7 @@ struct VoiceBridge {
             if Thread.isMainThread { app.activate(options: []) }
             else { _ = DispatchQueue.main.sync { app.activate(options: []) } }
             Thread.sleep(forTimeInterval: 0.2) // Preserve the existing native End activation timing.
-        }, read: currentVoice, sameCall: verifyCall, send: { evidence in
+        }, read: currentVoice, sameCall: verifyCall, request: request, identity: identity, send: { evidence in
             try postEnd(pid: pid, record: record, control: evidence == .replaced ? "same_call_after_AX_replacement" : "fresh_tree")
         })
         guard sent else { return nil }

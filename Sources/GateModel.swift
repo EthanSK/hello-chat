@@ -88,8 +88,76 @@ struct CommandFixtureChatAudioPorts {
     }
 }
 
+// Findings 7/8 owner witness (8 December 2026): fake Codex Voice calls for the REAL spoken End and
+// Wake owners (GateModel → NativeVoice → VoiceBridge.revalidateEnd). Constructor-only test
+// configuration, not an app setting. `snapshot` is the fake call as Codex's controls; `identity`
+// is its thread:session:pid identity (live: VoiceCallMembership.identity and VoicePeerControl's
+// currentCall). The End path runs the real revalidateEnd with these closures in place of AX, and
+// mirrors the live same-call validator with `identity`. Effects (activation, End, unmute, Start)
+// are the test's own logged fakes: none reaches a process, key, AX element or audio device. Every
+// port runs off the main actor as in production, so a test may hold one. Owning tests:
+// CommandRegressionIntegrationTests.testSpokenEnd* / testSpokenWake*. — Claude Opus 5.5
+struct CommandFixtureVoiceCallPorts {
+    let snapshot: @Sendable () -> VoiceSnapshot
+    let identity: @Sendable () -> String?
+    let activateForEnd: @Sendable () throws -> Void
+    let sendEnd: @Sendable () throws -> Void
+    let pressEnd: @Sendable (Int32) throws -> Void
+    let unmute: @Sendable (Int32) throws -> Void
+    let start: @Sendable () throws -> Void
+    let clock: @Sendable () -> TimeInterval
+
+    // The direct native End: VoiceBridge.requestActiveEnd's decision, with the fake call in place
+    // of the AX tree and the saved-call ledger.
+    static func directEnd(_ ports: CommandFixtureVoiceCallPorts, request: SpokenEndRequest?) throws -> Int32? {
+        func evidence() -> VoiceBridge.EndEvidence {
+            let state = ports.snapshot()
+            return state.pid != nil && (state.microphone != nil || state.endControlAvailable) ? .active : .inactive
+        }
+        let pid = ports.snapshot().pid
+        let initial = ports.identity()
+        let sameCall: (() -> Bool)? = initial.map { expected in { ports.identity() == expected } }
+        let sent = try VoiceBridge.revalidateEnd(initial: evidence(), activate: ports.activateForEnd, read: evidence,
+            sameCall: sameCall, request: request, identity: ports.identity, send: { _ in try ports.sendEnd() })
+        return sent ? pid : nil
+    }
+
+    @MainActor func makeVoice() -> NativeVoice {
+        let ports = self
+        var transport = NativeVoice.Transport(
+            snapshot: { await Task.detached { ports.snapshot() }.value },
+            send: { _, _ in try await Task.detached { try ports.start() }.value },
+            activate: { _ in try ports.activateForEnd() })
+        transport.requestEnd = { try await Task.detached { try Self.directEnd(ports, request: nil) }.value }
+        transport.requestBoundEnd = { request in try await Task.detached { try Self.directEnd(ports, request: request) }.value }
+        transport.retryEnd = { pid in try await Task.detached { try ports.pressEnd(pid) }.value }
+        transport.launch = { try await Task.detached { try ports.start() }.value }
+        transport.unmute = { pid in try await Task.detached { try ports.unmute(pid) }.value }
+        transport.guardedShortcut = { _, _, check in
+            try await Task.detached { try check(); try ports.start() }.value
+        }
+        transport.currentCall = {
+            await Task.detached { () -> VoicePeerReceipt in
+                guard let token = ports.identity(), let call = VoicePeerCall(token: token) else { return .init(status: .inactive) }
+                return .init(status: .active, call: call)
+            }.value
+        }
+        transport.startSession = { .interactive }
+        transport.now = ports.clock
+        transport.wait = { _ in await Task.yield() }
+        transport.physicalInput = { [0, 0, 0, 0] }
+        return NativeVoice(transport: transport, diagnostics: nil)
+    }
+}
+
 enum CommandFixtureExecution {
     case sink
+    // Findings 7/8: spoken End and Wake run their real owners on fake calls. — Claude Opus 5.5
+    case voiceCallOwner(ports: CommandFixtureVoiceCallPorts)
+    func ownsVoiceCall(_ action: String) -> Bool {
+        guard case .voiceCallOwner = self else { return false }
+        return action == PhraseSlot.sleepPhrase.rawValue || action == PhraseSlot.wakePhrase.rawValue
+    }
     case chatAudioOwner(ports: CommandFixtureChatAudioPorts)
     // VoiceAudioPhraseIntegrationTests exercise the raw single-toggle shortcuts, which are now
     // only the two speaker-only actions (spoken mic is directional since 8 December 2026 and
@@ -122,12 +190,13 @@ enum CommandFixtureExecution {
         case .singleChannelOwner: return VoiceAudioAction(rawValue: action)?.controlsSpeakers == true
         case .chatAudioOwner(let ports):
             return ownsChatAudio(action) || (ports.rawSpeakers != nil && VoiceAudioAction(rawValue: action)?.controlsSpeakers == true)
-        case .sink, .speakerOutputOwner, .deviceValueOwner: return false
+        case .sink, .speakerOutputOwner, .deviceValueOwner, .voiceCallOwner: return false
         }
     }
     @MainActor var fixtureVoice: NativeVoice? {
         switch self {
         case .sink, .speakerOutputOwner, .deviceValueOwner: return nil
+        case .voiceCallOwner(let ports): return ports.makeVoice()
         case .chatAudioOwner(let ports): return ports.makeVoice()
         case .singleChannelOwner(let post):
             let pid = getpid()
@@ -833,7 +902,16 @@ extension GateModel {
             await previous?.value
             guard !quitting, repetitions.shouldRun(receipt) else { finishCommand(receipt, .superseded); return }
             // Repeat the native Start action without replacing the first wake's opening capture.
+            // Finding 8 (GPT-6.2 Astra): the repeat previously got a bare context, so it dropped the
+            // original permission and effect hooks. It now arms the same ones as the first step,
+            // and may act only on the first step's call: no launch, navigation, reuse or Start.
+            // — Claude Opus 5.5
             let context = VoiceStartContext()
+            context.mayCreateCall = false
+            // It can't own a call it didn't create, so a cancelled/expired repeat must never fall
+            // into recoverFromStartFailure's stop(), which ends a connected call. — Claude Opus 5.5
+            context.preserveCallOnCancellation = true
+            armSpokenOpening(context, receipt: receipt)
             voiceTask = Task { await openVoice(trigger: "Repeated wake", context: context, receipt: receipt) }
         }
     }
@@ -3991,6 +4069,13 @@ extension GateModel {
         guard enabled || voice.connected || voiceStartContext != nil || force, !quitting, !endingVoice else { finishCommand(receipt, .unknown); return }
         cancelStartupSpeech()
         if busy, voiceStartContext != nil {
+            // Finding 7: a later count of a spoken End can't own an opening that began after its
+            // first step (that opening is a different call), so it cancels nothing. The first
+            // step keeps its existing cancel-the-opening behaviour and binds its occurrence as
+            // “unidentified”, so no later count acts either. — Claude Opus 5.5
+            if let receipt, let binding = repetitions.callBinding(for: receipt), !binding.admit(nil) {
+                finishCommand(receipt, .failedBeforeDispatch, hasDispatched: false); return
+            }
             let previous = voiceTask
             previous?.cancel()
             let token = UUID(); generation = token
@@ -4075,16 +4160,7 @@ extension GateModel {
         finishStartupSpeech(preserveRequested: true)
         finishedStartupObservation = nil
         let context = opening ?? VoiceStartContext()
-        if let receipt {
-            let previousCheck = context.beforeRemoteDispatch
-            let permission = repetitions.dispatchPermission(for: receipt)
-            context.beforeRemoteDispatch = {
-                try previousCheck?()
-                guard let permission else { throw CancellationError() }
-                try permission.check()
-            }
-            context.didLaunchApplication = { [weak self] in self?.repetitions.didDispatch(receipt) }
-        }
+        if let receipt { armSpokenOpening(context, receipt: receipt) }
         voiceStartContext = context
         startupUsesCommandContext = commandContext.hasPrefix && wakeRange != nil
         startupSpeech = StartupSpeechBuffer(id: context.id, text: startupUsesCommandContext ? commandContext.startupText(with: transcript) : transcript, wakeRange: wakeRange, patterns: patterns(for: .wakePhrase), repeatCounts: CommandRepetition.enabled("wakePhrase"))
@@ -4099,6 +4175,22 @@ extension GateModel {
             if saved { Diagnostics.shared.record("voice.startup_speech.started", info: ["request": context.id.uuidString]) }
         }
         voiceTask = Task { await openVoice(trigger: trigger, context: context, receipt: receipt) }
+    }
+    // A spoken Wake step's permission and effect hooks, shared by its first step (beginVoice) and
+    // each repeat (repeatWake). Moved from beginVoice; finding 8 adds the repeat use and marks the
+    // context's effect evidence at the launch/navigation hook. — Claude Opus 5.5
+    private func armSpokenOpening(_ context: VoiceStartContext, receipt: UUID) {
+        let previousCheck = context.beforeRemoteDispatch
+        let permission = repetitions.dispatchPermission(for: receipt)
+        context.beforeRemoteDispatch = {
+            try previousCheck?()
+            guard let permission else { throw CancellationError() }
+            try permission.check()
+        }
+        context.didLaunchApplication = { [weak self, weak context] in
+            context?.didDispatchEffect()
+            self?.repetitions.didDispatch(receipt)
+        }
     }
     private func openVoice(trigger: String, context: VoiceStartContext, requiresListening: Bool = true, receipt: UUID? = nil) async {
         defer { finishCommand(receipt, .unknown) }
@@ -4135,14 +4227,40 @@ extension GateModel {
             let openedMicrophone = try await voice.start(context: context)
             try Task.checkCancellation()
             guard enabled || !requiresListening, generation == token else { return }
-            if let openedMicrophone, openedMicrophone != .listening { try await voice.setMicrophone(.listening) }
+            // Finding 8: a spoken step binds/checks its occurrence's call and claims its permission
+            // right before the unmute key (the real effect). Its first step binds the call it found;
+            // a later count must find that same call. Manual wakes (no scheduler receipt) pass nil.
+            // — Claude Opus 5.5
+            let spoken = receipt.flatMap(repetitions.spokenEndRequest(for:))
+            let beforeUnmute: (() async throws -> Void)? = spoken.map { spoken in { [weak self] in
+                // A refused unmute leaves the call exactly as it is. Without this, the
+                // CancellationError path of recoverFromStartFailure would stop() — i.e. END — the
+                // confirmed call this step only meant to unmute.
+                func refuse(_ error: Error) -> Error { context.keepCall(refusing: error) }
+                guard let self else { throw refuse(CancellationError()) }
+                guard spoken.binding.admit(await self.voice.currentCallIdentity()) else { throw refuse(SpokenCallReplaced()) }
+                // A step that already launched/navigated/started owns its follow-up unmute (as for
+                // launch readiness); otherwise the unmute is the first effect and claims here.
+                guard !context.hasDispatched else { return }
+                guard let permission = spoken.permission else { throw refuse(CancellationError()) }
+                do { try permission.claimDispatch() } catch { throw refuse(error) }
+            } }
+            var unmuted = false
+            if let openedMicrophone, openedMicrophone != .listening {
+                unmuted = try await voice.setMicrophone(.listening, beforeUnmute: beforeUnmute)
+            }
+            // A step that needed no unmute still binds the call it found (first step only; a bound
+            // later count is unaffected by this read because it made no effect). — Claude Opus 5.5
+            if let spoken, spoken.binding.state == .unbound { _ = spoken.binding.admit(await voice.currentCallIdentity()) }
             try Task.checkCancellation()
             guard enabled || !requiresListening, generation == token else { return }
             if openedMicrophone != nil, !context.requestedNewCall {
                 spotifyVolume.confirmMicrophoneMute(false, in: spotifyCall)
             }
             voiceStatusRefresh.confirmedLocalState(active: true, at: ProcessInfo.processInfo.systemUptime)
-            finishCommand(receipt, .confirmed)
+            // Finding 8: only a real launch/navigation/Start/unmute retires the repeat deadline;
+            // observing an already-listening call confirms without dispatch. — Claude Opus 5.5
+            finishCommand(receipt, .confirmed, hasDispatched: context.hasDispatched || unmuted)
             microphone = openedMicrophone == nil ? nil : .listening; voiceText = "Chat is on"; status = "Chat on"
             detail = openedMicrophone == nil ? "Chat is open. Check the microphone in Codex." : "Say \(spokenEndPhrase) to end chat."; lastEvent = trigger
             if modelBarLaunch.pending != nil {
@@ -4153,7 +4271,9 @@ extension GateModel {
             await voice.recoverFromStartFailure(error, context: context)
             guard generation == token, enabled || !requiresListening else { return }
             showListening()
-            if !(error is CancellationError) { self.error = error.localizedDescription }
+            // A refused repeat (finding 8) sent nothing and left the call alone; its receipt reports
+            // it, without an error banner. — Claude Opus 5.5
+            if !(error is CancellationError), !(error is SpokenCallReplaced) { self.error = error.localizedDescription }
         }
     }
     // Ethan's AFTER-launch model/speed setup is separate from starting Voice. Reuse the
@@ -4309,12 +4429,31 @@ extension GateModel {
             if generation == token { busy = false; voiceTask = nil; refreshShortcutNotice() }
         }
         do {
-            let ended = try await voice.endIfPresent()
-            finishCommand(receipt, .confirmed)
+            // Finding 7: a spoken step carries its occurrence's permission and call binding to the
+            // native End; a manual End (no scheduler receipt) passes nil and is unchanged. Only a
+            // real End send retires the repeat deadline: an already-off observation confirms
+            // without dispatch, so a late count of the same phrase can't end a newer call.
+            // — Claude Opus 5.5
+            let ended = try await voice.endIfPresent(request: receipt.flatMap(repetitions.spokenEndRequest(for:)))
+            finishCommand(receipt, .confirmed, hasDispatched: ended)
             guard generation == token else { return }
             voiceStatusRefresh.confirmedLocalState(active: false, at: ProcessInfo.processInfo.systemUptime)
             showListening(); lastEvent = ended ? event : "Heard \(spokenEndPhrase) · Codex Voice is already off"
             if ended, !feedbackAlreadyPlayed, endFeedback.claimConfirmedEnd(for: feedbackEpoch) { feedback.play(PhraseSlot.sleepPhrase.cue) }
+        } catch is SpokenCallReplaced {
+            // Finding 7: this count found a different call than its first step, so it sent nothing
+            // and leaves that call running. Not an error banner: the receipt reports it. — Claude Opus 5.5
+            Diagnostics.shared.record("voice.end.spoken_refused", info: ["reason": "different_call"])
+            finishCommand(receipt, .failedBeforeDispatch, hasDispatched: false)
+            guard generation == token else { return }
+            showListening()
+        } catch is CancellationError where receipt.flatMap(repetitions.spokenEndRequest(for:)) != nil {
+            // A spoken step cancelled or expired inside the native read/activation, before the End
+            // send. A manual End's cancellation keeps the generic path below.
+            Diagnostics.shared.record("voice.end.spoken_refused", info: ["reason": "permission"])
+            finishCommand(receipt, .failedBeforeDispatch, hasDispatched: false)
+            guard generation == token else { return }
+            showListening()
         } catch {
             Diagnostics.shared.failure("voice.end.failed", error)
             // NativeVoice already retried its exact End control. Starting a
@@ -5363,7 +5502,7 @@ extension GateModel {
     private func commandFixtureUsesSink(for action: String) -> Bool {
         guard commandFixtureDispatch != nil else { return false }
         return commandFixtureIsolation == nil || !(commandFixtureExecution.ownsSpeakerOutput(action) || commandFixtureExecution.ownsVoiceAudio(action)
-            || commandFixtureExecution.ownsDeviceValue(action))
+            || commandFixtureExecution.ownsDeviceValue(action) || commandFixtureExecution.ownsVoiceCall(action))
     }
     func recordCommandFixtureDispatch(_ sink: @escaping (String, String, UUID) -> Void) -> Bool {
         guard hasCommandFixtureHome else { return false }

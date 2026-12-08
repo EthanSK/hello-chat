@@ -32,6 +32,48 @@ final class SpokenDispatchPermission: @unchecked Sendable {
     }
 }
 
+// Findings 7 and 8 (GPT-6.2 Astra, root-qualified 8 December 2026): one spoken End or Wake
+// occurrence, including every repeat count it later gains, may act only on the Codex Voice call
+// its FIRST step saw. Without this, “Bye Chat … two times” could end a replacement call B after
+// ending A, and a step that found no call could later end one that appeared afterwards. The
+// binding is per spoken root, never per request: a fresh, independent phrase gets its own.
+// The identity is read off the main thread by the live native owners (End: the saved ledger's
+// call plus process id, VoiceCallMembership.identity; Wake: VoicePeerCall.token from the existing
+// currentCall read); each occurrence only compares values from one source. Tests inject it. Manual End/Wake (button, menu, shortcut, App Shortcut,
+// Agent Control) never use this. — Claude Opus 5.5
+final class SpokenCallBinding: @unchecked Sendable {
+    enum State: Equatable { case unbound, call(String), unidentified, none }
+    private let lock = NSLock()
+    private var current = State.unbound
+    var state: State { lock.lock(); defer { lock.unlock() }; return current }
+    // The first step binds whatever it found: an identified call, an active call whose identity
+    // can't be read (only the first step may then act), or nothing. A repeat is admitted only for
+    // the exact same identified call. Absence can never authorize a later call.
+    func admit(_ identity: String?) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        switch current {
+        case .unbound: current = identity.map(State.call) ?? .unidentified; return true
+        case .call(let bound): return identity == bound
+        case .unidentified, .none: return false
+        }
+    }
+    // The first step found no call to act on: later counts of this occurrence stay no-ops.
+    func observeAbsent() { lock.lock(); defer { lock.unlock() }; if current == .unbound { current = .none } }
+}
+
+// A spoken End's ownership, handed to the off-main native End. The permission is the scheduler's
+// own locked first-effect permit; nil on a spoken request means it was already retired, which
+// refuses. — Claude Opus 5.5
+struct SpokenEndRequest: Sendable {
+    let permission: SpokenDispatchPermission?
+    let binding: SpokenCallBinding
+}
+// The only refusal a bound End or Wake reports: a different (or no longer identifiable) call is
+// present now. Nothing was sent. — Claude Opus 5.5
+struct SpokenCallReplaced: LocalizedError {
+    var errorDescription: String? { "Voice changed since this request, so it was left running." }
+}
+
 // One number vocabulary serves repeat counts and absolute command values. The
 // caller owns units and limits; zero is a volume, never a repeat count. — GPT-6.1 Sol
 enum CommandNumber {
@@ -190,6 +232,10 @@ enum CommandRepetition {
         var acceptsRevisions = true
         var valueChanged = false
         var dispatchPermission: SpokenDispatchPermission!
+        // Findings 7/8: the Voice call this spoken occurrence's first step saw. Every step of the
+        // root shares it, a fresh phrase gets a new record, and it retires with the record (the
+        // existing 256-record bound), so no separate map is kept. — Claude Opus 5.5
+        let callBinding = SpokenCallBinding()
         init(id: UUID, command: String?, serialGroup: String?, words: [String], range: Range<Int>, audio: ClosedRange<Double>?, repeats: Bool,
              requiresTimes: Bool, valueArgument: Bool, requested: Int, run: @escaping (UUID) -> Void) {
             self.id = id; self.command = command; self.serialGroup = serialGroup; self.words = words; self.range = range; self.audio = audio
@@ -271,6 +317,13 @@ enum CommandRepetition {
         return record.dispatchPermission.deadline
     }
     func dispatchPermission(for step: UUID) -> SpokenDispatchPermission? { steps[step]?.dispatchPermission }
+    func callBinding(for step: UUID) -> SpokenCallBinding? { steps[step]?.callBinding }
+    // Findings 7/8: a spoken End or Wake step's ownership for the native owner. nil for an ID the
+    // scheduler doesn't own (manual actions keep their unbound behaviour). — Claude Opus 5.5
+    func spokenEndRequest(for step: UUID) -> SpokenEndRequest? {
+        guard let record = steps[step] else { return nil }
+        return SpokenEndRequest(permission: record.dispatchPermission, binding: record.callBinding)
+    }
     func didDispatch(_ step: UUID) {
         // A real first effect (such as launching Codex) owns its bounded follow-up
         // readiness work; expiry must not interrupt an action already started.
