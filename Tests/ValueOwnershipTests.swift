@@ -380,7 +380,8 @@ import Foundation
                 active: PhraseConfiguration(rows: [.outputVolumePhrase: ["Set volume", "Change volume"]]))
             let output = PhrasePattern(slot: .outputVolumePhrase, text: "Set volume", similar: true, dictionaries: effective)
             let alias = PhrasePattern(slot: .outputVolumePhrase, text: "Change volume", similar: true, dictionaries: effective)
-            check(effective[PhraseList.key("Set volume")]?.contains { PhraseList.key($0) == "changevolume" } == true,
+            // The legacy Set volume row now has its own slot-qualified dictionary.
+            check(effective[PhraseSlot.outputVolumePhrase.spellingKey(for: "Set volume")]?.contains { PhraseList.key($0) == "changevolume" } == true,
                   "EXACT-R9 precondition: Change volume stays a stock spelling of Set volume beside the explicit row")
             for order in [[output, alias], [alias, output]] {
                 let label = order.map(\.text).description
