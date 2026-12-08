@@ -78,6 +78,74 @@ import Foundation
         let ignored=Fixture();ignored.ignoredWrites=true
         do {_=try ignored.backend().set(30,on:ignored.a);preconditionFailure()}
         catch let e as SystemOutputVolume.OperationFailure {check(!e.beforeDispatch && ignored.writes.count==1,"Readback must confirm effect")}
+        // Visible findings 4 and 6 (GPT-6.2 Astra, 8 December 2026): the spoken permit is claimed
+        // at the first needed property write, after the reads and that property's route check,
+        // never for a no-op, and once per operation. `wrote` is the write evidence. The gate here
+        // stands in for SpokenDispatchPermission.claimDispatch (not compiled into this recipe).
+        // — Claude Opus 5.5
+        final class Gate: @unchecked Sendable {
+            var calls = 0, readsAtCall: [Int] = [], writesAtCall: [Int] = [], refuse = false
+        }
+        func gated(_ f: Fixture, _ gate: Gate) -> @Sendable () throws -> Void {
+            { gate.calls += 1; gate.readsAtCall.append(f.currentReads); gate.writesAtCall.append(f.writes.count)
+              if gate.refuse { throw CancellationError() } }
+        }
+        do {
+            let f = Fixture(), gate = Gate()
+            let result = try f.backend().set(.absolute(70), on: f.a, beforeFirstWrite: gated(f, gate))
+            check(result.percent == 70 && !result.wrote && f.writes.isEmpty && gate.calls == 0, "A no-op never claims the permit and reports no write")
+            check(try f.backend().read().wrote == false, "A read never claims a write")
+        }
+        do {
+            let f = Fixture(), gate = Gate()
+            let result = try f.backend().set(.absolute(30), on: f.a, beforeFirstWrite: gated(f, gate))
+            check(result.wrote && f.writes == [0.3] && gate.calls == 1, "A real write claims once and reports it")
+            check(gate.readsAtCall == [2] && gate.writesAtCall == [0], "Claimed after preflight and this property's route check, before its write")
+        }
+        do {
+            let f = Fixture(), gate = Gate(); gate.refuse = true
+            do { _ = try f.backend().set(.absolute(30), on: f.a, beforeFirstWrite: gated(f, gate)); preconditionFailure() }
+            catch let e as SystemOutputVolume.OperationFailure {
+                check(e.beforeDispatch && e.underlying is CancellationError && f.writes.isEmpty && gate.calls == 1,
+                      "An expired or cancelled permit refuses before any write")
+            }
+        }
+        do {
+            let f = Fixture(), gate = Gate(); f.controls = stereo.controls.map { .init(selector: $0.selector, element: $0.element, value: $0.element == 1 ? 0.8 : 0.4) }
+            let result = try f.backend().set(.absolute(30), on: f.a, beforeFirstWrite: gated(f, gate))
+            check(result.wrote && f.writes.count == 2 && gate.calls == 1 && gate.writesAtCall == [0],
+                  "A started stereo operation completes on one claim")
+        }
+        do {
+            // A silent first channel keeps its zero (balance is preserved), so the first REQUIRED
+            // write is the second channel's.
+            let f = Fixture(), gate = Gate()
+            f.controls = [.init(selector: kAudioDevicePropertyVolumeScalar, element: 1, value: 0), .init(selector: kAudioDevicePropertyVolumeScalar, element: 2, value: 0.8)]
+            let result = try f.backend().set(.absolute(30), on: f.a, beforeFirstWrite: gated(f, gate))
+            check(result.wrote && f.writes == [0.3] && gate.calls == 1 && gate.readsAtCall == [3],
+                  "The claim waits for the first property that actually needs a write and its route check")
+        }
+        do {
+            let f = Fixture(), gate = Gate(); f.changeAt = 2
+            do { _ = try f.backend().set(.absolute(30), on: f.a, beforeFirstWrite: gated(f, gate)); preconditionFailure() }
+            catch let e as SystemOutputVolume.OperationFailure {
+                check(e.beforeDispatch && gate.calls == 0 && f.writes.isEmpty, "A changed route refuses before the claim")
+            }
+        }
+        do {
+            let f = Fixture(), gate = Gate(); f.failAt = 1
+            do { _ = try f.backend().set(.absolute(30), on: f.a, beforeFirstWrite: gated(f, gate)); preconditionFailure() }
+            catch let e as SystemOutputVolume.OperationFailure {
+                check(!e.beforeDispatch && gate.calls == 1 && f.writes.count == 1, "A failed write after the claim stays uncertain")
+            }
+        }
+        do {
+            let f = Fixture(), gate = Gate(); f.controls = stereo.controls; f.changeAt = 3
+            do { _ = try f.backend().set(.absolute(70), on: f.a, beforeFirstWrite: gated(f, gate)); preconditionFailure() }
+            catch let e as SystemOutputVolume.OperationFailure {
+                check(!e.beforeDispatch && gate.calls == 1 && f.writes.count == 1, "A route change after the first write is uncertain, with one claim")
+            }
+        }
         print("Passed \(checks) output-volume hardware policy checks; no real hardware write")
     }
 }

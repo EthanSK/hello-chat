@@ -39,6 +39,29 @@ import Foundation
         catch let error as SystemOutputVolume.OperationFailure { precondition(error.beforeDispatch) }
         do { _ = try await owner.set(50, on: f.device); preconditionFailure("Closed writer must refuse") }
         catch let error as SystemOutputVolume.OperationFailure { precondition(error.beforeDispatch) }
+        // Visible finding 6: the shared writer carries the spoken first-write claim into its
+        // detached work. It runs off the main actor, after the main-actor beforeWrite, and a
+        // refusal there writes nothing. — Claude Opus 5.5
+        final class Claims: @unchecked Sendable {
+            private let lock = NSLock(); private var values: [Bool] = []; var refuse = false
+            func record() throws { lock.lock(); values.append(Thread.isMainThread); let refused = refuse; lock.unlock()
+                if refused { throw CancellationError() } }
+            var onMain: [Bool] { lock.lock(); defer { lock.unlock() }; return values }
+        }
+        let g = Hardware(), gated = SystemOutputVolumeCommands(control: g.control()), claims = Claims()
+        var order: [String] = []
+        g.release.signal()   // This writer's single write never blocks.
+        let wrote = try await gated.set(30, on: g.device, beforeWrite: { order.append("beforeWrite") },
+                                        beforeFirstWrite: { try claims.record() })
+        precondition(wrote.wrote && order == ["beforeWrite"] && claims.onMain == [false] && g.writes == [0.3],
+                      "The claim runs once, in the detached writer, before the real write")
+        let same = try await gated.set(30, on: g.device, beforeFirstWrite: { try claims.record() })
+        precondition(!same.wrote && claims.onMain.count == 1, "A readback-only set never claims")
+        claims.refuse = true
+        do { _ = try await gated.set(60, on: g.device, beforeFirstWrite: { try claims.record() }); preconditionFailure("Refused claim must not write") }
+        catch let error as SystemOutputVolume.OperationFailure {
+            precondition(error.beforeDispatch && g.writes == [0.3] && claims.onMain.count == 2, "A refused claim writes nothing")
+        }
         print("Passed actual shared output writer drain/in-flight/queued-refusal checks; no hardware writes")
     }
 }

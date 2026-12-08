@@ -41,6 +41,10 @@ methods=(
   testSpokenAudioNoOpConfirmationKeepsTheFirstEffectDeadline
   testJoinedSpeakerKeyIsRevokedWhenItsOwnerChangesDuringPreparation
   testSpeakerPreparationFailureKeepsAnIndependentMicRequest
+  # Visible findings 4-6 (GPT-6.2 Astra first-effect review): Set volume and Switch input owners on
+  # fake devices, through the same private-profile binder. — Claude Opus 5.5
+  testOutputVolumeFirstWriteKeepsTheSpokenDeadline
+  testNamedInputReadbackKeepsTheSpokenDeadline
 )
 selectors=()
 for method in "${methods[@]}"; do selectors+=("AgentControlIntegrationTests.CommandRegressionIntegrationTests/$method"); done

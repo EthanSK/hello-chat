@@ -104,6 +104,13 @@ enum CommandFixtureExecution {
     // uses" path and its write count. A destination's own saved command is still refused there.
     case speakerOutputOwner(select: @Sendable (String, SpeakerDestinationCommand?, Double?) async -> SpeakerSwitchOutcome,
                             transport: SpeakerModeTransport? = nil, nativeRoute: SpeakerFixtureRouter? = nil)
+    // Visible findings 4–6 (8 December 2026): Set volume and Switch input run their real owners,
+    // writer and selector on these injected fake devices instead of the sink. — Claude Opus 5.5
+    case deviceValueOwner(output: SystemOutputVolume.Hardware, input: SystemInputSwitch.Hardware)
+    func ownsDeviceValue(_ action: String) -> Bool {
+        guard case .deviceValueOwner = self else { return false }
+        return action == PhraseSlot.outputVolumePhrase.rawValue || action == PhraseSlot.switchInputPhrase.rawValue
+    }
 
     // The reading owner owns every directional phrase: Chat and spoken mic. — Claude Opus 5.5
     func ownsChatAudio(_ action: String) -> Bool {
@@ -115,12 +122,12 @@ enum CommandFixtureExecution {
         case .singleChannelOwner: return VoiceAudioAction(rawValue: action)?.controlsSpeakers == true
         case .chatAudioOwner(let ports):
             return ownsChatAudio(action) || (ports.rawSpeakers != nil && VoiceAudioAction(rawValue: action)?.controlsSpeakers == true)
-        case .sink, .speakerOutputOwner: return false
+        case .sink, .speakerOutputOwner, .deviceValueOwner: return false
         }
     }
     @MainActor var fixtureVoice: NativeVoice? {
         switch self {
-        case .sink, .speakerOutputOwner: return nil
+        case .sink, .speakerOutputOwner, .deviceValueOwner: return nil
         case .chatAudioOwner(let ports): return ports.makeVoice()
         case .singleChannelOwner(let post):
             let pid = getpid()
@@ -458,7 +465,13 @@ extension GateModel {
         init(_ value: VolumeAdjustment) { self.value = value }
     }
     private var youtubeVolumeRequests: [UUID: SpokenYouTubeVolume] = [:]
-    let outputVolumeCommands = SystemOutputVolumeCommands()
+    // `private(set) var` only so a constructor-armed device-value fixture can install its
+    // fake-hardware writer before any command runs. Production keeps the native writer.
+    // — Claude Opus 5.5
+    private(set) var outputVolumeCommands = SystemOutputVolumeCommands()
+    // The Mac-input selector's hardware. Native in the app; the same fixture injects fakes.
+    // — Claude Opus 5.5
+    private var inputSwitchHardware = SystemInputSwitch.Hardware.native
 
     private var finalValueFrame = false
     @Published private(set) var lastCommandMessage: String?
@@ -984,14 +997,27 @@ extension GateModel {
             let volume = request.value
             do {
                 let device = try request.device.get()
-                // CoreAudio's synchronous property calls run away from recognition/UI.
-                let actual = try await self.outputVolumeCommands.set(volume, on: device) {
-                    guard request.valid, self.repetitions.shouldRun(id) else { throw SystemOutputVolume.OperationFailure(underlying: CancellationError(), beforeDispatch: true) }
+                // Visible findings 4 and 6: the step's existing locked permit goes into the
+                // detached writer, which claims it right before the first needed property write,
+                // recording the real write there. Captured here, on the main actor; the callback
+                // holds only the permit, never self, the scheduler or the request. A missing
+                // permit refuses the write. — Claude Opus 5.5
+                let permission = self.repetitions.dispatchPermission(for: id)
+                let claim: @Sendable () throws -> Void = {
+                    guard let permission else { throw CancellationError() }
+                    try permission.claimDispatch()
                 }
+                // CoreAudio's synchronous property calls run away from recognition/UI.
+                let actual = try await self.outputVolumeCommands.set(volume, on: device, beforeWrite: {
+                    guard request.valid, self.repetitions.shouldRun(id) else { throw SystemOutputVolume.OperationFailure(underlying: CancellationError(), beforeDispatch: true) }
+                }, beforeFirstWrite: claim)
                 guard let percent = actual.percent else {
                     throw SystemOutputVolume.OperationFailure(underlying: SystemOutputVolume.Failure.unconfirmed, beforeDispatch: false)
                 }
-                self.finishCommand(id, .confirmed, detail: "Output volume · \(percent)% · \(device.name)")
+                // A readback-only confirmation (already at this volume) keeps the original
+                // first-effect deadline for a later revision or count. Found by GPT-6.2 Astra.
+                // Fixed by Claude Opus 5.5. — Claude Opus 5.5
+                self.finishCommand(id, .confirmed, detail: "Output volume · \(percent)% · \(device.name)", hasDispatched: actual.wrote)
                 Diagnostics.shared.record("output.volume.command", numbers: ["requested": Double(volume.amount)], info: ["mode": volume.isRelative ? "relative" : "absolute"])
             } catch {
                 let failure = error as? SystemOutputVolume.OperationFailure
@@ -1377,7 +1403,14 @@ extension GateModel {
     // A named request carries its entry's private ID. The bare phrase keeps the 3 December
     // destination. Both use the same guarded selector and readback. — Claude Opus 5.5
     private func requestInputSwitch(microphone: String? = nil, receipt: UUID) {
-        if commandFixtureRefuses("switchInput") { finishCommand(receipt, .failedBeforeDispatch); return } // R10 effect edge.
+#if DEBUG
+        // Only a constructor-armed device-value owner reaches the real selector, on its
+        // injected fake devices. Every other fixture keeps this refused edge. — Claude Opus 5.5
+        let deviceOwner = commandFixtureIsolation != nil && commandFixtureExecution.ownsDeviceValue(PhraseSlot.switchInputPhrase.rawValue)
+#else
+        let deviceOwner = false
+#endif
+        if !deviceOwner, commandFixtureRefuses("switchInput") { finishCommand(receipt, .failedBeforeDispatch); return } // R10 effect edge.
         let allowed = { !self.quitting && self.repetitions.shouldRun(receipt)
             && self.commandAvailability.isEnabled(.switchInputPhrase) && self.readDesktopState() == .interactive }
         guard allowed() else { finishCommand(receipt, .superseded); return }
@@ -1392,12 +1425,17 @@ extension GateModel {
         case .unavailable: detail = entry.map(Self.namedUnavailableMessage) ?? outcome.message
         default: detail = outcome.message
         }
-        finishCommand(receipt, phase, detail: detail)
+        // Visible finding 5: an already-selected microphone still confirms, but only an
+        // invoked guarded select retires the original first-effect deadline. A later count
+        // can't override a newer input after expiry. Found by GPT-6.2 Astra. Fixed by
+        // Claude Opus 5.5. — Claude Opus 5.5
+        finishCommand(receipt, phase, detail: detail, hasDispatched: selection.wrote)
         // Whether a pairing's fallback was used, never which device. — Claude Opus 5.5
         Diagnostics.shared.record("input.command.result", info: ["outcome": String(describing: outcome),
             "source": microphone != nil ? "named" : switchInputUseCommandMicrophone ? "command_microphone" : "configured",
             "fallback": String(selection.fallback)])
     }
+    // Agent Control's contract: the outcome only. — Claude Opus 5.5
     func selectConfiguredInput(microphone: String? = nil, valid: () -> Bool) -> SystemInputSwitch.Outcome {
         selectInput(microphone: microphone, valid: valid).outcome
     }
@@ -1405,7 +1443,7 @@ extension GateModel {
     static func namedUnavailableMessage(_ entry: SwitchInputMicrophone) -> String {
         entry.fallbacks.isEmpty ? "\(entry.title) isn’t connected" : "No microphone for \(entry.title) is connected"
     }
-    private func selectInput(microphone: String?, valid: () -> Bool) -> (outcome: SystemInputSwitch.Outcome, target: MicrophoneInput?, fallback: Bool) {
+    private func selectInput(microphone: String?, valid: () -> Bool) -> (outcome: SystemInputSwitch.Outcome, target: MicrophoneInput?, fallback: Bool, wrote: Bool) {
         switchInputMicrophones.refresh()
         let target: MicrophoneInput?
         var fallback = false
@@ -1420,10 +1458,10 @@ extension GateModel {
         } else {
             target = switchInputUseCommandMicrophone ? inputs.selected : switchInputMicrophones.selected
         }
-        let outcome = SystemInputSwitch().select(target, permitted: {
+        let result = SystemInputSwitch(hardware: inputSwitchHardware).attempt(target, permitted: {
             !self.quitting && self.readDesktopState() == .interactive && valid()
         })
-        return (outcome, target, fallback)
+        return (result.outcome, target, fallback, result.wrote)
     }
     private func requestShowChat(_ request: ShowChatPhrase.Request) {
         guard !quitting else { return }
@@ -2025,6 +2063,19 @@ extension GateModel {
             readOutputVolumeDevice = { [weak isolation] in
                 isolation?.refusedReads.append("outputVolumeDevice")
                 throw BridgeError.message("The regression fixture has no output device.")
+            }
+            // Visible findings 4–6: the device-value owner runs the REAL output writer and
+            // Mac-input selector on the test's fake devices. Nothing here reads or writes
+            // CoreAudio; every other execution keeps the refused read above. — Claude Opus 5.5
+            if case .deviceValueOwner(let output, let input) = fixture.execution {
+                // Answered by the fake instead of refused, and still counted in the same
+                // per-admission ledger, so the one-read-per-root check keeps holding.
+                readOutputVolumeDevice = { [weak isolation] in
+                    isolation?.refusedReads.append("outputVolumeDevice")
+                    return try SystemOutputVolume(hardware: output).read().device
+                }
+                outputVolumeCommands = SystemOutputVolumeCommands(control: SystemOutputVolume(hardware: output))
+                inputSwitchHardware = input
             }
         }
 #endif
@@ -5311,7 +5362,8 @@ extension GateModel {
     // action, future action and post-construction sink retains the original inert path. — GPT-6.1 Sol
     private func commandFixtureUsesSink(for action: String) -> Bool {
         guard commandFixtureDispatch != nil else { return false }
-        return commandFixtureIsolation == nil || !(commandFixtureExecution.ownsSpeakerOutput(action) || commandFixtureExecution.ownsVoiceAudio(action))
+        return commandFixtureIsolation == nil || !(commandFixtureExecution.ownsSpeakerOutput(action) || commandFixtureExecution.ownsVoiceAudio(action)
+            || commandFixtureExecution.ownsDeviceValue(action))
     }
     func recordCommandFixtureDispatch(_ sink: @escaping (String, String, UUID) -> Void) -> Bool {
         guard hasCommandFixtureHome else { return false }

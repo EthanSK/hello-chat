@@ -29,17 +29,26 @@ struct SystemInputSwitch {
     // priority entry, never a guessed headset. Do not change speakers or capture configuration.
     // Device numbers may be reused, so the current UID must still match at the write. — GPT-6.1 Sol
     func select(_ target: MicrophoneInput?, permitted: () -> Bool) -> Outcome {
-        guard let target, hardware.devices().contains(where: { MicrophoneRoute.sameInput($0, target) }) else { return .unavailable }
-        guard permitted() else { return .expired }
+        attempt(target, permitted: permitted).outcome
+    }
+    // Visible finding 5 (GPT-6.2 Astra, 8 December 2026): “already selected” and “selected it
+    // now” both confirm, but only the second is a physical effect. `wrote` is true once the
+    // guarded select below was invoked, whatever it returned, so spoken repeats can keep the
+    // original first-effect deadline after a readback-only confirmation. The outcome, its
+    // UID checks and the Agent Control contract are unchanged; only the spoken owner reads
+    // `wrote`. Found by GPT-6.2 Astra. Fixed by Claude Opus 5.5. — Claude Opus 5.5
+    func attempt(_ target: MicrophoneInput?, permitted: () -> Bool) -> (outcome: Outcome, wrote: Bool) {
+        guard let target, hardware.devices().contains(where: { MicrophoneRoute.sameInput($0, target) }) else { return (.unavailable, false) }
+        guard permitted() else { return (.expired, false) }
         if hardware.current() == target.id {
-            return hardware.devices().contains(where: { MicrophoneRoute.sameInput($0, target) }) ? .confirmed : .unavailable
+            return (hardware.devices().contains(where: { MicrophoneRoute.sameInput($0, target) }) ? .confirmed : .unavailable, false)
         }
-        guard hardware.devices().contains(where: { MicrophoneRoute.sameInput($0, target) }) else { return .unavailable }
-        guard permitted() else { return .expired }
-        guard hardware.select(target.id) == noErr else { return .failed }
+        guard hardware.devices().contains(where: { MicrophoneRoute.sameInput($0, target) }) else { return (.unavailable, false) }
+        guard permitted() else { return (.expired, false) }
+        guard hardware.select(target.id) == noErr else { return (.failed, true) }
         guard hardware.current() == target.id,
-              hardware.devices().contains(where: { MicrophoneRoute.sameInput($0, target) }) else { return .unconfirmed }
-        return .confirmed
+              hardware.devices().contains(where: { MicrophoneRoute.sameInput($0, target) }) else { return (.unconfirmed, true) }
+        return (.confirmed, true)
     }
 
     static let useCommandMicrophoneKey = "switchInputUseCommandMicrophone"

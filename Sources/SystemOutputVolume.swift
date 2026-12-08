@@ -19,6 +19,11 @@ struct SystemOutputVolume {
         let device: Device
         let percent: Int?
         let muted: Bool?
+        // Visible finding 4: true only when this set() reached a real property write. A read,
+        // and a set() that found every control already at its target, report false, so a
+        // readback-only confirmation can't retire the spoken first-effect deadline. Agent
+        // Control's responses don't include it. — Claude Opus 5.5
+        var wrote = false
         var adjustable: Bool { percent != nil }
     }
     enum Failure: Error {
@@ -53,7 +58,20 @@ struct SystemOutputVolume {
     // Refactor of existing set(Int) native writer with new relative arithmetic.
     // Relative values read this same selected device inside the native writer.
     // Unsupported controls and replacement routes retain the existing refusal.
-    func set(_ adjustment: VolumeAdjustment, on expected: Device) throws -> Snapshot {
+    //
+    // Visible finding 6 (GPT-6.2 Astra, 8 December 2026): the caller's early check runs before
+    // this detached work, and the device and control reads below can take long enough for the
+    // spoken deadline to pass. `beforeFirstWrite` is the spoken step's existing locked permit
+    // (SpokenDispatchPermission.claimDispatch, passed in by GateModel; nil for Agent Control).
+    // It runs immediately before the first property write that is actually needed, after that
+    // property's route check: it throws if the permit expired or was cancelled, and otherwise
+    // records the real first write there, at the writer (finding 4). The scheduler's in-flight
+    // revision path returns before its own completion mark, so this is where it must happen.
+    // A no-op set never calls it. Later stereo writes of an operation that has started are
+    // not rechecked, so a half-written pair still completes; each keeps its own route check.
+    // A refusal is a failure before dispatch. Found by GPT-6.2 Astra. Fixed by
+    // Claude Opus 5.5. — Claude Opus 5.5
+    func set(_ adjustment: VolumeAdjustment, on expected: Device, beforeFirstWrite: (@Sendable () throws -> Void)? = nil) throws -> Snapshot {
         var dispatched = false
         do {
             guard adjustment.isValid else { throw Failure.invalidValue }
@@ -70,6 +88,7 @@ struct SystemOutputVolume {
                 // A preferred stereo pair keeps its relative balance. Zeroed channels have
                 // no remaining balance to preserve, so both take the requested value. — GPT-6.1 Sol
                 if abs(value - control.value) > 0.0001 {
+                    if !dispatched { try beforeFirstWrite?() }   // Refused: nothing has been written.
                     dispatched = true
                     try hardware.write(expected, control, value)
                 }
@@ -80,7 +99,7 @@ struct SystemOutputVolume {
             guard actual.map({ ($0.selector, $0.element) }).elementsEqual(controls.map { ($0.selector, $0.element) }, by: ==),
                   zip(actual, targets).allSatisfy({ abs($0.0.value - $0.1) <= 0.005 }),
                   let readback = actual.map(\.value).max(), abs(readback - requested) <= 0.005 else { throw Failure.unconfirmed }
-            return Snapshot(device: expected, percent: Int((readback * 100).rounded()), muted: hardware.muted(expected))
+            return Snapshot(device: expected, percent: Int((readback * 100).rounded()), muted: hardware.muted(expected), wrote: dispatched)
         } catch {
             throw OperationFailure(underlying: error, beforeDispatch: !dispatched)
         }
@@ -171,11 +190,14 @@ extension SystemOutputVolume.Hardware {
     init(control: SystemOutputVolume = .init()) { self.control = control }
 
     func set(_ percent: Int, on device: SystemOutputVolume.Device,
-             beforeWrite: (() throws -> Void)? = nil) async throws -> SystemOutputVolume.Snapshot {
-        try await set(.absolute(percent), on: device, beforeWrite: beforeWrite)
+             beforeWrite: (() throws -> Void)? = nil, beforeFirstWrite: (@Sendable () throws -> Void)? = nil) async throws -> SystemOutputVolume.Snapshot {
+        try await set(.absolute(percent), on: device, beforeWrite: beforeWrite, beforeFirstWrite: beforeFirstWrite)
     }
+    // `beforeWrite` runs here on the main actor. `beforeFirstWrite` runs inside the detached
+    // writer (visible finding 6), so it must only touch a locked permit, never scheduler or
+    // request state. — Claude Opus 5.5
     func set(_ adjustment: VolumeAdjustment, on device: SystemOutputVolume.Device,
-             beforeWrite: (() throws -> Void)? = nil) async throws -> SystemOutputVolume.Snapshot {
+             beforeWrite: (() throws -> Void)? = nil, beforeFirstWrite: (@Sendable () throws -> Void)? = nil) async throws -> SystemOutputVolume.Snapshot {
         let previous = tail
         let operation = Task { [self] in
             await previous?.value
@@ -183,7 +205,7 @@ extension SystemOutputVolume.Hardware {
                 throw SystemOutputVolume.OperationFailure(underlying: CancellationError(), beforeDispatch: true)
             }
             try beforeWrite?()
-            return try await Task.detached { [control] in try control.set(adjustment, on: device) }.value
+            return try await Task.detached { [control] in try control.set(adjustment, on: device, beforeFirstWrite: beforeFirstWrite) }.value
         }
         tail = Task { _ = try? await operation.value }
         return try await operation.value

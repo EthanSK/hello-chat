@@ -31,6 +31,21 @@ import CoreAudio
         writeStatus = noErr; applies = true
         var permits = 0
         check(selector.select(headset, permitted: { permits += 1; return permits == 1 }) == .expired && writes == 3, "Cancellation at final write edge prevents dispatch")
+        // Visible finding 5 (GPT-6.2 Astra, 8 December 2026): the spoken owner's write evidence.
+        // `wrote` is true exactly when the guarded select was invoked, whatever it returned;
+        // the outcome is the same one select() reports. — Claude Opus 5.5
+        current = 1; writeStatus = noErr; applies = true
+        let selected = selector.attempt(headset, permitted: { true })
+        check(selected == (.confirmed, true) && writes == 4 && current == 2, "A guarded select is a write")
+        let observed = selector.attempt(headset, permitted: { true })
+        check(observed == (.confirmed, false) && writes == 4, "Already selected confirms without a write")
+        check(selector.attempt(builtIn, permitted: { false }) == (.expired, false) && writes == 4, "Expired: no write")
+        check(selector.attempt(nil, permitted: { true }) == (.unavailable, false), "Missing: no write")
+        current = 1; applies = false
+        check(selector.attempt(headset, permitted: { true }) == (.unconfirmed, true) && writes == 5, "An unconfirmed select was still sent")
+        writeStatus = -1
+        check(selector.attempt(headset, permitted: { true }) == (.failed, true) && writes == 6, "A failed select call was still attempted")
+        writeStatus = noErr; applies = true
 
         let suite = "HelloChat.InputSwitchTests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!

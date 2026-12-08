@@ -46,6 +46,7 @@
 //     count and the listener's Reply/session delivery guard.
 // Synthetic text and identities only. UNRUN; not cleared for execution. — Claude Opus 5.5
 import AppKit
+import CoreAudio
 import Combine
 import SQLite3
 import XCTest
@@ -218,6 +219,7 @@ import XCTest
                          execution: CommandFixtureExecution = .sink, soundEffects: Bool = false,
                          preparePreferences: () -> Void = {}, journalDirectory: URL? = nil, trapsOnDenial: Bool = false,
                          constructionProbe: (@MainActor (CommandFixtureDependencies, CommandFixtureConstruction) throws -> Void)? = nil,
+                         microphones: MicrophoneInputs.Hardware? = nil,
                          sink: @escaping (String, String, UUID) -> Void) throws -> Row {
         resetOwnedPreferences()
         UserDefaults.standard.set(soundEffects, forKey: "soundEffects")
@@ -264,7 +266,8 @@ import XCTest
         transport.currentCall = { ledger.deny("voice.currentCall"); return VoicePeerReceipt(status: .disabled) }
         transport.physicalInput = { ledger.deny("voice.physicalInput"); return [0] }
         let microphone = MicrophoneInput(id: 9_100, uid: "fixture.regression.microphone", name: "Fixture regression microphone")
-        let inputs = MicrophoneInputs(defaults: .standard, hardware: .init(devices: { [microphone] }, systemDefault: { 9_100 }))
+        // A device-value row (visible finding 5) supplies its own fake microphones. — Claude Opus 5.5
+        let inputs = MicrophoneInputs(defaults: .standard, hardware: microphones ?? .init(devices: { [microphone] }, systemDefault: { 9_100 }))
         let replyVideo = InertReplyVideo()
         let replies = NotificationReplyCoordinator(settings: NotificationReplySettings(defaults: .standard),
             directory: directory.appendingPathComponent("notification-replies-v1", isDirectory: true), compositionVideo: replyVideo)
@@ -717,7 +720,9 @@ import XCTest
                 capturedAt: Diagnostics.now, inputAudioTime: timings.last?.end, liveDeadline: Diagnostics.now + 600))
         }
         // Review r3 (F4): words that must NOT create a speaker receipt (speaker commands are off).
-        func hear(_ phrase: String, row: Row, reset: Bool = false) {
+        // `streaming` keeps the utterance open, for a revision of the same occurrence
+        // (visible findings 4/5). — Claude Opus 5.5
+        func hear(_ phrase: String, row: Row, reset: Bool = false, streaming: Bool = false) {
             if reset { text = ""; timings = [] }
             if !text.isEmpty { text += " " }
             text += phrase
@@ -725,7 +730,7 @@ import XCTest
                 timings.append((word, audio, audio + 0.1)); audio += 0.15
             }
             let now = Diagnostics.now
-            XCTAssertTrue(row.model.commandFixtureFrame(text, reset: first || reset, timings: timings, finalized: true,
+            XCTAssertTrue(row.model.commandFixtureFrame(text, reset: first || reset, timings: timings, finalized: !streaming,
                 capturedAt: now, inputAudioTime: timings.last?.end, liveDeadline: now + 600))
             first = false
         }
@@ -3140,6 +3145,298 @@ import XCTest
         XCTAssertEqual(reply.dismissals - before, 2)
         XCTAssertTrue(teardown.problems.isEmpty, teardown.problems.joined(separator: "\n"))
         probe.finished = true
+    }
+
+    // MARK: Set volume and Switch input first physical effect (visible findings 4–6)
+
+    // GPT-6.2 Astra's first-effect review (8 December 2026, findings F1–F3, shown to Ethan as 4/5/6):
+    // a readback-only confirmation must not retire the original first-effect deadline, and the output
+    // writer must claim the spoken permit right before its first needed property write. These are fake
+    // Mac output and input devices for the REAL output writer and Mac-input selector at their GateModel
+    // owners. Nothing reads or writes CoreAudio, no microphone opens and no app is driven. One read or
+    // write can be held (off the main thread only, so admission's own device read never blocks) while
+    // the test revises, cancels or moves the injected clock; close releases it. — Claude Opus 5.5
+    private final class DeviceValueProbe: @unchecked Sendable {
+        enum Hold { case none, writerControls, write }
+        static let speakers = SystemOutputVolume.Device(id: 700, uid: "fixture-speakers", name: "Fixture speakers")
+        static let otherOutput = SystemOutputVolume.Device(id: 701, uid: "fixture-other-output", name: "Fixture other output")
+        static let studio = MicrophoneInput(id: 11, uid: "fixture-studio", name: "Fixture Studio")
+        static let desk = MicrophoneInput(id: 12, uid: "fixture-desk", name: "Fixture Desk")
+        private let lock = NSLock()
+        private var output = speakers
+        private var levels: [UInt32: Float]
+        private let elements: [UInt32]
+        private var writeValues: [Float] = []
+        private var failsWrite = false
+        private var hold = Hold.none
+        private var held: (arrived: XCTestExpectation, release: DispatchSemaphore)?
+        private var closed = false
+        private var inputDefault: AudioDeviceID
+        private var selectedIDs: [AudioDeviceID] = []
+        // One level is a main volume control (element 0); two are a preferred stereo pair (1, 2).
+        init(levels: [Float], inputDefault: AudioDeviceID = 11) {
+            elements = levels.count == 1 ? [0] : [1, 2]
+            self.levels = Dictionary(uniqueKeysWithValues: zip(elements, levels))
+            self.inputDefault = inputDefault
+        }
+        private func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
+        func hold(_ point: Hold, _ arrived: XCTestExpectation) { locked { hold = point; held = (arrived, DispatchSemaphore(value: 0)) } }
+        func release() { locked { held }?.release.signal() }
+        func close() { let gate = locked { closed = true; return held }; gate?.release.signal() }
+        private func pause(at point: Hold) {
+            guard !Thread.isMainThread else { return }
+            let gate: (arrived: XCTestExpectation, release: DispatchSemaphore)? = locked {
+                guard hold == point, let held, !closed else { return nil }
+                hold = .none
+                return held
+            }
+            guard let gate else { return }
+            gate.arrived.fulfill()
+            gate.release.wait()
+        }
+        var outputHardware: SystemOutputVolume.Hardware {
+            .init(current: { [self] in locked { output } }, controls: { [self] _ in
+                pause(at: .writerControls)
+                return locked { elements.map { .init(selector: kAudioDevicePropertyVolumeScalar, element: $0, value: levels[$0] ?? 0) } }
+            }, muted: { _ in false }, write: { [self] _, control, value in
+                let fails = locked { () -> Bool in
+                    writeValues.append(value)
+                    if !failsWrite { levels[control.element] = value }
+                    return failsWrite
+                }
+                if fails { throw SystemOutputVolume.Failure.write(-1) }
+                pause(at: .write)
+            })
+        }
+        var microphones: MicrophoneInputs.Hardware {
+            .init(devices: { [Self.studio, Self.desk] }, systemDefault: { [self] in locked { inputDefault } })
+        }
+        var inputSwitch: SystemInputSwitch.Hardware {
+            .init(devices: { [Self.studio, Self.desk] }, current: { [self] in locked { inputDefault } },
+                  select: { [self] id in locked { selectedIDs.append(id); inputDefault = id }; return noErr })
+        }
+        func failWrites() { locked { failsWrite = true } }
+        func changeOutput() { locked { output = Self.otherOutput } }
+        // The provider's own default changing, as a newer app or device would. — Claude Opus 5.5
+        func setInputDefault(_ id: AudioDeviceID) { locked { inputDefault = id } }
+        var writes: [Float] { locked { writeValues } }
+        var percents: [Int] { locked { elements.map { Int(((levels[$0] ?? 0) * 100).rounded()) } } }
+        var selects: [AudioDeviceID] { locked { selectedIDs } }
+        var currentInput: AudioDeviceID { locked { inputDefault } }
+    }
+
+    private static let studioEntryID = UUID(uuidString: "5A0D1E00-0000-4000-8000-000000000011")!
+
+    private func withDeviceValueOwner(_ id: String, probe: DeviceValueProbe,
+        _ body: @MainActor (Row, SpeakerOwnerSpeech, SpeakerOwnerClock) async throws -> Void) async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let runs = Runs()
+        // Independent choices (Astra's witness): H Chat's command microphone is Desk, Switch input's
+        // own destination is Studio, and the named “Studio” entry is Studio. None follows the
+        // system default, so a newer provider default changes neither choice nor cancels anything.
+        let row = try makeRow(id, profile: profile, execution: .deviceValueOwner(output: probe.outputHardware, input: probe.inputSwitch),
+            preparePreferences: {
+                UserDefaults.standard.set(DeviceValueProbe.desk.uid, forKey: MicrophoneInputs.StorageKeys.command.selected)
+                UserDefaults.standard.set(DeviceValueProbe.studio.uid, forKey: MicrophoneInputs.StorageKeys.switchInput.selected)
+                SwitchInputNamedMicrophones(microphones: [SwitchInputMicrophone(id: Self.studioEntryID, names: ["Studio"],
+                    uid: DeviceValueProbe.studio.uid, deviceName: DeviceValueProbe.studio.name)]).save()
+            }, microphones: probe.microphones, sink: runs.record)
+        let clock = SpeakerOwnerClock()
+        row.engine.clock = clock.read
+        var caught: Error?
+        do { try await body(row, SpeakerOwnerSpeech(), clock) } catch { caught = error }
+        probe.close()
+        await settleDeviceValue(row)
+        XCTAssertTrue(runs.values.isEmpty, "The sink never owns Set volume or Switch input here")
+        let teardown = await teardownProblems(row, runs: runs)
+        XCTAssertEqual(teardown.residue, 0)
+        XCTAssertTrue(teardown.problems.isEmpty, teardown.problems.joined(separator: "\n"))
+        if let caught { throw caught }
+    }
+    // Bounded yield-only drain while the detached writer and scheduled steps finish. No sleep.
+    private func settleDeviceValue(_ row: Row) async {
+        let end = Diagnostics.now + 5
+        while row.engine.hasPendingWork && Diagnostics.now < end { await Task.yield() }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertFalse(row.engine.hasPendingWork)
+    }
+    // The scheduler's existing permit for a root, through its existing getter (test-only lookup
+    // of the private step IDs, as in testSpeakerOwnerFirstWriteDeadlineAfterNoChange).
+    private func devicePermit(_ root: UUID, row: Row) throws -> SpokenDispatchPermission {
+        let all = try XCTUnwrap(Mirror(reflecting: row.engine).children.first { $0.label == "steps" }?.value as? [UUID: Any])
+        let step = try XCTUnwrap(all.keys.first { row.engine.root(for: $0) == root })
+        return try XCTUnwrap(row.engine.dispatchPermission(for: step))
+    }
+    private func assertOneStart(_ root: UUID, row: Row) {
+        XCTAssertEqual(row.boundary.lifecycle.filter { $0.event == "start" }.map(\.root), [root], "One root, one start")
+        XCTAssertEqual(row.boundary.startCues.map(\.root), [root], "One start cue request")
+    }
+
+    // Visible findings 4 and 6. Each variant says “Set volume forty” once (one root, one start) on a
+    // fake 1-channel or stereo output. Revisions append “five” to the SAME occurrence. The expiry is
+    // the step's own admitted deadline, moved past only on the injected scheduler clock.
+    //  observed-expired:  already 40% → readback-only confirmation; after expiry “forty five” must not write.
+    //  observed-timely:   the same revision before expiry writes 45%.
+    //  wrote-expired:     a real first write retires expiry; the later correction may still write.
+    //  inflight-wrote:    revised while the first REAL write is in flight; the writer recorded it, so
+    //                     the correction still runs after expiry (the scheduler's in-flight path skips
+    //                     its own completion mark).
+    //  inflight-noop:     revised while a no-op set is in flight; expiry keeps the correction out.
+    //  preflight-expired / preflight-cancelled: the permit expires / is cancelled during the writer's
+    //                     control read; no write.
+    //  stereo-timely:     one claim, both channels written.
+    //  route-changed:     the output changes during the read; refused before any claim or write.
+    //  write-failed:      the property write fails after the claim; uncertain.
+    // — Claude Opus 5.5
+    func testOutputVolumeFirstWriteKeepsTheSpokenDeadline() async throws {
+        let volume = PhraseSlot.outputVolumePhrase.rawValue
+        let variants = ["observed-expired", "observed-timely", "wrote-expired", "inflight-wrote", "inflight-noop",
+                        "preflight-expired", "preflight-cancelled", "stereo-timely", "route-changed", "write-failed"]
+        for variant in variants {
+            let start: [Float] = variant == "stereo-timely" ? [0.8, 0.4]
+                : ["observed-expired", "observed-timely", "inflight-noop"].contains(variant) ? [0.4] : [0.7]
+            let probe = DeviceValueProbe(levels: start)
+            try await withDeviceValueOwner("device-value-output-" + variant, probe: probe) { row, speech, clock in
+                if variant == "write-failed" { probe.failWrites() }
+                let arrived = self.expectation(description: "\(variant): the writer reached its held point")
+                let holds: DeviceValueProbe.Hold = variant == "inflight-wrote" ? .write
+                    : ["inflight-noop", "preflight-expired", "preflight-cancelled", "route-changed"].contains(variant) ? .writerControls : .none
+                if holds != .none { probe.hold(holds, arrived) } else { arrived.fulfill() }
+                let root = try speech.say("Set volume forty", row: row, action: volume, deadline: Diagnostics.now + 30, streaming: true)
+                let permit = try self.devicePermit(root, row: row)
+                let deadline = try XCTUnwrap(permit.deadline, "\(variant): a finite first-effect deadline")
+                await self.fulfillment(of: [arrived], timeout: 5)
+                switch variant {
+                case "inflight-wrote", "inflight-noop":
+                    speech.hear("five", row: row, streaming: true)
+                    clock.set(deadline + 1)
+                case "preflight-expired": clock.set(deadline + 1)
+                case "preflight-cancelled": row.engine.cancelPending()
+                case "route-changed": probe.changeOutput()
+                default: break
+                }
+                probe.release()
+                await self.settleDeviceValue(row)
+                if ["observed-expired", "observed-timely", "wrote-expired"].contains(variant) {
+                    let first = try self.speakerOwnerEntry(root, row: row)
+                    XCTAssertEqual(first.phase, .confirmed, "\(variant): the first set confirms")
+                    XCTAssertEqual(permit.deadline, variant == "wrote-expired" ? nil : deadline,
+                                   "\(variant): only a real write retires the first-effect deadline")
+                    if variant != "observed-timely" { clock.set(deadline + 1) }
+                    speech.hear("five", row: row, streaming: true)
+                    await self.settleDeviceValue(row)
+                }
+                let entry = try self.speakerOwnerEntry(root, row: row)
+                print("DEVICE-VALUE output variant=\(variant) phase=\(entry.phase) writes=\(probe.writes) percents=\(probe.percents) deadline=\(String(describing: permit.deadline))")
+                self.assertOneStart(root, row: row)
+                switch variant {
+                case "observed-expired", "inflight-noop":
+                    XCTAssertEqual(probe.writes, [], "\(variant): a readback-only confirmation never authorizes a late first write")
+                    XCTAssertEqual(probe.percents, [40])
+                    XCTAssertEqual(entry.phase, .superseded)
+                case "observed-timely":
+                    XCTAssertEqual(probe.writes, [0.45]); XCTAssertEqual(probe.percents, [45])
+                    XCTAssertEqual(entry.phase, .confirmed)
+                case "wrote-expired", "inflight-wrote":
+                    XCTAssertEqual(probe.writes, [0.4, 0.45], "\(variant): a real first write keeps its legitimate correction")
+                    XCTAssertEqual(probe.percents, [45])
+                    XCTAssertEqual(entry.phase, .confirmed)
+                    XCTAssertNil(permit.deadline)
+                case "preflight-expired":
+                    XCTAssertEqual(probe.writes, [], "Expired during the control read: no write")
+                    XCTAssertEqual(probe.percents, [70])
+                    XCTAssertEqual(entry.phase, .failedBeforeDispatch)
+                case "preflight-cancelled":
+                    XCTAssertEqual(probe.writes, [], "Cancelled during the control read: no write")
+                    XCTAssertEqual(probe.percents, [70])
+                    XCTAssertEqual(entry.phase, .superseded)
+                case "stereo-timely":
+                    XCTAssertEqual(probe.writes.map { Int(($0 * 100).rounded()) }, [40, 20], "One claim completes both channels (balance kept)")
+                    XCTAssertEqual(probe.percents, [40, 20])
+                    XCTAssertEqual(entry.phase, .confirmed)
+                    XCTAssertNil(permit.deadline)
+                case "route-changed":
+                    XCTAssertEqual(probe.writes, [])
+                    XCTAssertEqual(entry.phase, .failedBeforeDispatch)
+                    XCTAssertEqual(permit.deadline, deadline, "No claim before the route check")
+                    XCTAssertEqual(row.model.lastCommandDetail?.hasPrefix("Output changed"), true)
+                default: // write-failed
+                    XCTAssertEqual(probe.writes, [0.4], "One attempted write, never retried")
+                    XCTAssertEqual(probe.percents, [70])
+                    XCTAssertEqual(entry.phase, .unknown, "A failed write after the claim stays uncertain")
+                }
+            }
+        }
+    }
+
+    // Visible finding 5. “Switch input Studio” with the named entry's exact microphone, then the same
+    // occurrence gains “two times”. Between the two, the provider's system default moves to Desk and
+    // the injected inventory callback runs (the CoreAudio listener's job); both independent choices
+    // stay as configured and nothing is cancelled.
+    //  observed-expired:  Studio already selected → readback-only confirmation; after expiry the
+    //                     count must not override the newer Desk default (unknown 1/2, no select).
+    //  observed-timely:   before expiry the count legitimately selects Studio again.
+    //  selected-expired:  a real first select retires expiry; the count may run after it.
+    //  cancelled:         explicit cancellation before the count: nothing more runs.
+    // Agent Control's explicit operation keeps its outcome-only contract (already selected: confirmed).
+    // — Claude Opus 5.5
+    func testNamedInputReadbackKeepsTheSpokenDeadline() async throws {
+        let input = PhraseSlot.switchInputPhrase.rawValue
+        for variant in ["observed-expired", "observed-timely", "selected-expired", "cancelled"] {
+            let probe = DeviceValueProbe(levels: [0.5], inputDefault: variant == "selected-expired" ? 12 : 11)
+            try await withDeviceValueOwner("device-value-input-" + variant, probe: probe) { row, speech, clock in
+                let horizon = Diagnostics.now + 30
+                let root = try speech.say("Switch input Studio", row: row, action: input, deadline: horizon, streaming: true)
+                let permit = try self.devicePermit(root, row: row)
+                // The first step runs inside the frame, so a real select has already retired the
+                // admitted deadline here; the frame horizon bounds it from above. Non-fatal, so a
+                // regression still reaches the late-select assertions below. — Claude Opus 5.5
+                XCTAssertEqual(permit.deadline == nil, variant == "selected-expired",
+                               "\(variant): only a real first select retires the deadline")
+                let deadline = permit.deadline ?? horizon
+                await self.settleDeviceValue(row)
+                XCTAssertEqual(try self.speakerOwnerEntry(root, row: row).phase, .confirmed)
+                XCTAssertEqual(row.model.lastCommandDetail, "Mac microphone set to Fixture Studio",
+                               "Already selected still says it is set")
+                XCTAssertEqual(probe.selects, variant == "selected-expired" ? [11] : [])
+                XCTAssertEqual(permit.deadline, variant == "selected-expired" ? nil : deadline, "Only a real select retires the deadline")
+                if variant == "cancelled" { row.engine.cancelPending() }
+                probe.setInputDefault(12)
+                row.model.inputs.refresh()
+                XCTAssertEqual(row.model.inputs.selected?.uid, DeviceValueProbe.desk.uid, "The command microphone stays Desk")
+                XCTAssertEqual(row.model.switchInputMicrophones.systemDefault, 12, "The inventory callback refreshed the destination list")
+                XCTAssertEqual(row.model.switchInputMicrophones.selected?.uid, DeviceValueProbe.studio.uid, "Switch input's own choice stays Studio")
+                if variant != "observed-timely" { clock.set(deadline + 1) }
+                speech.hear("two times", row: row, streaming: true)
+                await self.settleDeviceValue(row)
+                let entry = try self.speakerOwnerEntry(root, row: row)
+                print("DEVICE-VALUE input variant=\(variant) phase=\(entry.phase) requested=\(String(describing: entry.requestedCount)) completed=\(String(describing: entry.completedCount)) selects=\(probe.selects) current=\(probe.currentInput)")
+                self.assertOneStart(root, row: row)
+                switch variant {
+                case "observed-expired":
+                    XCTAssertEqual(probe.selects, [], "Never override the newer default after only a readback")
+                    XCTAssertEqual(probe.currentInput, 12)
+                    XCTAssertEqual(entry.phase, .unknown)
+                    XCTAssertEqual(entry.requestedCount, 2); XCTAssertEqual(entry.completedCount, 1)
+                case "observed-timely":
+                    XCTAssertEqual(probe.selects, [11]); XCTAssertEqual(probe.currentInput, 11)
+                    XCTAssertEqual(entry.phase, .confirmed)
+                    XCTAssertEqual(entry.requestedCount, 2); XCTAssertEqual(entry.completedCount, 2)
+                    // Agent Control's explicit operation: already selected is still plain Confirmed.
+                    XCTAssertEqual(row.model.selectConfiguredInput(microphone: Self.studioEntryID.uuidString, valid: { true }), .confirmed)
+                    XCTAssertEqual(probe.selects, [11], "and it writes nothing")
+                case "selected-expired":
+                    XCTAssertEqual(probe.selects, [11, 11], "A real first select keeps its legitimate count")
+                    XCTAssertEqual(entry.phase, .confirmed)
+                    XCTAssertEqual(entry.requestedCount, 2); XCTAssertEqual(entry.completedCount, 2)
+                default: // cancelled
+                    XCTAssertEqual(probe.selects, []); XCTAssertEqual(probe.currentInput, 12)
+                    XCTAssertEqual(entry.phase, .confirmed, "Cancellation can't erase the completed first result")
+                }
+            }
+        }
     }
 
 }

@@ -22,6 +22,14 @@ final class SpokenDispatchPermission: @unchecked Sendable {
     // result text. Changes nothing. — Claude Opus 5.5
     var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return !active }
     func check() throws { if !permits() { throw CancellationError() } }
+    // check() then didDispatch() under one lock, for a native writer at its first real write
+    // (visible finding 6): expiry can't pass between the two. Throws, changing nothing, if
+    // cancelled or expired. — Claude Opus 5.5
+    func claimDispatch() throws {
+        lock.lock(); defer { lock.unlock() }
+        guard active, expires.map({ clock() <= $0 }) != false else { throw CancellationError() }
+        expires = nil
+    }
 }
 
 // One number vocabulary serves repeat counts and absolute command values. The

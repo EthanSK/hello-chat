@@ -14,6 +14,25 @@ import Foundation
         for text in ["please", "for", "to", "on the screen"] {
             precondition(CommandRepetition.count(in: text.components(separatedBy: " "), after: 0) == .absent)
         }
+        // Visible finding 6: claimDispatch is check() + didDispatch() under one lock. A refused
+        // claim changes nothing; a claim retires only the capture-age deadline. — Claude Opus 5.5
+        do {
+            var now = 1.0
+            let timely = SpokenDispatchPermission(expires: 2, clock: { now })
+            do { try timely.claimDispatch() } catch { preconditionFailure("A timely first write is permitted") }
+            now = 5
+            precondition(timely.deadline == nil && timely.permits(), "The real first write retires the deadline")
+            timely.invalidate()
+            do { try timely.claimDispatch(); preconditionFailure("Cancellation still refuses after a write") } catch {}
+            let expired = SpokenDispatchPermission(expires: 2, clock: { now })
+            do { try expired.claimDispatch(); preconditionFailure("Expired") } catch {}
+            precondition(expired.deadline == 2 && !expired.permits(), "A refused claim keeps the original deadline")
+            now = 1
+            let cancelled = SpokenDispatchPermission(expires: 2, clock: { now })
+            cancelled.invalidate()
+            do { try cancelled.claimDispatch(); preconditionFailure("Cancelled") } catch {}
+            precondition(cancelled.deadline == 2 && cancelled.isCancelled, "A cancelled claim changes nothing")
+        }
         let defaults = UserDefaults(suiteName: "RepetitionTests.\(UUID())")!
         precondition(CommandRepetition.enabled("future-command", defaults: defaults))
         CommandRepetition.setEnabled(false, command: "future-command", defaults: defaults)
