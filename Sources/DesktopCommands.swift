@@ -165,16 +165,22 @@ struct DesktopCommandResult: Equatable {
         }
     }
 
-    // `dispatched` runs once, when macOS accepts the switch/open request or the zoom keys are sent:
-    // before front-app confirmation, and never for ignored, unresolved, blocked or cancelled work.
-    // Switch app and Open app share this one action; the candidate's section only picks its sound.
-    func perform(_ candidate: AppCommandCandidate, spellings: AppNameSpellings = .init(), valid: () -> Bool = { true }, dispatched: () -> Void = {}) async -> DesktopCommandResult {
+    // Ethan's app cue belongs to the resolved target's attempt, never to a common Open/Show prefix.
+    // `willAttempt` admits that exact target after resolution and preflight; it may start the one
+    // spoken root and cue. `attempted` records the real native invocation even if macOS rejects it.
+    // `dispatched` still means accepted submission, before front-app confirmation. Unknown,
+    // ambiguous, blocked and expired requests reach neither admission nor an invocation.
+    // Found by GPT-6.1 Sol. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    func perform(_ candidate: AppCommandCandidate, spellings: AppNameSpellings = .init(), valid: () -> Bool = { true },
+                 willAttempt: (AppCandidate) -> Bool = { _ in true }, attempted: () -> Void = {},
+                 dispatched: () -> Void = {}) async -> DesktopCommandResult {
         if let unavailable = unavailable() { return unavailable }
         if let decision = AppCommandPlanner.decideRunning(candidate, running: environment.running(), spellings: spellings) {
-            return await carry(decision, valid: valid, dispatched: dispatched)
+            return await carry(decision, valid: valid, willAttempt: willAttempt, attempted: attempted, dispatched: dispatched)
         }
         let installed = await installedApps()
-        return await carry(AppCommandPlanner.decide(candidate, running: environment.running(), installed: installed, spellings: spellings), valid: valid, dispatched: dispatched)
+        return await carry(AppCommandPlanner.decide(candidate, running: environment.running(), installed: installed, spellings: spellings),
+                           valid: valid, willAttempt: willAttempt, attempted: attempted, dispatched: dispatched)
     }
 
     func repetitionCandidate(_ candidate: AppCommandCandidate, spellings: AppNameSpellings) async -> AppCommandCandidate {
@@ -231,7 +237,9 @@ struct DesktopCommandResult: Equatable {
         return await carry(running.map(AppCommandDecision.activate) ?? .open(app), valid: valid, dispatched: {})
     }
 
-    private func carry(_ decision: AppCommandDecision, valid: () -> Bool = { true }, dispatched: () -> Void) async -> DesktopCommandResult {
+    private func carry(_ decision: AppCommandDecision, valid: () -> Bool = { true },
+                       willAttempt: (AppCandidate) -> Bool = { _ in true }, attempted: () -> Void = {},
+                       dispatched: () -> Void) async -> DesktopCommandResult {
         // The catalog can finish after a lock, stop, or quit. Recheck just before dispatch.
         if let unavailable = unavailable() { return unavailable }
         guard valid() else { return .init(message: "The app request expired.", diagnostic: "expired") }
@@ -239,6 +247,8 @@ struct DesktopCommandResult: Equatable {
         case .ignore: return DesktopCommandResult(message: nil, diagnostic: "ignored")
         case .failure(let text): return DesktopCommandResult(message: text, diagnostic: "not-resolved")
         case .activate(let app):
+            guard valid(), willAttempt(app) else { return .init(message: "The app request expired.", diagnostic: "expired") }
+            attempted()
             guard await environment.activate(app) else {
                 return DesktopCommandResult(message: "Couldn't switch to \(app.displayName).", diagnostic: "activate-failed")
             }
@@ -251,7 +261,8 @@ struct DesktopCommandResult: Equatable {
                 catalog = nil
                 return DesktopCommandResult(message: "\(app.displayName) is no longer installed there.", diagnostic: "verify-failed")
             }
-            guard valid() else { return .init(message: "The app request expired.", diagnostic: "expired") }
+            guard valid(), willAttempt(app) else { return .init(message: "The app request expired.", diagnostic: "expired") }
+            attempted()
             guard await environment.open(app) else {
                 return DesktopCommandResult(message: "Couldn't open \(app.displayName).", diagnostic: "open-failed")
             }

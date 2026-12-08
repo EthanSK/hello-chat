@@ -304,8 +304,38 @@ import XCTest
         XCTAssertEqual(claims.count, 1)
         XCTAssertEqual(claims.first?.phase, .failedBeforeDispatch)
         XCTAssertEqual(preparations, 1)
+        XCTAssertFalse(effects.cues.contains(PhraseSlot.showChatPhrase.cue.rawValue))
+        XCTAssertFalse(engine.attemptStarted(root: try XCTUnwrap(claims.first?.id)))
         XCTAssertFalse(engine.hasPendingWork)
         await model.notificationReplies.shutdown()
+    }
+
+    func testShowChatCueNeedsOneResolvedTitle() async throws {
+        for count in 0...2 {
+            let effects = Effects(), engine = RepeatedCommands()
+            let model = try model(effects, repetitions: engine)
+            let before = Set(try journalEntries().map(\.id))
+            let title = "Purple Lantern"
+            let entries = (0..<count).map { _ in ChatTitleCatalogue.Entry(id: UUID(), title: title, pin: .pinned) }
+            var lookups = 0
+            model.commandFixtureRefuseChat = {
+                XCTAssertTrue(effects.cues.isEmpty)
+                lookups += 1
+            }
+            model.commandFixtureChatSnapshot = .init(entries: entries, pid: 123, launched: Date(), input: [0])
+            XCTAssertTrue(model.commandFixtureFrame("Show chat Purple Lantern", reset: true, finalized: true))
+            for _ in 0..<200 where engine.hasPendingWork { await Task.yield() }
+            let entry = try XCTUnwrap(try journalEntries().first { !before.contains($0.id) && $0.action == PhraseSlot.showChatPhrase.rawValue })
+            XCTAssertEqual(lookups, 1)
+            XCTAssertEqual(engine.attemptStarted(root: entry.id), count == 1)
+            XCTAssertEqual(entry.phase, count == 1 ? .submitted : .failedBeforeDispatch)
+            XCTAssertEqual(model.commandFixtureChatAttempts, count == 1 ? entries.map(\.id) : [])
+            XCTAssertEqual(effects.cues, count == 1 ? [PhraseSlot.showChatPhrase.cue.rawValue] : [])
+            if count == 1 { XCTAssertEqual(entry.target, entries[0].id.uuidString.lowercased()) }
+            else { XCTAssertTrue(model.lastCommandMessage?.contains("couldn’t identify one matching chat") == true) }
+            XCTAssertFalse(engine.hasPendingWork)
+            await model.notificationReplies.shutdown()
+        }
     }
 
     private func journalEntries() throws -> [SpokenCommandJournal.Entry] {
@@ -317,7 +347,6 @@ import XCTest
         let effects = Effects(), engine = RepeatedCommands()
         let model = try model(effects, repetitions: engine)
         effects.hasTarget = false
-        let previous = model.lastCommandMessage, detail = model.lastCommandDetail
         let before = Set(try journalEntries().map(\.id))
         XCTAssertTrue(model.commandFixtureFrame("Zoom in", reset: true, finalized: true))
         XCTAssertTrue(model.commandFixtureFrame("Go forward", reset: true, finalized: true))
@@ -325,8 +354,8 @@ import XCTest
         XCTAssertEqual(entries.map(\.action), [PhraseSlot.zoomInPhrase.rawValue, PhraseSlot.forwardPhrase.rawValue])
         XCTAssertEqual(entries.map(\.phase), [.superseded, .failedBeforeDispatch])
         XCTAssertTrue(effects.zoomTargets.isEmpty && effects.buttons.isEmpty && effects.cues.isEmpty)
-        XCTAssertEqual(model.lastCommandMessage, previous)
-        XCTAssertEqual(model.lastCommandDetail, detail)
+        XCTAssertEqual(model.lastCommandMessage, "Heard \(PhraseSlot.forwardPhrase.settingsTitle), but didn’t run because H Chat couldn’t identify the active app.")
+        XCTAssertEqual(model.commandOutcomeHighlights.count, 1, "The second document cannot retain the first refusal")
         XCTAssertFalse(engine.hasPendingWork)
         await model.notificationReplies.shutdown()
     }
@@ -386,12 +415,14 @@ import XCTest
     func testExpiredSilenceIsReportedWithoutDispatchAndFreshNextPhraseStillRuns() async throws {
         let effects = Effects(), model = try model(effects, allowAudio: true)
         let before = Set(try journalEntries().map(\.id)), now = Diagnostics.now
-        let previous = model.lastCommandMessage, detail = model.lastCommandDetail
         XCTAssertTrue(model.commandFixtureFrame("Shut up", reset: true, capturedAt: now - 3, liveDeadline: now - 1))
         let failed = try journalEntries().filter { !before.contains($0.id) && $0.action == VoiceAudioAction.silenceSpeakers.rawValue }
         XCTAssertEqual(failed.count, 1); XCTAssertEqual(failed.first?.phase, .failedBeforeDispatch)
-        XCTAssertEqual(model.lastCommandMessage, previous)
-        XCTAssertEqual(model.lastCommandDetail, detail)
+        XCTAssertTrue(model.lastCommandMessage?.hasSuffix("but didn’t run because it came too late.") == true)
+        XCTAssertNil(model.lastCommandDetail)
+        let visible = PhraseHighlights.Cache().runs(in: model.transcript, patterns: model.phrasePatterns,
+            accepted: model.commandOutcomeHighlights, commandPrefix: model.transcriptCommandPrefix)
+        XCTAssertEqual(visible.filter(\.skipped).map(\.text), ["Shut up"])
         XCTAssertTrue(effects.voiceCommands.isEmpty); XCTAssertTrue(effects.cues.isEmpty)
         for _ in 0..<200 where model.busy { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertTrue(model.commandFixtureFrame("Shut up", capturedAt: Diagnostics.now, liveDeadline: Diagnostics.now + 2))

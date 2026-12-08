@@ -192,6 +192,13 @@ enum CommandFixtureExecution {
     // serial queue, SpotifyVolumeSession) on this injected fake player instead of the sink. The
     // fake never sends an Apple event. — Claude Opus 5.5
     case spotifyVolumeOwner(access: SpotifyVolumeSession.Access)
+    // Only a constructor-armed model with the private fixture's inert DesktopCommands ports
+    // can exercise the real spoken app queue. All other commands stay at the sink. — GPT-6.2 Astra
+    case appOwner
+    func ownsApp(_ action: String) -> Bool {
+        guard case .appOwner = self else { return false }
+        return action == "app"
+    }
     // R6: spoken Show Voice runs its real owner (GateModel.repeatShowVoice and
     // ShowVoiceCommand.perform) on these injected fake ports: no call read, URL, focus or AX.
     // Owning tests: CommandRegressionIntegrationTests.testShowVoice*. — Claude Opus 5.5
@@ -223,12 +230,12 @@ enum CommandFixtureExecution {
         case .singleChannelOwner: return VoiceAudioAction(rawValue: action)?.controlsSpeakers == true
         case .chatAudioOwner(let ports):
             return ownsChatAudio(action) || (ports.rawSpeakers != nil && VoiceAudioAction(rawValue: action)?.controlsSpeakers == true)
-        case .sink, .speakerOutputOwner, .deviceValueOwner, .voiceCallOwner, .spotifyVolumeOwner, .showVoiceOwner: return false
+        case .sink, .speakerOutputOwner, .deviceValueOwner, .voiceCallOwner, .spotifyVolumeOwner, .showVoiceOwner, .appOwner: return false
         }
     }
     @MainActor var fixtureVoice: NativeVoice? {
         switch self {
-        case .sink, .speakerOutputOwner, .deviceValueOwner, .spotifyVolumeOwner, .showVoiceOwner: return nil
+        case .sink, .speakerOutputOwner, .deviceValueOwner, .spotifyVolumeOwner, .showVoiceOwner, .appOwner: return nil
         case .voiceCallOwner(let ports): return ports.makeVoice()
         case .chatAudioOwner(let ports): return ports.makeVoice()
         case .singleChannelOwner(let post):
@@ -583,6 +590,153 @@ extension GateModel {
     @Published private(set) var lastCommandDetail: String?
     @Published private(set) var spotifyPermissionReceiptID: UUID?
     private var latestCommandID: UUID?
+
+    // Ethan, 8 December 2026: every recognised spelling is green. Orange means H Chat
+    // deliberately skipped this occurrence. “Tell me why it’s not running in the last command.”
+    // A journal reservation alone proves neither a skip nor a send. The presentation record
+    // never admits a command or changes a cue, first-effect deadline, receipt or retry.
+    // First two reason clauses by Claude Sonnet 5.5. — Claude Opus 5.5, GPT-6.2 Astra
+    private struct CommandOccurrence {
+        let action: String
+        let owner: String
+        let ordinal: Int
+        let displayName: String?
+        let document: UUID
+        let finalEnd: Bool
+        var range: Range<Int>
+        var audio: ClosedRange<Double>?
+        var protectedResult = false
+        var skipped = false
+        var mark: PhraseHighlights.Accepted?
+    }
+    enum CommandSkipReason: String {
+        /// The freshness deadline for the measured spoken words had passed at admission.
+        case admissionExpired
+        /// RepeatedCommands.begin reported the supplied repeat count as invalid (outside 1–100).
+        case invalidRepeatCount
+        case voiceUnknown, callChanged, tooNew, userInput, desktopUnavailable, controlsUnavailable
+        case noTarget, searchBusy, chatUnresolved, commandBusy, unsupportedVolume, outputChanged, previousVoiceMissing, targetChanged
+        var clause: String {
+            switch self {
+            case .admissionExpired: return "it came too late"
+            case .invalidRepeatCount: return "the repeat count wasn’t 1 to 100"
+            case .voiceUnknown: return "H Chat couldn’t identify the Voice call"
+            case .callChanged: return "the Voice call changed"
+            case .tooNew: return "the Voice call started after you spoke"
+            case .userInput: return "you typed or clicked"
+            case .desktopUnavailable: return "the Mac desktop wasn’t available"
+            case .controlsUnavailable: return "H Chat couldn’t read the Voice controls"
+            case .noTarget: return "H Chat couldn’t identify the active app"
+            case .chatUnresolved: return "H Chat couldn’t identify one matching chat"
+            case .searchBusy: return "a chat search was already running"
+            case .commandBusy: return "another command was still running"
+            case .unsupportedVolume: return "this output has no software volume control"
+            case .outputChanged: return "the audio output changed"
+            case .previousVoiceMissing: return "H Chat couldn’t find a previous Voice chat"
+            case .targetChanged: return "H Chat couldn’t verify the same Voice chat"
+            }
+        }
+    }
+    private var commandOccurrences: [UUID: CommandOccurrence] = [:]
+    private var commandOccurrenceOrder: [UUID] = []
+    /// Monotonic admission order. A skip may take Last Command only when it is newer than whatever
+    /// Last Command currently shows, so an older refusal can never replace a newer start.
+    private var presentationOrdinal = 0
+    private var displayedOrdinal = 0
+    /// The root whose skip Last Command shows. Its own (already terminal) finish/running callbacks
+    /// must not overwrite the reason with a generic “Couldn’t run”.
+    private var displayedSkipRoot: UUID?
+    @Published private(set) var commandOutcomeHighlights: [PhraseHighlights.Accepted] = []
+
+    private func registerCommandOccurrence(_ root: UUID, action: String, logical: Range<Int>,
+                                           cue: CommandStartCue? = nil, displayName: String? = nil, finalEnd: Bool = false) {
+        // App candidates can still be ordinary prose. Never infer a skip from nonresolution.
+        guard action != "app" else { return }
+        let owner: String
+        if case .slot(let slot) = cue { owner = slot.rawValue } else { owner = action }
+        presentationOrdinal += 1
+        commandOccurrences[root] = CommandOccurrence(action: action, owner: owner, ordinal: presentationOrdinal,
+            displayName: displayName, document: transcriptBatchID, finalEnd: finalEnd, range: logical)
+        commandOccurrenceOrder.append(root)
+        if commandOccurrenceOrder.count > 256 { commandOccurrences[commandOccurrenceOrder.removeFirst()] = nil }
+        bindCommandMark(root, to: logical, initial: true)
+    }
+
+    private func bindCommandMark(_ root: UUID, to logical: Range<Int>?, initial: Bool = false) {
+        guard var record = commandOccurrences[root], record.document == transcriptBatchID,
+              initial || record.mark != nil else { return }
+        defer {
+            commandOccurrences[root] = record
+            if record.skipped || record.finalEnd { publishCommandOutcomes() }
+        }
+        record.mark = nil
+        let words = PhraseMatcher.words(commandContext.text)
+        guard let logical, logical.lowerBound >= 0, logical.upperBound <= words.count, !logical.isEmpty else { return }
+        let visible = commandContext.currentRange(logical)
+        let clock = commandContext.occurrenceTimings
+        let audio = clock.hasMeasuredWords(in: logical) ? clock.audioRange(in: logical) : nil
+        if let old = record.audio {
+            guard let audio, SpeechOccurrenceTimings.overlaps(old, audio) else { return }
+        }
+        record.audio = audio
+        record.range = logical
+        let phrase = Array(words[logical])
+        record.mark = PhraseHighlights.Accepted(occurrence: phrase.suffix(visible.count).joined(separator: " "),
+            range: visible, in: transcript, action: record.owner, leadingWords: Array(phrase.dropLast(visible.count)),
+            finalEnd: record.finalEnd, commandPrefix: transcriptCommandPrefix)
+    }
+    // Prefix and punctuation checks also run inside the renderer. Retire a mark permanently
+    // when ASR replaces its audio, even if the new words happen to have the same spelling.
+    private func retireReplacedMarks(_ clock: SpeechOccurrenceTimings) {
+        var changed = false
+        for root in commandOccurrenceOrder {
+            guard let entry = commandOccurrences[root], entry.mark != nil, let audio = entry.audio else { continue }
+            if clock.hasMeasuredWords(in: entry.range), let fresh = clock.audioRange(in: entry.range),
+               SpeechOccurrenceTimings.overlaps(audio, fresh) { continue }
+            commandOccurrences[root]?.mark = nil
+            changed = changed || entry.skipped || entry.finalEnd
+        }
+        if changed { publishCommandOutcomes() }
+    }
+    private func publishCommandOutcomes() {
+        let marks = commandOccurrenceOrder.compactMap { root -> PhraseHighlights.Accepted? in
+            guard let record = commandOccurrences[root], record.skipped || record.finalEnd else { return nil }
+            return record.mark?.withSkipped(record.skipped)
+        }
+        if marks != commandOutcomeHighlights { commandOutcomeHighlights = marks }
+    }
+    private func clearCommandOutcomeMarks() {
+        for root in commandOccurrenceOrder { commandOccurrences[root]?.mark = nil }
+        publishCommandOutcomes()
+    }
+    /// Any Last Command takeover that is not a skip (a spoken start, a Notification Reply control).
+    private func noteLastCommandTakeover(_ root: UUID?) {
+        if let root, let ordinal = commandOccurrences[root]?.ordinal {
+            displayedOrdinal = max(displayedOrdinal, ordinal)
+        } else {
+            presentationOrdinal += 1
+            displayedOrdinal = presentationOrdinal
+        }
+        displayedSkipRoot = nil
+    }
+    // A typed, certain refusal of a complete occurrence: orange mark plus, if this is the newest
+    // displayed event, “Heard [command], but didn’t run because [reason].” in Last Command at once.
+    // This does not create a cue, retry or receipt. Keep the owner’s existing history result.
+    private func publishCommandSkip(_ root: UUID, reason: CommandSkipReason) {
+        guard let occurrence = commandOccurrences[root], !occurrence.protectedResult,
+              !occurrence.skipped else { return }
+        commandOccurrences[root]?.skipped = true
+        publishCommandOutcomes()
+        guard latestCommandID == root || occurrence.ordinal > displayedOrdinal else { return }
+        displayedOrdinal = max(displayedOrdinal, occurrence.ordinal)
+        latestCommandID = root
+        displayedSkipRoot = root
+        let title = occurrence.displayName ?? customCommandNames[root]
+            ?? PhraseSlot(rawValue: occurrence.owner)?.settingsTitle ?? commandTitle(occurrence.action)
+        lastCommandMessage = "Heard \(title), but didn’t run because \(reason.clause)."
+        lastCommandDetail = nil
+        spotifyPermissionReceiptID = nil
+    }
     var lastCommandNeedsSpotifyPermission: Bool {
         latestCommandID != nil && spotifyPermissionReceiptID == latestCommandID
     }
@@ -621,8 +775,24 @@ extension GateModel {
         return action == "speakerOutput" ? HomeCommand.speakerOutput.title : "Switch app"
     }
 
+    // Presentation only. An earlier repeat, no-op confirmation or uncertain post prevents a
+    // later refusal from misreporting the whole occurrence as skipped. It cannot extend the
+    // scheduler’s first-effect deadline. — GPT-6.2 Astra
+    private func recordCommandAttempt(_ step: UUID?) {
+        guard let step, let root = repetitions.activeRoot(for: step) else { return }
+        commandOccurrences[root]?.protectedResult = true
+    }
     private func finishCommand(_ id: UUID?, _ phase: SpokenCommandJournal.Phase, message: String? = nil, detail: String? = nil,
-                               repetition: RepeatedCommands.Progress? = nil, hasDispatched: Bool = true) {
+                               repetition: RepeatedCommands.Progress? = nil, hasDispatched: Bool = true,
+                               skip: CommandSkipReason? = nil) {
+        if repetition == nil, let id, let root = repetitions.activeRoot(for: id) {
+            if let skip, phase == .failedBeforeDispatch || phase == .superseded {
+                publishCommandSkip(root, reason: skip)
+                if root == displayedSkipRoot { lastCommandDetail = detail }
+            } else if phase == .confirmed || phase == .submitted || phase == .unknown {
+                recordCommandAttempt(id)
+            }
+        }
         if repetition == nil, let id, let root = repetitions.root(for: id), let outcome = RepeatedCommands.Outcome(rawValue: phase.rawValue) {
             if message != nil || detail != nil { repetitionDetails[root] = (message, detail) }
             if repetitions.finish(id, outcome, hasDispatched: hasDispatched) { return }
@@ -661,7 +831,8 @@ extension GateModel {
             summary = repetition == nil || action == "customScript"
                 ? (message ?? "\(displayTitle) · \(result)") : "\(title) · \(result)\(count)"
         }
-        if root == latestCommandID {
+        // A displayed skip keeps its reason: its own late or repeated finalizer cannot replace it.
+        if root == latestCommandID, root != displayedSkipRoot {
             lastCommandMessage = summary
             lastCommandDetail = entry == nil ? nil : detail
         }
@@ -681,7 +852,7 @@ extension GateModel {
     private func publishRunning(_ root: UUID, attempt: RepeatedCommands.Attempt) {
         let title = commandTitle(attempt.action)
         let summary = (customCommandNames[root] ?? title) + " · Running"
-        if latestCommandID == root {
+        if latestCommandID == root, root != displayedSkipRoot {
             lastCommandMessage = summary
             lastCommandDetail = nil
             spotifyPermissionReceiptID = nil
@@ -703,6 +874,7 @@ extension GateModel {
     private func beginSpokenAttempt(_ root: UUID, cue: CommandStartCue?) {
         guard let attempt = repetitions.attempt(root: root) else { return }
         latestCommandID = root
+        noteLastCommandTakeover(root)
         publishRunning(root, attempt: attempt)
         let action = attempt.action
         Diagnostics.shared.record("command.started", info: ["receipt": root.uuidString, "action": action,
@@ -777,7 +949,7 @@ extension GateModel {
                                finalizedArgument: Bool = false, measuredFinalizationWait: Double = 0, revealHome: Bool = true, serialGroup: String? = nil, repeatCounts: Bool? = nil,
                                revisionCheck: ((Range<Int>) -> Bool)? = nil,
                                cue: CommandStartCue? = nil, startsAtOwner: Bool = false,
-                               onReserved: (UUID) -> Void = { _ in },
+                               displayName: String? = nil, finalEnd: Bool = false, onReserved: (UUID) -> Void = { _ in },
                                onAccepted: (UUID) -> Void = { _ in },
                                onAcceptedAt: (UUID, Double) -> Void = { _, _ in },
                                repeatAction: @escaping (UUID) -> Void) -> UUID? {
@@ -839,19 +1011,24 @@ extension GateModel {
         do {
             switch try receipts.begin(action, target: target, session: receiptSession, at: spokenAt) {
             case .run(let id):
-                // An expired occurrence retains a failed receipt, never a cue or Last Command.
-                // Found and fixed by GPT-6.2 Astra.
+                // Command feedback: associate the exact occurrence with its root BEFORE the expiry
+                // and count checks, which can finish synchronously. Presentation only.
+                registerCommandOccurrence(id, action: action, logical: range, cue: cue, displayName: displayName, finalEnd: finalEnd)
+                // An expired occurrence retains a failed receipt, never a cue. Found and fixed by
+                // GPT-6.2 Astra. Command feedback (8 December 2026): it is a deliberate refusal of a
+                // complete enabled occurrence with nothing sent, so it is shown as a skip with its
+                // reason (orange words; Last Command only if it is the newest event).
                 if expired {
 #if DEBUG
                     commandFixtureIsolation?.expiredAdmissions.append((action, target, id))
 #endif
                     finishCommand(id, .failedBeforeDispatch)
+                    publishCommandSkip(id, reason: .admissionExpired)
                     return nil
                 }
                 onReserved(id)
-                // OI199: no Last Command takeover or “Heard” at reservation. A root refused by its
-                // count, discarded, cancelled or expired before transfer stays in history only; the
-                // frozen start below claims Last Command when the action is actually attempted.
+                // Reservation alone never takes Last Command. Only a typed skip or a real start
+                // can do so. Unattributed cancellation remains in history only.
                 // Found by GPT-6.2 Astra; fixed by Claude Opus 5.5. — Claude Opus 5.5
                 let startCue = cue ?? CommandStartCue.derived(action)
                 var reserving = true
@@ -865,9 +1042,12 @@ extension GateModel {
                         return self?.audioPhraseDetectors[voice]?.permitsFixedRepeat(in: range, original: accepted) == true
                     }
                 }
+                // Set only by the scheduler's own invalid-count guard, never inferred from a nil step.
+                var invalidRepeatCount = false
                 let step = repetitions.begin(id: id, range: range, repeats: repeatCounts ?? CommandRepetition.enabled(command), requiresTimes: PhraseSlot(rawValue: action)?.repeatCountRequiresTimes == true, valueArgument: [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue, PhraseSlot.setSpeedPhrase.rawValue].contains(action), discard: discard, command: command,
                     revisionOwner: action, revisionCheck: check, sealedArgument: finalizedArgument && (action == PhraseSlot.showChatPhrase.rawValue || action == PhraseSlot.switchInputPhrase.rawValue),
                     serialGroup: serialGroup, firstDispatchBefore: dispatchBefore, spokenAt: spokenAt,
+                    onInvalidCount: { invalidRepeatCount = true },
                     onAccepted: { root in
 #if DEBUG
                         commandFixtureIsolation?.schedulerAdmissions.append((action, root))
@@ -899,8 +1079,10 @@ extension GateModel {
                     }
                 }
                 reserving = false
+                if discard, repetitions.contains(id) { publishCommandSkip(id, reason: .commandBusy) }
                 if step == nil, !repetitions.contains(id) {
                     finishCommand(id, .failedBeforeDispatch, detail: "Use a repeat count from 1 to 100.")
+                    if invalidRepeatCount { publishCommandSkip(id, reason: .invalidRepeatCount) }
                 }
 #if DEBUG
                 if commandFixtureUsesSink(for: action) { return nil } // The sink also owns its first dispatch.
@@ -1006,9 +1188,12 @@ extension GateModel {
         showVoiceTask = Task { [weak self] in
             // `authorize` claims the permission at the true send edge (atomic expiry check plus first
             // effect); `valid` is this step's ownership and cancellation. — Claude Opus 5.5
+            var expiredBeforeLink = false
             let result = await ShowVoiceCommand.perform(ports: ports, binding: binding,
                 authorize: { (try? permission.claimDispatch()) != nil },
-                valid: { [weak self] in self?.quitting == false && self?.repetitions.shouldRun(id) == true })
+                valid: { [weak self] in
+                    self?.quitting == false && self?.repetitions.shouldRun(id, onExpired: { expiredBeforeLink = true }) == true
+                })
             guard let self else { return }
             // Completion can synchronously dispatch the next requested repetition. Clear the
             // finished task first so the next fresh action is not superseded by it.
@@ -1026,7 +1211,17 @@ extension GateModel {
             case .refused: phase = result.refusal == .cancelled && (self.quitting || permission.isCancelled) ? .superseded : .failedBeforeDispatch
             }
             let inactiveDuringVoice = result.refusal == .inactive && self.observedVoicePresence == .active
-            self.finishCommand(id, phase, detail: inactiveDuringVoice ? nil : result.message)
+            let refusal: CommandSkipReason?
+            switch result.refusal {
+            case .cancelled where expiredBeforeLink && !permission.isCancelled: refusal = .admissionExpired
+            case .expired where !permission.isCancelled: refusal = .admissionExpired
+            case .unknown: refusal = .voiceUnknown
+            case .inactive: refusal = .previousVoiceMissing
+            case .changed: refusal = .targetChanged
+            default: refusal = nil
+            }
+            self.finishCommand(id, phase, detail: inactiveDuringVoice ? nil : result.message,
+                               skip: result.mayHaveSent || inactiveDuringVoice ? nil : refusal)
             guard !self.quitting else { return }
             if !inactiveDuringVoice {
                 self.desktopCommandStatus = result.message
@@ -1106,7 +1301,7 @@ extension GateModel {
             }
             let speed = request.value
             guard let call = request.call else {
-                self.finishCommand(id, .failedBeforeDispatch, detail: "Open a Codex Voice chat, then try again."); return
+                self.finishCommand(id, .failedBeforeDispatch, detail: "Open a Codex Voice chat, then try again.", skip: .voiceUnknown); return
             }
             let result = await ModelBarVoiceSpeed.perform(call: call, speed: speed, valid: {
                 !self.quitting && self.enabled && request.valid
@@ -1174,12 +1369,14 @@ extension GateModel {
             } catch {
                 let failure = error as? SystemOutputVolume.OperationFailure
                 let detail: String
+                var skip: CommandSkipReason?
                 switch failure?.underlying ?? error {
-                case SystemOutputVolume.Failure.unsupported(let name): detail = "\(name) has no adjustable software volume. Use its volume control."
-                case SystemOutputVolume.Failure.outputChanged: detail = "Output changed. Volume wasn’t changed on the new output."
+                case SystemOutputVolume.Failure.unsupported(let name): skip = .unsupportedVolume; detail = "\(name) has no adjustable software volume. Use its volume control."
+                case SystemOutputVolume.Failure.outputChanged: skip = .outputChanged; detail = "Output changed. Volume wasn’t changed on the new output."
                 default: detail = "Couldn’t confirm output volume."
                 }
-                self.finishCommand(id, failure?.beforeDispatch == false ? .unknown : .failedBeforeDispatch, detail: detail)
+                self.finishCommand(id, failure?.beforeDispatch == false ? .unknown : .failedBeforeDispatch, detail: detail,
+                                   skip: failure?.beforeDispatch == true ? skip : nil)
                 Diagnostics.shared.failure("output.volume.command_failed", error)
             }
         }
@@ -1620,7 +1817,7 @@ extension GateModel {
         guard showChatTask == nil else {
             if let id = reserveSpeech(PhraseSlot.showChatPhrase.rawValue, target: request.query, range: request.range, finalizedArgument: true, startsAtOwner: true,
                 repeatAction: { [weak self] step in self?.finishCommand(step, .failedBeforeDispatch) }) {
-                finishCommand(id, .failedBeforeDispatch, detail: "A chat search is already running. Try again when it finishes.")
+                finishCommand(id, .failedBeforeDispatch, detail: "A chat search is already running. Try again when it finishes.", skip: .searchBusy)
             }
             return
         }
@@ -1657,11 +1854,16 @@ extension GateModel {
             repeatShowChat(target, receipt: id)
             return
         }
-        guard transferSpeech(id) else { return }
 #if DEBUG
         if hasCommandFixtureHome, let refuse = commandFixtureRefuseChat {
             refuse()
-            finishCommand(id, .failedBeforeDispatch)
+            guard let snapshot = commandFixtureChatSnapshot else {
+                finishCommand(id, .failedBeforeDispatch)
+                return
+            }
+            let preparation = ShowChatCommand.prepare(request, pinnedOnly: pinnedOnly,
+                snapshot: snapshot, accessibilityTrusted: true)
+            admitPreparedChat(preparation, request: request, id: id)
             return
         }
 #endif
@@ -1678,28 +1880,42 @@ extension GateModel {
             guard !self.quitting, !Task.isCancelled, self.repetitions.shouldRun(id) else {
                 self.finishCommand(id, .superseded); return
             }
-            let target = preparation.target
-            guard let target else {
-                self.finishCommand(id, .failedBeforeDispatch, detail: preparation.message)
-                self.desktopCommandStatus = preparation.message
-                return
-            }
-            if preparation.range != request.range,
-               !self.repetitions.setArgumentRange(preparation.range, for: id) {
-                self.finishCommand(id, .failedBeforeDispatch); return
-            }
-            guard let root = self.repetitions.root(for: id),
-                  self.receipts.retarget(root, to: target.id.uuidString.lowercased()) else {
-                self.finishCommand(id, .failedBeforeDispatch); return
-            }
-            self.showChatTargets[root] = target
-            self.repeatShowChat(target, receipt: id)
+            self.admitPreparedChat(preparation, request: request, id: id)
         }
+    }
+    private func admitPreparedChat(_ preparation: ShowChatCommand.Preparation, request: ShowChatPhrase.Request, id: UUID) {
+        let target = preparation.target
+        guard let target else {
+            finishCommand(id, .failedBeforeDispatch, detail: preparation.message, skip: .chatUnresolved)
+            desktopCommandStatus = preparation.message
+            return
+        }
+        if preparation.range != request.range,
+           !repetitions.setArgumentRange(preparation.range, for: id) {
+            finishCommand(id, .failedBeforeDispatch); return
+        }
+        guard let root = repetitions.root(for: id),
+              receipts.retarget(root, to: target.id.uuidString.lowercased()) else {
+            finishCommand(id, .failedBeforeDispatch); return
+        }
+        showChatTargets[root] = target
+        // The title, resolved count and receipt now agree. Start exactly once here; missing,
+        // ambiguous or stale targets cannot play a cue just for a lookup. — GPT-6.2 Astra
+        guard transferSpeech(id) else { return }
+        repeatShowChat(target, receipt: id)
     }
     private func repeatShowChat(_ target: ShowChatCommand.Target, receipt: UUID) {
         guard !quitting, showChatTask == nil, repetitions.shouldRun(receipt) else {
             finishCommand(receipt, .superseded); return
         }
+#if DEBUG
+        if hasCommandFixtureHome, commandFixtureRefuseChat != nil {
+            // No live title read or URL. Only an explicit, isolated target may reach this edge.
+            commandFixtureChatAttempts.append(target.id)
+            finishCommand(receipt, .submitted)
+            return
+        }
+#endif
         let token = showChatGeneration
         let permission = repetitions.dispatchPermission(for: receipt)
         let expires = permission?.deadline
@@ -2274,6 +2490,7 @@ extension GateModel {
             videoMusicGate.invalidate()
             Task { @MainActor in spotifyMusicOwner?.videoMusicProviderChanged() }
         }
+        self.repetitions.onFeedbackRevision = { [weak self] root, range in self?.bindCommandMark(root, to: range) }
         self.repetitions.onProgress = { [weak self] progress in
             guard let self else { return }
             if let outcome = progress.outcome, let phase = SpokenCommandJournal.Phase(rawValue: outcome.rawValue) {
@@ -2368,6 +2585,7 @@ extension GateModel {
             // a logical context across a measured re-prime or lossless rollover.
             self.pendingTranscriptBatchID = UUID()
             self.customTranscriptHighlights.removeAll()
+            self.clearCommandOutcomeMarks()
             self.archive.boundary()
             var forms = self.continuationForms
             if FinalizedEndSpelling.enabled(presence: self.observedVoicePresence, hasCallIdentity: self.receiptSession != nil,
@@ -2540,6 +2758,9 @@ extension GateModel {
                            "result": "Confirmed", "summary": NotificationReplyControl.reply.title + " · Confirmed", "display": "true"])
             }
             self.latestCommandID = attempt.id
+            // Command feedback: a newer accepted control also orders Last Command, so an older
+            // spoken skip cannot replace it. (Notification controls carry no transcript mark.)
+            self.noteLastCommandTakeover(nil)
             let summary = control.title + " · Running"
             self.lastCommandMessage = summary
             self.lastCommandDetail = nil
@@ -2804,7 +3025,7 @@ extension GateModel {
             repeatAction: { [weak self] id in self?.requestZoom(direction, range: range, pid: pid, receipt: id) }) else { return }
         // Like history navigation, repeats belong to the app that heard the original
         // command. Never refocus it or redirect later shortcuts. — GPT-6.2 Astra
-        guard let pid, pid > 0 else { finishCommand(id, .superseded); return }
+        guard let pid, pid > 0 else { finishCommand(id, .superseded, skip: .noTarget); return }
         guard transferSpeech(id) else { return }
         let result = desktopCommands.zoom(direction, expectedPID: pid) // OI194: cued at its start.
         finishCommand(id, result.diagnostic == "sent" ? .submitted : .failedBeforeDispatch, detail: result.message)
@@ -2985,7 +3206,7 @@ extension GateModel {
         guard !quitting else { finishCommand(receipt, .superseded); return }
         guard let id = receipt ?? reserveSpeech(direction.slot.rawValue, range: range, startsAtOwner: true,
             repeatAction: { [weak self] id in self?.requestHistory(direction, range: range, pid: pid, receipt: id) }) else { return }
-        guard let pid, pid > 0 else { finishCommand(id, .failedBeforeDispatch); return }
+        guard let pid, pid > 0 else { finishCommand(id, .failedBeforeDispatch, skip: .noTarget); return }
         guard transferSpeech(id) else { return }
         let sent = sendHistory(direction, expectedPID: pid, valid: {
             self.repetitions.dispatchDeadline(for: id).map { Diagnostics.now <= $0 } != false
@@ -3076,19 +3297,25 @@ extension GateModel {
                     self.finishCommand(id, .superseded); continue
                 }
                 let dispatchedAt = Diagnostics.now
-                // OI194/OI199: the app queue's first guarded work edge. A queued, over-capacity or
-                // cancelled request never started; this one starts (Switch or Open cue, frozen at
-                // reservation) before resolution and activation, whose failure is its visible result.
-                // Ordinary speech never reaches here; the catalogue already matched an exact name.
-                guard self.transferSpeech(id) else { continue }
+                // “Open” in conversation can reach resolution without identifying an app. The
+                // cue and Running belong to a real resolved target only. An actual attempt counts
+                // even if macOS refuses the launch. Never substitute an accepted-dispatch callback.
+                // Found by Ethan. Fixed by GPT-6.2 Astra and GPT-6.1 Sol. — GPT-6.2 Astra
+                var transferRefused = false
                 let result = await self.desktopCommands.perform(candidate, spellings: self.appNameSpellings, valid: {
                     !self.quitting && self.desktopCommandGeneration == token && self.repetitions.shouldRun(id)
+                }, willAttempt: { _ in
+                    let allowed = self.transferSpeech(id)
+                    transferRefused = !allowed
+                    return allowed
                 })
+                if transferRefused { continue } // transferSpeech already closed this step.
                 guard !Task.isCancelled, self.desktopCommandGeneration == token else { self.finishCommand(id, .unknown); return }
                 let phase: SpokenCommandJournal.Phase
                 switch result.diagnostic {
                 case "frontmost": phase = .confirmed
                 case "dispatched": phase = .submitted
+                case "expired": phase = .superseded
                 case "ignored", "not-resolved", "verify-failed": phase = .failedBeforeDispatch
                 default: phase = .unknown
                 }
@@ -3597,7 +3824,7 @@ extension GateModel {
         // Found and fixed by GPT-6.1 Sol; detector repair by Claude Opus 5.5. — GPT-6.1 Sol
         let step = reserveSpeech("customScript", target: target, range: utterance.wordRange,
             finalizedArgument: true, revealHome: false, serialGroup: "customScripts", repeatCounts: false,
-            cue: .custom(command.soundIdentity), startsAtOwner: true,
+            cue: .custom(command.soundIdentity), startsAtOwner: true, displayName: command.name,
             onReserved: { [weak self] id in self?.customCommandNames[id] = command.name },
             repeatAction: { [weak self] step in self?.executeCustomScript(command, utterance: utterance, receipt: step) })
         if let step { executeCustomScript(command, utterance: utterance, receipt: step) }
@@ -4626,6 +4853,7 @@ extension GateModel {
                                   forms: continuationForms) {
             // Missing clocks, elapsed speech, or contradictory new words end a possible join.
             let fresh = commandContext
+            clearCommandOutcomeMarks()
             endPhrase.resetContext(); standaloneWake.resetContext(); resetAudioPhrases()
             commandContext = fresh
             // REGRESSION: a refused join resets the speech-heard flag after the new onset.
@@ -4766,6 +4994,7 @@ extension GateModel {
                  .codexWidthHalfPhrase: return false
             }
         }
+        retireReplacedMarks(fullClock)
     }
     private func checkStandaloneWake(utteranceEnded: Bool = false, genuineFinals: [CustomCommandUtterance] = [],
                                      customs: [CustomCommandUtterance] = []) {
@@ -4850,7 +5079,8 @@ extension GateModel {
             // while cancelling an opening or when Voice is already off. Native
             // status and errors still report the actual ending outcome separately.
             repetitions.cancelPending()
-            guard let id = reserveSpeech("sleepPhrase", range: endPhrase.acceptedRange,
+            let finalOnly = endPhrase.acceptedPatternIndex.flatMap { endPatterns.indices.contains($0) ? endPatterns[$0].finalizedOccurrence : nil }
+            guard let id = reserveSpeech("sleepPhrase", range: endPhrase.acceptedRange, finalEnd: finalOnly == endRange,
                 repeatAction: { [weak self] id in self?.manualMute(feedbackAlreadyPlayed: true, force: true, receipt: id) }) else { return }
             // OI194: its start (inside reserveSpeech) already played the End cue at recognition and
             // marked this call epoch, so the native End observer does not repeat it.
@@ -5244,7 +5474,7 @@ extension GateModel {
                 starts.add(covering: item.range) { [self] in
                     let joining = joinTarget.flatMap { target in joinableSpokenAudio() === target ? target : nil }
                     if wasBusy && joining == nil {
-                        _ = reserveSpeech(item.action.rawValue, range: item.range, discard: true,
+                        _ = reserveSpeech(item.action.rawValue, range: item.range, discard: true, cue: .slot(item.slot),
                             repeatAction: { [weak self] id in self?.repeatAudio(item.action, receipt: id) })
                         return
                     }
@@ -5307,6 +5537,11 @@ extension GateModel {
               }), let wakeRange = standaloneWake.acceptedRange, commandContext.permitsNewOccurrence(in: wakeRange) else { return }
         Diagnostics.shared.record("phrase.wake.detected", info: ["contextChecked": "true", "busy": String(busy)])
         if busy {
+            // The detector consumed this complete wake. No scheduler receipt is created for
+            // this deliberate refusal. Keep its existing recognition cue and call unchanged.
+            let event = UUID()
+            registerCommandOccurrence(event, action: PhraseSlot.wakePhrase.rawValue, logical: wakeRange)
+            publishCommandSkip(event, reason: .commandBusy)
             // A detected wake still gets its cue while Voice is busy, without
             // scheduling another call or cancelling the work already underway.
             showHomeForDetectedPhrase()
@@ -5425,7 +5660,20 @@ extension GateModel {
         // Found by GPT-6.2 Astra. Fixed by Claude Opus 5.5. — Claude Opus 5.5
         case .confirmed: finishCommand(id, .confirmed, detail: outcome.detail, hasDispatched: !outcome.posts.isEmpty)
         case .unconfirmed: finishCommand(id, .unknown, detail: outcome.detail)
-        case .notRun: finishCommand(id, outcome.reason == .cancelled ? .superseded : .failedBeforeDispatch, detail: outcome.detail)
+        case .notRun:
+            let reason: CommandSkipReason?
+            switch outcome.reason {
+            case .desktopUnavailable: reason = .desktopUnavailable
+            case .expired: reason = .admissionExpired
+            case .noCall: reason = .voiceUnknown
+            case .tooNew: reason = .tooNew
+            case .callChanged: reason = .callChanged
+            case .unsupported, .unreadable: reason = .controlsUnavailable
+            case .input: reason = .userInput
+            default: reason = nil
+            }
+            finishCommand(id, outcome.reason == .cancelled ? .superseded : .failedBeforeDispatch,
+                          detail: outcome.detail, skip: outcome.posts.isEmpty ? reason : nil)
         }
         if outcome.phase == .confirmed { error = nil; showListening() }
         // B2 (Fable audit): the Spotify lease hears a spoken mic state only when Codex confirmed it,
@@ -5586,6 +5834,8 @@ extension GateModel {
     // Only a disposable, owned profile can replace the native effect with this sink.
     // Stop before any real catalogue lookup or navigation in a disposable profile.
     var commandFixtureRefuseChat: (() -> Void)?
+    var commandFixtureChatSnapshot: ShowChatCommand.Snapshot?
+    private(set) var commandFixtureChatAttempts: [UUID] = []
     private var commandFixtureDispatch: ((String, String, UUID) -> Void)?
     private var commandFixtureExecution = CommandFixtureExecution.sink
     // An execution mode is useful only on the constructor-armed instance. Every noncanonical
@@ -5594,7 +5844,8 @@ extension GateModel {
         guard commandFixtureDispatch != nil else { return false }
         return commandFixtureIsolation == nil || !(commandFixtureExecution.ownsSpeakerOutput(action) || commandFixtureExecution.ownsVoiceAudio(action)
             || commandFixtureExecution.ownsDeviceValue(action) || commandFixtureExecution.ownsVoiceCall(action)
-            || commandFixtureExecution.ownsSpotifyVolume(action) || commandFixtureExecution.ownsShowVoice(action))
+            || commandFixtureExecution.ownsSpotifyVolume(action) || commandFixtureExecution.ownsShowVoice(action)
+            || commandFixtureExecution.ownsApp(action))
     }
     func recordCommandFixtureDispatch(_ sink: @escaping (String, String, UUID) -> Void) -> Bool {
         guard hasCommandFixtureHome else { return false }

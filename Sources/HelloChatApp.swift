@@ -719,7 +719,7 @@ struct MainView: View {
                                    similar: model.similarPhrases, enabled: model.enabled,
                                    viewportHeight: viewport.size.height, scale: zoom.scale,
                                    controlPhrases: model.controlPhrases, patterns: model.phrasePatterns,
-                                   accepted: model.customTranscriptHighlights, commandPrefix: model.transcriptCommandPrefix,
+                                   accepted: model.customTranscriptHighlights + model.commandOutcomeHighlights, commandPrefix: model.transcriptCommandPrefix,
                                    history: model.transcriptHistory, liveDocument: model.transcriptDocument,
                                    showNewestRequest: transcriptShowNewestRequest,
                                    renderingAllowed: homeRenderingVisible)
@@ -730,7 +730,7 @@ struct MainView: View {
                 } header: {
                     HStack {
                         Text("Live transcription").accessibilityIdentifier("liveTranscriptionTitle")
-                        CommandInfoButton(title: "Live transcription", detail: "Shows what H Chat heard on this Mac. Green marks an exact phrase and orange an alternate spelling. Light blue marks what the command was given, such as a volume, duration, name or count. A highlight means it was heard. Last command shows what happened next.")
+                        CommandInfoButton(title: "Live transcription", detail: "Shows what H Chat heard on this Mac. Green marks a phrase H Chat heard, including alternate spellings. Orange marks a command H Chat skipped. Light blue marks what the command was given, such as a volume, duration, name or count. Last command shows what happened next.")
                         Spacer()
                         // Ethan, 3 December 2026: "the refresh button should reset it and scrol to
                         // bottom". Refresh first returns the transcript to its newest words, a view
@@ -2602,7 +2602,7 @@ struct MicrophoneSettings: View {
     var editingDisabled = false
     var title = "Command microphone"
     var showsInfo = true
-    // Optional equipment guide shown as a compact star under the gear. Only Home passes it;
+    // Optional equipment guide shown as a circled star under the left info icon. Only Home passes it;
     // Switch input's Mac input row keeps just its gear. — Claude Opus 5.5
     var setupURL: URL? = nil
     let editPriority: () -> Void
@@ -2613,8 +2613,21 @@ struct MicrophoneSettings: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(title)
-                    if showsInfo {
-                        CommandInfoButton(title: title, detail: "Choose the microphone H Chat uses to hear phrases. Choose the call microphone in Codex Voice.")
+                        // Keep the title readable beside the two icons at narrow Home widths.
+                        // The resolved device remains the single-line, truncatable value. — GPT-6.1 Sol
+                        .fixedSize(horizontal: false, vertical: true)
+                    // Ethan, 8 December 2026: the star belongs “under the info icon, not the settings
+                    // cog”, in the row's spare vertical space, “with a circle around it”, and “every
+                    // button should have a tooltip”. The info button and the star share one narrow
+                    // column beside the (often two-line) title, so the row gets no taller. The gear
+                    // stays alone on the right. — Claude Opus 5.5
+                    if showsInfo || setupURL != nil {
+                        VStack(spacing: 2) {
+                            if showsInfo {
+                                CommandInfoButton(title: title, detail: "Choose the microphone H Chat uses to hear phrases. Choose the call microphone in Codex Voice.")
+                            }
+                            if let setupURL { RecommendedSetupStar(url: setupURL) }
+                        }
                     }
                 }
                 if inputs.priority.enabled {
@@ -2641,34 +2654,45 @@ struct MicrophoneSettings: View {
                 .accessibilityIdentifier("microphonePicker")
                 .help("Microphone H Chat uses to hear phrases. System default follows macOS.")
             }
-            // The star sits directly under the gear in the same 22-point column, using the row's
-            // spare height instead of a separate full-width row. It stays a real Link with the
-            // old row's spoken name, unchanged tooltip and identifier, so VoiceOver and tests find
-            // “Recommended microphone setup”. It opens the site's #microphone dialogue, which
-            // owns the explanation. It stays enabled while a command editor is open because it
-            // changes no setting. — Claude Opus 5.5
-            VStack(spacing: 0) {
-                CommandSettingsButton(title: title, open: editPriority)
-                    .disabled(editingDisabled)
-                    .accessibilityIdentifier("commandMicrophoneSettings")
-                if let setupURL {
-                    Link(destination: setupURL) {
-                        Image(systemName: "star.fill")
-                            .imageScale(.small)
-                            .frame(width: 22, height: 16)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Recommended microphone setup")
-                    .accessibilityIdentifier("recommendedMicrophoneSetupLink")
-                    .help("Open Ethan’s Setup to see the recommended microphone and how it’s mounted.")
-                }
-            }
+            // The gear stays on the right on its own; the setup star moved under the info icon
+            // (see RecommendedSetupStar). — Claude Opus 5.5
+            CommandSettingsButton(title: title, open: editPriority)
+                .disabled(editingDisabled)
+                .accessibilityIdentifier("commandMicrophoneSettings")
         }
     }
     // The setup site owns the explanation and dialogue route. Keep this optional
     // guide out of the reusable microphone editor itself. — GPT-6.1 Sol
+    static let recommendedSetupHelp = "Open Ethan’s Setup to see the recommended microphone and how it’s mounted."
     static let recommendedSetupURL = URL(string: "https://ethansk.github.io/ethan-setup/#microphone")
+}
+
+// Home's “Recommended microphone setup” guide: a circled star (`star.circle`, the same outlined
+// style as the `info.circle` above it), opening the setup site's #microphone section.
+//
+// Ethan reported no tooltip on the old star (8 December 2026). The old view was a SwiftUI `Link`
+// with `.help` in a 22×16 hit area. The cause of the missing tooltip is UNPROVEN: no native hover
+// has been observed yet. InactiveWindowToolTips already enables background tooltips on H Chat
+// windows. Its native flag and the size of the target are testable separately from a real hover.
+// This uses the same borderless Button + `.help` construction as the info and gear buttons in the
+// same row, with a larger hit area, the same help, spoken name, identifier and URL, and
+// `.isLink` for VoiceOver. It stays enabled while a command editor is open because it
+// changes no setting. — Claude Opus 5.5, GPT-6.2 Astra
+struct RecommendedSetupStar: View {
+    let url: URL
+    @Environment(\.openURL) private var openURL
+    var body: some View {
+        Button { openURL(url) } label: {
+            Image(systemName: "star.circle")
+                .frame(minWidth: 22, minHeight: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help(MicrophoneSettings.recommendedSetupHelp)
+        .accessibilityLabel("Recommended microphone setup")
+        .accessibilityAddTraits(.isLink)
+        .accessibilityIdentifier("recommendedMicrophoneSetupLink")
+    }
 }
 
 // Ethan's “priority order” editor, translated from Agent Flow's Audio Input Priority Order list:

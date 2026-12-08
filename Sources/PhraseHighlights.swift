@@ -7,14 +7,14 @@ import Foundation
 // OI-196 (Ethan, 7 December 2026): “when the transcript recognizes command parameters, visibly
 // highlight the full meaningful argument, including ‘plus ten’ or ‘minus ten,’ in a distinct light
 // blue from the command phrase”, with one treatment for every command parameter. A Run's
-// `argument` role is independent of the green/orange/purple phrase match kind. Every argument range
+// `argument` role is independent of the trigger colour. Every argument range
 // comes from its owning parser or builder, never from text guessing here: typed values and Show Chat
 // titles (`argumentSpans`, installed by GateModel from ValueArgumentEvidence and ShowChatPhrase),
 // rewind amounts (the rewind grammar), Switch audio / named Switch input names (their builders), app
 // names (the app detector's accepted name, as an accepted argument mark) and trailing repeat counts
 // (the scheduler's count rule). A fixed or custom literal phrase never gains an argument merely
 // because it contains a number. A refused, incomplete or malformed argument stays neutral. Colour
-// still means heard, never accepted or run. — Claude Opus 5.5
+// indicates recognition. Only a proved refusal can change a trigger to orange. — Claude Opus 5.5
 enum PhraseHighlights {
     struct Accepted: Equatable {
         let range: Range<Int>
@@ -28,6 +28,28 @@ enum PhraseHighlights {
         // This presentation metadata never changes dispatch. Opus identified the custom case.
         // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
         private let leadingWords: [String]
+        // The normalized words alone cannot distinguish “volume 10” from “volume +10”.
+        // This exact fragment is held in memory only, and never grants playback or dispatch.
+        fileprivate var occurrence: String?
+        fileprivate var finalEnd = false
+        fileprivate var skipped = false
+        func withSkipped(_ value: Bool) -> Self {
+            var copy = self
+            copy.skipped = value
+            return copy
+        }
+        init?(occurrence phrase: String, range: Range<Int>, in transcript: String, action: String,
+              leadingWords: [String] = [], finalEnd: Bool = false, commandPrefix: String = "") {
+            self.init(words: phrase, range: range, in: transcript, argument: false, action: action, leadingWords: leadingWords)
+            let text = commandPrefix.isEmpty ? transcript : commandPrefix + " " + transcript
+            let source = PhraseHighlights.tokenize(text)
+            let offset = PhraseMatcher.words(commandPrefix).count
+            let start = offset + range.lowerBound - leadingWords.count, end = offset + range.upperBound
+            guard start >= 0, start < end, end <= source.ranges.count,
+                  source.tokens[start..<end].elementsEqual(leadingWords + PhraseMatcher.words(phrase)) else { return nil }
+            occurrence = String(text[source.ranges[start].lowerBound..<source.ranges[end - 1].upperBound])
+            self.finalEnd = finalEnd
+        }
         fileprivate var requiresTranslation: Bool { !leadingWords.isEmpty }
 
         // A mark is validated against the live document. Translate its coordinates once when
@@ -41,6 +63,9 @@ enum PhraseHighlights {
             argument = mark.argument
             action = mark.action
             leadingWords = []
+            occurrence = mark.occurrence
+            finalEnd = mark.finalEnd
+            skipped = mark.skipped
         }
         init?(phrase: String, range: Range<Int>, in transcript: String, leadingWords: [String] = []) {
             self.init(words: phrase, range: range, in: transcript, argument: false, action: nil, leadingWords: leadingWords)
@@ -71,6 +96,7 @@ enum PhraseHighlights {
         /// and unit, a preset or speed, a rewind amount, a destination or app name, a chat title or
         /// a repeat count. `kind` stays nil; every argument shares one style.
         var argument = false
+        var skipped = false
     }
 
     private struct Piece {
@@ -91,6 +117,7 @@ enum PhraseHighlights {
         var takesEvidence = false
         var checksRewindPunctuation = false
         var refusedArgument = false
+        var skipped = false
         var accepted = false
         // Parser-owned data (value, title or app name): commands inside it are not shown as commands.
         var ownsArgument = false
@@ -311,14 +338,14 @@ enum PhraseHighlights {
         let visibleStart = text.index(text.endIndex, offsetBy: -min(visibleLimit, text.count))
         let tokens = source.tokens, ranges = source.ranges
         var candidates = spans.filter { ranges[$0.start].lowerBound >= visibleStart }
-        for mark in accepted where !mark.requiresTranslation && tokens.prefix(mark.prefix.count).elementsEqual(mark.prefix) {
+        for mark in accepted where mark.occurrence == nil && !mark.requiresTranslation && tokens.prefix(mark.prefix.count).elementsEqual(mark.prefix) {
             let range = mark.range
             guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= ranges.count else { continue }
             guard ranges[range.lowerBound].lowerBound >= visibleStart else { continue }
             var span = mark.argument
                 ? Span(start: range.lowerBound, end: range.upperBound, kind: nil, triggerEnd: range.lowerBound,
                        pieces: [Piece(range: range)], action: mark.action)
-                : Span(start: range.lowerBound, end: range.upperBound, kind: .exact, triggerEnd: range.upperBound)
+                : Span(start: range.lowerBound, end: range.upperBound, kind: .exact, triggerEnd: range.upperBound, action: "customScript")
             span.accepted = true
             span.ownsArgument = mark.argument
             candidates.insert(span, at: 0)
@@ -386,26 +413,46 @@ enum PhraseHighlights {
             matches.append(candidate)
         }
         matches.sort { $0.start < $1.start }
+        // Ethan, 8 December 2026: all recognised spellings are green. Orange belongs only
+        // to this specific refusal, before a repeat count extends its span. Neither a nested
+        // trigger nor the same words with a different owner may inherit it. — GPT-6.2 Astra
+        for mark in accepted where mark.occurrence != nil && !mark.requiresTranslation {
+            let range = mark.range
+            guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= ranges.count,
+                  tokens.prefix(mark.prefix.count).elementsEqual(mark.prefix),
+                  ranges[range.lowerBound].lowerBound >= visibleStart,
+                  mark.occurrence == String(text[ranges[range.lowerBound].lowerBound..<ranges[range.upperBound - 1].upperBound]) else { continue }
+            if let index = matches.firstIndex(where: { $0.action == mark.action && $0.start == range.lowerBound
+                && $0.end == range.upperBound && !$0.refusedArgument && $0.triggerEnd > $0.start }) {
+                matches[index].skipped = mark.skipped
+            } else if mark.finalEnd, mark.action == PhraseSlot.sleepPhrase.rawValue,
+                      matches.allSatisfy({ $0.end <= range.lowerBound || range.upperBound <= $0.start }) {
+                // The final-only End spelling is deliberately absent from normal phrase search.
+                var end = Span(start: range.lowerBound, end: range.upperBound, kind: .dictionary, triggerEnd: range.upperBound)
+                end.skipped = mark.skipped
+                matches.insert(end, at: matches.firstIndex { $0.start > range.lowerBound } ?? matches.count)
+            }
+        }
         for index in matches.indices {
             let span = matches[index]
-            guard let action = span.action, !span.refusedArgument, span.completeWithoutArgument || !span.pieces.isEmpty,
+            guard let action = span.action, action != "customScript", !span.refusedArgument, span.completeWithoutArgument || !span.pieces.isEmpty,
                   let count = repeatCount(after: span.end, action: action, tokens: tokens, context: context),
                   index + 1 == matches.count || count.upperBound <= matches[index + 1].start else { continue }
             matches[index].pieces.append(Piece(range: count))
             matches[index].end = count.upperBound
         }
         var result: [Run] = [], cursor = visibleStart
-        func emit(through end: String.Index, kind: PhraseMatcher.MatchKind? = nil, argument: Bool = false) {
+        func emit(through end: String.Index, kind: PhraseMatcher.MatchKind? = nil, argument: Bool = false, skipped: Bool = false) {
             guard cursor < end else { return }
             let part = String(text[cursor..<end])
             if kind == nil, !argument, let last = result.last, last.kind == nil, !last.argument {
                 result[result.count - 1].text += part
-            } else { result.append(Run(text: part, kind: kind, argument: argument)) }
+            } else { result.append(Run(text: part, kind: kind, argument: argument, skipped: skipped)) }
             cursor = end
         }
         for match in matches {
             emit(through: ranges[match.start].lowerBound)
-            if match.triggerEnd > match.start { emit(through: ranges[match.triggerEnd - 1].upperBound, kind: match.kind) }
+            if match.triggerEnd > match.start { emit(through: ranges[match.triggerEnd - 1].upperBound, kind: match.kind, skipped: match.skipped) }
             for piece in match.pieces.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
                 var from = ranges[piece.range.lowerBound].lowerBound
                 // The sign the grammar validated in the gap before the amount belongs to it.

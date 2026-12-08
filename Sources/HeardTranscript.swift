@@ -45,12 +45,16 @@ struct HeardTranscript: View, Equatable {
         private var matchCaches: [PhraseHighlights.Cache] = []
 
         func render(_ segments: [String], configuration: Configuration) -> AttributedString {
-            let configurationChanged = self.configuration != configuration
+            let configurationChanged = self.configuration != configuration || sources.count != segments.count
             self.configuration = configuration
             for (index, text) in segments.enumerated() {
                 if index < sources.count, sources[index] == text, !configurationChanged { continue }
                 if index >= matchCaches.count { matchCaches.append(PhraseHighlights.Cache()) }
-                let value = style(text, configuration: configuration, cache: matchCaches[index])
+                // Refusals and hidden continuation words belong only to the live document,
+                // never an identical phrase in a previous transcript segment.
+                var local = configuration
+                if index != segments.count - 1 { local.accepted = []; local.commandPrefix = "" }
+                let value = style(text, configuration: local, cache: matchCaches[index])
                 if index < sources.count { sources[index] = text; rendered[index] = value }
                 else { sources.append(text); rendered.append(value) }
             }
@@ -87,30 +91,24 @@ struct HeardTranscript: View, Equatable {
 }
 
 // OI-196 (Ethan, 7 December 2026): the transcript's one highlight palette, shared by the SwiftUI
-// previews and the native Home transcript. Command words keep green (exact), orange (alternate
-// spelling) and purple (fuzzy). Every command argument shares one distinct light-blue role: a light
+// previews and the native Home transcript. All spellings share green. A known deliberate
+// refusal marks only its own trigger orange. Every command argument shares one distinct light-blue role: a light
 // blue highlight whose text stays readable, a deeper blue on light backgrounds and light blue on
 // dark ones, with stronger values under Increase contrast. TranscriptRenderingTests checks those
 // contrasts and the hue separation for all four palettes without opening a window.
-// — Claude Opus 5.5
+// — Claude Opus 5.5, GPT-6.2 Astra
 enum TranscriptHighlightStyle {
     enum Role: String, CaseIterable {
-        case exact, dictionary, fuzzy, argument
+        case heard, skipped, argument
         init?(_ run: PhraseHighlights.Run) {
             if run.argument { self = .argument; return }
-            guard let kind = run.kind else { return nil }
-            switch kind {
-            case .exact: self = .exact
-            case .dictionary: self = .dictionary
-            case .fuzzy: self = .fuzzy
-            }
+            guard run.kind != nil else { return nil }
+            self = run.skipped ? .skipped : .heard
         }
-        // SwiftUI preview colours (the command roles are unchanged from before OI-196).
         var color: Color {
             switch self {
-            case .exact: return .green
-            case .dictionary: return .orange
-            case .fuzzy: return .purple
+            case .heard: return .green
+            case .skipped: return .orange
             case .argument: return Color(nsColor: TranscriptHighlightStyle.argumentText)
             }
         }
@@ -119,9 +117,8 @@ enum TranscriptHighlightStyle {
         }
         var nativeText: NSColor {
             switch self {
-            case .exact: return .systemGreen
-            case .dictionary: return .systemOrange
-            case .fuzzy: return .systemPurple
+            case .heard: return .systemGreen
+            case .skipped: return .systemOrange
             case .argument: return TranscriptHighlightStyle.argumentText
             }
         }

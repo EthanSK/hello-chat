@@ -255,11 +255,18 @@ enum CommandRepetition {
     private var invalidCounts: Set<Int> = []
     private var contextFinal = false
     var onProgress: (Progress) -> Void = { _ in }
+    // The scheduler already proved which unique measured trigger moved, or accepted the value
+    // correction. Feedback can follow that decision but can never authorize it. — GPT-6.2 Astra
+    var onFeedbackRevision: (UUID, Range<Int>?) -> Void = { _, _ in }
     // Cancellation stops future repeats but may still own an in-flight native
     // effect. A warm update must drain that physical step too. — Codex
     var hasPendingWork: Bool { records.contains { $0.executing || (!$0.stopped && $0.completed < $0.requested) } }
     func contains(_ id: UUID) -> Bool { records.contains { $0.id == id } }
     func root(for step: UUID) -> UUID? { steps[step]?.id }
+    func activeRoot(for step: UUID) -> UUID? {
+        guard let record = steps[step], record.activeStep == step else { return nil }
+        return record.id
+    }
     func isFirst(_ step: UUID) -> Bool { steps[step].map { $0.firstStep == step } ?? true }
     // OI194/OI199 (Ethan, 6–7 December 2026): Last Command shows an accepted action when H Chat
     // starts trying it, and its cue plays then, “while the user is waiting for the result”. One
@@ -309,10 +316,13 @@ enum CommandRepetition {
         publish(record, nil)
         return true
     }
-    func shouldRun(_ step: UUID) -> Bool {
-        steps[step].map { record in
-            record.activeStep == step && !record.stopped && record.dispatchPermission.permits()
-        } ?? false
+    func shouldRun(_ step: UUID, onExpired: () -> Void = {}) -> Bool {
+        guard let record = steps[step], record.activeStep == step, !record.stopped else { return false }
+        guard !record.dispatchPermission.permits() else { return true }
+        // Cancellation is irreversible. A still-active permit can only have refused here due
+        // to the original deadline. Report that decision without reading the clock twice.
+        if !record.dispatchPermission.isCancelled { onExpired() }
+        return false
     }
     var clock: () -> Double = { ProcessInfo.processInfo.systemUptime }
     func dispatchDeadline(for step: UUID) -> Double? {
@@ -334,6 +344,7 @@ enum CommandRepetition {
     }
     func invalidateValue(_ root: UUID) {
         guard let record = records.first(where: { $0.id == root }), record.valueArgument, !record.stopped else { return }
+        onFeedbackRevision(root, nil)
         record.stopped = true; record.stopOutcome = .unknown
         record.dispatchPermission.invalidate()
         if !record.executing { publish(record, .unknown) }
@@ -348,6 +359,7 @@ enum CommandRepetition {
               range.lowerBound >= 0, range.upperBound <= words.count, !range.isEmpty else { return false }
         if record.repeats, count(after: range.upperBound, requiresTimes: record.requiresTimes) == .invalid { return false }
         guard authorize() else { return false }
+        onFeedbackRevision(root, range)
         record.range = range; record.words = Array(words[range])
         record.audio = occurrenceClock.hasMeasuredWords(in: range) ? occurrenceClock.audioRange(in: range) : nil
         if reapply {
@@ -398,6 +410,7 @@ enum CommandRepetition {
                 }
                 continue
             }
+            if record.audio != nil, occurrenceClock.hasMeasuredWords(in: range) { onFeedbackRevision(record.id, range) }
             revise(record, after: range.upperBound)
         }
     }
@@ -406,7 +419,8 @@ enum CommandRepetition {
                                  valueArgument: Bool = false,
                                  discard: Bool = false, command: String? = nil, revisionOwner: String? = nil,
                                  revisionCheck: ((Range<Int>) -> Bool)? = nil, sealedArgument: Bool = false, serialGroup: String? = nil, firstDispatchBefore: Double? = nil,
-                                 spokenAt: Double? = nil, onAccepted: (UUID) -> Void = { _ in }, onStart: @escaping (UUID) -> Void = { _ in },
+                                 spokenAt: Double? = nil, onInvalidCount: () -> Void = {},
+                                 onAccepted: (UUID) -> Void = { _ in }, onStart: @escaping (UUID) -> Void = { _ in },
                                  run: @escaping (UUID) -> Void) -> UUID? {
         guard !records.contains(where: { $0.id == id }), range.lowerBound >= 0,
               range.upperBound <= words.count, !range.isEmpty else { return nil }
@@ -415,7 +429,9 @@ enum CommandRepetition {
         records.forEach { $0.acceptsRevisions = false }
         let count = repeats ? count(after: range.upperBound, requiresTimes: requiresTimes) : .absent
         // An invalid supplied count must not become one live action. Found and fixed by GPT-6.1 Sol.
-        guard count != .invalid else { return nil }
+        // Command feedback (8 December 2026): report this typed denial to the caller, which shows a
+        // skip with its reason. Reporting only; the refusal itself is unchanged. — Claude Opus 5.5
+        guard count != .invalid else { onInvalidCount(); return nil }
         let requested: Int
         if case .value(let value, _) = count { requested = value } else { requested = 1 }
         let audio = occurrenceClock.hasMeasuredWords(in: range) ? occurrenceClock.audioRange(in: range) : nil

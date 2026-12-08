@@ -130,6 +130,28 @@ import XCTest
         await model.notificationReplies.shutdown()
     }
 
+    // The native flag and the hit area can be checked without a real hover or opening a URL.
+    func testSetupStarInAnInactiveWindow() throws {
+        try requireIsolatedHome()
+        _ = NSApplication.shared
+        let url = try XCTUnwrap(MicrophoneSettings.recommendedSetupURL)
+        XCTAssertEqual(url.absoluteString, "https://ethansk.github.io/ethan-setup/#microphone")
+        let window = NSWindow(contentRect: .init(x: -20000, y: -20000, width: 80, height: 80),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: RecommendedSetupStar(url: url))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThanOrEqual(host.fittingSize.width, 22)
+        XCTAssertGreaterThanOrEqual(host.fittingSize.height, 22)
+        InactiveWindowToolTips.install()
+        window.allowsToolTipsWhenApplicationIsInactive = false
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        XCTAssertTrue(window.allowsToolTipsWhenApplicationIsInactive)
+        XCTAssertFalse(window.isVisible)
+    }
+
     // The same production views paint empty, selected, disconnected and fallback states at the
     // narrow Home width and larger text, with fake devices and no visible window. — GPT-6.1 Sol
     func testMicrophoneViewsRenderOffscreen() throws {
@@ -173,11 +195,15 @@ import XCTest
                   name: "home-single-narrow", width: 380, height: 130)
         try paint(Form { MicrophoneSettings(inputs: inputs) { } }.formStyle(.grouped),
                   name: "home-single-normal", width: 480, height: 130)
-        // Ethan, 7 December 2026: the recommended setup link is a star under the gear on Home,
-        // replacing its own full-width row. Paint the real row with Home's URL at the narrow
-        // width, larger text and in light appearance; Mac input passes no URL. — Claude Opus 5.5
+        // Ethan, 7 December 2026: the recommended setup link is a star on Home, replacing its own
+        // full-width row; 8 December 2026: a circled star under the info icon (not the gear), with a
+        // tooltip. Paint the real row with Home's URL at the narrow width, larger text and in light
+        // appearance; Mac input passes no URL. The URL and the existing tooltip stay unchanged.
+        // — Claude Opus 5.5
         let setup = MicrophoneSettings.recommendedSetupURL
         XCTAssertEqual(setup?.absoluteString, "https://ethansk.github.io/ethan-setup/#microphone")
+        XCTAssertEqual(MicrophoneSettings.recommendedSetupHelp,
+                       "Open Ethan’s Setup to see the recommended microphone and how it’s mounted.")
         try paint(Form { MicrophoneSettings(inputs: inputs, setupURL: setup) { } }.formStyle(.grouped),
                   name: "home-setup-star-narrow", width: 380, height: 130)
         try paint(Form { MicrophoneSettings(inputs: inputs, setupURL: setup) { } }.formStyle(.grouped),

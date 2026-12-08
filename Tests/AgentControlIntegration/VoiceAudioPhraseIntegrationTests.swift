@@ -146,7 +146,8 @@ import XCTest
         await finish(model)
         XCTAssertEqual(sends.commands.count, count)
         XCTAssertEqual(try entries().filter { !before.contains($0.id) }.map(\.phase), [.failedBeforeDispatch])
-        XCTAssertEqual(model.lastCommandMessage, previous, "Expiry before transfer cannot replace the last attempt")
+        XCTAssertTrue(model.lastCommandMessage?.hasSuffix("but didn’t run because it came too late.") == true,
+                      "A deliberate expiry gives the reason without another shortcut or cue")
     }
 }
 #endif

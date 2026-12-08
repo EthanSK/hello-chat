@@ -1272,6 +1272,69 @@ private final class Probe {
         check(await cancelled.value.diagnostic == "cancelled", "A cancelled command does nothing")
         check(sounds == 0 && !timeline.events.contains("cancelled sound"),
               "Ordinary speech, unknown apps, vanished bundles, refusals, locks and cancellations stay silent")
+
+        // Ethan's Open/Show cue starts at a real resolved-target attempt, not after accepted launch
+        // and not on the name-shaped fallback. All actions below are injected; no app opens.
+        // The old `dispatched` callback above keeps its submission-only contract.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        var admissionEvents: [String] = []
+        var admitting = environment
+        admitting.session = { .interactive }
+        admitting.activate = { _ in admissionEvents.append("activate"); return false }
+        admitting.open = { _ in admissionEvents.append("open"); return false }
+        admitting.verify = { _ in true }
+        admitting.installed = { installed }
+        let admits = DesktopCommands(environment: admitting)
+        func admit(_ app: AppCandidate) -> Bool { admissionEvents.append("admit:" + app.id); return true }
+        func attempted() { admissionEvents.append("attempt") }
+        func submitted() { admissionEvents.append("submitted") }
+        for name in ["", "a banner and it", "things like this", "door"] {
+            admissionEvents.removeAll()
+            _ = await admits.perform(command(.openApp, name, bare: true), willAttempt: admit,
+                                     attempted: attempted, dispatched: submitted)
+            check(admissionEvents.isEmpty, "Ordinary Open/Show prose has no resolved-target admission, cue or native attempt: \(name)")
+        }
+        admissionEvents.removeAll()
+        _ = await admits.perform(command(.switchApp, "lantern"), willAttempt: admit,
+                                 attempted: attempted, dispatched: submitted)
+        check(admissionEvents.isEmpty, "An explicit unknown target never admits an app cue")
+        var ambiguous = admitting
+        ambiguous.running = { [AppCandidate(id: "fixture.notes.one", names: ["Notes"], pid: 91),
+                               AppCandidate(id: "fixture.notes.two", names: ["Notes"], pid: 92)] }
+        _ = await DesktopCommands(environment: ambiguous).perform(command(.switchApp, "notes"), willAttempt: admit,
+                                                                  attempted: attempted, dispatched: submitted)
+        check(admissionEvents.isEmpty, "Ambiguous app targets never admit a cue or native invocation")
+        var vanished = admitting
+        vanished.verify = { _ in false }
+        _ = await DesktopCommands(environment: vanished).perform(command(.openApp, "safari", bare: true),
+                                                               willAttempt: admit, attempted: attempted, dispatched: submitted)
+        check(admissionEvents.isEmpty, "A vanished installed target is refused before cue admission")
+        _ = await admits.perform(command(.switchApp, "chrome"), valid: { false }, willAttempt: admit,
+                                 attempted: attempted, dispatched: submitted)
+        check(admissionEvents.isEmpty, "An expired known target has no cue admission or native attempt")
+        _ = await admits.perform(command(.switchApp, "chrome"), willAttempt: { _ in false },
+                                 attempted: attempted, dispatched: submitted)
+        check(admissionEvents.isEmpty, "Refused resolved-target admission never invokes macOS")
+        result = await admits.perform(command(.switchApp, "chrome"), willAttempt: admit,
+                                      attempted: attempted, dispatched: submitted)
+        check(admissionEvents == ["admit:" + chrome.id, "attempt", "activate"] && result.diagnostic == "activate-failed",
+              "A genuine known activation attempts once and cues before failure, never claims submission")
+        admissionEvents.removeAll()
+        result = await admits.perform(command(.openApp, "safari", bare: true), willAttempt: admit,
+                                      attempted: attempted, dispatched: submitted)
+        check(admissionEvents == ["admit:" + safari.id, "attempt", "open"] && result.diagnostic == "open-failed",
+              "A genuine known launch cues before the attempt and keeps an honest failed result")
+        admissionEvents.removeAll()
+        var accepted = admitting
+        accepted.activate = { _ in admissionEvents.append("activate"); return true }
+        accepted.isFrontmost = { _ in false }
+        accepted.sleep = { _ in admissionEvents.append("confirm") }
+        result = await DesktopCommands(environment: accepted).perform(command(.switchApp, "chrome"), willAttempt: admit,
+                                                                    attempted: attempted, dispatched: submitted)
+        check(Array(admissionEvents.prefix(4)) == ["admit:" + chrome.id, "attempt", "activate", "submitted"]
+              && admissionEvents.filter { $0.hasPrefix("admit:") }.count == 1
+              && result.diagnostic == "dispatched", "Cue admission precedes one real attempt and never waits for frontmost confirmation")
+
         _ = commands.zoom(.zoomOut) { sounds += 1 }
         var blocked = environment
         blocked.zoom = shortcut(KeyRecorder(), trusted: false)

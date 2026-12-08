@@ -41,7 +41,7 @@ bin_path="$(swift build --show-bin-path --scratch-path "$build_dir")"
 bin_path="${bin_path:A}"
 # One known real Mach-O bundle, with builder-specific metadata checks. The native
 # SwiftPM package bundle has no Info.plist; SwiftBuild's target bundle has one.
-# Never glob for another product or change the four selected methods. — GPT-6.1 Sol
+# Keep the original four methods and the resolved app cue check on this exact product. — GPT-6.2 Astra
 bundle="$(python3 -I scripts/command-test-product.py "$bin_path")"
 xctest_tool="$(xcrun --find xctest)"
 umask 077   # R12 G3: before the profile, marker, log and receipts; inherited by the test process.
@@ -57,17 +57,18 @@ title_receipt="$profile/command-regressions-receipt-show-chat-title.json"
 batch_receipt="$profile/command-regressions-receipt-voice-audio-batch.json"
 log="$profile/command-regressions.log"
 class="AgentControlIntegrationTests.CommandRegressionIntegrationTests"
-selected="$class/testEveryRegressionFixtureAtTheGateModelOwner,$class/testReplyBodyEchoAndTitleStayOwnedAtTheGateModelOwner,$class/testShowChatTitleArgumentStaysOwnedAtTheGateModelOwner,$class/testVoiceAudioBatchNeedsATransferableStepAtTheGateModelOwner"
+selected="$class/testEveryRegressionFixtureAtTheGateModelOwner,$class/testReplyBodyEchoAndTitleStayOwnedAtTheGateModelOwner,$class/testShowChatTitleArgumentStaysOwnedAtTheGateModelOwner,$class/testVoiceAudioBatchNeedsATransferableStepAtTheGateModelOwner,$class/testAppCueBelongsToAnAdmittedResolvedTarget"
 /usr/bin/env -i PATH=/usr/bin:/bin TMPDIR="$profile/tmp/" HOME="$profile" CFFIXED_USER_HOME="$profile" \
   CODEX_HOME="$profile/.codex" HCHAT_CONTROL_FIXTURE_HOME="$profile" HCHAT_COMMAND_REGRESSION_RECEIPT="$receipt" \
   "$xctest_tool" -XCTest "$selected" "$bundle" 2>&1 | tee "$log"
 if grep -Eq "Test Case .*CommandRegressionIntegrationTests.* skipped|tests? skipped" "$log"; then
   echo "Command regression gate: a GateModel runner method was skipped" >&2; exit 1
 fi
-grep -Eq "Executed 4 tests, with 0 failures" "$log" \
-  || { echo "Command regression gate: the four selected methods did not all run and pass" >&2; exit 1; }
+grep -Eq "Executed 5 tests, with 0 failures" "$log" \
+  || { echo "Command regression gate: the five selected methods did not all run and pass" >&2; exit 1; }
 for method in testEveryRegressionFixtureAtTheGateModelOwner testReplyBodyEchoAndTitleStayOwnedAtTheGateModelOwner \
-              testShowChatTitleArgumentStaysOwnedAtTheGateModelOwner testVoiceAudioBatchNeedsATransferableStepAtTheGateModelOwner; do
+              testShowChatTitleArgumentStaysOwnedAtTheGateModelOwner testVoiceAudioBatchNeedsATransferableStepAtTheGateModelOwner \
+              testAppCueBelongsToAnAdmittedResolvedTarget; do
   grep -Eq "Test Case .*$method.* passed" "$log" \
     || { echo "Command regression gate: $method did not pass" >&2; exit 1; }
 done
@@ -116,8 +117,8 @@ json.dump(data, open(sys.argv[2], "w"))' "$receipt" "$broken" "$mutation"
   fi
 done
 rm -f -- "$broken"
-echo "Command regression gate: all $total fixtures, the Reply, the Show Chat title and the Voice audio batch method executed at the armed GateModel owner"
-# Keep the maintained four-method gate above separate. Only its validated code
+echo "Command regression gate: all $total fixtures, the Reply, the Show Chat title, Voice audio batch and resolved app cue executed at the armed GateModel owner"
+# Keep the maintained five-method gate above separate. Only its validated code
 # product is reused; the speaker-owner runner creates its own fresh profile.
 # Its receipt/selector oracle is scripts/speaker-owner-regressions.py. — GPT-6.1 Sol
 speaker_owner_guard="$profile/speaker-owner-source-pins.json"

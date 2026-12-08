@@ -216,6 +216,7 @@ import XCTest
 
     fileprivate func makeRow(_ id: String, profile: CommandFixtureProfile, disabledCommands: Set<String> = [],
                          appNames: [String] = ["Fixture"],
+                         appFixture: ((inout DesktopCommands.Environment) -> Void)? = nil,
                          execution: CommandFixtureExecution = .sink, soundEffects: Bool = false,
                          preparePreferences: () -> Void = {}, journalDirectory: URL? = nil, trapsOnDenial: Bool = false,
                          constructionProbe: (@MainActor (CommandFixtureDependencies, CommandFixtureConstruction) throws -> Void)? = nil,
@@ -302,6 +303,7 @@ import XCTest
             makeEvents: MediaPlayPauseShortcut.nextTrackEvents, post: { _ in ledger.deny("desktop.mediaNextTrack") })
         desktop.mediaPlayPause = MediaPlayPauseShortcut(session: { .interactive }, accessibilityTrusted: { true },
             post: { _ in ledger.deny("desktop.mediaPlayPause") })
+        if case .appOwner = execution { try XCTUnwrap(appFixture)(&desktop) }
         // The complete dependency set: every field is non-optional, so a forgotten fake does not
         // compile, and the factory is the only way to attach the construction token.
         let dependencies = CommandFixtureDependencies(
@@ -1483,7 +1485,7 @@ import XCTest
     }
 
     // OI-196: after a measured provider boundary, the same armed listener and sink must show
-    // the original suffix with the correct colour, and own only one dispatch. The four-method
+    // the original suffix with the correct colour, and own only one dispatch. The command
     // gate runs this alongside its inventory, with separate guarded rows and teardown checks.
     // Found and fixed by GPT-6.2 Astra. — GPT-6.2 Astra
     private func checkContinuedArguments(_ profile: CommandFixtureProfile) async throws -> (problems: [String], executed: Int) {
@@ -2473,6 +2475,10 @@ import XCTest
             XCTAssertEqual(probe.posts, tooNew ? [] : [.microphone, .speakers])
             XCTAssertEqual(entry.phase, tooNew ? .failedBeforeDispatch : .confirmed)
             XCTAssertEqual(row.boundary.chatAudioOutcomes.last?.outcome.reason, tooNew ? .tooNew : nil)
+            XCTAssertEqual(row.model.commandOutcomeHighlights.count, tooNew ? 1 : 0)
+            if tooNew {
+                XCTAssertTrue(row.model.lastCommandMessage?.contains("the Voice call started after you spoke") == true)
+            }
             assertChatStart(entry.id, action: .muteChat, row: row)
             await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
         }
@@ -3858,6 +3864,15 @@ import XCTest
                                               from: entry.at - 1, through: entry.at + 1, allowFallback: true)
             print("SHOW-VOICE variant=\(variant) phase=\(entry.phase) urls=\(world.urls) fallback=\(fallback)")
             XCTAssertTrue(runs.values.isEmpty, "The sink never owns Show Voice here")
+            let marks = row.model.commandOutcomeHighlights
+            let presented = PhraseHighlights.Cache().runs(in: row.model.transcript, patterns: row.model.phrasePatterns,
+                accepted: marks, commandPrefix: row.model.transcriptCommandPrefix)
+            XCTAssertEqual(presented.filter(\.skipped).map(\.text), variant == "expired" ? ["Show voice"] : [], variant)
+            if variant == "expired" {
+                XCTAssertTrue(row.model.lastCommandMessage?.hasSuffix("but didn’t run because it came too late.") == true)
+            } else {
+                XCTAssertFalse((row.model.lastCommandMessage ?? "").contains("didn’t run because"), variant)
+            }
             switch variant {
             case "confirmed": XCTAssertEqual(entry.phase, .confirmed); XCTAssertEqual(world.urls, [a.uuidString.lowercased()])
             case "wrong-chat": XCTAssertEqual(entry.phase, .submitted, "Frontmost on another chat is Sent, not Confirmed")
@@ -3884,6 +3899,98 @@ import XCTest
             XCTAssertEqual(fallback, expected[variant], "\(variant): the matching later claim's answer")
             let teardown = await teardownProblems(row, runs: runs)
             XCTAssertEqual(teardown.residue, 0)
+            XCTAssertTrue(teardown.problems.isEmpty, teardown.problems.joined(separator: "\n"))
+        }
+    }
+
+    // Keep common Open/Show phrases silent until the target resolves. Exercise the real detector,
+    // queue, transfer and journal with only the resolved app ports replaced. A known launch may
+    // still fail after the cue, but an unverified target never starts. — GPT-6.2 Astra
+    func testAppCueBelongsToAnAdmittedResolvedTarget() async throws {
+        let variants: [(String, String, Int)] = [
+            ("bare-open", "Open", 0), ("bare-show", "Show", 0),
+            ("prose", "Show a banner and it", 0), ("unknown", "Open app Unknown Lantern", 0),
+            ("ambiguous", "Open app Fixture Editor", 0), ("verify-failed", "Open app Fixture Editor", 0),
+            ("expired", "Open app Fixture Editor", 0), ("cancelled", "Open app Fixture Editor", 0),
+            ("activate-failed", "Switch app Fixture Editor", 1), ("open-failed", "Open app Fixture Editor", 1),
+            ("running", "Open app Fixture Editor", 1), ("alias", "Show Pencil", 1),
+            ("fuzzy", "Open app Fixture Editer", 1), ("count", "Open app Fixture Editor two times", 2)
+        ]
+        for (variant, text, effects) in variants {
+            guard let profile = try regressionProfile() else { return }
+            Diagnostics.beginCommandFixtureScope()
+            defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+            let runs = Runs(), clock = SpeakerOwnerClock()
+            let installed = ["open-failed", "verify-failed"].contains(variant)
+            let app = AppCandidate(id: "fixture.editor", names: ["Fixture Editor"],
+                url: URL(fileURLWithPath: "/Fixture/Editor.app"), pid: installed ? nil : getpid())
+            let other = AppCandidate(id: "fixture.other", names: app.names, url: nil, pid: getpid() + 1)
+            var attempts: [String] = [], verifications = 0
+            weak var boundary: CommandFixtureIsolation?
+            let row = try makeRow("app-cue-" + variant, profile: profile, appFixture: { desktop in
+                desktop.running = { installed ? [] : variant == "ambiguous" ? [app, other] : [app] }
+                desktop.installed = { installed ? [app] : [] }
+                desktop.verify = { target in
+                    verifications += 1
+                    XCTAssertEqual(target.id, app.id)
+                    XCTAssertTrue(boundary?.startCues.isEmpty == true, "The cue must follow path verification")
+                    return variant != "verify-failed"
+                }
+                desktop.activate = { target in
+                    XCTAssertFalse(installed)
+                    XCTAssertEqual(boundary?.startCues.count, 1, "A cue must already exist at activation")
+                    attempts.append(target.id)
+                    return variant != "activate-failed"
+                }
+                desktop.open = { target in
+                    XCTAssertTrue(installed)
+                    XCTAssertEqual(boundary?.startCues.count, 1, "A cue must already exist at launch")
+                    attempts.append(target.id)
+                    return variant != "open-failed"
+                }
+            }, execution: .appOwner, soundEffects: true, preparePreferences: {
+                UserDefaults.standard.set([app.id: ["Pencil"]], forKey: AppNameSpellings.defaultsKey)
+            }, sink: runs.record)
+            boundary = row.boundary
+            row.engine.clock = clock.read
+            // Preload only the fake catalogue, then let the production measured quiet close the
+            // name. Expiry and cancellation happen before the queued main-actor task can run.
+            _ = await row.model.desktopCommands.spellingChoices()
+            let speech = SpeakerOwnerSpeech()
+            speech.hear(text, row: row)
+            let now = Diagnostics.now
+            row.model.commandFixtureQuiet(seconds: 1, capturedAt: now + 1,
+                inputTime: 2.0 + Double(PhraseMatcher.words(text).count) * 0.15, deadline: now + 5, nativeCustomGrouping: false)
+            if variant == "expired" || variant == "cancelled" {
+                let root = try XCTUnwrap(row.boundary.schedulerAdmissions.first { $0.action == "app" }?.id, variant)
+                if variant == "expired" {
+                    let deadline = try XCTUnwrap(try devicePermit(root, row: row).deadline)
+                    clock.set(deadline + 1)
+                } else { row.engine.cancelPending() }
+            }
+            let until = Diagnostics.now + 3
+            while row.engine.hasPendingWork && Diagnostics.now < until { await Task.yield() }
+            XCTAssertFalse(row.engine.hasPendingWork, variant)
+            XCTAssertTrue(runs.values.isEmpty, variant)
+            XCTAssertEqual(attempts, Array(repeating: app.id, count: effects), variant)
+            XCTAssertEqual(verifications, installed ? 1 : 0, variant)
+            let roots = row.boundary.schedulerAdmissions.filter { $0.action == "app" }.map(\.id)
+            if effects > 0 || ["expired", "cancelled", "verify-failed", "unknown", "ambiguous"].contains(variant) {
+                XCTAssertEqual(roots.count, 1, variant)
+            }
+            if effects > 0 {
+                let root = try XCTUnwrap(roots.first, variant)
+                assertOneStart(root, row: row)
+                let slot: PhraseSlot = variant == "activate-failed" ? .switchAppPhrase : .openAppPhrase
+                XCTAssertEqual(row.boundary.startCues.first?.cue, slot.cue.rawValue, variant)
+                let entry = try speakerOwnerEntry(root, row: row)
+                XCTAssertEqual(entry.phase, variant.hasSuffix("-failed") ? .unknown : .confirmed, variant)
+            } else {
+                XCTAssertTrue(row.boundary.startCues.isEmpty, variant)
+                XCTAssertFalse(row.boundary.lifecycle.contains { $0.event == "start" }, variant)
+            }
+            let teardown = await teardownProblems(row, runs: runs)
+            XCTAssertEqual(teardown.residue, 0, variant)
             XCTAssertTrue(teardown.problems.isEmpty, teardown.problems.joined(separator: "\n"))
         }
     }

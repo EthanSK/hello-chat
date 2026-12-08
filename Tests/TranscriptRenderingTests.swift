@@ -33,8 +33,63 @@ import AppKit
         precondition(colored.count == 1 && colored.first?.foregroundColor == .green
                      && colored.first.map { String(styled.characters[$0.range]) } == "Finger Bought",
                      "A newly accepted custom range restyles unchanged text in built-in green")
+        refusalChecks(cache: cache)
         argumentRoleChecks(cache: cache, configuration: configuration)
         print("Transcript rendering: full text, separate-context highlights, revisions, resets and changed phrases passed")
+    }
+
+    // The same retained transcript must restyle without new speech. An ordinary match never
+    // inherits another occurrence's refusal, even inside a title or a corrected value.
+    static func refusalChecks(cache: HeardTranscript.HighlightCache) {
+        let text = "zum in then zoom in and zoom in"
+        var config = HeardTranscript.HighlightCache.Configuration(phrase: "Hello Chat", endPhrase: "Bye Chat", similar: true, controlPhrases: [])
+        config.patterns = [PhrasePattern(slot: .zoomInPhrase, text: "Zoom in", similar: true,
+                                        dictionaries: PhraseDictionaries(["zoomin": ["zum in"]]))]
+        func roles(_ accepted: [PhraseHighlights.Accepted]) -> [String] {
+            config.accepted = accepted
+            let styled = cache.render([text], configuration: config)
+            return styled.runs.compactMap { run in
+                run[TranscriptHighlightStyle.RoleAttribute.self].map { $0 + ":" + String(styled.characters[run.range]) }
+            }
+        }
+        let all = ["heard:zum in", "heard:zoom in", "heard:zoom in"]
+        precondition(roles([]) == all)
+        func mark(_ range: Range<Int>, owner: String = "zoomInPhrase") -> PhraseHighlights.Accepted {
+            PhraseHighlights.Accepted(occurrence: PhraseMatcher.words(text)[range].joined(separator: " "),
+                range: range, in: text, action: owner)!.withSkipped(true)
+        }
+        precondition(roles([mark(3..<5)]) == ["heard:zum in", "skipped:zoom in", "heard:zoom in"])
+        let two = cache.render([text, text], configuration: config)
+        precondition(two.runs.filter { $0.foregroundColor == .orange }.count == 1)
+        precondition(roles([mark(0..<2), mark(6..<8)]) == ["skipped:zum in", "heard:zoom in", "skipped:zoom in"])
+        precondition(roles([mark(3..<5, owner: "customScript"), mark(2..<5)]) == all)
+        let wrong = PhraseHighlights.Accepted(occurrence: "zoom in", range: 3..<5, in: "an earlier document zoom in",
+                                              action: "zoomInPhrase")!.withSkipped(true)
+        precondition(roles([wrong]) == all)
+        let custom = "Fixture light"
+        let matched = PhraseHighlights.Accepted(phrase: custom, range: 0..<2, in: custom)!
+        let skip = PhraseHighlights.Accepted(occurrence: custom, range: 0..<2, in: custom, action: "customScript")!.withSkipped(true)
+        config.accepted = [matched, skip]
+        precondition(cache.render([custom], configuration: config).runs.first?.foregroundColor == .orange)
+        let signed = "Volume +10"
+        let typed = PhraseHighlights.Accepted(occurrence: "Volume 10", range: 0..<2, in: signed, action: "customScript")!.withSkipped(true)
+        let amount = PhraseHighlights.Accepted(phrase: "Volume 10", range: 0..<2, in: signed)!
+        config.accepted = [typed, amount]
+        precondition(cache.render([signed], configuration: config).runs.first?.foregroundColor == .orange)
+        precondition(cache.render(["Volume −10"], configuration: config).runs.first?.foregroundColor == .green)
+        let ending = PhraseHighlights.Accepted(occurrence: "pie chart", range: 0..<2, in: "pie chart",
+                                              action: PhraseSlot.sleepPhrase.rawValue, finalEnd: true)!
+        config.accepted = [ending]
+        precondition(cache.render(["pie chart"], configuration: config).runs.first?.foregroundColor == .green)
+        config.accepted = []
+        precondition(cache.render(["pie chart"], configuration: config).runs.first?.foregroundColor == nil)
+        for kind in [PhraseMatcher.MatchKind.exact, .dictionary, .fuzzy] {
+            let heard = TranscriptHighlightStyle.Role(.init(text: "fixture", kind: kind))
+            precondition(heard?.color == .green && heard?.nativeText == NSColor.systemGreen)
+            let refused = TranscriptHighlightStyle.Role(.init(text: "fixture", kind: kind, skipped: true))
+            precondition(refused?.color == .orange && refused?.nativeText == NSColor.systemOrange)
+        }
+        print("Transcript refusals: spelling, occurrence, owner, raw sign, final End and cached restyle passed")
     }
 
     // OI-196 (Ethan, 7 December 2026): one light-blue argument role, separate from the command
@@ -53,7 +108,7 @@ import AppKit
             run[TranscriptHighlightStyle.RoleAttribute.self].map { $0 + ":" + String(styled.characters[run.range]) }
         }
         precondition(String(styled.characters) == sample, "The argument role keeps the transcript's characters")
-        precondition(roles == ["exact:Rewind video", "argument:twenty seconds", "exact:zoom in", "argument:three times"],
+        precondition(roles == ["heard:Rewind video", "argument:twenty seconds", "heard:zoom in", "argument:three times"],
                      "Command words and their arguments carry separate roles: \(roles)")
         precondition(styled.runs.filter { $0[TranscriptHighlightStyle.RoleAttribute.self] == "argument" }.allSatisfy {
             $0.foregroundColor != nil && $0.foregroundColor != .green && $0.foregroundColor != .orange && $0.foregroundColor != .purple
