@@ -35,17 +35,34 @@ struct CommandFixtureChatAudioPorts {
     let wait: (TimeInterval) async throws -> Void
     let session: () -> DesktopSessionState
     let forbidden: (String) -> Never
+    // Optional, nil by default: the mixed spoken-audio witness (8 December 2026 review fix) also
+    // lets this owner take the two raw speaker-only toggles, so one task can be shown delivering a
+    // directional mic step and a later-admitted speaker step in order. Only the speaker command is
+    // accepted, at a fixture-only target; spoken mic can never reach it. — Claude Opus 5.5
+    var rawSpeakers: ((String) throws -> Void)? = nil
+    static let rawSpeakerTarget: Int32 = 55_002
+    // Review r3 (F2/F3) witnesses, nil by default and used only with rawSpeakers. The preparation
+    // hook runs where the live sender prepares bindings and events: after setAudio starts and
+    // before its final permission check. It can hold (F2) or throw a definite pre-guard failure
+    // (F3). — Claude Opus 5.5
+    var rawSpeakerPreparation: (() async throws -> Void)? = nil
+    // An inert manual End for the same witnesses: NativeVoice's direct End port reporting that no
+    // call is present, so End's real cancel/replace path runs without any host End, snapshot or
+    // wait. Nil keeps End forbidden. — Claude Opus 5.5
+    var inertEnd: (() -> Void)? = nil
 
     @MainActor func makeVoice() -> NativeVoice {
         var transport = NativeVoice.Transport(
             snapshot: { forbidden("chatOwner.snapshot") },
             send: { _, _ in forbidden("chatOwner.send") },
             activate: { _ in forbidden("chatOwner.activate") })
-        transport.requestEnd = { forbidden("chatOwner.requestEnd") }
+        if let inertEnd { transport.requestEnd = { inertEnd(); return nil } }
+        else { transport.requestEnd = { forbidden("chatOwner.requestEnd") } }
         transport.retryEnd = { _ in forbidden("chatOwner.retryEnd") }
         transport.launch = { forbidden("chatOwner.launch") }
         transport.unmute = { _ in forbidden("chatOwner.unmute") }
-        transport.audioTargetPID = { forbidden("chatOwner.audioTargetPID") }
+        if rawSpeakers != nil { transport.audioTargetPID = { Self.rawSpeakerTarget } }
+        else { transport.audioTargetPID = { forbidden("chatOwner.audioTargetPID") } }
         transport.prepareNewVoiceSpeed = { _, _ in forbidden("chatOwner.prepareNewVoiceSpeed") }
         transport.finishLaunchDefaults = { _, _ in forbidden("chatOwner.finishLaunchDefaults") }
         transport.prepareReuse = { _, _ in forbidden("chatOwner.prepareReuse") }
@@ -56,7 +73,17 @@ struct CommandFixtureChatAudioPorts {
         transport.physicalInput = input
         transport.readCallAudio = read
         transport.recheckCallAudio = recheck
-        transport.guardedShortcut = post
+        if let rawSpeakers {
+            transport.guardedShortcut = { [post, forbidden, rawSpeakerPreparation] command, pid, check in
+                guard pid == Self.rawSpeakerTarget else { return try await post(command, pid, check) }
+                guard command == VoiceBridge.outputMuteCommand else { forbidden("chatOwner.rawMicrophone") }
+                try await rawSpeakerPreparation?()
+                try check()
+                try rawSpeakers(command)
+            }
+        } else {
+            transport.guardedShortcut = post
+        }
         return NativeVoice(transport: transport, diagnostics: nil)
     }
 }
@@ -64,9 +91,10 @@ struct CommandFixtureChatAudioPorts {
 enum CommandFixtureExecution {
     case sink
     case chatAudioOwner(ports: CommandFixtureChatAudioPorts)
-    // VoiceAudioPhraseIntegrationTests exercise only the four existing single-channel
-    // shortcuts. The sender is mandatory and never receives a real Codex process.
-    // Found by GPT-6.1 Sol. Fixed by GPT-6.2 Astra. — GPT-6.2 Astra
+    // VoiceAudioPhraseIntegrationTests exercise the raw single-toggle shortcuts, which are now
+    // only the two speaker-only actions (spoken mic is directional since 8 December 2026 and
+    // belongs to the reading owner below). The sender is mandatory and never receives a real
+    // Codex process. Found by GPT-6.1 Sol. Fixed by GPT-6.2 Astra. — GPT-6.2 Astra; Claude Opus 5.5
     case singleChannelOwner(post: (String) -> Void)
     // `transport` is the injected relay status/Stop port for the real Headset departure that now
     // runs before this final edge (review r2, 8 December 2026). Without one, any provider launch
@@ -77,14 +105,16 @@ enum CommandFixtureExecution {
     case speakerOutputOwner(select: @Sendable (String, SpeakerDestinationCommand?, Double?) async -> SpeakerSwitchOutcome,
                             transport: SpeakerModeTransport? = nil, nativeRoute: SpeakerFixtureRouter? = nil)
 
+    // The reading owner owns every directional phrase: Chat and spoken mic. — Claude Opus 5.5
     func ownsChatAudio(_ action: String) -> Bool {
         guard case .chatAudioOwner = self else { return false }
-        return action == VoiceAudioPhrase.muteChat.rawValue || action == VoiceAudioPhrase.unmuteChat.rawValue
+        return VoiceAudioPhrase(rawValue: action)?.direction != nil
     }
     func ownsVoiceAudio(_ action: String) -> Bool {
         switch self {
-        case .singleChannelOwner: return VoiceAudioAction(rawValue: action) != nil
-        case .chatAudioOwner: return ownsChatAudio(action)
+        case .singleChannelOwner: return VoiceAudioAction(rawValue: action)?.controlsSpeakers == true
+        case .chatAudioOwner(let ports):
+            return ownsChatAudio(action) || (ports.rawSpeakers != nil && VoiceAudioAction(rawValue: action)?.controlsSpeakers == true)
         case .sink, .speakerOutputOwner: return false
         }
     }
@@ -101,6 +131,8 @@ enum CommandFixtureExecution {
                 startSession: { .interactive },
                 wait: { _ in preconditionFailure("Unexpected confirmation wait") },
                 guardedShortcut: { command, target, check in
+                    // Spoken mic is no longer owned here, but the manual/API raw mic toggle (performShortcut,
+                    // Agent Control shortcut.*) still is, so its compatibility can be proven. — Claude Opus 5.5
                     precondition(target == pid && (command == VoiceBridge.muteCommand || command == VoiceBridge.outputMuteCommand))
                     try check()
                     post(command)
@@ -180,6 +212,9 @@ final class CommandFixtureIsolation { // Main-actor use only, through its GateMo
     // The frozen intent is observed before setChatAudio; the actual returned outcome follows it.
     // Proposal by GPT-6.1 Sol.
     fileprivate(set) var chatAudioInvocations: [(root: UUID, action: String, intent: VoiceChatAudioIntent)] = []
+    // Directional spoken mic → Spotify lease reports (only on a confirmed read). The fixture runs
+    // with Spotify control off, so this records what runChatAudio handed over. — Claude Opus 5.5
+    fileprivate(set) var spotifyMicrophoneReports: [Bool] = []
     fileprivate(set) var chatAudioOutcomes: [(root: UUID, outcome: VoiceChatAudioOutcome)] = []
 }
 #endif
@@ -638,8 +673,8 @@ extension GateModel {
             return nil
         }
         let measuredEnd = commandContext.hostEnd(of: range)
-        let combinedChat = VoiceAudioPhrase(rawValue: action)?.chatTargetMuted != nil
-        // The combined directional action binds a specific call. Arrival-only fallback clocks
+        let combinedChat = VoiceAudioPhrase(rawValue: action)?.direction != nil
+        // A directional action (Chat or spoken mic, 8 December 2026) binds a specific call. Arrival-only fallback clocks
         // cannot prove that call existed when the words were spoken. Keep other receipts' policy.
         // Found by GPT-6.2 Astra. Fixed by GPT-6.1 Sol.
         guard !combinedChat || measuredEnd != nil else {
@@ -796,9 +831,10 @@ extension GateModel {
             let previous = voiceTask
             await previous?.value
             guard !quitting, repetitions.shouldRun(receipt) else { finishCommand(receipt, .superseded); return }
-            // OI-187: a queued or repeated Chat step stays in the Voice owner and reads first. It
-            // never maps to the manual single-toggle shortcut. — Claude Opus 5.5
-            if action.chatTargetMuted != nil, let slot = action.slots.first {
+            // OI-187: a queued or repeated Chat or spoken mic step stays in the Voice owner and
+            // reads first. It never maps to the manual single-toggle shortcut, so “Mute mic three
+            // times” is three reads and at most one key. — Claude Opus 5.5
+            if action.direction != nil, let slot = action.slots.first {
                 let batch = VoiceAudioBatch()
                 batch.reserved = [(action, slot, receipt, chatIntent)]
                 batch.started = true
@@ -808,11 +844,10 @@ extension GateModel {
             guard transferSpeech(receipt) else { return }
             let shortcut: HChatShortcutAction
             switch action {
-            case .muteMicrophone: shortcut = .muteMicrophone
-            case .unmuteMicrophone: shortcut = .unmuteMicrophone
             case .silenceSpeakers: shortcut = .silenceSpeakers
             case .unsilenceSpeakers: shortcut = .unsilenceSpeakers
-            case .muteChat, .unmuteChat: finishCommand(receipt, .failedBeforeDispatch); return
+            // Directional phrases returned above; refuse rather than toggle if that ever changes.
+            case .muteMicrophone, .unmuteMicrophone, .muteChat, .unmuteChat: finishCommand(receipt, .failedBeforeDispatch); return
             }
             let permission = repetitions.dispatchPermission(for: receipt)
             do { _ = try await performShortcut(shortcut, playFeedback: false, beforeRemoteDispatch: {
@@ -2466,16 +2501,10 @@ extension GateModel {
             }
             voiceCalls.onChange = { [weak self] state in
                 guard let self, !self.quitting else { return }
-                self.observedVoicePresence = state.presence
                 if state.presence == .active, self.desktopStatusRequiresInactiveVoice {
                     self.desktopCommandStatus = nil
                 }
-                self.receiptSession = state.presence == .active ? state.callIdentifier?.lowercased() : nil
-                if self.speechCallScope.observe(self.receiptSession, known: state.presence == .inactive || self.receiptSession != nil) {
-                    for action in VoiceAudioPhrase.allCases {
-                        self.repetitions.cancelPending(command: self.repetitionKey(action.rawValue))
-                    }
-                }
+                self.observeReceiptCall(state.presence, call: state.callIdentifier)
                 self.spotifyVolume.observe(state)
                 self.voiceClarity.observe(state)
                 self.voicePeerPriority.observe(state)
@@ -4928,29 +4957,41 @@ extension GateModel {
                     standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: patterns(for: slot)) // Consume fuzzy wakes too, so Hello Chad before mute cannot undo it.
                 }
             }
+            // Captured with the frame's busy snapshot; rechecked synchronously below. — Claude Opus 5.5
+            let joinTarget = wasBusy ? joinableSpokenAudio() : nil
             for item in actions {
                 starts.add(covering: item.range) { [self] in
-                    if wasBusy {
+                    let joining = joinTarget.flatMap { target in joinableSpokenAudio() === target ? target : nil }
+                    if wasBusy && joining == nil {
                         _ = reserveSpeech(item.action.rawValue, range: item.range, discard: true,
                             repeatAction: { [weak self] id in self?.repeatAudio(item.action, receipt: id) })
                         return
                     }
-                    // OI-187: a Chat request freezes its call and physical input when the scheduler
-                    // accepts it, before any asynchronous Voice work. — Claude Opus 5.5
+                    // OI-187: a Chat or spoken mic request freezes its call, physical input and
+                    // channels when the scheduler accepts it, before any asynchronous Voice work.
+                    // — Claude Opus 5.5
                     var intent: VoiceChatAudioIntent?
                     guard let id = reserveSpeech(item.action.rawValue, range: item.range,
                         cue: .slot(item.slot), startsAtOwner: true,
                         onAcceptedAt: { [weak self] _, spokenAt in
-                            guard let self, let target = item.action.chatTargetMuted else { return }
+                            guard let self, let direction = item.action.direction else { return }
 #if DEBUG
                             // The registry sink stops before even freezing native input. Only the
                             // constructor's actual Chat owner needs these injected observations.
                             // — GPT-6.1 Sol
                             if self.commandFixtureUsesSink(for: item.action.rawValue) { return }
 #endif
-                            intent = self.voice.chatAudioIntent(targetMuted: target, call: self.receiptSession, spokenAt: spokenAt)
+                            intent = self.voice.chatAudioIntent(targetMuted: direction.targetMuted, call: self.receiptSession,
+                                                                spokenAt: spokenAt, channels: direction.channels)
                         },
                         repeatAction: { [weak self] id in self?.repeatAudio(item.action, receipt: id, chatIntent: intent) }) else { return }
+                    // Joining appends to the running task's own ordered array; it never starts a
+                    // second task, cue owner or queue. — Claude Opus 5.5
+                    if let joining {
+                        joining.reserved.append((item.action, item.slot, id, intent))
+                        joining.joined.insert(id)
+                        return
+                    }
                     audio.reserved.append((item.action, item.slot, id, intent))
                     if !audio.started {
                         audio.started = true
@@ -5001,6 +5042,69 @@ extension GateModel {
     private final class VoiceAudioBatch {
         var started = false
         var reserved: [(VoiceAudioPhrase, PhraseSlot, UUID, VoiceChatAudioIntent?)] = []
+        // REVIEW FIX (Astra, 8 December 2026): a later transcript frame used to discard every
+        // fresh Voice audio command while this batch's task held busy, so “Mute mic … Silence
+        // Voice” lost the speaker step even on a readable mic. The running task now stays open to
+        // later spoken audio of the SAME generation and verified active call, and drains its
+        // `reserved` array by index, so steps appended after an await still run in spoken order.
+        // `open` turns false synchronously when the drain loop exits (or the task ends), so no
+        // step can be appended after the task has decided it is finished. — Claude Opus 5.5
+        var open = false
+        var token: UUID?
+        var call: String?
+        var task: Task<Void, Never>?
+        // Steps admitted by a later frame while the task was running. Each rechecks its exact
+        // generation and call immediately before any raw post. — Claude Opus 5.5
+        var joined: Set<UUID> = []
+        // F2: the exact permit of the joined raw speaker step whose sender is in flight, or nil.
+        // The live sender prepares in a detached task that task cancellation never reaches, so an
+        // owner change revokes this permit itself (see observeReceiptCall). — Claude Opus 5.5
+        var joinedRawPermit: SpokenDispatchPermission?
+    }
+    // F3: set from the sender's thread when the raw sender reaches its beforePost guard. An error
+    // before that point is a definite no-key failure; after it, delivery is uncertain. — Claude Opus 5.5
+    private final class RawSenderGuard: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        func enter() { lock.lock(); value = true; lock.unlock() }
+        var entered: Bool { lock.lock(); defer { lock.unlock() }; return value }
+    }
+    // The one spoken Voice audio batch whose task currently owns busy, or nil. Set only by
+    // startVoiceAudio and cleared only by that exact batch's close. — Claude Opus 5.5
+    private var activeSpokenAudio: VoiceAudioBatch?
+    // A busy frame may join the running spoken audio task only when busy belongs to that exact
+    // task, under the same generation (End, a new opening or quit replace it) and the same verified
+    // active call. Any other busy owner (opening, End, manual shortcut, Show Voice, unrelated
+    // work) keeps the existing consume-without-replay rule. — Claude Opus 5.5
+    private func joinableSpokenAudio() -> VoiceAudioBatch? {
+        guard busy, !quitting, let batch = activeSpokenAudio, batch.open, batch.token == generation,
+              let task = batch.task, voiceTask == task, observedVoicePresence == .active,
+              let call = receiptSession, batch.call == call else { return nil }
+        return batch
+    }
+    // The single call-identity observation shared by the live Voice observer and the fixture
+    // below: a changed or ended call cancels every pending spoken Voice audio step, which also
+    // invalidates a late-joined step's dispatch permission before its post. — Claude Opus 5.5
+    private func observeReceiptCall(_ presence: VoiceCallPresence, call: String?) {
+        observedVoicePresence = presence
+        receiptSession = presence == .active ? call?.lowercased() : nil
+        // F2 (GPT-6.2 Astra review r3): the call scope below deliberately keeps permits through an
+        // UNKNOWN read. A joined raw speaker key was admitted only for its verified active call, so
+        // anything other than that same active call revokes its exact permit, even mid-preparation.
+        // No other permit changes here. Found by GPT-6.2 Astra. Fixed by Claude Opus 5.5.
+        if let batch = activeSpokenAudio, let permit = batch.joinedRawPermit,
+           presence != .active || receiptSession != batch.call {
+            permit.invalidate()
+        }
+        if speechCallScope.observe(receiptSession, known: presence == .inactive || receiptSession != nil) {
+            for action in VoiceAudioPhrase.allCases {
+                repetitions.cancelPending(command: repetitionKey(action.rawValue))
+            }
+        }
+    }
+    private func closeSpokenAudio(_ audio: VoiceAudioBatch) {
+        audio.open = false
+        if activeSpokenAudio === audio { activeSpokenAudio = nil }
     }
     // The scheduler's retained callback and batch carry one immutable intent, so another sixteen
     // commands cannot evict a queued request's call/time binding. — GPT-6.1 Sol
@@ -5008,10 +5112,11 @@ extension GateModel {
     // owns its one start cue, never a separate cue for each channel or repeat. — GPT-6.1 Sol
     private func runChatAudio(_ action: VoiceAudioPhrase, slot: PhraseSlot, id: UUID, permission: SpokenDispatchPermission,
                               frozenIntent: VoiceChatAudioIntent?) async {
-        guard let target = action.chatTargetMuted else { return }
+        guard let direction = action.direction else { return }
         let root = repetitions.root(for: id) ?? id
         let intent = frozenIntent
-            ?? VoiceChatAudioIntent(targetMuted: target, call: nil, input: [], admittedAt: .distantPast)
+            ?? VoiceChatAudioIntent(targetMuted: direction.targetMuted, call: nil, input: [], admittedAt: .distantPast,
+                                    channels: direction.channels)
 #if DEBUG
         commandFixtureIsolation?.chatAudioInvocations.append((root, action.rawValue, intent))
 #endif
@@ -5026,16 +5131,32 @@ extension GateModel {
         }, resolve: { call, channel, observed in
             try journal.resolveChatAudio(session: call, channel: channel.rawValue, observed: observed)
         })
+        let spotifyCall = spotifyVolume.callEpoch
         let outcome = await voice.setChatAudio(intent, permission: permission, persistence: persistence)
 #if DEBUG
         commandFixtureIsolation?.chatAudioOutcomes.append((root, outcome))
 #endif
         switch outcome.phase {
-        case .confirmed: finishCommand(id, .confirmed, detail: outcome.detail)
+        // F1 (GPT-6.2 Astra review r3): a confirmation that only READ an already-matching state
+        // posted nothing, so it is not a first effect. Passing the default true retired the
+        // first-write deadline and let a later count send its first key after that deadline. Pass
+        // the actual post evidence here only; other phases and owners keep the shared default.
+        // Found by GPT-6.2 Astra. Fixed by Claude Opus 5.5. — Claude Opus 5.5
+        case .confirmed: finishCommand(id, .confirmed, detail: outcome.detail, hasDispatched: !outcome.posts.isEmpty)
         case .unconfirmed: finishCommand(id, .unknown, detail: outcome.detail)
         case .notRun: finishCommand(id, outcome.reason == .cancelled ? .superseded : .failedBeforeDispatch, detail: outcome.detail)
         }
         if outcome.phase == .confirmed { error = nil; showListening() }
+        // B2 (Fable audit): the Spotify lease hears a spoken mic state only when Codex confirmed it,
+        // and then only the state actually read back (confirmed means the requested state was
+        // read). Never on unconfirmed or not-run: a requested state is not an effect. Chat keeps its
+        // earlier behaviour and lets the native observer report. — Claude Opus 5.5
+        if outcome.phase == .confirmed, intent.channels == [.microphone] {
+#if DEBUG
+            commandFixtureIsolation?.spotifyMicrophoneReports.append(intent.targetMuted)
+#endif
+            spotifyVolume.confirmMicrophoneMute(intent.targetMuted, in: spotifyCall)
+        }
         lastEvent = slot.settingsTitle + (outcome.phase == .confirmed ? " confirmed." : outcome.phase == .unconfirmed ? " result unconfirmed." : " couldn’t run.")
     }
     // The former inline Voice audio task, unchanged except that it reads the batch. Only called
@@ -5047,13 +5168,29 @@ extension GateModel {
 #endif
             busy = true
             let token = generation
+            audio.token = token; audio.call = receiptSession; audio.open = true
+            activeSpokenAudio = audio
             voiceTask = Task {
                 defer {
+                    closeSpokenAudio(audio)
                     for (_, _, id, _) in audio.reserved { finishCommand(id, .unknown) }
                     if generation == token { busy = false; voiceTask = nil; refreshShortcutNotice() }
                 }
                 do {
-                    for (action, slot, id, intent) in audio.reserved { // A delayed transcript can contain both channels or opposite commands; apply them in spoken order.
+                    // A delayed transcript can contain both channels or opposite commands; apply them in
+                    // spoken order. Index-based on purpose: a Swift for-in iterates a snapshot, so a
+                    // step appended by a later frame during an await would be skipped. — Claude Opus 5.5
+                    var index = 0
+                    while index < audio.reserved.count {
+                        let (action, slot, id, intent) = audio.reserved[index]
+                        index += 1
+                        // A joined step whose original dispatch window passed while the earlier step
+                        // ran is reported as expired, never silently superseded or sent late.
+                        // — Claude Opus 5.5
+                        if audio.joined.contains(id), let deadline = repetitions.dispatchDeadline(for: id),
+                           repetitions.clock() > deadline {
+                            finishCommand(id, .failedBeforeDispatch, detail: "The request expired."); continue
+                        }
                         guard repetitions.shouldRun(id), let permission = repetitions.dispatchPermission(for: id) else {
                             finishCommand(id, .superseded); continue
                         }
@@ -5070,17 +5207,59 @@ extension GateModel {
                         // The owner starts once here, after admission and before either the
                         // combined reader or the legacy toggle path. — GPT-6.1 Sol
                         guard transferSpeech(id) else { continue }
-                        // OI-187: the combined Chat request reads first and reports what it saw.
-                        // It never uses the single-toggle path below or Spotify's phrase hooks.
-                        if action.chatTargetMuted != nil {
+                        // OI-187: the combined Chat request, and since 8 December 2026 spoken mic,
+                        // reads first and reports what it saw. Neither uses the single-toggle path
+                        // below or Spotify's requested-state phrase hooks. — Claude Opus 5.5
+                        if action.direction != nil {
                             await runChatAudio(action, slot: slot, id: id, permission: permission, frozenIntent: intent)
                             guard generation == token else { return }
                             try Task.checkCancellation()
                             continue
                         }
                         guard let channel = action.channel else { continue }
+                        // A late-admitted raw speaker step keeps its one-key Sent policy, but only on
+                        // the exact generation and active call it was admitted under. A call change
+                        // or End also invalidates its permission (speechCallScope), checked again at
+                        // the post itself. — Claude Opus 5.5
+                        let joinedStep = audio.joined.contains(id)
+                        if joinedStep {
+                            guard generation == token, observedVoicePresence == .active, receiptSession == audio.call else {
+                                finishCommand(id, .failedBeforeDispatch); continue
+                            }
+                        }
                         let spotifyCall = spotifyVolume.callEpoch
-                        let sent = try await voice.setAudio(channel, beforeShortcut: { try permission.check() })
+                        let senderGuard = RawSenderGuard()
+                        let sent: Bool
+                        do {
+                            // F2 (GPT-6.2 Astra review r3): manual End and manual mute replace the
+                            // generation and cancel this task, but the live sender prepares in a
+                            // detached task that never sees that cancellation, and the generation
+                            // check below runs only after the key. A joined step therefore revokes
+                            // its own permit on cancellation (NativeVoice's existing handler
+                            // pattern) and while in flight (observeReceiptCall), so the sender's
+                            // final permission check refuses. A first-frame raw step keeps its
+                            // original behaviour. Found by GPT-6.2 Astra. Fixed by Claude Opus 5.5.
+                            if joinedStep { audio.joinedRawPermit = permission }
+                            defer { if joinedStep { audio.joinedRawPermit = nil } }
+                            sent = try await withTaskCancellationHandler(operation: {
+                                try await voice.setAudio(channel, beforeShortcut: { senderGuard.enter(); try permission.check() })
+                            }, onCancel: { if joinedStep { permission.invalidate() } })
+                        } catch let failure where !(failure is CancellationError) && !senderGuard.entered && !Task.isCancelled {
+                            // F3 (GPT-6.2 Astra review r3): an error before the sender reached its
+                            // guard (for example a speaker binding that needs a restart) sent no key.
+                            // Report this step as failed and continue to the next request, which
+                            // still needs its own permit, call and time checks, only under the same
+                            // generation and verified active call. Anything else (cancellation, an
+                            // error after the guard, a changed or unknown call) stops as before,
+                            // with no key replayed. Found by GPT-6.2 Astra. Fixed by Claude Opus 5.5.
+                            finishCommand(id, .failedBeforeDispatch, detail: failure.localizedDescription)
+                            // The outer catch reports a stopping error, so record only when continuing.
+                            guard generation == token, observedVoicePresence == .active, let call = audio.call,
+                                  receiptSession == call else { throw failure }
+                            Diagnostics.shared.failure("voice.audio.failed", failure)
+                            self.error = failure.localizedDescription
+                            continue
+                        }
                         guard generation == token else { return }
                         guard sent else { finishCommand(id, .failedBeforeDispatch); continue }
                         finishCommand(id, .submitted)
@@ -5090,6 +5269,8 @@ extension GateModel {
                         showListening()
                         lastEvent = channel.shortcutSentMessage
                     }
+                    // Synchronously after the last index check: nothing can join a finished drain.
+                    closeSpokenAudio(audio)
                 } catch is CancellationError {
                     return
                 } catch {
@@ -5098,6 +5279,8 @@ extension GateModel {
                     Diagnostics.shared.failure("voice.audio.failed", error)
                 }
             }
+            // The main-actor task body cannot run before this synchronous assignment. — Claude Opus 5.5
+            audio.task = voiceTask
     }
 
 #if DEBUG
@@ -5257,6 +5440,12 @@ extension GateModel {
     func commandFixtureVoicePresence(_ presence: VoiceCallPresence, session: String?) {
         guard hasCommandFixtureHome else { return }
         observedVoicePresence = presence; receiptSession = session
+    }
+    // The real observer path (scope + pending-step cancellation), without any native read.
+    // — Claude Opus 5.5
+    func commandFixtureObserveCall(_ presence: VoiceCallPresence, session: String?) {
+        guard hasCommandFixtureHome else { return }
+        observeReceiptCall(presence, call: session)
     }
     // R12 G1: hold the frame's busy snapshot on an ARMED model only, so a busy-discarded Voice audio
     // occurrence can be checked for "no task, no busy change, no lookup". — Claude Opus 5.5

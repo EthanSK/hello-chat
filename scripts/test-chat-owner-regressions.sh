@@ -31,6 +31,16 @@ methods=(
   testChatOwnerTwoDistinctOccurrencesEachStartAndCue
   testChatOwnerFirstConstructionMigratesDefaultsAndPreservesOptOutOnReload
   testChatOwnerShowChatTitleAndReplyBodyKeepTheirData
+  # Directional spoken mic (8 December 2026) uses this same reading owner. — Claude Opus 5.5
+  testSpokenMicSetsOnlyTheMicrophoneForEveryConfiguredSpelling
+  testSpokenMicRepeatsPairsAndTheSevenRequestIncident
+  testSpokenMicAdmissionPrefixesAndOwnerBoundaries
+  testLaterSpokenAudioJoinsTheRunningMicTaskInOrder
+  testLaterSpokenAudioNeverPostsStaleOrIntoAnotherOwner
+  # Review r3 (GPT-6.2 Astra findings F1-F3), same reading owner. — Claude Opus 5.5
+  testSpokenAudioNoOpConfirmationKeepsTheFirstEffectDeadline
+  testJoinedSpeakerKeyIsRevokedWhenItsOwnerChangesDuringPreparation
+  testSpeakerPreparationFailureKeepsAnIndependentMicRequest
 )
 selectors=()
 for method in "${methods[@]}"; do selectors+=("AgentControlIntegrationTests.CommandRegressionIntegrationTests/$method"); done

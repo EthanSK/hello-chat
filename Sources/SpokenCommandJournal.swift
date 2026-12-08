@@ -113,11 +113,21 @@ struct SpokenCommandJournal {
         guard let result else { throw POSIXError(.EIO) }
         return result
     }
+    // Directional spoken mic (8 December 2026) records the same per call|channel uncertainty, so
+    // an unresolved mic key blocks later mic and Chat keys and the reverse. A mic receipt may only
+    // reserve the microphone channel, in its own direction (Mute mic → muted). — Claude Opus 5.5
     func recordChatAudio(_ id: UUID, session: String, channel: String, target: Bool) throws {
         guard ["microphone", "speakers"].contains(channel) else { throw POSIXError(.EINVAL) }
+        func permitted(_ action: String) -> Bool {
+            switch action {
+            case "muteChatPhrase", "unmuteChatPhrase": return true
+            case "muteMicrophone": return channel == "microphone" && target
+            case "unmuteMicrophone": return channel == "microphone" && !target
+            default: return false
+            }
+        }
         let saved: Bool = try transaction { entries in
-            guard let i = entries.firstIndex(where: { $0.id == id && $0.session == session &&
-                  ["muteChatPhrase", "unmuteChatPhrase"].contains($0.action) }),
+            guard let i = entries.firstIndex(where: { $0.id == id && $0.session == session && permitted($0.action) }),
                   !entries.contains(where: { $0.pendingChatAudio?[channel] != nil && $0.session == session }) else { return false }
             entries[i].pendingChatAudio = (entries[i].pendingChatAudio ?? [:]).merging([channel: target]) { _, new in new }
             entries[i].updatedAt = now()

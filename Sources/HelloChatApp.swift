@@ -156,8 +156,9 @@ import Darwin
             let claim = arguments[8] == "claim"
             // OI-187: a combined Chat request can be partly applied while its receipt is missing or
             // failed. Only H Chat's own read-first owner may act on it, so a claim is answered as
-            // a check and never grants a fallback. — Claude Opus 5.5
-            let fallbackAllowed = claim && VoiceAudioPhrase(rawValue: action)?.chatTargetMuted == nil
+            // a check and never grants a fallback. Spoken mic is directional too (8 December 2026):
+            // a fallback toggle could invert it, so it gets the same answer. — Claude Opus 5.5
+            let fallbackAllowed = claim && VoiceAudioPhrase(rawValue: action)?.direction == nil
             if claim {
                 let current = VoicePeerControl.localStatus()
                 guard current.status == .active, current.call?.thread == thread, current.call?.session == session
@@ -1328,8 +1329,12 @@ struct SpeakerDestinationCommandFields: View {
                 set: { command?.provider = $0 ? SpeakerModeProvider.scarlettRelayV1.rawValue : nil }))
                 .help("Only for Scarlett to Headset Relay's relayctl. H Chat also runs it with status and stop. Spoken words are never added.")
                 .accessibilityIdentifier("speakerDestinationModeProvider")
-            Text("Switching to another speaker stops the relay first. H Chat won't switch if the relay doesn't confirm it stopped.")
-                .font(.caption).foregroundStyle(.secondary)
+            // Describe relay cleanup only while its explicit binding is enabled.
+            // Found and fixed by GPT-6.1 Sol.
+            if command?.isEnabled == true, command?.modeProvider == .scarlettRelayV1 {
+                Text("Switching to another speaker stops the relay first. H Chat won't switch if the relay doesn't confirm it stopped.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Text("This replaces output selection. H Chat won't switch devices if the command fails.")
                 .foregroundStyle(.secondary)
         }

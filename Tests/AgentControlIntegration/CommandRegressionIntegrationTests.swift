@@ -469,7 +469,9 @@ import XCTest
     // Per-test journal and guarded, synthetic single-channel post. The teardown applies
     // the same counter checks as the sink, speaker and combined Chat owner tests.
     // Found by GPT-6.1 Sol. Fixed by GPT-6.2 Astra. — GPT-6.2 Astra
-    func makeSingleChannelFixture(_ id: String, expectedTasks: @escaping () -> Int,
+    // `manualLookups` counts manual/App Shortcut/API raw toggles: each makes one guarded shortcut
+    // lookup through performShortcut but never launches a spoken Voice audio task. — Claude Opus 5.5
+    func makeSingleChannelFixture(_ id: String, expectedTasks: @escaping () -> Int, manualLookups: @escaping () -> Int = { 0 },
                                   post: @escaping (String) -> Void) throws -> (GateModel, URL) {
         let profile = try XCTUnwrap(try regressionProfile())
         XCTAssertFalse(Diagnostics.emitsSystemLog)
@@ -477,10 +479,13 @@ import XCTest
         let execution = CommandFixtureExecution.singleChannelOwner(post: post)
         XCTAssertFalse(execution.ownsVoiceAudio(VoiceAudioPhrase.muteChat.rawValue))
         XCTAssertFalse(execution.ownsVoiceAudio(VoiceAudioPhrase.unmuteChat.rawValue))
+        // Since 8 December 2026 spoken mic is directional and owned by the reading owner only.
+        XCTAssertFalse(execution.ownsVoiceAudio(VoiceAudioPhrase.muteMicrophone.rawValue))
+        XCTAssertFalse(execution.ownsVoiceAudio(VoiceAudioPhrase.unmuteMicrophone.rawValue))
         let row = try makeRow(id, profile: profile, execution: execution, trapsOnDenial: true, sink: runs.record)
         addTeardownBlock { @MainActor in
             let tasks = expectedTasks()
-            let result = await self.teardownProblems(row, runs: runs, expectedVoiceTasks: tasks, expectedShortcutLookups: tasks)
+            let result = await self.teardownProblems(row, runs: runs, expectedVoiceTasks: tasks, expectedShortcutLookups: tasks + manualLookups())
             XCTAssertTrue(result.problems.isEmpty, result.problems.joined(separator: "\n"))
             XCTAssertEqual(result.residue, 0)
             XCTAssertTrue(runs.values.isEmpty, "A raw phrase was claimed by the sink: \(runs.values)")
@@ -1249,7 +1254,7 @@ import XCTest
                 while row.engine.hasPendingWork && Diagnostics.now < end { await Task.yield() }
                 await self.awaitSpeakerOwnerIdle(row)
                 let final = try self.speakerOwnerEntry(root, row: row)
-                print("WITNESS final kind=\(kind) root=\(root) phase=\(final.phase) requested=\(String(describing: final.requestedCount)) completed=\(String(describing: final.completedCount)) starts=\(running.count) writes=\(native.writes) routes=\(row.boundary.speakerOwnerNativeRoutes) target=\(native.fakeUID) pending=\(row.engine.hasPendingWork)")
+                print("WITNESS final kind=\(kind) root=\(root) phase=\(final.phase) requested=\(String(describing: final.requestedCount)) completed=\(String(describing: final.completedCount)) progressUpdates=\(running.count) writes=\(native.writes) routes=\(row.boundary.speakerOwnerNativeRoutes) target=\(native.fakeUID) pending=\(row.engine.hasPendingWork)")
                 XCTAssertFalse(row.engine.hasPendingWork)
                 XCTAssertEqual(row.boundary.lifecycle.filter { $0.event == "start" }.count, 1, "Same measured occurrence retains exactly one start")
                 XCTAssertEqual(row.boundary.startCues.count, 1, "A count revision cannot request a second start cue")
@@ -2060,8 +2065,31 @@ import XCTest
         var activeRoot: (() -> UUID?)?
         var finished = false
         var noEffectAfterGuard = false, missingReceiptAfterEffect = false
+        // Mixed spoken-audio witness (8 December 2026 review fix): when true, the same owner also
+        // takes the raw speaker-only toggle, recorded in one ordered event list with the mic keys.
+        // — Claude Opus 5.5
+        var mixed = false
+        var rawSpeakerPosts: [String] = []
+        var events: [String] = []
         var readStarted: XCTestExpectation?
         var holdFirstRead = false
+        // Review r3 (F2/F3) raw speaker witnesses. The preparation hook runs after setAudio starts and
+        // before the sender's final permission check, where the live sender prepares bindings and
+        // events. It can hold there, run an owner change, or throw a definite pre-guard failure.
+        // rawPostFailureAfterGuard throws after the fake key, an uncertain delivery. allowsInertEnd
+        // enables an End port that only reports "no call"; it never ends anything. — Claude Opus 5.5
+        var holdRawPreparation = false
+        var rawPreparationStarted: XCTestExpectation?
+        var onRawPreparation: (() -> Void)?
+        var rawPreparationFailure: Error?
+        var rawPostFailureAfterGuard: Error?
+        var allowsInertEnd = false
+        var endRequests = 0
+        // Runs at each desktop-session check. setChatAudio makes its first one before its
+        // permission check and its own time limit, so a change here lands after the previous
+        // step finished and before the next step decides anything. — Claude Opus 5.5
+        var onSession: (() -> Void)?
+        private var rawHeld: CheckedContinuation<Void, Never>?
         private var held: CheckedContinuation<VoiceCallAudioReading, Never>?
         private var closed = false
         var beforeRead: (() -> Void)?
@@ -2079,8 +2107,19 @@ import XCTest
         func releaseRead() {
             let value = held; held = nil; value?.resume(returning: sample())
         }
-        func close() { closed = true; releaseRead(); beforeRead = nil; activeRoot = nil }
-        var pendingContinuations: Int { held == nil ? 0 : 1 }
+        func releaseRawPreparation() { let value = rawHeld; rawHeld = nil; value?.resume() }
+        func prepareRaw() async throws {
+            if holdRawPreparation && !closed {
+                await withCheckedContinuation { rawHeld = $0; rawPreparationStarted?.fulfill() }
+            }
+            onRawPreparation?()
+            if let rawPreparationFailure { throw rawPreparationFailure }
+        }
+        func close() {
+            closed = true; releaseRead(); releaseRawPreparation()
+            beforeRead = nil; activeRoot = nil; onRawPreparation = nil; onSession = nil
+        }
+        var pendingContinuations: Int { (held == nil ? 0 : 1) + (rawHeld == nil ? 0 : 1) }
         func entries() throws -> [SpokenCommandJournal.Entry] {
             let file = try XCTUnwrap(journalFile)
             return try JSONDecoder().decode([SpokenCommandJournal.Entry].self, from: Data(contentsOf: file))
@@ -2107,10 +2146,11 @@ import XCTest
                 // omitted record cannot be hidden by an in-memory fixture persistence stand-in.
                 let root = try XCTUnwrap(activeRoot?())
                 let owner = try XCTUnwrap(try entries().first { $0.id == root && $0.session == call })
-                precondition([VoiceAudioPhrase.muteChat.rawValue, VoiceAudioPhrase.unmuteChat.rawValue].contains(owner.action))
+                // Chat and, since 8 December 2026, directional spoken mic receipts own possible keys.
+                precondition(VoiceAudioPhrase(rawValue: owner.action)?.direction?.channels.contains(channel) == true)
                 let pending = owner.pendingChatAudio ?? [:]
                 precondition(pending[channel.rawValue] != nil, "Journal must save uncertainty before the possible key")
-                pendingBeforePosts.append(pending); posts.append(channel)
+                pendingBeforePosts.append(pending); posts.append(channel); events.append(channel.rawValue + "-key")
                 if !noEffectAfterGuard {
                     if channel == .microphone { microphone = !(microphone ?? false) }
                     else { speakers = !(speakers ?? false) }
@@ -2121,9 +2161,13 @@ import XCTest
                 if closed { throw CancellationError() }
                 precondition(duration >= 0 && duration.isFinite)
                 waits += 1; time += duration // A fake clock; no sleep or host timer.
-            }, session: { .interactive }, forbidden: { name in
+            }, session: { [self] in onSession?(); return .interactive }, forbidden: { name in
                 preconditionFailure("A Chat owner fixture reached a forbidden port: \(name)")
-            })
+            }, rawSpeakers: mixed ? { [self] command in
+                rawSpeakerPosts.append(command); events.append("speaker-raw")
+                if let rawPostFailureAfterGuard { throw rawPostFailureAfterGuard }
+            } : nil, rawSpeakerPreparation: mixed ? { [self] in try await prepareRaw() } : nil,
+            inertEnd: allowsInertEnd ? { [self] in endRequests += 1 } : nil)
         }
     }
 
@@ -2215,7 +2259,10 @@ import XCTest
         sinkRow.model.commandFixtureVoicePresence(.active, session: "fixture-thread:fixture-call")
         sinkSpeech.say("Mute Chat", row: sinkRow)
         await drainChatOwner(sinkRow)
-        XCTAssertEqual(sinkRuns.values, [VoiceAudioPhrase.muteChat.rawValue])
+        sinkSpeech.say("Mute mic", row: sinkRow)
+        await drainChatOwner(sinkRow)
+        // The registry sink owns both directional phrases and freezes no intent for either.
+        XCTAssertEqual(sinkRuns.values, [VoiceAudioPhrase.muteChat.rawValue, VoiceAudioPhrase.muteMicrophone.rawValue])
         XCTAssertTrue(sinkRow.boundary.chatAudioInvocations.isEmpty)
         XCTAssertEqual(sinkRow.boundary.voiceAudioTaskLaunches, 0)
         let old = await teardownProblems(sinkRow, runs: sinkRuns)
@@ -2224,12 +2271,22 @@ import XCTest
         let runs = Runs(), probe = ChatOwnerProbe()
         let row = try makeChatOwner("chat-owner-raw-sink", profile: profile, probe: probe, sink: runs)
         let speech = ChatOwnerSpeech()
-        speech.say("Mute mic", row: row); speech.say("Silence Voice", row: row)
+        // Directional spoken mic (8 December 2026) belongs to this reading owner; the raw speaker
+        // toggle still cannot escape into it and stays with the sink. — Claude Opus 5.5
+        // Drain between phrases: a later frame that arrives while the read-first mic task is still
+        // running is consumed by the ordinary busy rule (superseded), which is the documented R2
+        // availability trade-off, not the capability boundary this test checks. — Claude Opus 5.5
+        speech.say("Mute mic", row: row)
         await drainChatOwner(row)
-        XCTAssertEqual(runs.values, [VoiceAudioPhrase.muteMicrophone.rawValue, VoiceAudioPhrase.silenceSpeakers.rawValue])
-        XCTAssertTrue(row.boundary.chatAudioInvocations.isEmpty)
-        XCTAssertEqual(probe.reads, 0); XCTAssertEqual(probe.inputReads, 0); XCTAssertTrue(probe.posts.isEmpty)
-        await finishChatOwner(row, probe: probe, runs: runs, tasks: 0)
+        speech.say("Silence Voice", row: row)
+        await drainChatOwner(row)
+        XCTAssertEqual(runs.values, [VoiceAudioPhrase.silenceSpeakers.rawValue])
+        XCTAssertEqual(row.boundary.chatAudioInvocations.map(\.action), [VoiceAudioPhrase.muteMicrophone.rawValue])
+        XCTAssertEqual(row.boundary.chatAudioInvocations.first?.intent.channels, [.microphone])
+        XCTAssertEqual(probe.posts, [.microphone])
+        XCTAssertTrue(CommandFixtureExecution.chatAudioOwner(ports: probe.ports).ownsVoiceAudio(VoiceAudioPhrase.unmuteMicrophone.rawValue))
+        XCTAssertFalse(CommandFixtureExecution.chatAudioOwner(ports: probe.ports).ownsVoiceAudio(VoiceAudioPhrase.unsilenceSpeakers.rawValue))
+        await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
     }
 
     func testChatOwnerBothDirectionsReadBeforePostingAndFinishOnce() async throws {
@@ -2459,6 +2516,532 @@ import XCTest
         }
         XCTAssertEqual(row.ledger.cues.filter { $0 == PhraseSlot.muteChatPhrase.cue.rawValue }.count, 2)
         await finishChatOwner(row, probe: probe, runs: runs, tasks: 2)
+    }
+
+    // Directional spoken “Mute mic” / “Unmute mic” (8 December 2026; Fable audit section 4, native
+    // rows 11-17). Installed 1245 posted one raw toggle per request (seven at 00:06 on 8 December),
+    // so a repeated “Mute mic” could unmute. Each configured spelling now freezes a mic-only intent
+    // and reaches the real NativeVoice reading owner with synthetic reads and keys. The ports trap
+    // End, AX unmute, activation, launch and the unguarded raw sender, so H Chat's own capture,
+    // the call and the physical input are untouched. — Claude Opus 5.5
+    func testSpokenMicSetsOnlyTheMicrophoneForEveryConfiguredSpelling() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        var checked = 0
+        for target in [true, false] {
+            let action: VoiceAudioPhrase = target ? .muteMicrophone : .unmuteMicrophone
+            let slot = action.slots[0]
+            let formRuns = Runs(), formProbe = ChatOwnerProbe()
+            let formRow = try makeChatOwner("spoken-mic-forms-\(target)", profile: profile, probe: formProbe, sink: formRuns)
+            var seen = Set<String>()
+            let forms = formRow.model.phraseConfiguration.phrases(for: slot).flatMap { phrase in
+                [phrase] + (formRow.model.phraseDictionaries[slot.spellingKey(for: phrase)] ?? slot.stockSpellings(for: phrase))
+            }.filter { seen.insert(PhraseList.key($0)).inserted }
+            await finishChatOwner(formRow, probe: formProbe, runs: formRuns, tasks: 0)
+            XCTAssertGreaterThanOrEqual(forms.count, target ? 4 : 1)
+            for (index, text) in forms.enumerated() {
+                // The speakers start in the OPPOSITE state too: Chat would key them, mic must not.
+                let runs = Runs(), probe = ChatOwnerProbe(microphone: !target, speakers: !target)
+                let row = try makeChatOwner("spoken-mic-\(target)-\(index)", profile: profile, probe: probe, sink: runs)
+                let speech = ChatOwnerSpeech()
+                speech.say(text, row: row)
+                await drainChatOwner(row)
+                let entry = try XCTUnwrap(try chatOwnerRows(row).first, text)
+                XCTAssertEqual(entry.action, action.rawValue, text); XCTAssertEqual(entry.phase, .confirmed, text)
+                XCTAssertTrue(entry.pendingChatAudio?.isEmpty ?? true)
+                let invocation = try XCTUnwrap(row.boundary.chatAudioInvocations.first)
+                XCTAssertEqual(row.boundary.chatAudioInvocations.count, 1, text)
+                XCTAssertEqual(invocation.intent.channels, [.microphone], text)
+                XCTAssertEqual(invocation.intent.targetMuted, target, text)
+                XCTAssertEqual(invocation.intent.call, probe.call); XCTAssertEqual(invocation.intent.input, [11, 22, 33, 44])
+                XCTAssertEqual(probe.posts, [.microphone], text)
+                XCTAssertEqual(probe.microphone, target); XCTAssertEqual(probe.speakers, !target, "Speakers stay exactly as they were")
+                XCTAssertEqual(probe.input, [11, 22, 33, 44], "Physical input identity unchanged")
+                let outcome = try XCTUnwrap(row.boundary.chatAudioOutcomes.last?.outcome)
+                XCTAssertEqual(outcome.detail, "The microphone is now \(target ? "muted" : "on").")
+                XCTAssertFalse((row.model.lastCommandMessage ?? "").contains("Sent"), "Never reported as merely Sent")
+                XCTAssertEqual(row.boundary.spotifyMicrophoneReports, [target], "Spotify hears only the confirmed state")
+                assertChatStart(entry.id, action: action, row: row)
+                for _ in 0..<3 { speech.republish(row) }
+                await drainChatOwner(row)
+                XCTAssertEqual(probe.posts, [.microphone]); XCTAssertEqual(row.boundary.chatAudioInvocations.count, 1)
+                XCTAssertEqual(try chatOwnerRows(row).count, 1, "The same occurrence cannot replay")
+                XCTAssertTrue(runs.values.isEmpty)
+                await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+                checked += 1
+            }
+        }
+        XCTAssertGreaterThanOrEqual(checked, 5)
+    }
+
+    // Rows 13 and 17: a count is one root with at most one key, an in-transcript opposite pair runs in
+    // spoken order, and the 00:06 incident's seven separate “Mute mic” requests send ONE key. An
+    // unconfirmed or refused request never reaches the Spotify lease. — Claude Opus 5.5
+    func testSpokenMicRepeatsPairsAndTheSevenRequestIncident() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        do {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let row = try makeChatOwner("spoken-mic-count", profile: profile, probe: probe, sink: runs)
+            ChatOwnerSpeech().say("Mute mic three", row: row)
+            await drainChatOwner(row)
+            let entry = try XCTUnwrap(try chatOwnerRows(row).first)
+            XCTAssertEqual(entry.phase, .confirmed); XCTAssertEqual(entry.requestedCount, 3); XCTAssertEqual(entry.completedCount, 3)
+            XCTAssertEqual(row.boundary.chatAudioInvocations.count, 3)
+            XCTAssertTrue(row.boundary.chatAudioInvocations.allSatisfy { $0.root == entry.id && $0.intent.channels == [.microphone] })
+            XCTAssertEqual(probe.posts, [.microphone], "Two no-op repeats cannot toggle a muted microphone back")
+            assertChatStart(entry.id, action: .muteMicrophone, row: row)
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 3)
+        }
+        do {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let row = try makeChatOwner("spoken-mic-pair", profile: profile, probe: probe, sink: runs)
+            ChatOwnerSpeech().say("Mute mic unmute mic", row: row)
+            await drainChatOwner(row)
+            XCTAssertEqual(row.boundary.chatAudioInvocations.map(\.action),
+                           [VoiceAudioPhrase.muteMicrophone.rawValue, VoiceAudioPhrase.unmuteMicrophone.rawValue], "Spoken order")
+            XCTAssertEqual(row.boundary.chatAudioInvocations.map(\.intent.targetMuted), [true, false])
+            XCTAssertEqual(probe.posts, [.microphone, .microphone]); XCTAssertEqual(probe.microphone, false)
+            XCTAssertEqual(try chatOwnerRows(row).map(\.phase), [.confirmed, .confirmed])
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+        }
+        do {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let row = try makeChatOwner("spoken-mic-seven", profile: profile, probe: probe, sink: runs)
+            let speech = ChatOwnerSpeech()
+            for _ in 0..<7 {
+                speech.say("Mute mic", row: row, gap: 0.6)
+                await drainChatOwner(row)
+            }
+            let entries = try chatOwnerRows(row)
+            XCTAssertEqual(entries.count, 7); XCTAssertTrue(entries.allSatisfy { $0.phase == .confirmed })
+            XCTAssertEqual(row.boundary.chatAudioInvocations.count, 7)
+            XCTAssertEqual(probe.posts, [.microphone], "Seven same-direction requests send exactly one key")
+            XCTAssertEqual(probe.microphone, true)
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 7)
+        }
+        do {
+            // A possible key without its readback stays unconfirmed: no Spotify report, and the next
+            // opposite request on that call sends nothing.
+            let runs = Runs(), probe = ChatOwnerProbe()
+            probe.noEffectAfterGuard = true
+            let row = try makeChatOwner("spoken-mic-unconfirmed", profile: profile, probe: probe, sink: runs)
+            let speech = ChatOwnerSpeech()
+            speech.say("Mute mic", row: row)
+            await drainChatOwner(row)
+            XCTAssertEqual(try chatOwnerRows(row).first?.phase, .unknown)
+            XCTAssertEqual(try chatOwnerRows(row).first?.pendingChatAudio, ["microphone": true])
+            probe.noEffectAfterGuard = false
+            speech.say("Unmute mic", row: row, gap: 0.6)
+            await drainChatOwner(row)
+            XCTAssertEqual(probe.posts, [.microphone], "An unresolved mic key blocks the opposite request")
+            XCTAssertEqual(row.boundary.chatAudioOutcomes.last?.outcome.channels[.microphone], .earlierUnconfirmed)
+            XCTAssertTrue(row.boundary.spotifyMicrophoneReports.isEmpty)
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 2)
+        }
+    }
+
+    // Rows 12, 14 and 15: prefix ambiguity, admission refusals and the two fixture owners.
+    func testSpokenMicAdmissionPrefixesAndOwnerBoundaries() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let raw = CommandFixtureExecution.singleChannelOwner(post: { _ in XCTFail("No raw post") })
+        XCTAssertFalse(raw.ownsVoiceAudio(VoiceAudioPhrase.muteMicrophone.rawValue))
+        XCTAssertFalse(raw.ownsVoiceAudio(VoiceAudioPhrase.unmuteMicrophone.rawValue))
+        XCTAssertTrue(raw.ownsVoiceAudio(VoiceAudioPhrase.silenceSpeakers.rawValue))
+        XCTAssertEqual(VoiceAudioPhrase.allCases.filter { $0.direction == nil }, [.silenceSpeakers, .unsilenceSpeakers])
+        // No call identity: refused with the existing wording before any read or key.
+        do {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let row = try makeChatOwner("spoken-mic-no-call", profile: profile, probe: probe, sink: runs)
+            row.model.commandFixtureVoicePresence(.active, session: nil)
+            ChatOwnerSpeech().say("Mute mic", row: row)
+            await drainChatOwner(row)
+            XCTAssertTrue(probe.posts.isEmpty); XCTAssertEqual(probe.reads, 0)
+            XCTAssertEqual(row.boundary.chatAudioOutcomes.last?.outcome.reason, .noCall)
+            XCTAssertEqual(row.boundary.chatAudioOutcomes.last?.outcome.detail, "Couldn’t identify the current Voice call.")
+            XCTAssertEqual(try chatOwnerRows(row).first?.phase, .failedBeforeDispatch)
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+        }
+        // Words without measured audio time, a missing host clock, and a busy Voice owner: no
+        // invocation and no later replay.
+        for reason in ["arrival-only", "missing-host-clock", "busy"] {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let row = try makeChatOwner("spoken-mic-denied-" + reason, profile: profile, probe: probe, sink: runs)
+            if reason == "busy" { XCTAssertTrue(row.model.commandFixtureBusy(true)) }
+            let speech = ChatOwnerSpeech()
+            speech.say("Mute mic", row: row, measured: reason != "arrival-only", hostClock: reason != "missing-host-clock")
+            if reason == "busy" { XCTAssertTrue(row.model.commandFixtureBusy(false)) }
+            await drainChatOwner(row)
+            if reason == "busy" { speech.republish(row); await drainChatOwner(row) }
+            XCTAssertTrue(row.boundary.chatAudioInvocations.isEmpty, reason)
+            XCTAssertTrue(probe.posts.isEmpty); XCTAssertEqual(probe.reads, 0)
+            XCTAssertFalse(try chatOwnerRows(row).contains { $0.phase == .confirmed || $0.phase == .submitted })
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 0)
+        }
+        // Streaming “Mute” → “Mute chat” is one Chat request on both channels, never mic-only.
+        do {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let row = try makeChatOwner("spoken-mic-chat-prefix", profile: profile, probe: probe, sink: runs)
+            let now = Diagnostics.now
+            XCTAssertTrue(row.model.commandFixtureFrame("Mute", reset: true, timings: [("mute", 1.0, 1.1)],
+                capturedAt: now, inputAudioTime: 1.1, liveDeadline: now + 600))
+            XCTAssertTrue(row.model.commandFixtureFrame("Mute chat", timings: [("mute", 1.0, 1.1), ("chat", 1.15, 1.25)],
+                finalized: true, capturedAt: now, inputAudioTime: 1.25, liveDeadline: now + 600))
+            await drainChatOwner(row)
+            XCTAssertEqual(row.boundary.chatAudioInvocations.map(\.action), [VoiceAudioPhrase.muteChat.rawValue])
+            XCTAssertEqual(row.boundary.chatAudioInvocations.first?.intent.channels, Set(VoiceCallAudioChannel.allCases))
+            XCTAssertEqual(probe.posts, [.microphone, .speakers])
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+        }
+        // A split “Un mute mic” is Unmute only, never the embedded Mute.
+        do {
+            let runs = Runs(), probe = ChatOwnerProbe(microphone: true, speakers: false)
+            let row = try makeChatOwner("spoken-mic-split-unmute", profile: profile, probe: probe, sink: runs)
+            ChatOwnerSpeech().say("Un mute mic", row: row)
+            await drainChatOwner(row)
+            XCTAssertEqual(row.boundary.chatAudioInvocations.map(\.action), [VoiceAudioPhrase.unmuteMicrophone.rawValue])
+            XCTAssertEqual(probe.posts, [.microphone]); XCTAssertEqual(probe.microphone, false)
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+        }
+    }
+
+    // REVIEW FIX (Astra, 8 December 2026): a fresh spoken speaker command in a LATER frame used to
+    // be discarded while the directional mic request owned the Voice task (transcript 2f90a760,
+    // line 1926: mic confirmed, silenceSpeakers superseded, no speaker post). These run with NO
+    // drain between phrases. The first mic read is held open, so the later frame really arrives
+    // while the task is suspended. One owner, one task, spoken order, one raw speaker key with
+    // Sent, no replay on revision; stale posts are suppressed. — Claude Opus 5.5
+    private func makeMixedOwner(_ id: String, profile: CommandFixtureProfile, probe: ChatOwnerProbe, runs: Runs,
+                                preparePreferences: () -> Void = {}) throws -> Row {
+        probe.mixed = true
+        let row = try makeChatOwner(id, profile: profile, probe: probe, preparePreferences: preparePreferences, sink: runs)
+        // Seed the real call-scope observer so a later change or End takes the production path.
+        row.model.commandFixtureObserveCall(.active, session: probe.call)
+        return row
+    }
+    private func holdMicThen(_ later: String, row: Row, probe: ChatOwnerProbe, first: String = "Mute mic") async -> ChatOwnerSpeech {
+        let speech = ChatOwnerSpeech(); probe.holdFirstRead = true
+        let read = expectation(description: "The mic read is held while a later frame arrives")
+        probe.readStarted = read
+        speech.say(first, row: row)
+        await fulfillment(of: [read], timeout: 3)
+        XCTAssertTrue(row.model.busy, "The spoken mic task owns busy while suspended")
+        speech.say(later, row: row)
+        return speech
+    }
+
+    func testLaterSpokenAudioJoinsTheRunningMicTaskInOrder() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let raw = VoiceBridge.outputMuteCommand
+        // Adjacent frame with a readable mic that changes, one that already matches, and one that is
+        // transiently unreadable for two reads.
+        for mic in ["changes", "already-muted", "transient"] {
+            let runs = Runs(), probe = ChatOwnerProbe(microphone: mic == "already-muted")
+            let row = try makeMixedOwner("mixed-adjacent-" + mic, profile: profile, probe: probe, runs: runs)
+            if mic == "transient" {
+                // Unreadable for the first two reads only, then readable and unmuted once.
+                probe.microphone = nil
+                probe.beforeRead = { [probe] in if probe.reads == 3 { probe.microphone = false } }
+            }
+            let speech = await holdMicThen("Silence Voice", row: row, probe: probe)
+            let admitted = try chatOwnerRows(row)
+            XCTAssertEqual(admitted.map(\.action), [VoiceAudioPhrase.muteMicrophone.rawValue, VoiceAudioPhrase.silenceSpeakers.rawValue], mic)
+            XCTAssertFalse(admitted.contains { $0.phase == .superseded }, "The later frame is admitted, not consumed as busy")
+            XCTAssertEqual(row.boundary.voiceAudioTaskLaunches, 1, "Joined, not a second task")
+            XCTAssertTrue(probe.rawSpeakerPosts.isEmpty, "Nothing is sent before the earlier mic step finishes")
+            probe.releaseRead(); await drainChatOwner(row)
+            XCTAssertEqual(probe.events, mic == "already-muted" ? ["speaker-raw"] : ["microphone-key", "speaker-raw"], mic)
+            XCTAssertEqual(probe.rawSpeakerPosts, [raw])
+            XCTAssertEqual(probe.microphone, true)
+            let rows = try chatOwnerRows(row)
+            XCTAssertEqual(rows.map(\.phase), [.confirmed, .submitted], mic)
+            XCTAssertEqual(row.model.lastCommandMessage, PhraseSlot.silentPhrase.settingsTitle + " · Sent")
+            XCTAssertEqual(row.boundary.voiceAudioTaskLaunches, 1)
+            assertChatStart(rows[0].id, action: .muteMicrophone, row: row)
+            speech.republish(row); await drainChatOwner(row)
+            XCTAssertEqual(probe.rawSpeakerPosts, [raw], "A revised frame never sends the speaker key again")
+            XCTAssertEqual(try chatOwnerRows(row).count, 2)
+            XCTAssertTrue(runs.values.isEmpty)
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+        }
+        // A later OPPOSITE mic request joins too and runs after the first: muted, then unmuted.
+        do {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let row = try makeMixedOwner("mixed-opposite-mic", profile: profile, probe: probe, runs: runs)
+            _ = await holdMicThen("Unmute mic", row: row, probe: probe)
+            probe.releaseRead(); await drainChatOwner(row)
+            XCTAssertEqual(probe.events, ["microphone-key", "microphone-key"])
+            XCTAssertEqual(probe.microphone, false)
+            XCTAssertEqual(row.boundary.chatAudioInvocations.map(\.intent.targetMuted), [true, false])
+            XCTAssertEqual(try chatOwnerRows(row).map(\.phase), [.confirmed, .confirmed])
+            XCTAssertEqual(row.boundary.voiceAudioTaskLaunches, 1)
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+        }
+        // Both spoken orders inside ONE frame.
+        for (text, expected) in [("Mute mic Silence Voice", ["microphone-key", "speaker-raw"]),
+                                 ("Silence Voice Mute mic", ["speaker-raw", "microphone-key"])] {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let row = try makeMixedOwner("mixed-same-frame-\(expected[0])", profile: profile, probe: probe, runs: runs)
+            ChatOwnerSpeech().say(text, row: row)
+            await drainChatOwner(row)
+            XCTAssertEqual(probe.events, expected, text)
+            XCTAssertEqual(try chatOwnerRows(row).map(\.phase).sorted { $0.rawValue < $1.rawValue },
+                           [SpokenCommandJournal.Phase.confirmed, .submitted].sorted { $0.rawValue < $1.rawValue }, text)
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+        }
+        // After the task has finished, a new phrase starts its own task as before.
+        do {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let row = try makeMixedOwner("mixed-after-finish", profile: profile, probe: probe, runs: runs)
+            let speech = ChatOwnerSpeech()
+            speech.say("Mute mic", row: row); await drainChatOwner(row)
+            speech.say("Silence Voice", row: row, gap: 0.6); await drainChatOwner(row)
+            XCTAssertEqual(probe.events, ["microphone-key", "speaker-raw"])
+            XCTAssertEqual(row.boundary.voiceAudioTaskLaunches, 2)
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 2)
+        }
+    }
+
+    func testLaterSpokenAudioNeverPostsStaleOrIntoAnotherOwner() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        // Changed call, ended call and an expired dispatch window while the mic step is suspended.
+        for stale in ["changed-call", "ended-call", "expired"] {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let row = try makeMixedOwner("mixed-stale-" + stale, profile: profile, probe: probe, runs: runs)
+            _ = await holdMicThen("Silence Voice", row: row, probe: probe)
+            XCTAssertEqual(try chatOwnerRows(row).count, 2, stale)
+            switch stale {
+            case "changed-call":
+                row.model.commandFixtureObserveCall(.active, session: "fixture-thread:new-call")
+                probe.actualCall = "fixture-thread:new-call"
+            case "ended-call": row.model.commandFixtureObserveCall(.inactive, session: nil)
+            // Only the injected clock moves past the step's real deadline (ChatOwnerSpeech's 600 s
+            // live frame deadline minus word age); no sleep and no deadline change. — Claude Opus 5.5
+            default: probe.time += 1_000
+            }
+            probe.releaseRead(); await drainChatOwner(row)
+            XCTAssertTrue(probe.rawSpeakerPosts.isEmpty, stale + ": no late speaker key")
+            XCTAssertTrue(probe.posts.isEmpty, stale + ": no late mic key")
+            let speaker = try XCTUnwrap(try chatOwnerRows(row).first { $0.action == VoiceAudioPhrase.silenceSpeakers.rawValue })
+            XCTAssertTrue([.superseded, .failedBeforeDispatch].contains(speaker.phase), "\(stale): \(speaker.phase)")
+            if stale == "expired" { XCTAssertEqual(speaker.phase, .failedBeforeDispatch, "A genuine expiry is reported as such") }
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+        }
+        // A disabled later action is refused at admission and never joins.
+        do {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let row = try makeMixedOwner("mixed-disabled", profile: profile, probe: probe, runs: runs, preparePreferences: {
+                CommandAvailability(disabledIDs: [HomeCommand.forAction(VoiceAudioPhrase.silenceSpeakers.rawValue)?.id ?? PhraseSlot.silentPhrase.rawValue]).save()
+            })
+            _ = await holdMicThen("Silence Voice", row: row, probe: probe)
+            probe.releaseRead(); await drainChatOwner(row)
+            XCTAssertEqual(probe.events, ["microphone-key"])
+            XCTAssertFalse(try chatOwnerRows(row).contains { $0.action == VoiceAudioPhrase.silenceSpeakers.rawValue && $0.phase == .submitted })
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+        }
+        // Unrelated busy work (no running spoken audio batch) still consumes without replay.
+        do {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let row = try makeMixedOwner("mixed-unrelated-busy", profile: profile, probe: probe, runs: runs)
+            XCTAssertTrue(row.model.commandFixtureBusy(true))
+            let speech = ChatOwnerSpeech()
+            speech.say("Silence Voice", row: row)
+            XCTAssertTrue(row.model.commandFixtureBusy(false))
+            await drainChatOwner(row)
+            speech.republish(row); await drainChatOwner(row)
+            XCTAssertTrue(probe.rawSpeakerPosts.isEmpty); XCTAssertEqual(row.boundary.voiceAudioTaskLaunches, 0)
+            XCTAssertEqual(try chatOwnerRows(row).map(\.phase), [.superseded])
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 0)
+        }
+    }
+
+    // REVIEW r3 F1 (GPT-6.2 Astra): a confirmation that only read an already-matching state is not
+    // a first effect. Each direction starts matching; at the repeat's first read the provider state
+    // changes and the injected clock moves past the original first-effect deadline. No late first
+    // key, one root and cue, honest incomplete progress. Timely, genuinely posted and cancelled
+    // controls keep their earlier behaviour. Found by GPT-6.2 Astra. Test by Claude Opus 5.5.
+    func testSpokenAudioNoOpConfirmationKeepsTheFirstEffectDeadline() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        for (text, action) in [("Mute mic", VoiceAudioPhrase.muteMicrophone), ("Unmute mic", .unmuteMicrophone),
+                               ("Mute Chat", .muteChat), ("Unmute Chat", .unmuteChat)] {
+            let target = try XCTUnwrap(action.direction).targetMuted
+            for mode in ["expired-no-post", "timely-no-post", "expired-did-post", "cancelled-no-post"] {
+                let label = text + " " + mode
+                let firstPosts = mode == "expired-did-post"
+                let runs = Runs(), probe = ChatOwnerProbe(microphone: firstPosts ? !target : target, speakers: target)
+                let row = try makeChatOwner("noop-deadline-\(action.rawValue)-\(mode)", profile: profile, probe: probe, sink: runs)
+                // Seed the real call-scope observer so the cancelled control takes the production path.
+                row.model.commandFixtureObserveCall(.active, session: probe.call)
+                var changed = false
+                probe.onSession = { [probe, row] in
+                    // The repeat's own invocation is recorded before its first session check: the
+                    // earlier step has already finished with its final matching readback, and the
+                    // repeat has not yet checked its permit or taken its own time limit.
+                    guard !changed, row.boundary.chatAudioInvocations.count == 2 else { return }
+                    changed = true
+                    if mode.hasPrefix("expired") { probe.time += 1_000 }
+                    probe.microphone = !target // Provider-side change; same call, controls and input.
+                    if mode == "cancelled-no-post" { row.model.commandFixtureObserveCall(.inactive, session: nil) }
+                }
+                ChatOwnerSpeech().say(text + " two", row: row)
+                await drainChatOwner(row)
+                XCTAssertTrue(changed, label + ": the repeat reached its own start")
+                let entries = try chatOwnerRows(row)
+                XCTAssertEqual(entries.count, 1, label + ": one root")
+                let entry = try XCTUnwrap(entries.first)
+                XCTAssertEqual(entry.requestedCount, 2, label)
+                XCTAssertEqual(row.boundary.chatAudioInvocations.count, 2, label)
+                switch mode {
+                case "timely-no-post":
+                    XCTAssertEqual(probe.posts, [.microphone], label + ": a timely follow-up still corrects the state")
+                    XCTAssertEqual(entry.completedCount, 2, label); XCTAssertEqual(entry.phase, .confirmed, label)
+                case "expired-did-post":
+                    XCTAssertEqual(probe.posts, [.microphone, .microphone], label + ": a real first post keeps continuation")
+                    XCTAssertEqual(entry.completedCount, 2, label); XCTAssertEqual(entry.phase, .confirmed, label)
+                default:
+                    XCTAssertEqual(probe.posts, [], label + ": no late first key")
+                    XCTAssertEqual(entry.completedCount, 1, label + ": honest incomplete progress")
+                    XCTAssertNotEqual(entry.phase, .confirmed, label)
+                }
+                assertChatStart(entry.id, action: action, row: row)
+                await finishChatOwner(row, probe: probe, runs: runs, tasks: 2)
+            }
+        }
+    }
+
+    // REVIEW r3 F2 (GPT-6.2 Astra): a joined raw speaker key held inside the sender's preparation
+    // window, after setAudio starts and before its final permission check. Manual End, a direct
+    // manual End (owner replacement), an unknown, changed or ended call must each refuse that key.
+    // A fresh later request still gets its own permit and one Sent key. Found by GPT-6.2 Astra.
+    // Test by Claude Opus 5.5.
+    func testJoinedSpeakerKeyIsRevokedWhenItsOwnerChangesDuringPreparation() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let raw = VoiceBridge.outputMuteCommand
+        for scenario in ["shortcut-end", "manual-end", "unknown-call", "changed-call", "ended-call"] {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let manual = scenario.hasSuffix("-end") && scenario != "ended-call"
+            probe.allowsInertEnd = manual
+            probe.holdRawPreparation = true
+            let preparing = expectation(description: scenario + ": the joined speaker sender is preparing")
+            probe.rawPreparationStarted = preparing
+            let row = try makeMixedOwner("joined-raw-revoke-" + scenario, profile: profile, probe: probe, runs: runs)
+            let speech = await holdMicThen("Silence Voice", row: row, probe: probe)
+            probe.releaseRead()
+            await fulfillment(of: [preparing], timeout: 3)
+            XCTAssertEqual(probe.events, ["microphone-key"], scenario)
+            var shortcut: Task<String, Error>?
+            switch scenario {
+            case "shortcut-end": shortcut = Task { try await row.model.performShortcut(.end, playFeedback: false) }
+            case "manual-end": row.model.manualMute()
+            case "unknown-call": row.model.commandFixtureObserveCall(.unknown, session: nil)
+            case "changed-call":
+                row.model.commandFixtureObserveCall(.active, session: "fixture-thread:new-call")
+                probe.actualCall = "fixture-thread:new-call"
+            default: row.model.commandFixtureObserveCall(.inactive, session: nil)
+            }
+            for _ in 0..<50 { await Task.yield() } // Let the End task reach its own await first.
+            probe.releaseRawPreparation()
+            await drainChatOwner(row)
+            if let shortcut { _ = try? await shortcut.value }
+            XCTAssertTrue(probe.rawSpeakerPosts.isEmpty, scenario + ": the revoked joined key is never sent")
+            XCTAssertEqual(probe.events, ["microphone-key"], scenario)
+            XCTAssertEqual(probe.endRequests, manual ? 1 : 0, scenario)
+            let speaker = try XCTUnwrap(try chatOwnerRows(row).first { $0.action == VoiceAudioPhrase.silenceSpeakers.rawValue })
+            XCTAssertNotEqual(speaker.phase, .submitted, scenario)
+            // An unrelated, later request is not affected by the revocation.
+            probe.holdRawPreparation = false
+            probe.actualCall = probe.call
+            row.model.commandFixtureObserveCall(.active, session: probe.call)
+            speech.say("Silence Voice", row: row, gap: 0.6)
+            await drainChatOwner(row)
+            XCTAssertEqual(probe.rawSpeakerPosts, [raw], scenario + ": a fresh request keeps its own permit")
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 2)
+        }
+    }
+
+    // REVIEW r3 F3 (GPT-6.2 Astra): a definite speaker failure BEFORE the sender's guard sends no
+    // key, so a later, independently admitted mic request under the same owner, generation and
+    // verified call still runs. A changed or unknown call, a manual End and an error after the
+    // guard (uncertain delivery) keep the earlier stop, with no replay. Found by GPT-6.2 Astra.
+    // Test by Claude Opus 5.5.
+    func testSpeakerPreparationFailureKeepsAnIndependentMicRequest() async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let bindingFailure = Denied(name: "fixture-speaker-binding-needs-restart")
+        // Joined in a later frame, and both orders inside one frame.
+        for shape in ["joined", "same-frame"] {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            probe.rawPreparationFailure = bindingFailure
+            let row = try makeMixedOwner("speaker-prepare-fails-" + shape, profile: profile, probe: probe, runs: runs)
+            if shape == "joined" {
+                _ = await holdMicThen("Silence Voice Unmute mic", row: row, probe: probe)
+                probe.releaseRead()
+            } else {
+                ChatOwnerSpeech().say("Mute mic Silence Voice Unmute mic", row: row)
+            }
+            await drainChatOwner(row)
+            XCTAssertTrue(probe.rawSpeakerPosts.isEmpty, shape)
+            XCTAssertEqual(probe.events, ["microphone-key", "microphone-key"], shape + ": the later mic step still runs")
+            XCTAssertEqual(probe.microphone, false, shape)
+            let phases = Dictionary(uniqueKeysWithValues: try chatOwnerRows(row).map { ($0.action, $0.phase) })
+            XCTAssertEqual(phases, [VoiceAudioPhrase.muteMicrophone.rawValue: .confirmed,
+                                    VoiceAudioPhrase.silenceSpeakers.rawValue: .failedBeforeDispatch,
+                                    VoiceAudioPhrase.unmuteMicrophone.rawValue: .confirmed], shape)
+            XCTAssertEqual(row.boundary.voiceAudioTaskLaunches, 1, shape)
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+        }
+        // Stop controls: the pending mic request never runs and nothing is replayed.
+        for stop in ["changed-call", "unknown-call", "manual-end", "after-guard"] {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            probe.allowsInertEnd = stop == "manual-end"
+            let row = try makeMixedOwner("speaker-prepare-stops-" + stop, profile: profile, probe: probe, runs: runs)
+            switch stop {
+            case "after-guard": probe.rawPostFailureAfterGuard = Denied(name: "fixture-possible-speaker-key-without-receipt")
+            default:
+                probe.rawPreparationFailure = bindingFailure
+                probe.onRawPreparation = { [probe, row] in
+                    switch stop {
+                    case "changed-call":
+                        row.model.commandFixtureObserveCall(.active, session: "fixture-thread:new-call")
+                        probe.actualCall = "fixture-thread:new-call"
+                    case "unknown-call": row.model.commandFixtureObserveCall(.unknown, session: nil)
+                    default: row.model.manualMute()
+                    }
+                }
+            }
+            _ = await holdMicThen("Silence Voice Unmute mic", row: row, probe: probe)
+            probe.releaseRead()
+            await drainChatOwner(row)
+            XCTAssertEqual(probe.events, stop == "after-guard" ? ["microphone-key", "speaker-raw"] : ["microphone-key"], stop)
+            XCTAssertEqual(probe.microphone, true, stop + ": the pending unmute never ran")
+            let rows = try chatOwnerRows(row)
+            let speaker = try XCTUnwrap(rows.first { $0.action == VoiceAudioPhrase.silenceSpeakers.rawValue })
+            let pending = try XCTUnwrap(rows.first { $0.action == VoiceAudioPhrase.unmuteMicrophone.rawValue })
+            XCTAssertNotEqual(pending.phase, .confirmed, stop)
+            switch stop {
+            case "after-guard": XCTAssertEqual(speaker.phase, .unknown, "An error after the guard stays uncertain")
+            // A known call change stops the root first, so the scheduler keeps its superseded result.
+            case "changed-call": XCTAssertEqual(speaker.phase, .superseded, stop)
+            // Manual End cancels the task: the earlier cancellation stop (unknown) is preserved.
+            case "manual-end": XCTAssertEqual(speaker.phase, .unknown, stop)
+            default: XCTAssertEqual(speaker.phase, .failedBeforeDispatch, stop)
+            }
+            XCTAssertEqual(row.boundary.chatAudioInvocations.count, 1, stop)
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+        }
     }
 
     func testChatOwnerFirstConstructionMigratesDefaultsAndPreservesOptOutOnReload() async throws {

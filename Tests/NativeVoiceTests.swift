@@ -1735,12 +1735,13 @@ import Foundation
         func setControl(_ channel: VoiceCallAudioChannel, _ value: AnyHashable?) {
             if channel == .microphone { current.microphoneControl = value } else { current.speakerControl = value }
         }
-        func perform(_ target: Bool, expiresAfter: TimeInterval = 1) async -> VoiceChatAudioOutcome {
+        func perform(_ target: Bool, expiresAfter: TimeInterval = 1,
+                     channels: Set<VoiceCallAudioChannel> = Set(VoiceCallAudioChannel.allCases)) async -> VoiceChatAudioOutcome {
             activeTarget = target
             let permission = SpokenDispatchPermission(expires: clock + expiresAfter, clock: { self.clock })
             activePermission = permission
             let intent = VoiceChatAudioIntent(targetMuted: target, call: admittedCall, input: input,
-                                              admittedAt: Date(timeIntervalSince1970: 200))
+                                              admittedAt: Date(timeIntervalSince1970: 200), channels: channels)
             return await native.setChatAudio(intent, permission: permission,
                 persistence: persistenceEnabled ? persistence : nil, horizon: 0.8)
         }
@@ -1762,9 +1763,10 @@ import Foundation
         let counts = [await testChatAudioAllInitialStates(), await testChatAudioUnreadableAndRecovery(),
                       await testChatAudioIdentityAndBeforePostRaces(), await testChatAudioPostReadbackOwnership(),
                       await testChatAudioExpiryAndCancellation(), await testChatAudioPossibleKeysAndOppositeRequests(),
-                      await testChatAudioMissingPersistence(), await testChatAudioDeadlinePreemption()]
+                      await testChatAudioMissingPersistence(), await testChatAudioDeadlinePreemption(),
+                      await testDirectionalMicrophone()]
         let total = counts.reduce(0, +)
-        precondition(total == 122, "Every declared combined-Chat case must execute")
+        precondition(total == 122 + 72, "Every declared combined-Chat and directional-mic case must execute")
         print("Passed \(total) combined Chat fake-transport cases with injected time and no live ports")
     }
 
@@ -2082,6 +2084,230 @@ import Foundation
                 cases += 1
             }
         }
+        return cases
+    }
+
+    // Directional spoken “Mute mic” / “Unmute mic” (8 December 2026; Fable audit section 4, pure
+    // rows 1-9). The 1245 log showed seven same-direction “Mute mic” requests each posting a raw
+    // toggle. These drive the real setChatAudio owner with only the microphone channel. The
+    // speaker channel is never keyed, judged or reported. Injected time, no live ports; the
+    // fixture traps End, unmute presses, activation and launch. — Claude Opus 5.5
+    private static func testDirectionalMicrophone() async -> Int {
+        var cases = 0
+        let mic: Set<VoiceCallAudioChannel> = [.microphone]
+        func word(_ muted: Bool) -> String { muted ? "muted" : "on" }
+        // 1-2. Every initial channel state in both directions, on both Voice surfaces; then the
+        // same request twice more (the 00:06 incident repeated “Mute mic” seven times).
+        for surface in ["main", "floating"] {
+            for target in [false, true] {
+                for microphone in [false, true] {
+                    for speakers in [false, true] {
+                        let fixture = Fixture(microphone: microphone, speakers: speakers, surface: surface)
+                        defer { fixture.releaseMemory() }
+                        let speakerControl = fixture.current.speakerControl
+                        let outcome = await fixture.perform(target, channels: mic)
+                        let expected: [VoiceCallAudioChannel] = microphone == target ? [] : [.microphone]
+                        precondition(outcome.phase == .confirmed && outcome.posts == expected && fixture.posts == expected,
+                                     "\(surface): the microphone gets one key only when it differs")
+                        precondition(Set(outcome.channels.keys) == mic && !fixture.guards.contains(.speakers),
+                                     "The speaker channel is never prepared, keyed or reported")
+                        precondition(fixture.current.microphoneMuted == target && fixture.current.speakersMuted == speakers
+                                     && fixture.current.speakerControl == speakerControl, "Speakers are left exactly as they were")
+                        precondition(outcome.detail == (expected.isEmpty ? "The microphone was already \(word(target))."
+                                                                         : "The microphone is now \(word(target)).")
+                                     && outcome.reason == nil, "Existing Outcome wording; never “Sent”")
+                        fixture.assertReadback(after: 0)
+                        for _ in 0..<2 {
+                            let repeated = await fixture.perform(target, channels: mic)
+                            precondition(repeated.phase == .confirmed && repeated.posts.isEmpty
+                                         && repeated.channels[.microphone] == .matched, "A repeated request posts nothing")
+                        }
+                        precondition(fixture.posts == expected)
+                        cases += 1
+                    }
+                }
+            }
+        }
+        // 3. Mixed with Chat: each request keys only what differs on its own channels.
+        let mixed = Fixture(microphone: false, speakers: false)
+        defer { mixed.releaseMemory() }
+        _ = await mixed.perform(true, channels: mic)
+        precondition(mixed.posts == [.microphone] && mixed.current.speakersMuted == false, "Mute mic leaves speakers live")
+        let unmuteChat = await mixed.perform(false)
+        precondition(unmuteChat.phase == .confirmed && mixed.posts == [.microphone, .microphone]
+                     && mixed.current.microphoneMuted == false && mixed.current.speakersMuted == false, "Unmute Chat keys only the mic")
+        let chatThenMic = Fixture(microphone: false, speakers: false)
+        defer { chatThenMic.releaseMemory() }
+        _ = await chatThenMic.perform(true)
+        let unmuteMic = await chatThenMic.perform(false, channels: mic)
+        precondition(unmuteMic.phase == .confirmed && chatThenMic.posts == [.microphone, .speakers, .microphone]
+                     && chatThenMic.current.speakersMuted == true && chatThenMic.current.microphoneMuted == false,
+                     "Unmute mic after Mute Chat keeps the speakers muted")
+        cases += 2
+        for target in [false, true] {
+            // 4. Unknown microphone: no key, even with readable speakers; readable microphone with
+            // unknown speakers still completes, because speakers are not part of the request.
+            for unknown in ["state", "control"] {
+                let fixture = Fixture(microphone: !target, speakers: false)
+                defer { fixture.releaseMemory() }
+                if unknown == "state" { fixture.setMuted(.microphone, nil) } else { fixture.setControl(.microphone, nil) }
+                let outcome = await fixture.perform(target, channels: mic)
+                precondition(outcome.phase == .notRun && fixture.posts.isEmpty && fixture.guards.isEmpty
+                             && outcome.channels[.microphone] == .unreadable, "Unknown \(unknown) is never toggled")
+                cases += 1
+            }
+            let speakersUnknown = Fixture(microphone: !target, speakers: nil)
+            defer { speakersUnknown.releaseMemory() }
+            speakersUnknown.setControl(.speakers, nil)
+            let readable = await speakersUnknown.perform(target, channels: mic)
+            precondition(readable.phase == .confirmed && speakersUnknown.posts == [.microphone],
+                         "An unreadable speaker channel cannot block a mic-only request")
+            speakersUnknown.assertReadback(after: 0, complete: false)
+            cases += 1
+            // 5. A transient unreadable microphone inside the horizon: exactly one key once readable.
+            let transient = Fixture(microphone: !target, speakers: false)
+            defer { transient.releaseMemory() }
+            transient.beforeRead = { value, index in
+                guard index <= 2 else { return nil }
+                var reading = value.current
+                reading.microphoneMuted = nil
+                return reading
+            }
+            let recovered = await transient.perform(target, channels: mic)
+            precondition(recovered.phase == .confirmed && transient.posts == [.microphone] && transient.asyncReads > 2)
+            cases += 1
+            // 6. Call, owner, input, desktop, permit and deadline races: never a key.
+            for admission in ["different-call", "newer-call", "input-before-read"] {
+                let fixture = Fixture(microphone: !target, speakers: false)
+                defer { fixture.releaseMemory() }
+                if admission == "different-call" { fixture.current.call = "synthetic-replacement-call" }
+                else if admission == "newer-call" { fixture.current.startedAtMilliseconds = 201_000 }
+                else { fixture.beforeRead = { value, _ in value.input[0] += 1; return nil } }
+                let outcome = await fixture.perform(target, channels: mic)
+                precondition(outcome.phase == .notRun && fixture.posts.isEmpty && fixture.guards.isEmpty, admission)
+                cases += 1
+            }
+            // "mic-state" (Astra review, 8 December 2026): only the microphone Boolean changes, to the
+            // requested state, with the SAME control identity. Posting would toggle it back, so the
+            // last-moment guard must compare the requested channel's state, not just its control.
+            // — Claude Opus 5.5
+            for race in ["call", "pid", "launch", "call-start", "surface", "end", "posted-control", "physical-input",
+                         "desktop", "permission", "deadline", "mic-state"] {
+                let fixture = Fixture(microphone: !target, speakers: false)
+                defer { fixture.releaseMemory() }
+                fixture.beforeGuard = { value, channel in
+                    precondition(channel == .microphone)
+                    switch race {
+                    case "call": value.current.call = "synthetic-replacement-call"
+                    case "pid": value.current.pid = 124
+                    case "launch": value.current.launch = Date(timeIntervalSince1970: 101)
+                    case "call-start": value.current.startedAtMilliseconds = 100_001
+                    case "surface": value.current.surfaceControl = AnyHashable("synthetic-replaced-surface")
+                    case "end": value.current.endControl = AnyHashable("synthetic-replaced-end")
+                    case "posted-control": value.setControl(.microphone, AnyHashable("synthetic-replaced-control"))
+                    case "physical-input": value.input[0] += 1
+                    case "desktop": value.desktop = .locked
+                    case "permission": value.activePermission?.invalidate()
+                    case "deadline": value.clock = 2
+                    case "mic-state": value.setMuted(.microphone, target)
+                    default: preconditionFailure("Unowned race")
+                    }
+                }
+                let outcome = await fixture.perform(target, channels: mic)
+                precondition(outcome.phase != .confirmed && fixture.posts.isEmpty,
+                             "\(race): the prepared mic key is refused at its last-moment guard")
+                precondition(fixture.pending[fixture.admittedCall]?[.microphone] == nil, "A refused key leaves no uncertainty")
+                cases += 1
+            }
+            let afterPost = Fixture(microphone: !target, speakers: false)
+            defer { afterPost.releaseMemory() }
+            afterPost.beforeRead = { value, _ in
+                if !value.posts.isEmpty { value.input[0] += 1 }
+                return nil
+            }
+            let interrupted = await afterPost.perform(target, channels: mic)
+            precondition(interrupted.phase != .confirmed && afterPost.posts == [.microphone],
+                         "Typing after the key stops the request without a second key")
+            cases += 1
+            // 7. B3: a speaker change inside the mic key's before-post window is not a mic change.
+            let speakerRace = Fixture(microphone: !target, speakers: false)
+            defer { speakerRace.releaseMemory() }
+            speakerRace.beforeGuard = { value, _ in
+                value.setMuted(.speakers, true); value.setControl(.speakers, AnyHashable("synthetic-replaced-speaker"))
+            }
+            let unaffected = await speakerRace.perform(target, channels: mic)
+            precondition(unaffected.phase == .confirmed && speakerRace.posts == [.microphone]
+                         && unaffected.detail?.contains("changed in Codex") == false && unaffected.channels[.speakers] == nil,
+                         "A speaker change never refuses or relabels a mic-only request")
+            cases += 1
+        }
+        // 8. A possible key whose readback never shows the target stays pending and blocks every
+        // later mic key on that call, in either direction, and Chat's mic key; Chat still handles
+        // the speakers. A fresh expected read resolves it. A Chat marker blocks mic-only the same way.
+        let pending = Fixture(microphone: false, speakers: false)
+        defer { pending.releaseMemory() }
+        pending.modes[.microphone] = .unappliedMissingReceipt
+        let possible = await pending.perform(true, channels: mic)
+        precondition(possible.phase == .unconfirmed && possible.channels[.microphone] == .unconfirmed
+                     && pending.posts == [.microphone] && pending.pending[pending.admittedCall]?[.microphone] == true)
+        for direction in [true, false] {
+            let blocked = await pending.perform(direction, channels: mic)
+            precondition(pending.posts == [.microphone] && blocked.channels[.microphone] == .earlierUnconfirmed
+                         && blocked.detail?.contains("An earlier microphone change is still unconfirmed") == true)
+            cases += 1
+        }
+        let chatAfter = await pending.perform(true)
+        precondition(pending.posts == [.microphone, .speakers] && chatAfter.channels[.microphone] == .earlierUnconfirmed
+                     && pending.current.speakersMuted == true, "Mute Chat skips the pending mic and still mutes speakers")
+        pending.modes[.microphone] = .apply
+        pending.setMuted(.microphone, true) // A later genuine expected read resolves the witness.
+        let resolved = await pending.perform(false, channels: mic)
+        precondition(resolved.phase == .confirmed && pending.posts == [.microphone, .speakers, .microphone]
+                     && pending.pending[pending.admittedCall]?[.microphone] == nil)
+        cases += 2
+        let chatMarker = Fixture(microphone: false, speakers: false)
+        defer { chatMarker.releaseMemory() }
+        chatMarker.modes[.microphone] = .unappliedMissingReceipt
+        _ = await chatMarker.perform(true)
+        precondition(chatMarker.posts == [.microphone, .speakers] && chatMarker.pending[chatMarker.admittedCall]?[.microphone] == true)
+        for direction in [true, false] {
+            let blocked = await chatMarker.perform(direction, channels: mic)
+            precondition(chatMarker.posts == [.microphone, .speakers] && blocked.channels[.microphone] == .earlierUnconfirmed,
+                         "A marker written by Chat blocks a mic-only key")
+            cases += 1
+        }
+        // 9. A manual change between requests is never compensated; the next request reads it.
+        for target in [false, true] {
+            let manual = Fixture(microphone: !target, speakers: false)
+            defer { manual.releaseMemory() }
+            _ = await manual.perform(target, channels: mic)
+            precondition(manual.posts == [.microphone])
+            manual.setMuted(.microphone, !target) // Ethan changes it in Codex by hand.
+            precondition(manual.posts == [.microphone], "Nothing reacts to the manual change")
+            let next = await manual.perform(target, channels: mic)
+            precondition(next.phase == .confirmed && manual.posts == [.microphone, .microphone])
+            let again = await manual.perform(target, channels: mic)
+            precondition(again.posts.isEmpty && manual.posts.count == 2)
+            cases += 1
+        }
+        // Empty channel set and missing persistence refuse before any read or key.
+        let empty = Fixture(microphone: false, speakers: false)
+        defer { empty.releaseMemory() }
+        let none = await empty.perform(true, channels: [])
+        precondition(none.phase == .notRun && none.reason == .unsupported && empty.asyncReads == 0 && empty.posts.isEmpty)
+        let noJournal = Fixture(microphone: false, speakers: false)
+        defer { noJournal.releaseMemory() }
+        noJournal.persistenceEnabled = false
+        let unsupported = await noJournal.perform(true, channels: mic)
+        precondition(unsupported.phase == .notRun && noJournal.posts.isEmpty)
+        let cancelled = Fixture(microphone: false, speakers: false)
+        defer { cancelled.releaseMemory() }
+        let task = Task { @MainActor in await cancelled.perform(true, channels: mic) }
+        task.cancel()
+        let cancelledOutcome = await task.value
+        precondition(cancelledOutcome.phase == .notRun && cancelled.posts.isEmpty && cancelled.asyncReads == 0)
+        cases += 4
+        precondition(cases == 72)
         return cases
     }
 

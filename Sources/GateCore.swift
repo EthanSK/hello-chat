@@ -46,8 +46,10 @@ enum VoiceAudioAction: String, CaseIterable, Hashable {
 }
 // OI-187, Ethan 7 December 2026: “Mute Chat” and “Unmute Chat” set BOTH Codex Voice channels.
 // Each channel is read first and changed only when it differs. This is the spoken owner of the
-// Voice audio phrases: detectors, receipts and repeats use it. The four single-channel cases keep
-// their VoiceAudioAction raw keys and their one-toggle Sent policy. The two Chat cases use their
+// Voice audio phrases: detectors, receipts and repeats use it. Since 8 December 2026 spoken
+// “Mute mic” / “Unmute mic” are directional too (microphone channel only; see
+// VoiceAudioPhrase.direction in NativeVoice.swift). The two speaker-only cases keep their
+// VoiceAudioAction raw keys and their one-toggle Sent policy. The two Chat cases use their
 // slot raw values as receipt keys, so HomeCommand, titles and cue owners stay derived from the
 // slot. VoiceAudioAction remains the single-channel transport and has no Chat case, so a Chat
 // request can never fall through a controlsSpeakers Boolean. — Claude Opus 5.5
@@ -55,14 +57,9 @@ enum VoiceAudioPhrase: String, CaseIterable, Hashable {
     case muteMicrophone, unmuteMicrophone, silenceSpeakers, unsilenceSpeakers
     case muteChat = "muteChatPhrase", unmuteChat = "unmuteChatPhrase"
     var channel: VoiceAudioAction? { VoiceAudioAction(rawValue: rawValue) }
-    // The muted state both channels should end in; nil for a single-channel toggle.
-    var chatTargetMuted: Bool? {
-        switch self {
-        case .muteChat: return true
-        case .unmuteChat: return false
-        case .muteMicrophone, .unmuteMicrophone, .silenceSpeakers, .unsilenceSpeakers: return nil
-        }
-    }
+    // Which phrases set an exact state, and on which channels, is VoiceAudioPhrase.direction
+    // (NativeVoice.swift); the former Chat-only chatTargetMuted was folded into it so there is
+    // one spec. — Claude Opus 5.5
     // The phrase fields that request this action, in detection order.
     var slots: [PhraseSlot] {
         switch self {

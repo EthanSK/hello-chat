@@ -9,11 +9,12 @@ import XCTest
     private final class Sends {
         var commands: [String] = []
         var expectedTasks = 0
+        var manualLookups = 0
     }
     private var journal: URL?
     private func fixture(_ id: String) throws -> (GateModel, Sends) {
         let sends = Sends()
-        let (model, file) = try makeSingleChannelFixture(id, expectedTasks: { sends.expectedTasks },
+        let (model, file) = try makeSingleChannelFixture(id, expectedTasks: { sends.expectedTasks }, manualLookups: { sends.manualLookups },
                                                         post: { sends.commands.append($0) })
         journal = file
         return (model, sends)
@@ -56,7 +57,15 @@ import XCTest
     func testEveryConfiguredVoiceAudioPhraseAndSpellingHasOneRealHandlerAndStatus() async throws {
         let (model, sends) = try fixture("single-channel-all-forms")
         var checked = 0
+        // Since 8 December 2026 spoken “Mute mic”/“Unmute mic” are directional and owned by the
+        // reading owner (CommandRegressionIntegrationTests.testSpokenMicSetsOnlyTheMicrophone...).
+        // This raw owner refuses them, so only the two speaker-only toggles remain raw here.
+        // — Claude Opus 5.5
+        let execution = CommandFixtureExecution.singleChannelOwner(post: { _ in })
         for action in VoiceAudioAction.allCases {
+            XCTAssertEqual(execution.ownsVoiceAudio(action.rawValue), action.controlsSpeakers)
+        }
+        for action in VoiceAudioAction.allCases where action.controlsSpeakers {
             for slot in action.slots {
                 let rows = model.phraseConfiguration.phrases(for: slot)
                 for phrase in rows {
@@ -70,7 +79,7 @@ import XCTest
                         XCTAssertTrue(frame(model, text))
                         await finish(model)
                         XCTAssertEqual(sends.commands.count, count + 1, text)
-                        XCTAssertEqual(sends.commands.last, action.controlsSpeakers ? VoiceBridge.outputMuteCommand : VoiceBridge.muteCommand, text)
+                        XCTAssertEqual(sends.commands.last, VoiceBridge.outputMuteCommand, text)
                         let fresh = try entries().filter { !before.contains($0.id) }
                         XCTAssertEqual(fresh.count, 1, text)
                         XCTAssertEqual(fresh.first?.action, action.rawValue, text)
@@ -89,12 +98,28 @@ import XCTest
         print("Actual highlighted Voice audio forms checked: \(checked); no native keys/audio/calls")
     }
 
+    // Fable audit row 18: manual shortcuts, App Shortcuts and Agent Control shortcut.* keep the
+    // raw toggle and “Sent” after spoken mic became directional (8 December 2026). Each call
+    // posts exactly one raw mic key through the same guarded transport. — Claude Opus 5.5
+    func testManualMicShortcutsStayOneRawToggle() async throws {
+        let (model, sends) = try fixture("single-channel-manual-mic")
+        for action in [HChatShortcutAction.muteMicrophone, .unmuteMicrophone] {
+            let count = sends.commands.count
+            let message = try await model.performShortcut(action, playFeedback: false)
+            sends.manualLookups += 1
+            XCTAssertEqual(message, VoiceAudioAction.muteMicrophone.shortcutSentMessage)
+            XCTAssertEqual(Array(sends.commands.dropFirst(count)), [VoiceBridge.muteCommand], action.rawValue)
+        }
+    }
+
     func testTimedUnmuteMultiCommandLiteralAndStaleStatus() async throws {
         let (model, sends) = try fixture("single-channel-chain")
-        XCTAssertTrue(frame(model, "Unmute speaker then mute mic"))
+        // The second step was “mute mic” until 8 December 2026; spoken mic is now directional and
+        // leaves this raw owner, so the chain uses the other raw speaker toggle. — Claude Opus 5.5
+        XCTAssertTrue(frame(model, "Unmute speaker then Silence Voice"))
         await finish(model)
-        XCTAssertEqual(sends.commands, [VoiceBridge.outputMuteCommand, VoiceBridge.muteCommand])
-        XCTAssertEqual(model.lastCommandMessage, PhraseSlot.mutePhrase.settingsTitle + " · Sent")
+        XCTAssertEqual(sends.commands, [VoiceBridge.outputMuteCommand, VoiceBridge.outputMuteCommand])
+        XCTAssertEqual(model.lastCommandMessage, PhraseSlot.silentPhrase.settingsTitle + " · Sent")
         sends.expectedTasks += 1 // The two steps share one Voice task. — GPT-6.2 Astra
         let initial = sends.commands.count
         // Unmute itself is also a configured speaker alias. These are literal commands,

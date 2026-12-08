@@ -18,19 +18,23 @@ swift build --build-tests --scratch-path "$build_dir" --jobs 3
   # Foundation standardizes /private/tmp to /tmp, so that alias failed the strict
   # lexical confinement check. Keep this tiny, deleted fixture under its real project.
   # Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-  mkdir -p "$PWD/work"  # The private work folder is absent from a fresh source checkout.
-  raw=$(mktemp -d "${PWD:A}/work/control-raw-voice.XXXXXX.noindex")
+  # BSD mktemp only replaces trailing Xs: the old "control-raw-voice.XXXXXX.noindex"
+  # template produced that literal name, so a leftover from an interrupted run failed
+  # the next run with "File exists". Keep the Xs terminal and put the .noindex on the
+  # parent; confinement under work/ and the EXIT cleanup are unchanged. — Claude Opus 5.5
+  mkdir -p "$PWD/work/control-raw-voice.noindex"  # Absent from a fresh source checkout.
+  raw=$(mktemp -d "${PWD:A}/work/control-raw-voice.noindex/terminal-XXXXXX")
   trap 'rm -rf -- "$raw"' EXIT
   touch "$raw/control-fixture-owner"
   mkdir -m 700 "$raw/.codex" "$raw/tmp"
   bin_path="$(swift build --show-bin-path --scratch-path "$build_dir")"
   bundle="$(python3 -I scripts/command-test-product.py "${bin_path:A}")"
   class="AgentControlIntegrationTests.VoiceAudioPhraseIntegrationTests"
-  selected="$class/testSyntheticRestartsStayInsideTheArmedSingleChannelBoundary,$class/testTimedUnmuteMultiCommandLiteralAndStaleStatus,$class/testEveryConfiguredVoiceAudioPhraseAndSpellingHasOneRealHandlerAndStatus"
+  selected="$class/testSyntheticRestartsStayInsideTheArmedSingleChannelBoundary,$class/testTimedUnmuteMultiCommandLiteralAndStaleStatus,$class/testEveryConfiguredVoiceAudioPhraseAndSpellingHasOneRealHandlerAndStatus,$class/testManualMicShortcutsStayOneRawToggle"
   /usr/bin/env -i PATH=/usr/bin:/bin TMPDIR="$raw/tmp/" HOME="$raw" CFFIXED_USER_HOME="$raw" \
     CODEX_HOME="$raw/.codex" HCHAT_CONTROL_FIXTURE_HOME="$raw" HCHAT_COMMAND_REGRESSION_RECEIPT="$raw/receipt.json" \
     "$(xcrun --find xctest)" -XCTest "$selected" "$bundle" 2>&1 | tee "$raw/test.log"
-  grep -Eq 'Executed 3 tests, with 0 failures' "$raw/test.log"
+  grep -Eq 'Executed 4 tests, with 0 failures' "$raw/test.log"
   for method in ${(s:,:)selected}; do
     grep -Eq "Test Case .*VoiceAudioPhraseIntegrationTests.*${method##*/}.* passed" "$raw/test.log"
   done

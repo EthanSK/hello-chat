@@ -468,8 +468,13 @@ import Foundation
         }
     }
 
-    // Ethan's explicit mute/unmute phrases now mean one native toggle each.
-    // Hidden Voice controls must not block them; dispatch does not confirm mute state. — GPT-6.1 Sol
+    // One native toggle, reported as Sent: the manual mute/unmute shortcuts, App Shortcuts,
+    // Agent Control's raw shortcut.* actions and the spoken speaker-only phrases. Dispatch does not
+    // confirm state. Spoken “Mute mic” / “Unmute mic” no longer come here: since 8 December 2026
+    // (Ethan: a repeated “Mute mic” must stay muted) they set an exact state through setChatAudio
+    // with only the microphone channel, so unknown state is never toggled. That intentionally
+    // replaces the November rule that hidden Voice controls must not block spoken mic phrases.
+    // — GPT-6.1 Sol; Claude Opus 5.5
     @discardableResult
     func setAudio(_ action: VoiceAudioAction, beforeShortcut: (() throws -> Void)? = nil, onRecognized: (() -> Void)? = nil) async throws -> Bool {
         try checkStartAllowed()
@@ -542,10 +547,18 @@ import Foundation
                       persistence: VoiceChatAudioPersistence? = nil, horizon: TimeInterval = 3) async -> VoiceChatAudioOutcome {
         typealias Outcome = VoiceChatAudioOutcome
         let target = intent.targetMuted
-        let order: [VoiceCallAudioChannel] = target ? [.microphone, .speakers] : [.speakers, .microphone]
+        // Directional spoken mic (8 December 2026): the request names the channels it owns. Chat
+        // owns both, in the established safe order; “Mute mic” / “Unmute mic” own only the
+        // microphone. Every freeze, key choice, completion check, final read and result below
+        // iterates `order`, so a channel outside the request is never keyed, never judged and never
+        // reported. Shared per call|channel uncertainty still applies across mic and Chat requests.
+        // — Claude Opus 5.5
+        let order: [VoiceCallAudioChannel] = (target ? [.microphone, .speakers] : [.speakers, .microphone])
+            .filter(intent.channels.contains)
         func refuse(_ reason: Outcome.Reason) -> Outcome {
             Outcome(targetMuted: target, phase: .notRun, reason: reason)
         }
+        guard !order.isEmpty else { return refuse(.unsupported) }
         do { try checkStartAllowed() }
         catch is CancellationError { return refuse(.cancelled) }
         catch { return refuse(.desktopUnavailable) }
@@ -645,7 +658,12 @@ import Foundation
                                     guard clock() < deadline else { throw ChatAudioRefusal.expired }
                                     guard fresh.sameCall(as: coherent) else { throw ChatAudioRefusal.callChanged }
                                     guard fresh.sameOwner(as: coherent) else { throw ChatAudioRefusal.stateChanged }
-                                    for priorChannel in VoiceCallAudioChannel.allCases {
+                                    // B3 (Fable audit, 8 December 2026): compare only the requested
+                                    // channels. A speaker change during a mic-only key is not this
+                                    // request's business and must not be reported as a microphone change.
+                                    // Same call and same surface/End owner were checked above. Chat still
+                                    // compares both, as before. — Claude Opus 5.5
+                                    for priorChannel in order {
                                         if let priorState = coherent.muted(priorChannel), let priorControl = coherent.control(priorChannel) {
                                             guard fresh.muted(priorChannel) == priorState,
                                                   fresh.control(priorChannel) == priorControl else { throw ChatAudioRefusal.stateChanged }
@@ -740,9 +758,10 @@ import Foundation
             info: ["phase": phase.rawValue, "reason": reason?.rawValue ?? "none", "target": target ? "muted" : "unmuted"])
         return Outcome(targetMuted: target, phase: phase, reason: reason, channels: results, posts: posted, message: message)
     }
-    func chatAudioIntent(targetMuted: Bool, call: String?, spokenAt: Double) -> VoiceChatAudioIntent {
+    func chatAudioIntent(targetMuted: Bool, call: String?, spokenAt: Double,
+                         channels: Set<VoiceCallAudioChannel> = Set(VoiceCallAudioChannel.allCases)) -> VoiceChatAudioIntent {
         VoiceChatAudioIntent(targetMuted: targetMuted, call: call?.lowercased(), input: transport.physicalInput(),
-                             admittedAt: Date(timeIntervalSince1970: spokenAt))
+                             admittedAt: Date(timeIntervalSince1970: spokenAt), channels: channels)
     }
 
     // Normal H Chat Quit stops our control work, not the Codex conversation.
@@ -1057,12 +1076,38 @@ struct VoiceCallAudioReading: Equatable {
     }
 }
 
-// Frozen when the scheduler accepts the spoken request, before any Voice work.
+// Frozen when the scheduler accepts the spoken request, before any Voice work. `channels` is
+// the set the request may read, key and report: both for Chat, only .microphone for spoken mic.
 struct VoiceChatAudioIntent: Equatable {
     let targetMuted: Bool
     let call: String?
     let input: [UInt32]
     let admittedAt: Date
+    var channels: Set<VoiceCallAudioChannel> = Set(VoiceCallAudioChannel.allCases)
+}
+
+// The ONE directional spec for spoken Voice audio phrases (8 December 2026, Ethan: “Mute mic”
+// means muted, and repeating it keeps it muted). Admission, the frozen intent, repeats, dispatch
+// and the fallback claim check all ask this, so they cannot disagree. Chat sets both channels;
+// spoken mic phrases set only the microphone; speaker-only phrases (“Shut up”, “Speak again”) stay
+// raw single toggles for now (OI174 is decided separately). Manual shortcuts, App Shortcuts and
+// Agent Control's shortcut.* actions never use this and remain raw toggles. It lives beside
+// VoiceCallAudioChannel because some pure test programs compile GateCore without this file.
+// — Claude Opus 5.5
+struct VoiceAudioDirection: Equatable {
+    let targetMuted: Bool
+    let channels: Set<VoiceCallAudioChannel>
+}
+extension VoiceAudioPhrase {
+    var direction: VoiceAudioDirection? {
+        switch self {
+        case .muteChat: return .init(targetMuted: true, channels: Set(VoiceCallAudioChannel.allCases))
+        case .unmuteChat: return .init(targetMuted: false, channels: Set(VoiceCallAudioChannel.allCases))
+        case .muteMicrophone: return .init(targetMuted: true, channels: [.microphone])
+        case .unmuteMicrophone: return .init(targetMuted: false, channels: [.microphone])
+        case .silenceSpeakers, .unsilenceSpeakers: return nil
+        }
+    }
 }
 
 struct VoiceChatAudioOutcome: Equatable {

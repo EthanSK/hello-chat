@@ -111,6 +111,39 @@ import Foundation
             }
             check((try! restarted.pendingChatAudio(forVerifiedCall: "new:call")).isEmpty, "Only a positively verified different active call retires old witnesses")
         } else { check(false, "Journal begins a Chat receipt") }
+        // Directional spoken mic (8 December 2026): a mic receipt can reserve ONLY the microphone,
+        // in its own direction, on its own verified call; the reservation survives a restart and
+        // blocks a later Chat key on that channel. Without this allow-list every real mic change
+        // would fail before its key (Fable audit hard blocker). — Claude Opus 5.5
+        let micDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("HChatMicJournal." + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: micDirectory) }
+        var micJournal = SpokenCommandJournal(directory: micDirectory)
+        micJournal.now = { journalTime }
+        func refusesMic(_ id: UUID, _ session: String, _ channel: String, _ target: Bool, _ label: String) {
+            do { try micJournal.recordChatAudio(id, session: session, channel: channel, target: target); check(false, label) }
+            catch { checks += 1 }
+        }
+        if case .run(let mute) = try! micJournal.begin("muteMicrophone", target: "", session: "m:c", at: journalTime),
+           case .run(let unmute) = try! micJournal.begin("unmuteMicrophone", target: "", session: "m:c", at: journalTime),
+           case .run(let silence) = try! micJournal.begin("silenceSpeakers", target: "", session: "m:c", at: journalTime) {
+            refusesMic(mute, "m:c", "speakers", true, "A mic receipt never reserves the speaker channel")
+            refusesMic(mute, "m:c", "microphone", false, "Mute mic reserves only the muted direction")
+            refusesMic(unmute, "m:c", "microphone", true, "Unmute mic reserves only the unmuted direction")
+            refusesMic(mute, "other:call", "microphone", true, "A mic receipt is bound to its verified call")
+            refusesMic(silence, "m:c", "speakers", true, "Raw speaker phrases never reserve directional uncertainty")
+            try! micJournal.recordChatAudio(mute, session: "m:c", channel: "microphone", target: true)
+            refusesMic(unmute, "m:c", "microphone", false, "An unresolved mic key blocks an opposite mic reservation")
+            var micRestarted = SpokenCommandJournal(directory: micDirectory)
+            micRestarted.now = { journalTime }
+            check(try! micRestarted.pendingChatAudio(forVerifiedCall: "m:c") == ["microphone": true],
+                  "A possible mic key stays pending across a restart")
+            if case .run(let chat) = try! micRestarted.begin("unmuteChatPhrase", target: "", session: "m:c", at: journalTime) {
+                do { try micRestarted.recordChatAudio(chat, session: "m:c", channel: "microphone", target: false); check(false, "Mic marker blocks Chat's mic key") }
+                catch { checks += 1 }
+                try! micRestarted.recordChatAudio(chat, session: "m:c", channel: "speakers", target: false)
+                checks += 1
+            } else { check(false, "Journal begins a Chat receipt after restart") }
+        } else { check(false, "Journal begins mic receipts") }
         let home = HomeCommand.all.compactMap { $0.slots.first?.action }
         check(HomeCommand.all.prefix(3).flatMap(\.slots) == [.wakePhrase, .sleepPhrase, .showVoicePhrase], "Start Voice Phrase is first, then End and Show Voice")
         check(Array(home.suffix(2)) == [.callDot, .hangUpDot], "Dot's commands appear lower on Home")
