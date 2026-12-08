@@ -126,7 +126,7 @@ import Foundation
                 spellingSource: saved == nil ? "default" : "saved", configuredSpellings: saved ?? stock,
                 effectiveSpellings: state == "active" ? values.dropFirst().map { $0.joined(separator: " ") } : [])
             return .init(kind: .independent, id: key, title: title,
-                scope: key == Commands.stopSpeakingSpellingKey ? "nextNotificationAnnouncement" : "nextNotificationReply",
+                scope: key == Commands.stopSpeakingSpellingKey ? "currentNotification" : "nextNotificationReply",
                 configuredEnabled: enabled, recognition: state, phrases: [form])
         }
         return [command(Commands.replySpellingKey, Commands.replyPhrase, Commands.defaultReplySpellings, forms.replyForms),

@@ -724,10 +724,16 @@ struct NotificationReplyHUDContent: View {
     var openChat: (() -> Void)?
     var offersOpenChat: Bool { presentation.canOpenChat && openChat != nil }
     private var editing: Bool { NotificationReplyHUD.editing(presentation) }
+    // A concurrent Voice call can offer dismissal without offering Reply or typing.
+    // Keep that narrow capability visible instead of promising a nonexistent editor. — GPT-6.1 Sol
+    private var dismissalOnly: Bool {
+        presentation.phase == .waiting && !presentation.canSayReply && !presentation.canTypeReply && presentation.canSayStopSpeaking
+    }
     // Ethan was mid-reply and only saw "Reply cancelled". A pending Reply, End reply or Cancel reply
     // now says it's still being confirmed, and an ending says why, from the reason the session
     // already recorded. A reply that may have gone never says Nothing sent. — Claude Opus 5.5
     var title: String {
+        if dismissalOnly { return "Notification" }
         // Continues the Type reply he clicked. — Claude Opus 5.5
         if editing || (!presentation.canSayReply && presentation.phase == .waiting) { return "Type reply" }
         if presentation.confirmingReply { return "Confirming Reply…" }
@@ -776,9 +782,10 @@ struct NotificationReplyHUDContent: View {
     var detail: String {
         switch presentation.phase {
         case .preparing: return "Getting the original chat ready."
-        case .announcing: return presentation.canSayReply && presentation.canSayStopSpeaking ? "Say \(NotificationReplyCore.Commands.stopSpeakingPhrase) to stop speaking." : "Wait for the notification to finish."
+        case .announcing: return presentation.canSayStopSpeaking ? "Say \(NotificationReplyCore.Commands.stopSpeakingPhrase) to stop speaking." : "Wait for the notification to finish."
         // Saying Reply and pausing don't apply to a typed reply; a paused video still does. — Claude Opus 5.5
         case .waiting:
+            if dismissalOnly { return "Say \(NotificationReplyCore.Commands.stopSpeakingPhrase) to dismiss." }
             if presentation.confirmingReply || editing { return "" }
             return presentation.canSayReply ? "Start within \(Int(presentation.commandSeconds)) seconds." : "Click Type reply within \(Int(presentation.commandSeconds)) seconds."
         case .composing:
@@ -879,6 +886,7 @@ struct NotificationReplyHUDContent: View {
         }
     }
     private var symbol: String {
+        if dismissalOnly { return "speaker.wave.2" }
         if editing || (!presentation.canSayReply && presentation.phase == .waiting) { return "keyboard" }
         switch presentation.phase {
         case .composing: return "waveform"

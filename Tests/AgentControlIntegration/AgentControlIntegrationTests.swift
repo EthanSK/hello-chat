@@ -574,7 +574,7 @@ extension AgentControlIntegrationTests {
         let endLine = try XCTUnwrap(lines.first { $0["owner"] as? String == "sleepPhrase" })
         XCTAssertEqual(endLine["conditional"] as? [[String: String]], conditional)
         XCTAssertFalse(try XCTUnwrap(endLine["say"] as? [[String]]).joined().contains(FinalizedEndSpelling.spelling))
-        for scope in ["nextNotificationAnnouncement", "nextNotificationReply"] {
+        for scope in ["currentNotification", "nextNotificationReply"] {
             XCTAssertTrue(rows.contains { $0["scope"] as? String == scope })
             XCTAssertTrue(lines.contains { $0["scope"] as? String == scope })
         }

@@ -754,7 +754,7 @@ extension GateModel {
 
     // Shared desktop/listener gates for both inputs. Only an already-admitted typed
     // reply can continue without microphone capture/finalization. — GPT-6.1 Sol
-    private func notificationReplyReadiness(requiresListening: Bool) -> NotificationReplyCoordinator.Readiness {
+    private func notificationReplyReadiness(requiresListening: Bool, dismissalOnly: Bool = false) -> NotificationReplyCoordinator.Readiness {
         guard !quitting else { return .desktopUnavailable }
         if requiresListening {
             guard enabled else { return .listeningOff }
@@ -763,7 +763,9 @@ extension GateModel {
         guard readDesktopState() == .interactive else { return .desktopUnavailable }
         let voiceGate = Self.notificationReplyVoiceReadiness(presence: observedVoicePresence,
                                                              startPending: voiceStartContext != nil)
-        guard voiceGate == .ready else { return voiceGate }
+        // Dismiss only the notification while a call is active. A pending Start is
+        // still protected, and all reply/send paths retain the ordinary gate. — GPT-6.1 Sol
+        guard voiceGate == .ready || (dismissalOnly && voiceStartContext == nil && observedVoicePresence == .active) else { return voiceGate }
         guard readCodexApplicationPID() != nil else { return .codexUnavailable }
         return .ready
     }
@@ -2697,6 +2699,7 @@ extension GateModel {
             await self?.voiceCalls.refreshForAdmission()
         }
         notificationReplies.currentTypedReadiness = { [weak self] in self?.notificationReplyReadiness(requiresListening: false) ?? .desktopUnavailable }
+        notificationReplies.currentDismissalReadiness = { [weak self] in self?.notificationReplyReadiness(requiresListening: true, dismissalOnly: true) ?? .desktopUnavailable }
         // Notification controls share the existing spelling store without becoming
         // ambient commands. Each admitted attempt freezes these exact forms. — GPT-6.1 Sol
         notificationReplies.commandForms = { [weak self] in
@@ -2814,6 +2817,10 @@ extension GateModel {
             }
             notificationReplies.refreshAdmissionReadiness = { [weak self] in
                 _ = await self?.commandFixtureRefusesObserver("replyAdmissionRefresh")
+            }
+            notificationReplies.currentDismissalReadiness = { [weak self] in
+                _ = self?.commandFixtureRefusesObserver("notificationDismissalReadiness")
+                return .desktopUnavailable
             }
             notificationHUD.onOpenChat = { [weak self] _ in _ = self?.commandFixtureRefusesObserver("replyOpenChat") }
         }

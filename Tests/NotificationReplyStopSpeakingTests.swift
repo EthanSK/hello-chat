@@ -12,8 +12,8 @@ import Foundation
         precondition(words.count == times.count)
         return .init(batch: batch, text: text, words: zip(words, times).map { .init(text: $0.0, start: $0.1, end: $0.1 + 0.1) }, stableWords: stable ?? words.count, confirmedStartWords: confirmed)
     }
-    static func announcing(_ enabled: Bool = true, commands: NotificationReplyCore.Commands = .init(), spokenText: String = "A normal notification.") -> NotificationReplyCore {
-        var core = NotificationReplyCore(at: 0, commands: commands, manualFinish: true, stopSpeaking: enabled, spokenText: spokenText)
+    static func announcing(_ enabled: Bool = true, commands: NotificationReplyCore.Commands = .init()) -> NotificationReplyCore {
+        var core = NotificationReplyCore(at: 0, commands: commands, manualFinish: true, stopSpeaking: enabled)
         core.audioStarted(at: 10)
         return core
     }
@@ -52,13 +52,17 @@ import Foundation
         core.audioStarted(at: 20); core.observe(command, now: 21)
         assertNoStop(core, "Old timed words cannot stop the next announcement")
 
-        core = announcing(); core.audioEnded(at: 10.5, completed: true, now: 10.5)
-        core.observe(command, now: 11.4)
-        check(core.phase == .waiting && core.finalizeThrough == nil, "After actual audio exit Shut up cannot close the Reply window")
-        core.observe(recognition("Reply shut up is what I said", [12, 12.2, 12.4, 12.6, 12.8, 13, 13.2]), now: 13.5)
-        check(core.phase == .composing && core.draftText == "shut up is what I said", "Shut up remains body text once Reply starts")
-        core.observe(recognition("End reply", [14, 14.2]), now: 14.5)
-        check(core.canDispatch && core.body == "shut up is what I said", "Existing native End preserves spoken body words")
+        for phrase in ["Shut up", "Go away"] {
+            core = announcing(); core.audioEnded(at: 10.5, completed: true, now: 10.5)
+            core.observe(recognition(phrase, [11, 11.2]), now: 11.4)
+            check(core.phase == .cancelled && core.reason == "user-dismissed", "After audio exit the command dismisses without claiming a speech stop")
+            check(core.acceptedControls == [.stop] && !core.canDispatch && core.body == nil, "Waiting dismissal never activates or submits Reply")
+            core = announcing(); core.audioEnded(at: 10.5, completed: true, now: 10.5)
+            core.observe(recognition("Reply my draft", [11, 11.2, 11.4]), now: 11.6)
+            check(core.phase == .composing, "The normal reply still starts")
+            core.observe(recognition(phrase, [12, 12.2]), now: 12.4)
+            check(core.reason == "user-dismissed" && core.draftText.isEmpty && !core.canDispatch, "Composing dismissal discards the unsent draft")
+        }
 
         // The requested natural pause is now valid through 2s. Keep this
         // rejection strictly beyond it, with both words still in the past.
@@ -100,27 +104,27 @@ import Foundation
         for text in ["no shut up", "do not shut up", "don't shut up", "never shut up", "say shut up", "say. Shut up", "said shut up", "the command shut up", "the phrase shut up", "\"Shut up\"", "‘Shut up’"] {
             let words = text.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
             core = announcing(); core.observe(recognition(text, words.indices.map { 11 + Double($0) * 0.2 }), now: 14)
-            assertNoStop(core, "Negation, mention or quoted command stays silent: \(text)")
-            check(core.finalizeThrough == nil, "Rejected mention does not request native finalization")
+            check(core.reason == "user-stop-speaking", "Configured literal phrase is accepted in surrounding speech: \(text)")
+            check(core.finalizeThrough == nil, "A stable literal command needs no extra finalization")
         }
         core = announcing(); core.observe(recognition("Say.", [11]), now: 11.2)
         core.observe(recognition("Shut up", [11.3, 11.5]), now: 11.7)
-        assertNoStop(core, "A nearby mention in the preceding batch still blocks a new-batch command")
+        check(core.reason == "user-stop-speaking", "An earlier mention word does not block a complete literal command")
         core = announcing(); core.observe(recognition("Do not shut up", [11, 11.2, 13, 13.2]), now: 13.5)
-        assertNoStop(core, "An ordinary pause does not turn a negated in-announcement phrase into a command")
+        check(core.reason == "user-stop-speaking", "Literal matching preserves the complete timed command after a pause")
         core = announcing(); core.observe(recognition("Do not", [11, 11.2]), now: 11.4)
         core.observe(recognition("Shut up", [13, 13.2]), now: 13.5)
-        assertNoStop(core, "Negation also survives a pause between recognition batches")
+        check(core.reason == "user-stop-speaking", "Surrounding words do not add a separate sentence-intent veto")
         for text in ["never ever shut up", "do not ever shut up", "don't ever shut up", "he said please shut up"] {
             let words = text.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
             core = announcing(); core.observe(recognition(text, words.indices.map { 11 + Double($0) * 0.2 }), now: 14)
-            assertNoStop(core, "A nearby modifier cannot hide negation or a mention: \(text)")
+            check(core.reason == "user-stop-speaking", "A modifier does not block a configured literal occurrence: \(text)")
         }
         core = announcing(); core.observe(recognition("Please shut up", [11, 11.2, 11.4]), now: 11.7)
         check(core.reason == "user-stop-speaking", "A polite prefix without negation or mention still permits the command")
         core = announcing(); core.observe(recognition("Shut up", [11, 11.2], stable: 0, batch: batch), now: 11.4)
         core.observe(recognition("Shut up is the phrase", [11, 11.2, 11.35, 11.55, 11.75], batch: batch), now: 12)
-        assertNoStop(core, "Native confirmation growing into a same-clause mention is not a stop")
+        check(core.reason == "user-stop-speaking", "Continuing speech does not block an unchanged natively confirmed literal command")
         core = announcing(); core.observe(recognition("Shut up", [11, 11.2], stable: 0, batch: batch), now: 11.4)
         core.observe(recognition("Shut up. Later room words", [11, 11.2, 11.6, 11.8, 12], batch: batch), now: 12.3)
         check(core.reason == "user-stop-speaking", "A confirmed canonical control survives later separate-sentence room speech")
@@ -137,27 +141,43 @@ import Foundation
         core = announcing(commands: aliases)
         core.observe(recognition("Stop reading", [11, 11.2], stable: 0, batch: batch), now: 11.4)
         core.observe(recognition("Stop reading tomorrow", [11, 11.2, 11.4], batch: batch), now: 11.7)
-        assertNoStop(core, "An alias continued into ordinary text cannot stop")
-
-        for ownText in ["Shut up", "The SHUT-UP command is available", "You can say shut up to stop"] {
-            core = announcing(spokenText: ownText); core.observe(command, now: 11.4)
-            assertNoStop(core, "Known notification wording is conservatively ambiguous: \(ownText)")
-            check(core.finalizeThrough == nil, "Echo-like text never triggers finalization")
-        }
-        core = announcing(commands: aliases, spokenText: "The Shut up command is available")
-        core.observe(recognition("Stop reading", [11, 11.2]), now: 11.5)
-        check(core.reason == "user-stop-speaking", "A configured form absent from the announcement remains usable")
-        core = announcing(commands: aliases, spokenText: "Stop reading is an alternate spelling")
-        core.observe(recognition("Stop reading", [11, 11.2]), now: 11.5)
-        assertNoStop(core, "Own-text ambiguity also applies to configured forms")
+        check(core.reason == "user-stop-speaking", "A configured complete alias is literal even with continuing speech")
 
         core = announcing(); core.observe(recognition("Shut up", [11, 11.2], stable: 0, batch: batch), now: 11.4)
         core.audioEnded(at: 11.45, completed: true, now: 11.45)
-        check(core.phase == .waiting && core.finalizeThrough == nil, "Actual exit clears pending stop before opening the ordinary opportunity")
+        check(core.phase == .waiting && core.finalizeThrough != nil, "Actual exit preserves only a pending control’s native final for ordinary dismissal")
         core.observe(recognition("Shut up", [11, 11.2], batch: batch), now: 11.6)
-        check(core.phase == .waiting, "Late native confirmation after exit cannot stop a completed announcement")
-        core.cancel("recognition-audio-gap"); core.observe(command, now: 12)
+        check(core.phase == .cancelled && core.reason == "user-dismissed", "A pending control confirmed after exit dismisses without manufacturing a playback stop")
+        core = announcing(); core.cancel("recognition-audio-gap"); core.observe(command, now: 12)
         check(core.reason == "recognition-audio-gap", "A real capture-loss cancellation is retained")
+        core = announcing(); core.observe(recognition("Go away", [11, 11.2]), now: 11.4)
+        check(core.reason == "user-stop-speaking", "Go away is a portable default for the existing stop control")
+        for forms in [NotificationReplyCore.Commands(stopSpeakingSpellings: []), .init(stopSpeakingSpellings: ["Quiet please"]), .init(alternateSpellings: false)] {
+            core = announcing(commands: forms); core.observe(recognition("Go away", [11, 11.2]), now: 11.4)
+            assertNoStop(core, "Explicit empty/custom overrides and disabled spellings preserve their choices")
+        }
+        core = announcing(); core.audioEnded(at: 10.5, completed: true, now: 10.5)
+        check(core.beginTyping(now: 11), "The existing manual typed reply can start")
+        check(core.updateTypedText("Typed text stays owned"), "The typed draft is accepted")
+        core.observe(recognition("room speech", [11.2, 11.4]), now: 11.6)
+        check(core.draftText == "Typed text stays owned", "The shared listener cannot dictate into a typed draft")
+        core.observe(recognition("Go away", [12, 12.2]), now: 12.4)
+        check(core.reason == "user-dismissed" && core.draftText.isEmpty && !core.canDispatch, "Dismissal also works for the already-visible typed box without submitting")
+        core = NotificationReplyCore(at: 0, manualFinish: true, stopSpeaking: true, replyEnabled: false)
+        core.audioStarted(at: 10); core.audioEnded(at: 10.5, completed: true, now: 10.5)
+        core.observe(recognition("Reply yes End reply", [11, 11.2, 11.4, 11.6]), now: 11.8)
+        check(core.phase == .waiting && !core.canBeginTyping && !core.canDispatch && core.acceptedControls.isEmpty, "A dismissal-only session cannot acquire reply/send authority")
+        core.observe(recognition("Shut up", [12, 12.2]), now: 12.4)
+        check(core.reason == "user-dismissed" && core.acceptedControls == [.stop], "Dismissal-only keeps the exact same control")
+        for forms in [NotificationReplyCore.Commands(endReplySpellings: ["Go away"]),
+                      .init(endReplySpellings: ["Shut up and send"]),
+                      .init(stopSpeakingSpellings: ["End"]), .init(stopSpeakingSpellings: ["Reply"]),
+                      .init(stopSpeakingSpellings: ["Cancel reply please"])] {
+            check(forms.hasConflictingFinishes, "Shared-phase control collisions are explicit, including prefixes")
+            core = NotificationReplyCore(at: 0, commands: forms, manualFinish: true, stopSpeaking: true)
+            check(core.phase == .unavailable && core.reason == "command-spellings-conflict" && !core.canDispatch && core.acceptedControls.isEmpty,
+                  "A saved send/discard collision can neither send nor dismiss")
+        }
         print("Notification speech stop: \(checks) pure checks passed; no microphone, audio, app or delivery.")
     }
 }

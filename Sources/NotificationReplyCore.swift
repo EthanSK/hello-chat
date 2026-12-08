@@ -25,14 +25,13 @@ struct NotificationReplyCore {
         static let cancelReplySpellingKey = "notificationCancelReply"
         static let stopSpeakingPhrase = "Shut up"
         static let stopSpeakingSpellingKey = "notificationStopSpeaking"
-        static let defaultStopSpeakingSpellings: [String] = []
+        static let defaultStopSpeakingSpellings = ["Go away"]
         static let finishHint = "Say \(endReplyPhrase) to send · \(cancelReplyPhrase) to discard."
         static let defaultReplySpellings: [String] = []
         static let defaultEndReplySpellings = ["And reply"]
         static let defaultCancelReplySpellings: [String] = []
         fileprivate static let canonicalEndForm = NotificationReplyCore.tokens(endReplyPhrase).map(\.word)
         fileprivate static let canonicalCancelForm = NotificationReplyCore.tokens(cancelReplyPhrase).map(\.word)
-        fileprivate static let canonicalStopSpeakingForm = NotificationReplyCore.tokens(stopSpeakingPhrase).map(\.word)
         let replyForms: [[String]], endReplyForms: [[String]], cancelReplyForms: [[String]], stopSpeakingForms: [[String]]
         fileprivate let replyWordCounts: [Int], endWordCounts: [Int], stopSpeakingWordCounts: [Int]
         private let replyIndex: [Int: Set<[String]>], endIndex: [Int: Set<[String]>], cancelIndex: [Int: Set<[String]>], stopSpeakingIndex: [Int: Set<[String]>]
@@ -54,10 +53,23 @@ struct NotificationReplyCore {
         fileprivate func matchesCancel(_ words: [String]) -> Bool { cancelIndex[words.count]?.contains(words) == true }
         fileprivate func matchesStopSpeaking(_ words: [String]) -> Bool { stopSpeakingIndex[words.count]?.contains(words) == true }
         var hasConflictingFinishes: Bool {
-            endReplyForms.contains { words in cancelIndex.contains { $0.key <= words.count && $0.value.contains(Array(words.prefix($0.key))) } }
-                || cancelReplyForms.contains { words in endIndex.contains { $0.key <= words.count && $0.value.contains(Array(words.prefix($0.key))) } }
+            // Stop now shares the waiting/composing phases. No saved send/Reply form
+            // may become a discard, or a discard become send, even by prefix. — GPT-6.1 Sol
+            let owners = [replyForms, endReplyForms, cancelReplyForms, stopSpeakingForms]
+            let indices = [replyIndex, endIndex, cancelIndex, stopSpeakingIndex]
+            func overlaps(_ forms: [[String]], _ index: [Int: Set<[String]>]) -> Bool {
+                forms.contains { words in
+                    index.contains { length, values in length <= words.count && values.contains(Array(words.prefix(length))) }
+                }
+            }
+            for first in owners.indices {
+                for second in owners.indices where second > first {
+                    if overlaps(owners[first], indices[second]) || overlaps(owners[second], indices[first]) { return true }
+                }
+            }
+            return false
         }
-        static let finishConflict = "End reply and Cancel reply spellings can’t start with one another."
+        static let finishConflict = "Reply controls can’t start with one another."
         private static func forms(_ main: String, _ additions: [String]) -> [[String]] {
             var seen = Set<[String]>()
             return ([main] + additions).compactMap {
@@ -103,6 +115,8 @@ struct NotificationReplyCore {
     let manualFinish: Bool
     let stopSpeaking: Bool
     let spokenInputAvailable: Bool
+    // A concurrent Voice call admits only notification dismissal, never a Reply. — GPT-6.1 Sol
+    let replyEnabled: Bool
     private static let retiredCommands = Commands(alternateSpellings: false)
     private var commands: Commands
     let preparedAt: Double
@@ -125,7 +139,7 @@ struct NotificationReplyCore {
     private(set) var typedReply = false
     private var typedDraft: String?
     var typingReply: Bool { typedReply && phase == .composing }
-    var canBeginTyping: Bool { manualFinish && !typedReply && [.waiting, .composing].contains(phase) }
+    var canBeginTyping: Bool { replyEnabled && manualFinish && !typedReply && [.waiting, .composing].contains(phase) }
     var canSubmitTypedReply: Bool {
         typingReply && !(typedDraft ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -141,26 +155,14 @@ struct NotificationReplyCore {
     private var windowProcessedAt: Double?
     private var ownerSeenAt: Double?
     private var announcementStartedAt: Double?
-    private var echoStopSpeakingForms: Set<[String]> = []
     private var stopSpeakingCandidate: CommandSpan?
     private var stopSpeakingPrefix: [TimedToken] = []
     private var rejectedStopSpeakingThrough: Double?
 
-    init(at now: Double, limits: Limits = .init(), commands: Commands = .init(), manualFinish: Bool = false, stopSpeaking: Bool = false, spokenText: String = "", spokenInputAvailable: Bool = true) {
+    init(at now: Double, limits: Limits = .init(), commands: Commands = .init(), manualFinish: Bool = false, stopSpeaking: Bool = false, spokenInputAvailable: Bool = true, replyEnabled: Bool = true) {
         preparedAt = now; self.limits = limits; self.commands = commands; self.manualFinish = manualFinish
         self.stopSpeaking = stopSpeaking
-        self.spokenInputAvailable = spokenInputAvailable
-        // Ethan's "shut up" uses this existing listener. A phrase in our own
-        // announcement is ambiguous; refuse it without guessing who spoke. — GPT-6.1 Sol
-        if stopSpeaking {
-            let spokenWords = Self.tokens(spokenText).map(\.word)
-            for length in commands.stopSpeakingWordCounts where length <= spokenWords.count {
-                for index in 0...(spokenWords.count - length) {
-                    let form = Array(spokenWords[index..<(index + length)])
-                    if commands.matchesStopSpeaking(form) { echoStopSpeakingForms.insert(form) }
-                }
-            }
-        }
+        self.spokenInputAvailable = spokenInputAvailable; self.replyEnabled = replyEnabled
         if spokenInputAvailable, commands.hasConflictingFinishes { cancel("command-spellings-conflict", unavailable: true) }
     }
 
@@ -173,7 +175,7 @@ struct NotificationReplyCore {
     // prompt. Keep actual replies, pending Reply words and pre-exit speech owned.
     // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
     func canYieldUnclaimedSpeech(_ value: Recognition, now: Double) -> Bool {
-        guard phase == .waiting, spokenInputAvailable, !typedReply,
+        guard phase == .waiting, replyEnabled, spokenInputAvailable, !typedReply,
               activation == nil, startCandidate == nil,
               let ended = opportunityAt, let first = value.words.first,
               let last = value.words.last, (0...value.words.count).contains(value.stableWords),
@@ -202,7 +204,7 @@ struct NotificationReplyCore {
     }
     // The HUD must not promise a command that this event's own-text guard refuses. — GPT-6.1 Sol
     var canSayStopSpeaking: Bool {
-        spokenInputAvailable && phase == .announcing && stopSpeaking && !echoStopSpeakingForms.contains(Commands.canonicalStopSpeakingForm)
+        spokenInputAvailable && ((phase == .announcing && stopSpeaking) || [.waiting, .composing].contains(phase))
     }
     var ownerLeaseExpiresUptime: Double? {
         manualFinish && phase == .composing ? ownerSeenAt.map { $0 + Self.ownerLeaseSeconds } : nil
@@ -224,7 +226,9 @@ struct NotificationReplyCore {
     }
     mutating func audioEnded(at time: Double, completed: Bool, now: Double) {
         guard phase == .preparing || phase == .announcing else { return }
-        stopSpeakingCandidate = nil; stopSpeakingPrefix.removeAll(); finalizeThrough = nil
+        // Keep an already-heard pending control for its native final. After audio exit
+        // it can dismiss the panel, but cannot claim it stopped the completed child. — GPT-6.1 Sol
+        finalizeThrough = nil
         guard completed, time.isFinite, time >= preparedAt, time <= now + 0.05 else {
             cancel("announcement-not-completed"); return
         }
@@ -246,7 +250,7 @@ struct NotificationReplyCore {
         tick(now: now)
         guard canBeginTyping else { return false }
         let previous = draftText
-        retireRecognition()
+        retireRecognition(clearCommands: false)
         typedReply = true; typedDraft = previous; textRevision += 1
         phase = .composing; acceptedAt = now; ownerSeenAt = now
         acceptedControls.insert(.reply)
@@ -269,7 +273,7 @@ struct NotificationReplyCore {
 
     /// Revisions replace their own batch; stable prefixes and timed controls are never counted twice. — GPT-6.1 Sol
     mutating func observe(_ value: Recognition, now: Double) {
-        guard interceptsSpeech, phase != .releasing, !typedReply, spokenInputAvailable else { return }
+        guard interceptsSpeech, phase != .releasing, spokenInputAvailable else { return }
         if let expiry = ownerLeaseExpiresUptime, now >= expiry { cancel("owner-lost"); return }
         let tokens = Self.tokens(value.text)
         guard value.words.count == tokens.count,
@@ -371,20 +375,19 @@ struct NotificationReplyCore {
     }
 
     // Terminal records keep their outcome, not the active attempt's compiled dictionary or word spans. — GPT-6.1 Sol
-    private mutating func retireRecognition() {
+    private mutating func retireRecognition(clearCommands: Bool = true) {
         typedDraft = nil
-        commands = Self.retiredCommands; batches.removeAll(); activation = nil; finalizeThrough = nil
+        if clearCommands { commands = Self.retiredCommands }; batches.removeAll(); activation = nil; finalizeThrough = nil
         startCandidate = nil; startCandidatePrefix.removeAll(); startCandidateSeenAt = nil
         endCandidatePrefix.removeAll(); endCandidate = nil; endCandidateSeenAt = nil
         stopSpeakingCandidate = nil; stopSpeakingPrefix.removeAll(); rejectedStopSpeakingThrough = nil
-        echoStopSpeakingForms.removeAll()
     }
 
     private mutating func evaluate(now: Double) {
         let all = flattened()
-        if phase == .announcing {
+        if [.announcing, .waiting, .composing].contains(phase) {
             evaluateStopSpeaking(in: all, now: now)
-            return
+            if phase == .announcing || releaseRequested || typedReply || !replyEnabled { return }
         }
         if phase == .waiting, let ended = opportunityAt {
             if let candidate = startCandidate {
@@ -476,67 +479,42 @@ struct NotificationReplyCore {
         endCandidate = nil; endCandidateSeenAt = nil; endCandidatePrefix.removeAll()
     }
 
-    /// Stop only this negotiated announcement after native confirmation; never send a reply. — GPT-6.1 Sol
+    /// The selected listener owns this notification control before ambient Voice commands.
+    /// Native stable words and the same timed occurrence are required; surrounding prose is
+    /// literal, like the other commands. Stored announcement text cannot identify a speaker.
+    /// After actual audio exit this is ordinary unsent dismissal, not a playback-stop proof. — GPT-6.1 Sol
     private mutating func evaluateStopSpeaking(in all: [TimedToken], now: Double) {
-        guard stopSpeaking, let started = announcementStartedAt else { return }
+        let announcing = phase == .announcing
+        guard !announcing || stopSpeaking,
+              let since = announcing ? announcementStartedAt : opportunityAt else { return }
         if let candidate = stopSpeakingCandidate {
-            let canonical = candidate.tokens.map { $0.word.text } == Commands.canonicalStopSpeakingForm
+            let originalSince = announcementStartedAt ?? since
             guard let current = currentTimedSpan(candidate, in: all), isContiguous(current),
-                  current.first.word.start >= started - 0.05, current.last.word.end <= now + 0.05,
-                  sameTimedWords(stopSpeakingPrefix, startPrefix(through: current, in: all, since: started - 0.05)),
-                  stopSpeakingContextAllowed(current, in: all),
-                  stopSpeakingStillStandalone(current, in: all, canonical: canonical) else {
+                  current.first.word.start >= originalSince - 0.05, current.last.word.end <= now + 0.05,
+                  sameTimedWords(stopSpeakingPrefix, startPrefix(through: current, in: all, since: originalSince - 0.05)) else {
                 rejectedStopSpeakingThrough = max(rejectedStopSpeakingThrough ?? 0, candidate.last.word.end)
                 stopSpeakingCandidate = nil; stopSpeakingPrefix.removeAll(); finalizeThrough = nil
                 return
             }
             if current.tokens.allSatisfy(\.stable) { stopSpeakingCommand() }
+            else { finalizeThrough = current.last.word.end + 0.15 }
             return
         }
-        for length in commands.stopSpeakingWordCounts where length <= all.count {
-            let span = CommandSpan(tokens: Array(all.suffix(length)))
-            let words = span.tokens.map { $0.word.text }
-            guard span.first.word.start >= started - 0.05, span.last.word.end <= now + 0.05,
-                  rejectedStopSpeakingThrough.map({ span.first.word.start > $0 + 0.05 }) ?? true,
-                  isContiguous(span), zip(span.tokens, span.tokens.dropFirst()).allSatisfy({ $1.word.start >= $0.word.start }),
-                  commands.matchesStopSpeaking(words), !echoStopSpeakingForms.contains(words),
-                  stopSpeakingContextAllowed(span, in: all) else { continue }
-            if span.tokens.allSatisfy(\.stable) { stopSpeakingCommand(); return }
-            stopSpeakingCandidate = span
-            stopSpeakingPrefix = startPrefix(through: span, in: all, since: started - 0.05)
-            finalizeThrough = span.last.word.end + 0.15
-            return
+        for index in all.indices {
+            for length in commands.stopSpeakingWordCounts where index + length <= all.count {
+                let span = CommandSpan(tokens: Array(all[index..<(index + length)]))
+                let words = span.tokens.map { $0.word.text }
+                guard commands.matchesStopSpeaking(words),
+                      span.first.word.start >= since - 0.05, span.last.word.end <= now + 0.05,
+                      rejectedStopSpeakingThrough.map({ span.first.word.start > $0 + 0.05 }) ?? true,
+                      isContiguous(span), zip(span.tokens, span.tokens.dropFirst()).allSatisfy({ $1.word.start >= $0.word.start }) else { continue }
+                if span.tokens.allSatisfy(\.stable) { stopSpeakingCommand(); return }
+                stopSpeakingCandidate = span
+                stopSpeakingPrefix = startPrefix(through: span, in: all, since: announcementStartedAt.map { $0 - 0.05 } ?? since - 0.05)
+                finalizeThrough = span.last.word.end + 0.15
+                return
+            }
         }
-    }
-
-    /// A continued phrase may be a mention; a later separate sentence does not revoke a confirmed command. — GPT-6.1 Sol
-    private func stopSpeakingStillStandalone(_ span: CommandSpan, in all: [TimedToken], canonical: Bool) -> Bool {
-        guard let last = all.firstIndex(where: { $0.position == span.last.position }) else { return false }
-        if last == all.count - 1 { return true }
-        let next = all[last + 1]
-        return canonical && (beginsSentence(next.position) || next.word.start - span.last.word.end >= 0.25)
-    }
-
-    /// Punctuation after "say" is still a mention; quotes and negation never silence speech. — GPT-6.1 Sol
-    private func stopSpeakingContextAllowed(_ span: CommandSpan, in all: [TimedToken]) -> Bool {
-        guard let started = announcementStartedAt else { return false }
-        // A pause or nearby modifier must not erase negation or a mention heard
-        // during this announcement. Only older pre-audio context can age out.
-        // Found and fixed by GPT-6.1 Sol.
-        let preceding = all.prefix { $0.position != span.first.position }
-            .suffix(4).filter { $0.word.end >= started - 0.05 || span.first.word.start - $0.word.end <= 0.6 }.map { $0.word.text }
-        // The Voice speaker alias “No shut up” must not stop an announcement.
-        if preceding.last == "no", span.tokens.map({ $0.word.text }) == Commands.canonicalStopSpeakingForm { return false }
-        guard !preceding.contains(where: {
-            ["not", "never", "say", "says", "said", "saying", "phrase", "command", "word", "words", "called", "named"].contains($0)
-        }), !zip(preceding, preceding.dropFirst()).contains(where: {
-            ["don", "didn", "won", "can"].contains($0.0) && $0.1 == "t"
-        }),
-              let batch = batches.first(where: { $0.batch == span.first.position.batch }) else { return false }
-        let tokens = Self.tokens(batch.text), index = span.first.position.index
-        guard tokens.indices.contains(index) else { return false }
-        let before = index > 0 ? tokens[index - 1].range.upperBound : batch.text.startIndex
-        return !batch.text[before..<tokens[index].range.lowerBound].contains(where: { "\"'“”‘’".contains($0) })
     }
 
     private func replySpan(in all: [TimedToken], at index: Int) -> CommandSpan? {
@@ -605,7 +583,7 @@ struct NotificationReplyCore {
     }
     private mutating func stopSpeakingCommand() {
         acceptedControls.insert(.stop)
-        cancel("user-stop-speaking")
+        cancel(phase == .announcing ? "user-stop-speaking" : "user-dismissed")
     }
     private mutating func finishReply(at end: Position) {
         let text = renderBody(endingAt: end)

@@ -75,6 +75,9 @@ import Foundation
     // Typing still needs verified desktop/Voice/source identity, but a microphone
     // interruption cannot replace or destroy an already user-owned typed draft.
     var currentTypedReadiness: (() -> Readiness)?
+    // Same listener/desktop guards, excluding only an already-active Voice call.
+    // This port cannot authorize reply capture, submission, or Voice control. — GPT-6.1 Sol
+    var currentDismissalReadiness: (() -> Readiness)?
     var commandForms: () -> NotificationReplyCore.Commands = { .init() }
     var resetRecognition: (() -> Void)?
     enum WakeMatch { case contains, whole, prefix }
@@ -152,7 +155,7 @@ import Foundation
     var typingReadiness: Readiness { !settings.enabled ? .disabled : currentTypedReadiness?() ?? currentReadiness() }
     func canUseSpokenReply(event: UUID) -> Bool {
         guard let core = sessions[event]?.core else { return false }
-        return core.spokenInputAvailable && !core.typedReply
+        return core.replyEnabled && core.spokenInputAvailable && !core.typedReply
     }
     var lifecycleCounts: (sessions: Int, watchers: Int, textBytes: Int, checkingBounds: Bool) {
         (sessions.count, sessions.values.reduce(0) { $0 + $1.observers.count },
@@ -191,8 +194,9 @@ import Foundation
         // An undocked Mac may stop automatic listening. Explicit typing needs no
         // microphone, but still requires the independent desktop/Voice/Codex proof.
         let typedOnly = manualFinish && [.listeningOff, .listenerUnavailable].contains(speech) && typingReadiness == .ready
-        let admitted: Readiness = typedOnly ? .ready : speech
-        let session = Session(event: event, thread: thread, turn: turn, question: question, spokenText: spokenText, at: now, limits: settings.limits, commands: commandForms(), manualFinish: manualFinish, stopSpeaking: stopSpeaking, spokenInputAvailable: !typedOnly)
+        let dismissalOnly = stopSpeaking && speech == .voiceActive && currentDismissalReadiness?() == .ready
+        let admitted: Readiness = typedOnly || dismissalOnly ? .ready : speech
+        let session = Session(event: event, thread: thread, turn: turn, question: question, spokenText: spokenText, at: now, limits: settings.limits, commands: commandForms(), manualFinish: manualFinish, stopSpeaking: stopSpeaking, spokenInputAvailable: !typedOnly, replyEnabled: !dismissalOnly)
         if admitted == .ready, let desktop = currentDesktop(),
            let launched = desktopLaunchDate(desktop.executable, desktop.pid) {
             session.boundDesktop = (desktop.executable, desktop.pid, launched)
@@ -209,7 +213,7 @@ import Foundation
                 // evidence may take real work, but cannot extend that authority.
                 // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
                 if wallClock() >= expiresAt { session.core.cancel("prepare-expired", unavailable: true) }
-                else if dispatchReadiness(session) != .ready { session.core.cancel(dispatchReadiness(session).rawValue, unavailable: true) }
+                else if captureReadiness(session) != .ready { session.core.cancel(captureReadiness(session).rawValue, unavailable: true) }
                 else { session.origin = origin; installObservers(session) }
             } catch { session.core.cancel(Self.reason(error), unavailable: true) }
             publish(session)
@@ -466,6 +470,9 @@ import Foundation
         guard let id = active, let session = sessions[id] else { return }
         let capture = captureReadiness(session)
         guard capture == .ready else { cancelAll(capture.rawValue); return }
+        // Typing may outlive capture. The retained typed draft needs no microphone,
+        // but a spoken dismissal still requires the current shared listener. — GPT-6.1 Sol
+        if session.core.typedReply, readiness != .ready { return }
         session.core.observe(recognition, now: now)
         if session.core.canYieldUnclaimedSpeech(recognition, now: now),
            matchesWake?(recognition.text, .whole) == true,
@@ -590,10 +597,10 @@ import Foundation
         var presentedTextRevision = -1
         var observers: [DispatchSourceFileSystemObject] = []
         let lease = NotificationReplyLease()
-        init(event: UUID, thread: UUID, turn: UUID?, question: String, spokenText: String, at: Double, limits: NotificationReplyCore.Limits, commands: NotificationReplyCore.Commands, manualFinish: Bool, stopSpeaking: Bool, spokenInputAvailable: Bool = true) {
+        init(event: UUID, thread: UUID, turn: UUID?, question: String, spokenText: String, at: Double, limits: NotificationReplyCore.Limits, commands: NotificationReplyCore.Commands, manualFinish: Bool, stopSpeaking: Bool, spokenInputAvailable: Bool = true, replyEnabled: Bool = true) {
             self.event = event; self.thread = thread; self.turn = turn; self.question = question; self.spokenText = spokenText
             spokenFingerprint = Data(SHA256.hash(data: Data(spokenText.utf8)))
-            core = .init(at: at, limits: limits, commands: commands, manualFinish: manualFinish, stopSpeaking: stopSpeaking, spokenText: spokenText, spokenInputAvailable: spokenInputAvailable)
+            core = .init(at: at, limits: limits, commands: commands, manualFinish: manualFinish, stopSpeaking: stopSpeaking, spokenInputAvailable: spokenInputAvailable, replyEnabled: replyEnabled)
         }
         deinit { observers.forEach { $0.cancel() } }
     }
@@ -608,6 +615,9 @@ import Foundation
     }
     private func captureReadiness(_ session: Session) -> Readiness {
         let value = dispatchReadiness(session)
+        if value == .voiceActive, session.core.stopSpeaking,
+           (!session.core.replyEnabled || [.preparing, .announcing].contains(session.core.phase)),
+           currentDismissalReadiness?() == .ready { return .ready }
         if value == .codexUnavailable, session.core.manualFinish, session.core.phase == .composing,
            let desktop = session.boundDesktop, desktopLaunchDate(desktop.executable, desktop.pid) == desktop.launched {
             return .ready
@@ -656,7 +666,7 @@ import Foundation
                 "instance": instance.uuidString.lowercased(), "statusFile": files.path(session.event).path,
                 "phase": session.core.phase.rawValue, "reason": session.core.reason, "releaseRequested": session.core.releaseRequested,
                 "releaseAcknowledged": session.releaseAcknowledged, "replyAccepted": session.core.acceptedControls.contains(.reply),
-                "canSayReply": session.core.spokenInputAvailable,
+                "canSayReply": session.core.replyEnabled && session.core.spokenInputAvailable,
                 "manualFinish": session.core.manualFinish,
                 "stopSpeaking": session.core.stopSpeaking,
                 "ownerLeaseSeconds": NotificationReplyCore.ownerLeaseSeconds,
@@ -675,6 +685,9 @@ import Foundation
     private func publish(_ session: Session, preservingRecognition: Bool = false) {
         if session.core.releaseRequested, session.releaseRequestedAt == nil { session.releaseRequestedAt = now }
         for control in NotificationReplyControl.allCases { acknowledge(control, in: session) }
+        if session.core.acceptedControls.contains(.stop), session.core.releaseRequested, !session.presentationDismissed {
+            dismiss(event: session.event)
+        }
         if session.core.releaseRequested, active == session.event {
             active = nil
             if !preservingRecognition { resetRecognition?() }
@@ -762,7 +775,7 @@ import Foundation
             replyAccepted: accepted, manualFinish: session.core.manualFinish, confirmingFinish: session.core.confirmingFinish, media: session.media,
             canTypeReply: session.core.canBeginTyping && session.origin != nil && session.lease.valid,
             typingReply: session.core.typingReply, canSubmitTypedReply: session.core.canSubmitTypedReply && session.typingError == nil,
-            typingError: session.typingError, canSayReply: session.core.spokenInputAvailable, canOpenChat: true))
+            typingError: session.typingError, canSayReply: session.core.replyEnabled && session.core.spokenInputAvailable, canOpenChat: true))
     }
     private func startTimer() {
         guard timer == nil else { return }
