@@ -3762,6 +3762,225 @@ import XCTest
         }
     }
 
+    // Finding 9 (GPT-6.2 Astra, root-qualified 8 December 2026): one fake Spotify for the real spoken
+    // owners (GateModel → SpotifyVoiceVolume's serial queue → SpotifyVolumeSession). `current` names
+    // the running player, "1" or "2", and each has its own volume. Writes go through the production
+    // SpotifyVolumeWrite.perform comparison with the same per-write process guard as
+    // SpotifyVolumeControl.write. The lease receipt is in memory. One read or write can be held, off
+    // the main thread only, while the test revises, cancels, restarts the player or moves the
+    // injected clock; close releases it. Nothing sends an Apple event. — Claude Opus 5.5
+    private final class SpotifyPlayerProbe: @unchecked Sendable {
+        enum Hold { case none, read, write }
+        private let lock = NSLock()
+        private var current = "1"
+        private var volumes: [String: Int]
+        private var lease: SpotifyVolumeLease?
+        private var writeLog: [String] = []
+        private var saveCount = 0
+        private var hold = Hold.none
+        private var held: (arrived: XCTestExpectation, release: DispatchSemaphore)?
+        private var closed = false
+        init(volume: Int, lease: SpotifyVolumeLease? = nil) { volumes = ["1": volume]; self.lease = lease }
+        private func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
+        func hold(_ point: Hold, _ arrived: XCTestExpectation) { locked { hold = point; held = (arrived, DispatchSemaphore(value: 0)) } }
+        func release() { locked { held }?.release.signal() }
+        func close() { let gate = locked { closed = true; return held }; gate?.release.signal() }
+        private func pause(at point: Hold) {
+            guard !Thread.isMainThread else { return }
+            let gate: (arrived: XCTestExpectation, release: DispatchSemaphore)? = locked {
+                guard hold == point, let held, !closed else { return nil }
+                hold = .none
+                return held
+            }
+            guard let gate else { return }
+            gate.arrived.fulfill()
+            gate.release.wait()
+        }
+        // Spotify quits and reopens as player 2 at this volume.
+        func restartPlayer(volume: Int) { locked { current = "2"; volumes["2"] = volume } }
+        var access: SpotifyVolumeSession.Access {
+            .init(read: { [self] in
+                pause(at: .read)
+                return locked { volumes[current] }
+            }, write: { [self] value, expected, exact in
+                // Like SpotifyVolumeControl.write: the player is taken at the start of the write and
+                // every read inside it must still be that player.
+                let player = locked { current }
+                return try SpotifyVolumeWrite.perform(value, expected: expected, read: { [self] in
+                    let (now, level) = locked { (current, volumes[current]) }
+                    guard now == player else { throw SpotifyControlError.volumeChanged }
+                    return level
+                }, exact: exact, set: { [self] requested in
+                    locked { writeLog.append("\(player):\(requested)"); volumes[player] = requested }
+                    pause(at: .write)
+                })
+            }, load: { [self] in locked { lease } },
+               save: { [self] value in locked { lease = value; saveCount += 1 } },
+               player: { [self] in locked { "fixture-spotify-" + current } })
+        }
+        var writes: [String] { locked { writeLog } }
+        var saves: Int { locked { saveCount } }
+        var savedLease: SpotifyVolumeLease? { locked { lease } }
+        func volume(of player: String) -> Int? { locked { volumes[player] } }
+    }
+
+    private func withSpotifyVolumeOwner(_ id: String, probe: SpotifyPlayerProbe,
+        _ body: @MainActor (Row, SpeakerOwnerSpeech, SpeakerOwnerClock) async throws -> Void) async throws {
+        guard let profile = try regressionProfile() else { return }
+        Diagnostics.beginCommandFixtureScope()
+        defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        let runs = Runs()
+        let row = try makeRow(id, profile: profile, execution: .spotifyVolumeOwner(access: probe.access), sink: runs.record)
+        let clock = SpeakerOwnerClock()
+        row.engine.clock = clock.read
+        var caught: Error?
+        do { try await body(row, SpeakerOwnerSpeech(), clock) } catch { caught = error }
+        probe.close()
+        await settleDeviceValue(row)
+        XCTAssertTrue(runs.values.isEmpty, "The sink never owns spoken Spotify volume here")
+        let teardown = await teardownProblems(row, runs: runs)
+        XCTAssertEqual(teardown.residue, 0)
+        XCTAssertTrue(teardown.problems.isEmpty, teardown.problems.joined(separator: "\n"))
+        if let caught { throw caught }
+    }
+
+    // Finding 9, between steps. Each variant says “Spotify volume forty” (or “plus ten”) once: one
+    // root, one start. A revision appends “five” (or “two times”) to the SAME occurrence. Expiry is
+    // the step's own admitted deadline, moved past only on the injected scheduler clock.
+    //  observed-expired:  already 40 → a confirmation with no player write keeps the deadline; after
+    //                     expiry “forty five” must not make a first write.
+    //  observed-timely:   the same correction before expiry writes 45.
+    //  wrote-expired:     a real first write (70 → 40) retires expiry; the later correction still writes.
+    //  lease-noop:        already 40 under a saved lowered lease: the manual-override save still happens
+    //                     (a real policy effect) but is not a player write, so after expiry the
+    //                     correction can't write.
+    //  observed-replaced: already 40 on player 1, then Spotify restarts as player 2, before expiry. The
+    //                     occurrence is bound to player 1, so the correction refuses player 2.
+    //  wrote-replaced:    a real write on player 1, then player 2: the correction refuses player 2.
+    //  fresh:             already 40, expired, Spotify restarted: a NEW utterance sets player 2.
+    //  relative-count:    “plus ten” then “two times”: the real first write lets the count run on the
+    //                     same player after expiry.
+    // — Claude Opus 5.5
+    func testSpokenSpotifyVolumeKeepsItsDeadlineAndPlayerBetweenSteps() async throws {
+        let spotify = PhraseSlot.spotifyVolumePhrase.rawValue
+        let variants = ["observed-expired", "observed-timely", "wrote-expired", "lease-noop",
+                        "observed-replaced", "wrote-replaced", "fresh", "relative-count"]
+        for variant in variants {
+            let wrote = ["wrote-expired", "wrote-replaced", "relative-count"].contains(variant)
+            let lowered = SpotifyVolumeLease(original: 80, applied: 40, confirmed: true, cap: 40)
+            let probe = SpotifyPlayerProbe(volume: variant == "relative-count" ? 50 : wrote ? 70 : 40,
+                                           lease: variant == "lease-noop" ? lowered : nil)
+            try await withSpotifyVolumeOwner("spotify-volume-" + variant, probe: probe) { row, speech, clock in
+                let phrase = variant == "relative-count" ? "Spotify volume plus ten" : "Spotify volume forty"
+                let root = try speech.say(phrase, row: row, action: spotify, deadline: Diagnostics.now + 30, streaming: true)
+                let permit = try self.devicePermit(root, row: row)
+                let deadline = try XCTUnwrap(permit.deadline, "\(variant): a finite first-effect deadline")
+                await self.settleDeviceValue(row)
+                XCTAssertEqual(try self.speakerOwnerEntry(root, row: row).phase, .confirmed, "\(variant): the first step confirms")
+                XCTAssertEqual(permit.deadline == nil, wrote, "\(variant): only a real player write retires the first-effect deadline")
+                if variant == "lease-noop" {
+                    XCTAssertEqual(probe.saves, 1, "The intentional manual-override save is kept")
+                    XCTAssertEqual(probe.savedLease?.mutePhase, .manualOverride)
+                    XCTAssertEqual(probe.savedLease?.original, 80)
+                }
+                switch variant {
+                case "observed-replaced", "wrote-replaced": probe.restartPlayer(volume: 40)
+                case "observed-timely": break
+                default: clock.set(deadline + 1)
+                }
+                if variant == "fresh" {
+                    probe.restartPlayer(volume: 40)
+                    let second = try speech.say("Spotify volume forty five", row: row, action: spotify, reset: true, streaming: true)
+                    await self.settleDeviceValue(row)
+                    XCTAssertNotEqual(second, root)
+                    self.assertSpokenAdmission(second, phrase: "Spotify volume", row: row)
+                    XCTAssertEqual(probe.writes, ["2:45"], "Independent later speech sets the new player")
+                    XCTAssertEqual(try self.speakerOwnerEntry(second, row: row).phase, .confirmed)
+                    return
+                }
+                speech.hear(variant == "relative-count" ? "two times" : "five", row: row, streaming: true)
+                await self.settleDeviceValue(row)
+                let entry = try self.speakerOwnerEntry(root, row: row)
+                print("SPOTIFY-VOLUME variant=\(variant) phase=\(entry.phase) requested=\(String(describing: entry.requestedCount)) completed=\(String(describing: entry.completedCount)) writes=\(probe.writes) saves=\(probe.saves)")
+                self.assertSpokenAdmission(root, phrase: "Spotify volume", row: row)
+                switch variant {
+                case "observed-expired", "lease-noop":
+                    XCTAssertEqual(probe.writes, [], "\(variant): a confirmation without a player write never authorizes a late first write")
+                    XCTAssertEqual(probe.volume(of: "1"), 40)
+                    XCTAssertNotEqual(entry.phase, .confirmed)
+                case "observed-timely":
+                    XCTAssertEqual(probe.writes, ["1:45"]); XCTAssertEqual(entry.phase, .confirmed)
+                case "wrote-expired":
+                    XCTAssertEqual(probe.writes, ["1:40", "1:45"], "A real first write keeps its legitimate correction")
+                    XCTAssertEqual(entry.phase, .confirmed)
+                case "observed-replaced", "wrote-replaced":
+                    XCTAssertEqual(probe.writes, wrote ? ["1:40"] : [], "\(variant): the correction never follows a restarted Spotify")
+                    XCTAssertEqual(probe.volume(of: "2"), 40)
+                    XCTAssertNotEqual(entry.phase, .confirmed)
+                default: // relative-count
+                    XCTAssertEqual(probe.writes, ["1:60", "1:70"], "The count after a real write runs on the same player")
+                    XCTAssertEqual(entry.requestedCount, 2); XCTAssertEqual(entry.completedCount, 2)
+                    XCTAssertEqual(entry.phase, .confirmed)
+                }
+            }
+        }
+    }
+
+    // Finding 9, inside one step: the permit is claimed, and the player rechecked, at the real write,
+    // after the player read (held here).
+    //  inflight-wrote:       revised while the first REAL write (70 → 40) is held; the writer claimed
+    //                        it, so after expiry the correction still writes 45 (the scheduler's
+    //                        in-flight path skips its own completion mark).
+    //  inflight-noop:        revised while the read of an already-40 player is held, then expiry: no
+    //                        write at all.
+    //  preflight-expired / preflight-cancelled: expiry / cancellation during the read: no write.
+    //  replaced-during-read: Spotify restarts during the read; the claim-time recheck refuses player 2.
+    //  inTime:               the held read is released in time: one write.
+    // — Claude Opus 5.5
+    func testSpokenSpotifyVolumeClaimsAtThePlayerWrite() async throws {
+        let spotify = PhraseSlot.spotifyVolumePhrase.rawValue
+        for variant in ["inflight-wrote", "inflight-noop", "preflight-expired", "preflight-cancelled", "replaced-during-read", "inTime"] {
+            let probe = SpotifyPlayerProbe(volume: variant == "inflight-noop" ? 40 : 70)
+            try await withSpotifyVolumeOwner("spotify-volume-step-" + variant, probe: probe) { row, speech, clock in
+                let arrived = self.expectation(description: "\(variant): the player owner reached its held point")
+                probe.hold(variant == "inflight-wrote" ? .write : .read, arrived)
+                let root = try speech.say("Spotify volume forty", row: row, action: spotify, deadline: Diagnostics.now + 30, streaming: true)
+                let permit = try self.devicePermit(root, row: row)
+                let deadline = try XCTUnwrap(permit.deadline, "\(variant): a finite first-effect deadline")
+                await self.fulfillment(of: [arrived], timeout: 5)
+                switch variant {
+                case "inflight-wrote", "inflight-noop":
+                    speech.hear("five", row: row, streaming: true)
+                    clock.set(deadline + 1)
+                case "preflight-expired": clock.set(deadline + 1)
+                case "preflight-cancelled": row.engine.cancelPending()
+                case "replaced-during-read": probe.restartPlayer(volume: 70)
+                default: break
+                }
+                probe.release()
+                await self.settleDeviceValue(row)
+                let entry = try self.speakerOwnerEntry(root, row: row)
+                print("SPOTIFY-VOLUME-STEP variant=\(variant) phase=\(entry.phase) writes=\(probe.writes) deadline=\(String(describing: permit.deadline))")
+                self.assertSpokenAdmission(root, phrase: "Spotify volume", row: row)
+                switch variant {
+                case "inflight-wrote":
+                    XCTAssertEqual(probe.writes, ["1:40", "1:45"], "A real write in flight keeps its legitimate correction")
+                    XCTAssertEqual(entry.phase, .confirmed); XCTAssertNil(permit.deadline)
+                case "inTime":
+                    XCTAssertEqual(probe.writes, ["1:40"]); XCTAssertEqual(entry.phase, .confirmed)
+                case "replaced-during-read":
+                    XCTAssertEqual(probe.writes, [], "Never write to a Spotify that restarted after the read")
+                    XCTAssertEqual(probe.volume(of: "2"), 70)
+                    XCTAssertEqual(permit.deadline, deadline, "Refused before the claim")
+                    XCTAssertNotEqual(entry.phase, .confirmed)
+                default: // inflight-noop, preflight-expired, preflight-cancelled
+                    XCTAssertEqual(probe.writes, [], "\(variant): no player write")
+                    XCTAssertNotEqual(entry.phase, .confirmed)
+                }
+            }
+        }
+    }
+
 }
 
 private extension UserDefaults {

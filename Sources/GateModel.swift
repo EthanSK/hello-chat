@@ -179,6 +179,18 @@ enum CommandFixtureExecution {
         guard case .deviceValueOwner = self else { return false }
         return action == PhraseSlot.outputVolumePhrase.rawValue || action == PhraseSlot.switchInputPhrase.rawValue
     }
+    // Finding 9: spoken Spotify volume runs its real owners (GateModel, SpotifyVoiceVolume's
+    // serial queue, SpotifyVolumeSession) on this injected fake player instead of the sink. The
+    // fake never sends an Apple event. — Claude Opus 5.5
+    case spotifyVolumeOwner(access: SpotifyVolumeSession.Access)
+    func ownsSpotifyVolume(_ action: String) -> Bool {
+        guard case .spotifyVolumeOwner = self else { return false }
+        return action == PhraseSlot.spotifyVolumePhrase.rawValue
+    }
+    var fixtureSpotifyAccess: SpotifyVolumeSession.Access? {
+        guard case .spotifyVolumeOwner(let access) = self else { return nil }
+        return access
+    }
 
     // The reading owner owns every directional phrase: Chat and spoken mic. — Claude Opus 5.5
     func ownsChatAudio(_ action: String) -> Bool {
@@ -190,12 +202,12 @@ enum CommandFixtureExecution {
         case .singleChannelOwner: return VoiceAudioAction(rawValue: action)?.controlsSpeakers == true
         case .chatAudioOwner(let ports):
             return ownsChatAudio(action) || (ports.rawSpeakers != nil && VoiceAudioAction(rawValue: action)?.controlsSpeakers == true)
-        case .sink, .speakerOutputOwner, .deviceValueOwner, .voiceCallOwner: return false
+        case .sink, .speakerOutputOwner, .deviceValueOwner, .voiceCallOwner, .spotifyVolumeOwner: return false
         }
     }
     @MainActor var fixtureVoice: NativeVoice? {
         switch self {
-        case .sink, .speakerOutputOwner, .deviceValueOwner: return nil
+        case .sink, .speakerOutputOwner, .deviceValueOwner, .spotifyVolumeOwner: return nil
         case .voiceCallOwner(let ports): return ports.makeVoice()
         case .chatAudioOwner(let ports): return ports.makeVoice()
         case .singleChannelOwner(let post):
@@ -392,7 +404,8 @@ extension GateModel {
         owners.commandFixture = construction
         return GateModel(enableSpotifyControl: false, voice: construction.execution.fixtureVoice ?? dependencies.voice, speechModels: dependencies.speechModels,
             videoBridge: dependencies.videoBridge, listeningAccess: dependencies.listeningAccess,
-            spotifyVolumeAccess: dependencies.spotifyVolumeAccess, spotifyAuthorization: dependencies.spotifyAuthorization,
+            spotifyVolumeAccess: construction.execution.fixtureSpotifyAccess ?? dependencies.spotifyVolumeAccess,
+            spotifyAuthorization: dependencies.spotifyAuthorization,
             spotifyMusicAccess: dependencies.spotifyMusicAccess, spotifyMusicBridgeValidator: dependencies.spotifyMusicBridgeValidator,
             feedback: dependencies.feedback, repetitions: dependencies.repetitions,
             microphoneInputs: dependencies.microphoneInputs, owners: owners)
@@ -991,13 +1004,28 @@ extension GateModel {
                     guard let permission else { throw CancellationError() }
                     try permission.check()
                 }
+                // Finding 9 (GPT-6.2 Astra, root-qualified 8 December 2026). The check above still
+                // guards the read and any policy save. The same locked permit is CLAIMED by the
+                // player owner right before a real write, which records the first effect there,
+                // and the occurrence's per-root target binding (the scheduler's existing record
+                // binding, here holding the Spotify process) keeps every later count or correction
+                // on the player the first step saw. A missing permit or binding refuses.
+                // — Claude Opus 5.5
+                let binding = self.repetitions.callBinding(for: id)
+                let spoken = SpotifyVolumeSession.SpokenWrite(claim: {
+                    guard let permission else { throw CancellationError() }
+                    try permission.claimDispatch()
+                }, admitPlayer: { binding?.admit($0) ?? false })
                 switch choice {
-                case .percent(let volume): actual = try await self.spotifyVolume.setVolume(to: volume, beforeWrite: beforeWrite)
-                case .relative(let delta): actual = try await self.spotifyVolume.adjustVolume(by: delta, beforeWrite: beforeWrite)
-                case .preset(let preset): actual = try await self.spotifyVolume.setPreset(preset, beforeWrite: beforeWrite)
+                case .percent(let volume): actual = try await self.spotifyVolume.setVolume(to: volume, beforeWrite: beforeWrite, spoken: spoken)
+                case .relative(let delta): actual = try await self.spotifyVolume.adjustVolume(by: delta, beforeWrite: beforeWrite, spoken: spoken)
+                case .preset(let preset): actual = try await self.spotifyVolume.setPreset(preset, beforeWrite: beforeWrite, spoken: spoken)
                 }
+                // A real write already recorded itself at the writer. Completion alone (already at
+                // this volume, or only a lease/override/preset save) is not a player write, so it
+                // keeps the first-effect deadline for later counts and corrections. — Claude Opus 5.5
                 self.finishCommand(id, .confirmed,
-                                   detail: "Spotify volume · \(actual)%")
+                                   detail: "Spotify volume · \(actual)%", hasDispatched: false)
                 Diagnostics.shared.record("spotify.volume.command", numbers: ["actual": Double(actual)])
             } catch {
                 let detail: String
@@ -5502,7 +5530,8 @@ extension GateModel {
     private func commandFixtureUsesSink(for action: String) -> Bool {
         guard commandFixtureDispatch != nil else { return false }
         return commandFixtureIsolation == nil || !(commandFixtureExecution.ownsSpeakerOutput(action) || commandFixtureExecution.ownsVoiceAudio(action)
-            || commandFixtureExecution.ownsDeviceValue(action) || commandFixtureExecution.ownsVoiceCall(action))
+            || commandFixtureExecution.ownsDeviceValue(action) || commandFixtureExecution.ownsVoiceCall(action)
+            || commandFixtureExecution.ownsSpotifyVolume(action))
     }
     func recordCommandFixtureDispatch(_ sink: @escaping (String, String, UUID) -> Void) -> Bool {
         guard hasCommandFixtureHome else { return false }

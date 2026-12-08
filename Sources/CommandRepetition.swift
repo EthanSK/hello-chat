@@ -41,6 +41,9 @@ final class SpokenDispatchPermission: @unchecked Sendable {
 // call plus process id, VoiceCallMembership.identity; Wake: VoicePeerCall.token from the existing
 // currentCall read); each occurrence only compares values from one source. Tests inject it. Manual End/Wake (button, menu, shortcut, App Shortcut,
 // Agent Control) never use this. — Claude Opus 5.5
+// Finding 9 reuses the same per-root binding for spoken Spotify volume, where the target is the
+// running Spotify process (SpotifyVolumeControl.identity) instead of a call. A Spotify root is
+// never an End/Wake root, so the two uses never share one binding. — Claude Opus 5.5
 final class SpokenCallBinding: @unchecked Sendable {
     enum State: Equatable { case unbound, call(String), unidentified, none }
     private let lock = NSLock()

@@ -51,6 +51,8 @@ methods=(
   testSpokenEndRechecksPermissionAtTheEndSend
   testSpokenWakeRepeatsActOnlyOnTheFirstCall
   testSpokenWakeRechecksPermissionAtTheUnmute
+  testSpokenSpotifyVolumeKeepsItsDeadlineAndPlayerBetweenSteps
+  testSpokenSpotifyVolumeClaimsAtThePlayerWrite
 )
 selectors=()
 for method in "${methods[@]}"; do selectors+=("AgentControlIntegrationTests.CommandRegressionIntegrationTests/$method"); done

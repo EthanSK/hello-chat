@@ -222,6 +222,26 @@ final class SpotifyVolumeSession: @unchecked Sendable {
         var write: (_ volume: Int, _ expected: Int, _ exact: Bool) throws -> Int
         var load: () throws -> SpotifyVolumeLease?
         var save: (SpotifyVolumeLease?) throws -> Void
+        // Finding 9 (GPT-6.2 Astra, root-qualified 8 December 2026): the running Spotify
+        // process's identity (process ID plus launch time), so one spoken occurrence keeps
+        // addressing the player its first step saw. nil = this access has no player identity
+        // (Agent Control and the older unit fakes), and no binding is applied. — Claude Opus 5.5
+        var player: (() -> String?)? = nil
+    }
+    // Finding 9: one spoken occurrence's ownership, handed to this serial player owner.
+    //  - claim: the scheduler's locked first-effect permit, claimed IMMEDIATELY before the real
+    //    player write (check + record under one lock, like the output writer's
+    //    beforeFirstWrite). A no-op (already at the value) or a policy-only save never claims,
+    //    so it can't retire the deadline. A real write records itself here, at the writer, so a
+    //    correction arriving while that write is still in flight keeps running.
+    //  - admitPlayer: the occurrence's target binding. The first step binds the player it
+    //    finds; every later step (count or correction) must find that same player, or it
+    //    refuses before any save or write rather than following a restarted Spotify.
+    // Manual and Agent Control requests pass nil and keep their existing behaviour.
+    // — Claude Opus 5.5
+    struct SpokenWrite {
+        let claim: () throws -> Void
+        let admitPlayer: (String?) -> Bool
     }
     enum Result: String { case idle, lowered, unchanged, restored, manualChange, spotifyClosed, uncertain }
     private let access: Access
@@ -233,23 +253,29 @@ final class SpotifyVolumeSession: @unchecked Sendable {
     // A spoken absolute volume is a deliberate manual choice, including when it
     // equals our current cap. Persist that override before sending so End/Quit
     // cannot restore the pre-call value over it. — GPT-6.1 Sol
-    func setVolume(_ volume: Int, preservingForCall: Bool, callIdentifier: String?, beforeWrite: (() throws -> Void)? = nil) throws -> Int {
-        try changeVolume(.absolute(volume), preservingForCall: preservingForCall, callIdentifier: callIdentifier, beforeWrite: beforeWrite)
+    func setVolume(_ volume: Int, preservingForCall: Bool, callIdentifier: String?, beforeWrite: (() throws -> Void)? = nil,
+                   spoken: SpokenWrite? = nil) throws -> Int {
+        try changeVolume(.absolute(volume), preservingForCall: preservingForCall, callIdentifier: callIdentifier, beforeWrite: beforeWrite, spoken: spoken)
     }
 
     // Resolve a relative request on this same serial player owner, immediately
     // before the existing compare-and-write. End retains the manual choice.
-    func adjustVolume(_ delta: Int, preservingForCall: Bool, callIdentifier: String?, beforeWrite: (() throws -> Void)? = nil) throws -> Int {
-        try changeVolume(.relative(delta), preservingForCall: preservingForCall, callIdentifier: callIdentifier, beforeWrite: beforeWrite)
+    func adjustVolume(_ delta: Int, preservingForCall: Bool, callIdentifier: String?, beforeWrite: (() throws -> Void)? = nil,
+                      spoken: SpokenWrite? = nil) throws -> Int {
+        try changeVolume(.relative(delta), preservingForCall: preservingForCall, callIdentifier: callIdentifier, beforeWrite: beforeWrite, spoken: spoken)
     }
 
     // Extraction of existing setVolume persistence/compare-and-write; the new
     // relative amount resolves from its fresh read before that same manual override.
-    private func changeVolume(_ adjustment: VolumeAdjustment, preservingForCall: Bool, callIdentifier: String?, beforeWrite: (() throws -> Void)?) throws -> Int {
+    private func changeVolume(_ adjustment: VolumeAdjustment, preservingForCall: Bool, callIdentifier: String?, beforeWrite: (() throws -> Void)?,
+                              spoken: SpokenWrite? = nil) throws -> Int {
         var dispatched = false
         do {
             guard adjustment.isValid else { throw SpotifyControlError.invalidReply }
             try load()
+            // Finding 9: bind (first step) or recheck (later steps) the player BEFORE the read
+            // that the expected value and any policy save come from. — Claude Opus 5.5
+            try admitPlayer(spoken)
             guard let current = try access.read() else { throw SpotifyControlError.unavailable }
             guard let volume = adjustment.target(from: current) else { throw SpotifyControlError.invalidReply }
             try beforeWrite?()
@@ -260,8 +286,11 @@ final class SpotifyVolumeSession: @unchecked Sendable {
                 if preservingForCall { saved.callIdentifier = callIdentifier }
                 try keep(saved)
             }
+            // Already at this volume: a confirmation with no player write. For a spoken step it
+            // claims nothing, so the first-effect deadline stays (finding 9). The manual-override
+            // save above is kept: it is an intentional policy effect, not a player write.
             if current == volume { return current }
-            try beforeWrite?()
+            try claimWrite(spoken, otherwise: beforeWrite)
             dispatched = true
             return try access.write(volume, current, true)
         } catch {
@@ -272,13 +301,14 @@ final class SpotifyVolumeSession: @unchecked Sendable {
     // Explicit presets retain the original baseline through repeated Normal/Lower cycles.
     // Mic mute or output silence still takes priority over automatic lowering. — GPT-6.1 Sol
     func setPreset(_ preset: SpotifyVolumePreset, callIdentifier: String?, microphoneMuted: Bool?,
-                   outputSilenced: Bool?, limit: Int, beforeWrite: (() throws -> Void)? = nil) throws -> Int {
+                   outputSilenced: Bool?, limit: Int, beforeWrite: (() throws -> Void)? = nil, spoken: SpokenWrite? = nil) throws -> Int {
         var dispatched = false
         do {
             try load()
             if let savedID = lease?.callIdentifier, let callIdentifier, savedID != callIdentifier {
                 _ = try reconcile(.inactive)
             }
+            try admitPlayer(spoken) // Finding 9, as in changeVolume. — Claude Opus 5.5
             guard let current = try access.read(), (0...100).contains(current), (0...100).contains(limit) else {
                 throw SpotifyControlError.unavailable
             }
@@ -296,13 +326,29 @@ final class SpotifyVolumeSession: @unchecked Sendable {
             try keep(next)
             let actual: Int
             if target == current { actual = current }
-            else { try beforeWrite?(); dispatched = true; actual = try access.write(target, current, true) }
+            else { try claimWrite(spoken, otherwise: beforeWrite); dispatched = true; actual = try access.write(target, current, true) }
             next.confirmed = true; next.previousApplied = nil
             if normal { next.mutePhase = .restored }
             else { next = confirmedLease(next, applied: actual) }
             try keep(next)
             return actual
         } catch { throw SpotifyVolumeOperationFailure(underlying: error, beforeDispatch: !dispatched) }
+    }
+
+    // Finding 9: a spoken step's player binding. With no spoken ownership, or an access without
+    // a player identity, nothing is bound. A refusal is a "volume changed" failure before any
+    // save or write. — Claude Opus 5.5
+    private func admitPlayer(_ spoken: SpokenWrite?) throws {
+        guard let spoken, let player = access.player else { return }
+        guard spoken.admitPlayer(player()) else { throw SpotifyControlError.volumeChanged }
+    }
+    // Finding 9: the last step before a real player write. A spoken step rechecks its player
+    // (Spotify can restart after the read) and then claims its permit; the write follows
+    // immediately. Others keep their existing check. — Claude Opus 5.5
+    private func claimWrite(_ spoken: SpokenWrite?, otherwise beforeWrite: (() throws -> Void)?) throws {
+        guard let spoken else { try beforeWrite?(); return }
+        try admitPlayer(spoken)
+        try spoken.claim()
     }
 
     private func load() throws {

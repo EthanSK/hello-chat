@@ -16,6 +16,14 @@ enum SpotifyVolumeControl {
         return apps.count == 1 ? apps[0] : nil
     }
 
+    // Finding 9: one running Spotify's identity, process ID plus launch time, so a restarted
+    // Spotify (even one reusing the PID) is a different player. nil when Spotify isn't running or
+    // has no launch time. Read only; sends no Apple event. — Claude Opus 5.5
+    static func identity() -> String? {
+        guard let app = application(), let launch = app.launchDate else { return nil }
+        return "\(app.processIdentifier):\(launch.timeIntervalSince1970)"
+    }
+
     static func authorize(ask: Bool) throws {
         guard let app = application() else { throw SpotifyControlError.unavailable }
         let target = NSAppleEventDescriptor(processIdentifier: app.processIdentifier)
@@ -182,7 +190,7 @@ enum SpotifyVolumeControl {
             read: SpotifyVolumeControl.readMusicSource, pause: SpotifyVolumeControl.pauseMusicSource)
         let receipt = SpotifyVolumeReceipt(url: receiptURL)
         session = SpotifyVolumeSession(access: access ?? .init(read: SpotifyVolumeControl.read, write: SpotifyVolumeControl.write,
-            load: receipt.load, save: receipt.save))
+            load: receipt.load, save: receipt.save, player: SpotifyVolumeControl.identity))
     }
 
     func observe(_ state: VoiceCallObservation) {
@@ -343,15 +351,20 @@ enum SpotifyVolumeControl {
         if enabled, presence == .active { reconcile(limitEdited: true) }
     }
 
-    func setVolume(to volume: Int, beforeWrite: (() throws -> Void)? = nil) async throws -> Int {
-        try await changeVolume(.absolute(volume), beforeWrite: beforeWrite)
+    // `spoken` (finding 9) is only for a spoken occurrence: its permit is claimed at the actual
+    // player write and its player binding checked on the serial queue. — Claude Opus 5.5
+    func setVolume(to volume: Int, beforeWrite: (() throws -> Void)? = nil,
+                   spoken: SpotifyVolumeSession.SpokenWrite? = nil) async throws -> Int {
+        try await changeVolume(.absolute(volume), beforeWrite: beforeWrite, spoken: spoken)
     }
-    func adjustVolume(by delta: Int, beforeWrite: (() throws -> Void)? = nil) async throws -> Int {
-        try await changeVolume(.relative(delta), beforeWrite: beforeWrite)
+    func adjustVolume(by delta: Int, beforeWrite: (() throws -> Void)? = nil,
+                      spoken: SpotifyVolumeSession.SpokenWrite? = nil) async throws -> Int {
+        try await changeVolume(.relative(delta), beforeWrite: beforeWrite, spoken: spoken)
     }
     // Extraction of existing setVolume dispatch; relative values now use the
     // same serial owner and permission result without changing automatic lowering.
-    private func changeVolume(_ adjustment: VolumeAdjustment, beforeWrite: (() throws -> Void)?) async throws -> Int {
+    private func changeVolume(_ adjustment: VolumeAdjustment, beforeWrite: (() throws -> Void)?,
+                              spoken: SpotifyVolumeSession.SpokenWrite?) async throws -> Int {
         videoMusicGate.invalidate()
         generation += 1 // Older automatic checks cannot replace this command's permission result.
         let generation = self.generation
@@ -364,8 +377,8 @@ enum SpotifyVolumeControl {
                     do {
                         let actual: Int
                         switch adjustment {
-                        case .absolute(let volume): actual = try session.setVolume(volume, preservingForCall: preserve, callIdentifier: identifier, beforeWrite: beforeWrite)
-                        case .relative(let delta): actual = try session.adjustVolume(delta, preservingForCall: preserve, callIdentifier: identifier, beforeWrite: beforeWrite)
+                        case .absolute(let volume): actual = try session.setVolume(volume, preservingForCall: preserve, callIdentifier: identifier, beforeWrite: beforeWrite, spoken: spoken)
+                        case .relative(let delta): actual = try session.adjustVolume(delta, preservingForCall: preserve, callIdentifier: identifier, beforeWrite: beforeWrite, spoken: spoken)
                         }
                         continuation.resume(returning: actual)
                     }
@@ -384,7 +397,8 @@ enum SpotifyVolumeControl {
         }
     }
 
-    func setPreset(_ preset: SpotifyVolumePreset, beforeWrite: (() throws -> Void)? = nil) async throws -> Int {
+    func setPreset(_ preset: SpotifyVolumePreset, beforeWrite: (() throws -> Void)? = nil,
+                   spoken: SpotifyVolumeSession.SpokenWrite? = nil) async throws -> Int {
         videoMusicGate.invalidate()
         guard enabled, presence == .active else {
             throw SpotifyVolumeOperationFailure(underlying: SpotifyControlError.voiceUnavailable, beforeDispatch: true)
@@ -397,7 +411,7 @@ enum SpotifyVolumeControl {
             queue.async { [weak self] in
                 let result = Swift.Result { try session.setPreset(preset, callIdentifier: call,
                     microphoneMuted: microphoneMuted, outputSilenced: outputSilenced,
-                    limit: limit, beforeWrite: beforeWrite) }
+                    limit: limit, beforeWrite: beforeWrite, spoken: spoken) }
                 Task { @MainActor [weak self] in
                     if let self, self.generation == generation {
                         if case .success(let volume) = result {
