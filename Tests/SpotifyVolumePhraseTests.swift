@@ -211,6 +211,37 @@ import Foundation
             }
         }
         check(roots.count == 1 && runs == 3, "Word-by-word percent/count speech executes three total logical runs, not additional replays")
+
+        // OI-178/OI-186 (Chrome Zoom): absolute “Set zoom N” through the real Set zoom parser and
+        // its stock spellings, polled after the utterance ends. `zoomArguments` reads the same
+        // argument span the transcript highlights (presentedArguments): the amount and its unit,
+        // never the “to” connector. Pure: no Chrome, Bridge, keys or saved settings. — Claude Opus 5.5
+        let zoomConfiguration = PhraseConfiguration(rows: [.setZoomPhrase: ["Set zoom"]])
+        let zoomDictionaries = PhraseDictionaries(savedByTrigger: [:], active: zoomConfiguration)
+        // One “Set zoom” row whose stock spellings (“Zoom”, “Set zoom to”, …) come from its
+        // dictionary, exactly as the app builds it; not a second “Zoom” row. — Claude Opus 5.5
+        let zoomPrefixes = [PhrasePattern(slot: .setZoomPhrase, text: "Set zoom", similar: true, dictionaries: zoomDictionaries)]
+        func zooms(_ text: String) -> [Int] {
+            var detector = SetZoomPhrase()
+            detector.audio(level: 0.2, seconds: 0.1, at: 0)
+            detector.update(text, at: 1, timings: nil)
+            detector.endUtterance()
+            return detector.poll(at: 1, prefixes: zoomPrefixes).filter { !$0.invalid }.map(\.value.percent)
+        }
+        func zoomArguments(_ text: String) -> [String] {
+            let words = PhraseMatcher.words(text)
+            return SetZoomPhrase().presentedArguments(in: text, prefixes: zoomPrefixes).map { words[$0.argument].joined(separator: " ") }
+        }
+        check(zooms("Set zoom 150") == [150] && zoomArguments("Set zoom 150") == ["150"], "Set zoom 150 is 150%, argument “150”")
+        check(zooms("Set zoom to one hundred fifty percent") == [150]
+              && zoomArguments("Set zoom to one hundred fifty percent") == ["one hundred fifty percent"],
+              "Spoken amount with “to” and “percent”: the connector stays outside the argument")
+        check(zooms("Zoom 80") == [80], "The bare Zoom spelling sets 80%")
+        for text in ["Set zoom", "Set zoom zero", "Set zoom -5"] {
+            check(zooms(text).isEmpty && zoomArguments(text).isEmpty, "No zoom value: " + text)
+        }
+        // A bare “Zoom” never claims Zoom in/out: the amount must follow the trigger directly.
+        check(zooms("Zoom in 20").isEmpty && zoomArguments("Zoom in 20").isEmpty, "Zoom in 20 is never an absolute Set zoom")
         print("SpotifyVolumePhrase: \(checks) checks passed; no live actions.")
     }
 }

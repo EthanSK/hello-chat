@@ -66,7 +66,7 @@ import Foundation
         // policy accidentally makes it a missing boundary for the next command.
         let fixedSlots = PhraseSlot.allCases.filter {
             ![PhraseSlot.switchAppPhrase, .openAppPhrase, .showChatPhrase, .spotifyVolumePhrase,
-              .outputVolumePhrase, .youtubeVolumePhrase, .setSpeedPhrase, .rewindVideoPhrase,
+              .outputVolumePhrase, .youtubeVolumePhrase, .setSpeedPhrase, .setZoomPhrase, .rewindVideoPhrase,
               .rewindFivePhrase, .rewindTenPhrase, .sleepPhrase].contains($0)
         }
         let exactPatterns = PhraseSlot.allCases.map { PhrasePattern(slot: $0, text: $0.defaultText, similar: false, dictionaries: .init()) }

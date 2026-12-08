@@ -159,3 +159,12 @@ write("CodexWide", hits(0.38, (0.0, 0.08, 0.20), (523.25, 783.99, 1174.66), WOOD
 # two-note microphone and speaker chimes. Older cues stay byte-identical. — Claude Opus 5.5
 write("ChatMuted", hits(0.33, (0.0, 0.09, 0.18), (622.25, 466.16, 311.13), BUBBLE, 22, 0.08))
 write("ChatUnmuted", hits(0.33, (0.0, 0.09, 0.18), (311.13, 466.16, 622.25), BUBBLE, 22, 0.08))
+
+# OI-178/OI-186 absolute Set zoom ("Set zoom 150"): the zoom family's smooth glide, but short and
+# landing on one held note with a wooden tick where it lands, so it sounds like "zoom to exactly
+# here" rather than the open-ended ZoomIn/ZoomOut sweeps. Appended last so every older cue's
+# recipe, and therefore its bytes, stay unchanged. — Claude Opus 5.5
+set_zoom_glide = voice(0.32, lambda t: 440.0 * 2 ** min(1, t / 0.1), SWEEP,
+                       lambda t: min(1, t / 0.01) * math.exp(-max(0.0, t - 0.1) * 9))
+set_zoom_tick = hits(0.32, (0.1,), (1760.0,), WOOD, 40, 0.06)
+write("SetZoom", [glide + 0.5 * tick for glide, tick in zip(set_zoom_glide, set_zoom_tick)])

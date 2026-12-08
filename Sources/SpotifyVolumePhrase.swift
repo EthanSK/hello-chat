@@ -62,6 +62,12 @@ struct SpokenValuePhrase<Value: Equatable> {
         ["to", "two", "too", "plus", "minus", "up", "down", "by", "a", "percent", "per", "cent", "times", "please", "now"]
     }
     static var speedVocabulary: Set<String> { ["to", "two", "too", "standard", "fast", "ultrafast", "ultra"] }
+    // OI-178/OI-186: Set zoom's words besides numbers: the optional “to”, the “a hundred and …”
+    // parts of a spoken amount, its unit, a count's “times” and courtesy words. A bare “Zoom” prefix
+    // followed by “in”/“out” is therefore never an unfinished Set zoom. — Claude Opus 5.5
+    static var zoomVocabulary: Set<String> {
+        ["to", "two", "too", "a", "hundred", "and", "percent", "per", "cent", "times", "please", "now"]
+    }
     static var spotifyPresetVocabulary: Set<String> { ["normal", "lower", "lowered"] }
     mutating func audio(level: Double, seconds: Double, at time: Double) { detector.audio(level: level, seconds: seconds, at: time) }
     mutating func update(_ text: String, at time: Double, timings: [(word: String, start: Double, end: Double)]?,
@@ -368,6 +374,94 @@ extension SpokenValuePhrase where Value == CodexSpeed {
     } }
 }
 
+// OI-178/OI-186 (Chrome Zoom, Ethan's contract of 8 December 2026): absolute “Set zoom N” means
+// “make the front app's zoom exactly N percent”. This is only the spoken grammar; GateModel's zoom
+// owner (requestAbsoluteZoom / reviseAbsoluteZoom) decides the target app, refuses amounts Chrome
+// can't show and refuses apps without a supported exact zoom. Its own value type (not a bare Int)
+// keeps it apart from the legacy `SpokenValuePhrase<Int>` Spotify parser's `init()`. — Claude Opus 5.5
+struct SpokenZoomPercent: Equatable {
+    let percent: Int
+}
+typealias SetZoomPhrase = SpokenValuePhrase<SpokenZoomPercent>
+
+extension SpokenValuePhrase where Value == SpokenZoomPercent {
+    init() { self.init(parse: Self.parseZoom) }
+    // Accepted, after the trigger (“Set zoom”, or a spelling such as “Zoom” / “Set the zoom to”):
+    //   - an optional “to” (or its mishearings “two”/“too”), skipped only when an amount follows it,
+    //     exactly like the volume grammar, so “Set zoom two hundred” stays 200;
+    //   - a positive whole number, as digits or words up to “nine hundred and ninety nine”
+    //     (ZoomAmount.read). Zero has no meaning as a zoom and is no value at all;
+    //   - an optional “percent” / “per cent”, which belongs to the argument (highlighted with it).
+    // Refused (no value, so nothing runs and nothing is highlighted): a written sign before or
+    // inside the amount (“Set zoom -5”, which the word tokenizer would otherwise read as 5), a
+    // decimal or a second number straight after it (“12.5”, “150 200”), and a unit or word that
+    // makes it a different request (“150 times” without a count, “150 seconds”). An amount outside
+    // Chrome's 25–500% is still a value here: the zoom owner refuses it with the actual number,
+    // rather than this parser silently dropping what was said. Literal policy (6 December 2026):
+    // other speech may follow the complete amount (“Set zoom 150 and open Safari”).
+    // Returns the value, the first word after the argument, the argument's first word (after any
+    // “to”, so the connector stays neutral in the transcript) and no sign. — Claude Opus 5.5
+    fileprivate static func parseZoom(_ text: String, _ words: [String], _ start: Int, _ prefixStart: Int) -> Parsed? {
+        guard words.indices.contains(start) else { return nil }
+        var valueStart = start
+        if ["to", "two", "too"].contains(words[start]), ZoomAmount.read(words, at: start + 1) != nil { valueStart = start + 1 }
+        guard let amount = ZoomAmount.read(words, at: valueStart), amount.value > 0 else { return nil }
+        let amountEnd = valueStart + amount.words
+        var end = amountEnd
+        var hasUnit = false
+        if words[safe: end] == "percent" { end += 1; hasUnit = true }
+        else if words[safe: end] == "per", words[safe: end + 1] == "cent" { end += 2; hasUnit = true }
+        // A final “per” is a “per cent” still being recognized (the volume grammar does the same),
+        // so the value stays stable while the next word arrives.
+        else if words[safe: end] == "per", end + 1 == words.count { end += 1 }
+        if end < words.count {
+            // A repeat count (“three times”) is the scheduler's; Set zoom needs the explicit
+            // “times” (PhraseSlot.repeatCountRequiresTimes). After a unit, a final bare number may
+            // still become “N times”, so it waits rather than refusing.
+            var repeated = false
+            if case .value(_, let used) = CommandRepetition.count(in: words, after: end) { repeated = words[end + used - 1] == "times" }
+            let pendingCount = hasUnit && CommandNumber.read(words, at: end).map { end + $0.words == words.count } == true
+            guard repeated || pendingCount
+                    || (ZoomAmount.read(words, at: end) == nil && !refusedFollowers.contains(words[end])) else { return nil }
+        }
+        guard writtenSignsAbsent(text, words, from: start, valueStart: valueStart, amountEnd: amountEnd, end: end) else { return nil }
+        return (SpokenZoomPercent(percent: amount.value), end, valueStart, nil)
+    }
+    // Words straight after the amount that turn it into something else. Same list as the volume
+    // grammar's private `invalidUnits` (kept separate so neither grammar's changes move the other).
+    private static var refusedFollowers: Set<String> {
+        ["hundred", "thousand", "point", "times", "percent", "per", "of", "second", "seconds", "sec", "secs", "minute",
+         "minutes", "hour", "hours", "dollars", "pounds", "euros", "decibels", "db"]
+    }
+    // The tokenizer drops “-” and “+”, so a sign is only visible in the original text between words.
+    // No sign may sit before the optional “to” or the amount, inside the amount (except the plain
+    // hyphen of “twenty-five”) or before its unit, and none may dangle after it or lead into another
+    // number (“150 - 20”). False also when the text's words can't be lined up with `words`, which
+    // refuses rather than guesses (the volume grammar does the same). — Claude Opus 5.5
+    private static func writtenSignsAbsent(_ text: String, _ words: [String], from start: Int, valueStart: Int,
+                                           amountEnd: Int, end: Int) -> Bool {
+        let source = text as NSString
+        let spans = zoomWordExpression.matches(in: text, range: NSRange(location: 0, length: source.length)).map(\.range)
+        guard spans.count == words.count, start <= valueStart, valueStart < amountEnd, amountEnd <= end, end <= words.count else { return false }
+        let signs: Set<Character> = ["-", "−", "+"]
+        func gap(before index: Int) -> String {
+            let from = index > 0 ? NSMaxRange(spans[index - 1]) : 0
+            return source.substring(with: NSRange(location: from, length: spans[index].location - from))
+        }
+        for index in start...valueStart where gap(before: index).contains(where: signs.contains) { return false }
+        for index in (valueStart + 1)..<end {
+            let between = gap(before: index)
+            if index < amountEnd, between == "-" { continue }
+            if between.contains(where: signs.contains) { return false }
+        }
+        let trailing = end < words.count ? gap(before: end) : source.substring(from: NSMaxRange(spans[end - 1]))
+        if trailing.contains(where: signs.contains), end == words.count || ZoomAmount.read(words, at: end) != nil { return false }
+        return true
+    }
+}
+// The same word pattern VolumeCommandGrammar uses to line text up with PhraseMatcher's words.
+private let zoomWordExpression = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+")
+
 // REGRESSION F6/G4 (R12; Claude Fable 5.2 F6 and Gemini 4 Neon G4, reproduced by GPT-6.2 Astra's R10
 // witness): the one source of typed value arguments (the real Spotify, Output and YouTube/Video
 // volume parsers and the named speed parser, each with its own owner, trigger and match kind).
@@ -384,8 +478,9 @@ enum ValueArgumentEvidence {
             + OutputCommandVolumePhrase().completeArguments(in: text, timings: timings, prefixes: owned(.outputVolumePhrase))
             + VolumeCommandPhrase().completeArguments(in: text, timings: timings, prefixes: owned(.youtubeVolumePhrase))
             + ChatSpeedPhrase().completeArguments(in: text, timings: timings, prefixes: owned(.setSpeedPhrase))
+            + SetZoomPhrase().completeArguments(in: text, timings: timings, prefixes: owned(.setZoomPhrase))
     }
-    // OI-196: the same four real parsers, reporting each complete value's meaningful argument for
+    // OI-196: the same real parsers (Set zoom joined them for OI-178/OI-186), reporting each complete value's meaningful argument for
     // the transcript's shared argument colour. Presentation only. — Claude Opus 5.5
     static func presented(in text: String, patterns: [PhrasePattern]) -> [CommandArgumentSpan] {
         func owned(_ slot: PhraseSlot) -> [PhrasePattern] { patterns.filter { $0.registeredSlot == slot } }
@@ -393,6 +488,7 @@ enum ValueArgumentEvidence {
             + OutputCommandVolumePhrase().presentedArguments(in: text, prefixes: owned(.outputVolumePhrase))
             + VolumeCommandPhrase().presentedArguments(in: text, prefixes: owned(.youtubeVolumePhrase))
             + ChatSpeedPhrase().presentedArguments(in: text, prefixes: owned(.setSpeedPhrase))
+            + SetZoomPhrase().presentedArguments(in: text, prefixes: owned(.setZoomPhrase))
     }
 }
 
@@ -412,6 +508,10 @@ enum ValueArgumentContinuation {
         case .setSpeedPhrase:
             let speed = ChatSpeedPhrase()
             return { speed.argumentMayContinue($0, vocabulary: VolumeCommandPhrase.speedVocabulary, numbers: false) }
+        // OI-178/OI-186: Set zoom's own amount grammar, with spoken and written numbers. — Claude Opus 5.5
+        case .setZoomPhrase:
+            let zoom = SetZoomPhrase()
+            return { zoom.argumentMayContinue($0, vocabulary: VolumeCommandPhrase.zoomVocabulary) }
         default: return nil
         }
     }

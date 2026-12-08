@@ -180,6 +180,12 @@ enum CommandRepetition {
                                bareNumberIsArgument: Bool = false) -> Count {
         guard limit > end else { return .absent }
         guard !invalidCounts.contains(end) else { return .invalid }
+        // A valid Zoom amount (“twenty”, “one hundred fifty percent”) is the zoom owner's own
+        // argument, not a count: the root stays one occurrence of its trigger words, and its owner
+        // reads the amount at the first start and at every revision (ZoomPercent.spoken). Keeping
+        // the root on the trigger alone lets a corrected amount (“twenty” → “thirty”) still
+        // relocate the same root. — Claude Opus 5.5
+        if bareNumberIsArgument, ZoomPercent.argument(in: words, after: end, limit: limit, invalidCounts: invalidCounts) != nil { return .absent }
         let count = CommandRepetition.count(in: Array(words.prefix(limit)), after: end)
         if requiresTimes, case .value(_, let used) = count, words[end + used - 1] != "times" { return .absent }
         if bareNumberIsArgument, case .value(_, let used) = count, words[end + used - 1] != "times" { return .invalid }
@@ -188,22 +194,65 @@ enum CommandRepetition {
 }
 
 // OI-178/OI-186 (Percentage Zoom). The percentage after Zoom in/out, read from the same words
-// and boundary (`limit`) the scheduler uses for its count: a positive number, optionally
-// “percent” or “per cent”, optionally a closing “please”, and nothing else before the boundary.
-// “Zoom in three times” (a repeat) and “Zoom in three ideas” (ordinary speech) return nil, as
-// do signed, zero or decimal values (already refused by the tokenizer's invalid counts).
-// Returns the value and the words it covers, so the transcript can colour it. — Claude Opus 5.5
+// and boundary (`limit`) the scheduler uses for its count: a positive number, optionally followed
+// by “percent” or “per cent”. Literal policy (Ethan, 6 and 8 December 2026): the complete numeric
+// phrase counts wherever it is heard, so other words may follow it (“Zoom in twenty and open
+// Safari”); there is no sentence, opener or negation rule. Two forms are excluded because they are
+// a different request: “Zoom in three times” (a repeat; `spoken` reads it first) and a percentage
+// followed by a repeat count (“twenty percent three times”), which is ambiguous and refused.
+// Signed or decimal values are already refused by the tokenizer's invalid counts. Returns the
+// value and the words it covers, so the transcript can colour exactly those. — Claude Opus 5.5
 enum ZoomPercent {
     static func argument(in words: [String], after end: Int, limit: Int, invalidCounts: Set<Int>) -> (value: Int, words: Int)? {
         let limit = min(limit, words.count)
-        guard end < limit, !invalidCounts.contains(end), let number = CommandNumber.read(Array(words.prefix(limit)), at: end),
+        let bounded = Array(words.prefix(limit))
+        guard end < limit, !invalidCounts.contains(end), let number = ZoomAmount.read(bounded, at: end),
               number.value > 0 else { return nil }
         var used = number.words
+        if end + used < limit, words[end + used] == "times" { return nil }
         if end + used < limit, words[end + used] == "percent" { used += 1 }
         else if end + used + 1 < limit, words[end + used] == "per", words[end + used + 1] == "cent" { used += 2 }
-        var tail = end + used
-        if tail < limit, words[tail] == "please" { tail += 1 }
-        return tail == limit ? (number.value, used) : nil
+        if case .value(_, let count) = CommandRepetition.scheduledCount(in: words, after: end + used, limit: limit,
+                invalidCounts: invalidCounts, requiresTimes: true), count > 0 { return nil }
+        return (number.value, used)
+    }
+    // What the words after a Zoom in/out trigger currently ask for. The scheduler and GateModel's
+    // zoom owner read this one rule, at the first start and at every streaming revision.
+    static func spoken(in words: [String], after end: Int, limit: Int, invalidCounts: Set<Int>) -> ZoomSpoken {
+        let limit = min(limit, words.count)
+        guard end < limit else { return .bare }
+        if case .value(let count, let used) = CommandRepetition.scheduledCount(in: words, after: end, limit: limit,
+                invalidCounts: invalidCounts, requiresTimes: true), words[end + used - 1] == "times" { return .times(count) }
+        if invalidCounts.contains(end) { return .invalid }
+        if let percent = argument(in: words, after: end, limit: limit, invalidCounts: invalidCounts) { return .percent(percent.value) }
+        // A number that is neither a count nor a usable percentage (zero, “150 times”, a
+        // percentage with a repeat count) refuses rather than becoming an unnumbered step.
+        return ZoomAmount.read(Array(words.prefix(limit)), at: end) != nil ? .invalid : .bare
+    }
+}
+
+enum ZoomSpoken: Equatable { case bare, times(Int), percent(Int), invalid }
+
+// Zoom amounts reach 500%, beyond CommandNumber's 0–100 counts: digits, or number words up to
+// “nine hundred and ninety nine” (“one hundred fifty”, “a hundred and ten”, “two hundred”).
+// Values outside Chrome's range are refused later with the actual number, never clamped.
+// — Claude Opus 5.5
+enum ZoomAmount {
+    static func read(_ words: [String], at start: Int) -> (value: Int, words: Int)? {
+        guard words.indices.contains(start) else { return nil }
+        if let value = Int(words[start]) { return (value, 1) }
+        let units = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+        let leading = words[start] == "a" ? 1 : units.firstIndex(of: words[start]).map { $0 + 1 }
+        if let leading, words.indices.contains(start + 1), words[start + 1] == "hundred" {
+            var index = start + 2
+            var value = leading * 100
+            let and = words.indices.contains(index) && words[index] == "and" ? 1 : 0
+            if let rest = CommandNumber.read(words, at: index + and), (1 ... 99).contains(rest.value) {
+                value += rest.value; index += and + rest.words
+            }
+            return (value, index - start)
+        }
+        return CommandNumber.read(words, at: start)
     }
 }
 
@@ -287,6 +336,14 @@ enum ZoomPercent {
     // The scheduler already proved which unique measured trigger moved, or accepted the value
     // correction. Feedback can follow that decision but can never authorize it. — GPT-6.2 Astra
     var onFeedbackRevision: (UUID, Range<Int>?) -> Void = { _, _ in }
+    // OI-178/OI-186 (Chrome Zoom): the zoom owner's answer to a revised argument on one of its
+    // roots (`bareNumberIsArgument`). `declined` keeps the existing native rules below (counts add
+    // steps; a percentage after a sent step stops as unknown). `unchanged` records nothing here.
+    // `retarget` re-runs one step of the same root through the existing value re-run path
+    // (`valueChanged` while executing), so the owner sets the newly computed factor with its
+    // confirmed successor: one receipt, one cue. `stop` ends the root as unknown. — Claude Opus 5.5
+    enum ArgumentRevision { case declined, unchanged, retarget, stop }
+    var argumentOwner: ((UUID, ZoomSpoken) -> ArgumentRevision)?
     // Cancellation stops future repeats but may still own an in-flight native
     // effect. A warm update must drain that physical step too. — Codex
     var hasPendingWork: Bool { records.contains { $0.executing || (!$0.stopped && $0.completed < $0.requested) } }
@@ -424,7 +481,9 @@ enum ZoomPercent {
         self.boundaries = boundaries
         self.invalidCounts = invalidCounts
         self.occurrenceClock = SpeechOccurrenceTimings(spans: timings ?? [], nativePoints: nativePoints).aligned(with: words)
-        for record in records where !record.stopped && record.repeats && record.acceptsRevisions && !record.valueArgument {
+        // A Zoom root revises its own argument even when repeat counts are off for it. — Claude Opus 5.5
+        for record in records where !record.stopped && (record.repeats || record.bareNumberIsArgument && argumentOwner != nil)
+                && record.acceptsRevisions && !record.valueArgument {
             guard let range = relocated(record) else { continue }
             // A revision can add “I said” or “don't” around the same timed phrase.
             // Never undo a sent step, nor turn a new count into extra effects after
@@ -562,6 +621,27 @@ enum ZoomPercent {
         // OI-178/OI-186: a percentage heard after Zoom's first step was already sent (“Zoom out”,
         // then “twenty”) is .invalid here, so the root stops as unknown below: no further keys,
         // never N steps, and the one sent step is not relabelled as not sent. — Claude Opus 5.5
+        if record.bareNumberIsArgument, let owner = argumentOwner {
+            switch owner(record.id, zoomSpoken(after: end)) {
+            case .declined: break
+            case .unchanged: return
+            case .retarget:
+                // Same steps as reviseValue's reapply: the in-flight run finishes first, then the
+                // latest value runs once more; a finished root reopens for one more run.
+                if record.executing { record.valueChanged = true }
+                else if record.completed > 0 { record.completed -= 1 }
+                publish(record, nil)
+                if !record.executing { advance(record) }
+                return
+            case .stop:
+                record.stopped = true; record.stopOutcome = .unknown
+                record.dispatchPermission.invalidate()
+                if !record.executing { publish(record, .unknown) }
+                return
+            }
+        }
+        // Only the zoom owner reaches here for a root without repeat counts; it has no count.
+        guard record.repeats else { return }
         let count = count(after: end, requiresTimes: record.requiresTimes, bareNumberIsArgument: record.bareNumberIsArgument)
         let value: Int
         switch count {
@@ -616,6 +696,21 @@ enum ZoomPercent {
     func zoomPercent(after end: Int) -> (value: Int, words: Int)? {
         guard end < words.count else { return nil }
         return ZoomPercent.argument(in: words, after: end, limit: countLimit(after: end), invalidCounts: invalidCounts)
+    }
+    func zoomSpoken(after end: Int) -> ZoomSpoken {
+        guard end < words.count else { return .bare }
+        return ZoomPercent.spoken(in: words, after: end, limit: countLimit(after: end), invalidCounts: invalidCounts)
+    }
+    // OI-178/OI-186: the zoom owner fell back to native shortcuts after the Bridge was unavailable
+    // before any write. Apply the root's current count with the existing native rules, so a
+    // “three times” heard while the Bridge was being asked still sends three steps. — Claude Opus 5.5
+    func recountNative(_ root: UUID) {
+        guard let record = records.first(where: { $0.id == root }), !record.stopped, record.repeats,
+              let range = relocated(record) else { return }
+        let owner = argumentOwner
+        argumentOwner = nil
+        revise(record, after: range.upperBound)
+        argumentOwner = owner
     }
     // Where a count after `end` must stop. Extracted unchanged from count(after:requiresTimes:)
     // so the Zoom percentage reads the same boundary. — Claude Opus 5.5

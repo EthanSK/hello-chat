@@ -133,8 +133,9 @@ enum PhraseHighlights {
     static var argumentSpans: (String, [PhrasePattern], [Range<Int>]) -> [CommandArgumentSpan] = { _, _, _ in [] }
     // The per-command repeat-count choice (missing means on), keyed like reserveSpeech.
     static var repeatCountsEnabled: (String) -> Bool = { CommandRepetition.enabled($0) }
+    // Set zoom's amount comes from its own parser too (OI-178/OI-186). — Claude Opus 5.5
     private static let argumentEvidenceSlots: Set<PhraseSlot> = [.spotifyVolumePhrase, .outputVolumePhrase,
-        .youtubeVolumePhrase, .setSpeedPhrase, .showChatPhrase]
+        .youtubeVolumePhrase, .setSpeedPhrase, .setZoomPhrase, .showChatPhrase]
 
     // OI-196: resolve the command once, including its measured pre-reset words, and return
     // just the new document. Clip the finished runs by UTF-16 so signed amounts keep the

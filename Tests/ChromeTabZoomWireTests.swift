@@ -77,6 +77,16 @@ import Foundation
         h.transport.reply(h.response(revised, changed: true, factor: 1))
         check(outcomes.count == 3, "Duplicate result never completes twice")
 
+        // A valid caller admission is the last boundary before an actual transport attempt.
+        let denied = ZoomWireHarness(); let deniedChain = denied.chain()!; var deniedResult: ChromeTabZoom.SetResult?
+        var admissions = 0
+        denied.client.set(deniedChain, factor: 1.5, willAttempt: { admissions += 1; return false }) { deniedResult = $0 }
+        check(admissions == 1 && denied.transport.posted.count == 1, "Rejected caller admission never posts a write")
+        check(deniedResult == .refused("caller-admission") && deniedChain.ended, "Rejected admission ends continuation authority")
+        let invalidAmount = ZoomWireHarness(); let invalidChain = invalidAmount.chain()!
+        invalidAmount.client.set(invalidChain, factor: 6, willAttempt: { admissions += 1; return true }) { _ in }
+        check(admissions == 1 && invalidAmount.transport.posted.count == 1, "Invalid amount never reaches cue admission")
+
         // Complete success must retain every provider identity and original deadline.
         let invalidInspect: [(String, Any?)] = [("providerInstanceID", nil), ("windowID", nil), ("tabID", true),
             ("bindingExpiresAt", 15_000), ("mode", "manual"), ("scope", "unknown"), ("factor", 6),

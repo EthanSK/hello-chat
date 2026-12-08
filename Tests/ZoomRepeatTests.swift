@@ -23,6 +23,14 @@ import Foundation
             var percents: [Int] = []
             var outcome: RepeatedCommands.Outcome?
             engine.onProgress = { if let value = $0.outcome { outcome = value } }
+            // The zoom owner's native route (GateModel.reviseZoom): an amount or invalid number
+            // heard after a sent step stops the root as unknown; a count keeps native rules.
+            engine.argumentOwner = { _, spoken in
+                switch spoken {
+                case .percent, .invalid: return .stop
+                case .bare, .times: return .declined
+                }
+            }
             for frame in revise ? [first, raw] : [raw] {
                 let text = frame.replacingOccurrences(of: " | ", with: " ")
                 let tokens = CommandRepetition.tokens(text)
@@ -74,7 +82,9 @@ import Foundation
         check("Zoom in three. Zoom out", 0, 1, percents: [3])
         check("Zoom in three times then zoom out two times", 3, 2)
         check("Zoom in three | also something else", 0, percents: [3])
-        check("Zoom in three ideas", 1)
+        // Literal policy (8 December 2026): a complete amount counts amid other words, so this is
+        // a 3% request (formerly one step under the removed nothing-else-follows rule). — Claude Opus 5.5
+        check("Zoom in three ideas", 0, percents: [3])
         // Optional count attachment keeps its existing physical-gap grammar; the core phrase
         // still acts once even when a later count no longer belongs to it. — GPT-6.1 Sol
         check("Zoom in | zero", 1)
@@ -86,7 +96,9 @@ import Foundation
         for prefix in ["I said well", "Don't well", "I said | please", "Don't |", "for example |", "The command |", "I said | well", "I will |"] {
             check(prefix + " zoom in", 1)
         }
-        for suffix in ["-5", "−5", "10.5 times", "10,5 times", "one hundred and one times", "one hundred one", "101 times",
+        // “one hundred one” is now a 101% amount (ZoomAmount reads past 100); it is never steps.
+        check("Zoom in one hundred one", 0, percents: [101])
+        for suffix in ["-5", "−5", "10.5 times", "10,5 times", "one hundred and one times", "101 times",
                        "10000000000000000000000000"] {
             check("Zoom in " + suffix, 0)
         }
@@ -117,6 +129,8 @@ import Foundation
         check("Zoom in one hundred zoom out one hundred", 0, percents: [100, 100])
         check("Zoom out three times", 0, 3)
         check("Zoom in twenty percent three times", 0)
+        check("Zoom in one hundred fifty", 0, percents: [150])
+        check("Zoom in twenty and open Safari", 0, percents: [20])
         // Streaming: the bare step was already sent when “twenty” arrives. No further keys, and
         // the root becomes unknown (the step stands; the percentage was not applied).
         check("Zoom out twenty", 0, 1, revise: true, first: "Zoom out", outcome: .unknown)

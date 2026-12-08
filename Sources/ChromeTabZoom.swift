@@ -206,12 +206,17 @@ struct TabZoomReply {
         let entry = Pending(action: "inspect", issuedAt: time, proof: proof, chain: nil, requested: nil, inspect: completion, set: nil)
         send(id, entry, extra: [:])
     }
-    func set(_ chain: TabZoomChain, factor: Double, completion: @escaping (SetResult) -> Void) {
+    func set(_ chain: TabZoomChain, factor: Double, willAttempt: () -> Bool = { true }, completion: @escaping (SetResult) -> Void) {
         guard !chain.ended, !chain.writing, let binding = chain.binding else { completion(.refused("no-continuation")); return }
         let time = now()
         guard time <= chain.expiresAt, valid(chain.proof), factor.isFinite, TabZoomValues.supported.contains(factor),
               let id = id(at: time) else {
             chain.ended = true; chain.binding = nil; completion(.refused("caller-context")); return
+        }
+        // Full valid parameter and the original native proof are checked before the cue/attempt.
+        // Found and fixed by GPT-6.1 Sol: an unsupported target must not sound like a dispatch.
+        guard willAttempt() else {
+            chain.ended = true; chain.binding = nil; completion(.refused("caller-admission")); return
         }
         chain.binding = nil; chain.consumed.insert(binding); chain.writing = true
         send(id, Pending(action: "set", issuedAt: time, proof: chain.proof, chain: chain, requested: factor,
@@ -274,5 +279,130 @@ struct TabZoomReply {
         }
         chain.lastConfirmedFactor = actual; chain.binding = successor
         completion(.confirmed(actual, changed: reply.changed))
+    }
+}
+
+// What one spoken zoom occurrence asks for. Every form is computed from the factor the occurrence
+// first inspected (`originalFactor`), so a streaming revision (“Zoom in” → “Zoom in twenty” →
+// “Zoom in twenty five”) re-targets from that original, never from its own last step.
+// Ethan's contract (8 December 2026): relative “Zoom in N” = current × (1 + N/100), absolute
+// “Set zoom N” / “Zoom N” = exactly N%, unnumbered = one normal step, “N times” = N normal steps.
+// — Claude Opus 5.5
+enum ZoomRequest: Equatable {
+    case steps(ZoomDirection, Int)
+    case percent(ZoomDirection, Int)
+    case absolute(Int)
+
+    // The receipt's target text: the argument as heard, never a computed result.
+    var receiptTarget: String {
+        switch self {
+        // Steps keep the existing zoom receipt (no target; the scheduler shows “N of M”).
+        case .steps: return ""
+        case .percent(_, let value), .absolute(let value): return "\(value)%"
+        }
+    }
+    // Only these forms need an exact read and set; an unnumbered step can fall back to the
+    // native shortcut when the Bridge is unavailable before any write.
+    var needsExactZoom: Bool { if case .steps = self { return false } else { return true } }
+    // Diagnostics: the form only, never the spoken words.
+    var diagnostic: String {
+        switch self {
+        case .steps: return "steps"
+        case .percent: return "percent"
+        case .absolute: return "absolute"
+        }
+    }
+}
+
+// Chrome's own zoom arithmetic, from Chromium's source (fetched 8 December 2026):
+// third_party/blink/common/page/page_zoom.cc `kPresetBrowserZoomFactorsArray`,
+// kMinimum/MaximumBrowserZoomFactor 0.25 / 5.0 (desktop), and `ZoomValuesEqual` (0.001 epsilon on
+// zoom LEVELS, level = log(factor) / log(1.2)); components/zoom/page_zoom.cc `PageZoom::Zoom`
+// steps to the next preset strictly beyond the current level, with the default level added to
+// the presets. A step here therefore lands where Chrome's own Zoom In/Out menu step would.
+// — Claude Opus 5.5
+enum ChromeZoomMath {
+    static let presets: [Double] = [0.25, 1 / 3.0, 0.5, 2 / 3.0, 0.75, 0.8, 0.9, 1.0, 1.1,
+                                    1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0]
+    // The Bridge integration's explicit supported range (TAB_ZOOM.md), which matches desktop
+    // Chrome's own limits. Not a claim about every Chrome API surface.
+    static let range: ClosedRange<Double> = 0.25 ... 5
+    static func level(_ factor: Double) -> Double { log(factor) / log(1.2) }
+    static func equal(_ a: Double, _ b: Double) -> Bool { abs(level(a) - level(b)) <= 0.001 }
+    static func ladder(default defaultFactor: Double) -> [Double] {
+        var values = presets
+        if defaultFactor.isFinite, defaultFactor > 0, !values.contains(where: { equal($0, defaultFactor) }) { values.append(defaultFactor) }
+        return values.sorted()
+    }
+    // nil: already at the end of the ladder (Chrome's own step does nothing there).
+    static func step(from current: Double, _ direction: ZoomDirection, default defaultFactor: Double) -> Double? {
+        let values = ladder(default: defaultFactor)
+        switch direction {
+        case .zoomIn: return values.first { $0 > current && !equal($0, current) }
+        case .zoomOut: return values.last { $0 < current && !equal($0, current) }
+        }
+    }
+    static func percent(_ factor: Double) -> Int { Int((factor * 100).rounded()) }
+
+    enum Target: Equatable {
+        case factor(Double)
+        // The computed factor, as a whole percent, outside the supported range: never clamped.
+        case outOfRange(Double)
+        // An unnumbered step at the end of Chrome's ladder.
+        case atLimit(ZoomDirection)
+        case defaultUnavailable
+    }
+    static func target(_ request: ZoomRequest, original: Double, default defaultFactor: Double?) -> Target {
+        let factor: Double
+        switch request {
+        case .steps(let direction, let count):
+            guard let defaultFactor else { return .defaultUnavailable }
+            var current = original
+            for _ in 0 ..< max(count, 1) {
+                // Like N presses of Chrome's own step: the remaining steps at the end do nothing.
+                guard let next = step(from: current, direction, default: defaultFactor) else { break }
+                current = next
+            }
+            return equal(current, original) ? .atLimit(direction) : .factor(current)
+        case .percent(let direction, let value):
+            factor = original * (1 + Double(direction == .zoomIn ? value : -value) / 100)
+        case .absolute(let value):
+            factor = Double(value) / 100
+        }
+        // Six decimals keep floating-point noise out of the wire value; Chrome compares levels to
+        // 0.001 anyway. Never clamp: an unreachable request is refused truthfully.
+        let rounded = (factor * 1_000_000).rounded() / 1_000_000
+        guard rounded.isFinite, rounded >= range.lowerBound - 1e-9, rounded <= range.upperBound + 1e-9 else {
+            return .outOfRange(rounded.isFinite ? max(rounded * 100, 0) : .infinity)
+        }
+        return .factor(min(max(rounded, range.lowerBound), range.upperBound))
+    }
+}
+
+
+// User-visible results, one place. The wording follows the product-copy guide's status patterns.
+// — Claude Opus 5.5
+enum ChromeZoomWording {
+    static func confirmed(_ factor: Double, changed: Bool) -> String {
+        changed ? "Chrome zoom is now \(ChromeZoomMath.percent(factor))%" : "Chrome zoom is already \(ChromeZoomMath.percent(factor))%"
+    }
+    static func atLimit(_ direction: ZoomDirection) -> String {
+        direction == .zoomIn ? "Chrome is already zoomed in as far as it goes." : "Chrome is already zoomed out as far as it goes."
+    }
+    static func outOfRange(_ percent: Double) -> String {
+        "Chrome zoom can be 25% to 500%, so \(percent)% wasn't set."
+    }
+    static func unavailable(_ request: ZoomRequest) -> String {
+        "Can't read Chrome's zoom, so \(spoken(request)) wasn't sent."
+    }
+    static let refused = "Chrome's tab changed, so its zoom wasn't changed."
+    static let uncertain = "Chrome's zoom may have changed. Check the page."
+    static let revisionRefused = "Chrome's tab changed after the first zoom, so the new amount wasn't set."
+    static func spoken(_ request: ZoomRequest) -> String {
+        switch request {
+        case .steps(let direction, let count): return count > 1 ? "\(direction.title) \(count) times" : direction.title
+        case .percent(let direction, let value): return "\(direction.title) \(value)%"
+        case .absolute(let value): return "zoom \(value)%"
+        }
     }
 }

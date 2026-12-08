@@ -16,7 +16,48 @@ import XCTest
         func play() -> Bool { played(); return true }
         func stop() {}
     }
-    private final class Effects {
+    // OI-178/OI-186 (Chrome Zoom): an inert tab-zoom transport. It records request payloads and
+    // lets the test deliver Bridge replies; nothing is posted to DistributedNotificationCenter,
+    // Chrome or the Bridge. — Claude Opus 5.5
+    private final class FixtureTabZoomTransport: TabZoomTransport {
+        var onReply: (@MainActor (String) -> Void)?
+        var posted: [[String: Any]] = []
+        let provider = UUID().uuidString
+        func post(payload: String) {
+            posted.append((try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any] ?? [:])
+        }
+        var inspects: [[String: Any]] { posted.filter { $0["action"] as? String == "inspect" } }
+        var sets: [[String: Any]] { posted.filter { $0["action"] as? String == "set" } }
+        @MainActor func replyInspect(factor: Double, capabilities: [String] = ["tabZoomV1", "hostTabZoomV1", "relayTabZoomV1"],
+                                     state: String = "ok") {
+            guard let request = inspects.last else { return XCTFail("No inspect was posted") }
+            send(["protocolVersion": 1, "requestId": request["requestId"]!, "action": "inspect", "state": state, "reason": "ok",
+                  "stage": "inspect", "attempted": false, "confirmed": state == "ok", "changed": false, "capabilities": capabilities,
+                  "providerBinding": UUID().uuidString, "providerInstanceID": provider, "windowID": 1, "tabID": 2,
+                  "factor": factor, "mode": "automatic", "scope": "per-origin", "defaultZoomFactor": 1, "bindingExpiresAt": 12_500])
+        }
+        @MainActor func replySet(state: String = "ok", attempted: Bool = true, successor: Bool = true) {
+            guard let request = sets.last else { return XCTFail("No set was posted") }
+            var reply: [String: Any] = ["protocolVersion": 1, "requestId": request["requestId"]!, "action": "set", "state": state,
+                "reason": state == "ok" ? "ok" : "input-changed", "stage": state == "ok" ? "readback" : "prewrite",
+                "attempted": attempted, "confirmed": state == "ok", "changed": state == "ok",
+                "capabilities": ["tabZoomV1", "hostTabZoomV1", "relayTabZoomV1"], "factor": request["factor"]!,
+                "previousFactor": request["expectedFactor"]!, "requestedFactor": request["factor"]!,
+                "providerInstanceID": provider, "windowID": 1, "tabID": 2, "mode": "automatic",
+                "scope": "per-origin", "defaultZoomFactor": 1, "bindingExpiresAt": 12_500]
+            if successor, state == "ok" { reply["providerBinding"] = UUID().uuidString }
+            send(reply)
+        }
+        @MainActor private func send(_ fields: [String: Any]) {
+            onReply?(String(decoding: try! JSONSerialization.data(withJSONObject: fields), as: UTF8.self))
+        }
+    }
+    @MainActor private final class Effects {
+        // Chrome Zoom: whether the zoom target is Chrome (a proof exists), the inert Bridge and
+        // the tab-zoom client's timeouts, fired only when a test asks.
+        var chrome = false
+        let tabZoom = FixtureTabZoomTransport()
+        var zoomTimers: [@MainActor () -> Void] = []
         var buttons: [Int64] = []
         var cues: [String] = []
         var mediaPairs = 0
@@ -86,6 +127,11 @@ import XCTest
         owners.codexApplicationPID = { allowAudio ? 123 : nil }
         owners.receipts = journal
         owners.desktopCommands = DesktopCommands(environment: environment)
+        // Always inert: a model built here never posts a real tab-zoom request. — Claude Opus 5.5
+        owners.chromeTabZoom = ChromeTabZoom(transport: effects.tabZoom, now: { 10_000 },
+            schedule: { _, action in effects.zoomTimers.append(action); return {} },
+            frontmost: { effects.hasTarget ? effects.zoomPID : nil },
+            proof: { pid in effects.chrome && pid == effects.zoomPID ? TabZoomProof(pid: pid, launchedAt: 1, counters: [0, 0, 0, 0]) : nil })
         let model = GateModel(enableSpotifyControl: false, voice: native, feedback: feedback, repetitions: repetitions, owners: owners)
         model.openHome = { effects.homeShows += 1; effects.events.append("Home") }
         model.bringHomeForward = false
@@ -292,7 +338,7 @@ import XCTest
     // set of its exact zoom, so no key is sent, the receipt is failedBeforeDispatch and the
     // status says why. “N times” and bare Zoom keep their native steps. — Claude Opus 5.5
     func testZoomPercentSendsNothingWithoutSupportedReadback() async throws {
-        for (phrase, percent, direction) in [("Zoom in twenty", 20, "zoom in"), ("Zoom out 50 percent", 50, "zoom out")] {
+        for (phrase, percent, direction) in [("Zoom in twenty", 20, ZoomDirection.zoomIn), ("Zoom out 50 percent", 50, .zoomOut)] {
             let effects = Effects(), engine = RepeatedCommands()
             let model = try model(effects, repetitions: engine)
             let before = Set(try journalEntries().map(\.id))
@@ -302,7 +348,7 @@ import XCTest
             let claims = try journalEntries().filter { !before.contains($0.id) }
             XCTAssertEqual(claims.map(\.phase), [.failedBeforeDispatch], "\(phrase): one root, nothing sent")
             XCTAssertEqual(claims.first?.target, "\(percent)%")
-            XCTAssertEqual(model.desktopCommandStatus, "Can't read Fixture's zoom, so \(direction) \(percent)% wasn't sent.")
+            XCTAssertEqual(model.desktopCommandStatus, DesktopCommands.zoomExactUnsupported(.percent(direction, percent), app: "Fixture"))
             XCTAssertFalse(engine.hasPendingWork)
             await model.notificationReplies.shutdown()
         }
@@ -311,6 +357,178 @@ import XCTest
         XCTAssertTrue(model.commandFixtureFrame("Zoom in", reset: true, finalized: true))
         for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
         XCTAssertEqual(effects.zoomTargets, [117], "Bare Zoom in keeps one native step")
+        await model.notificationReplies.shutdown()
+    }
+
+    // OI-178/OI-186 (Chrome Zoom), through the real speech owner, scheduler, receipt and cue with
+    // an inert Bridge. Ethan's example: from 125%, “Zoom in twenty” is 150%. — Claude Opus 5.5
+    func testChromeZoomPercentSetsTheProportionalFactor() async throws {
+        let effects = Effects(), engine = RepeatedCommands()
+        effects.chrome = true
+        let model = try model(effects, repetitions: engine)
+        let before = Set(try journalEntries().map(\.id))
+        XCTAssertTrue(model.commandFixtureFrame("Zoom in twenty", reset: true, finalized: true))
+        for _ in 0..<20 where effects.tabZoom.inspects.isEmpty { await Task.yield() }
+        XCTAssertEqual(effects.tabZoom.inspects.count, 1, "one read of the actual zoom")
+        effects.tabZoom.replyInspect(factor: 1.25)
+        XCTAssertEqual(effects.tabZoom.sets.first?["factor"] as? Double, 1.5)
+        XCTAssertEqual(effects.tabZoom.sets.first?["expectedFactor"] as? Double, 1.25)
+        effects.tabZoom.replySet()
+        for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+        let claims = try journalEntries().filter { !before.contains($0.id) }
+        XCTAssertEqual(claims.map(\.phase), [.confirmed])
+        XCTAssertEqual(claims.first?.target, "20%")
+        XCTAssertEqual(model.desktopCommandStatus, ChromeZoomWording.confirmed(1.5, changed: true))
+        XCTAssertEqual(effects.zoomTargets, [], "never key presses for a percentage")
+        XCTAssertEqual(effects.cues.count, 1, "one cue")
+        await model.notificationReplies.shutdown()
+    }
+
+    // Streaming: “Zoom in” runs Chrome's own next step at once (100% → 110%); “twenty” then
+    // re-targets the SAME root from the original 100% (→ 120%, not 110% × 1.2), and “twenty
+    // five” corrects it (→ 125%), each with the confirmed successor and expectedFactor = the last
+    // confirmed factor. One receipt, one cue, no keys, no silence wait. — Claude Opus 5.5
+    func testChromeZoomStreamingNumberRetargetsFromTheOriginalFactor() async throws {
+        let effects = Effects(), engine = RepeatedCommands()
+        effects.chrome = true
+        let model = try model(effects, repetitions: engine)
+        let before = Set(try journalEntries().map(\.id))
+        XCTAssertTrue(model.commandFixtureFrame("Zoom in", reset: true))
+        for _ in 0..<20 where effects.tabZoom.inspects.isEmpty { await Task.yield() }
+        effects.tabZoom.replyInspect(factor: 1)
+        XCTAssertEqual(effects.tabZoom.sets.map { $0["factor"] as? Double }, [1.1])
+        effects.tabZoom.replySet()
+        let firstBinding = effects.tabZoom.sets[0]["providerBinding"] as? String
+        XCTAssertTrue(model.commandFixtureFrame("Zoom in twenty"))
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(effects.tabZoom.sets.map { $0["factor"] as? Double }, [1.1, 1.2])
+        XCTAssertEqual(effects.tabZoom.sets.last?["expectedFactor"] as? Double, 1.1)
+        XCTAssertNotEqual(effects.tabZoom.sets.last?["providerBinding"] as? String, firstBinding, "the successor, not the consumed binding")
+        effects.tabZoom.replySet()
+        XCTAssertTrue(model.commandFixtureFrame("Zoom in twenty five", finalized: true))
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(effects.tabZoom.sets.map { $0["factor"] as? Double }, [1.1, 1.2, 1.25])
+        effects.tabZoom.replySet()
+        for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+        XCTAssertEqual(effects.tabZoom.inspects.count, 1, "one inspection for the occurrence; never a fresh baseline")
+        let claims = try journalEntries().filter { !before.contains($0.id) }
+        XCTAssertEqual(claims.map(\.phase), [.confirmed], "one root")
+        XCTAssertEqual(effects.cues.count, 1, "one cue for the corrected command")
+        XCTAssertEqual(effects.zoomTargets, [])
+        await model.notificationReplies.shutdown()
+    }
+
+    // An uncertain or missing set reply is never retried and gives no authority for a revision.
+    func testChromeZoomMissingReplyIsUnknownAndNeverRetried() async throws {
+        let effects = Effects(), engine = RepeatedCommands()
+        effects.chrome = true
+        let model = try model(effects, repetitions: engine)
+        let before = Set(try journalEntries().map(\.id))
+        XCTAssertTrue(model.commandFixtureFrame("Zoom in twenty", reset: true))
+        for _ in 0..<20 where effects.tabZoom.inspects.isEmpty { await Task.yield() }
+        effects.tabZoom.replyInspect(factor: 1)
+        XCTAssertEqual(effects.tabZoom.sets.count, 1)
+        effects.zoomTimers.forEach { $0() }   // The set's reply never arrives.
+        XCTAssertTrue(model.commandFixtureFrame("Zoom in thirty", finalized: true))
+        for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+        XCTAssertEqual(effects.tabZoom.sets.count, 1, "no retry and no revision after an uncertain write")
+        XCTAssertEqual(try journalEntries().filter { !before.contains($0.id) }.map(\.phase), [.unknown])
+        XCTAssertEqual(effects.zoomTargets, [])
+        await model.notificationReplies.shutdown()
+    }
+
+    // The Bridge refuses before any write (manual zoom, input, navigation…): nothing changed.
+    func testChromeZoomRefusedBeforeWriteSendsNothingElse() async throws {
+        let effects = Effects(), engine = RepeatedCommands()
+        effects.chrome = true
+        let model = try model(effects, repetitions: engine)
+        let before = Set(try journalEntries().map(\.id))
+        XCTAssertTrue(model.commandFixtureFrame("Zoom out 50 percent", reset: true, finalized: true))
+        for _ in 0..<20 where effects.tabZoom.inspects.isEmpty { await Task.yield() }
+        effects.tabZoom.replyInspect(factor: 2)
+        XCTAssertEqual(effects.tabZoom.sets.first?["factor"] as? Double, 1)
+        effects.tabZoom.replySet(state: "rejected", attempted: false)
+        for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+        XCTAssertEqual(try journalEntries().filter { !before.contains($0.id) }.map(\.phase), [.failedBeforeDispatch])
+        XCTAssertEqual(model.desktopCommandStatus, ChromeZoomWording.refused)
+        XCTAssertEqual(effects.zoomTargets, [])
+        await model.notificationReplies.shutdown()
+    }
+
+    // Out of Chrome's 25–500% range: refused with the real number, never clamped, never written.
+    func testChromeZoomOutOfRangeIsRefusedWithoutAWrite() async throws {
+        let effects = Effects(), engine = RepeatedCommands()
+        effects.chrome = true
+        let model = try model(effects, repetitions: engine)
+        XCTAssertTrue(model.commandFixtureFrame("Zoom in four hundred", reset: true, finalized: true))
+        for _ in 0..<20 where effects.tabZoom.inspects.isEmpty { await Task.yield() }
+        effects.tabZoom.replyInspect(factor: 1.25)
+        for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+        XCTAssertEqual(effects.tabZoom.sets.count, 0)
+        XCTAssertEqual(model.desktopCommandStatus, ChromeZoomWording.outOfRange(625))
+        await model.notificationReplies.shutdown()
+    }
+
+    // Absolute “Set zoom N” (and its bare “Zoom N” spelling) is exactly N%, never relative. From
+    // 125%, “Set zoom one hundred fifty” is 150% with one receipt, one cue and no key presses;
+    // “Zoom twenty” is 20%, outside Chrome's 25–500%, so it is refused with that number and
+    // nothing is written (Ethan's own example). — Claude Opus 5.5
+    func testChromeSetZoomIsExactAndRefusesOutOfRange() async throws {
+        let effects = Effects(), engine = RepeatedCommands()
+        effects.chrome = true
+        let model = try model(effects, repetitions: engine)
+        let before = Set(try journalEntries().map(\.id))
+        XCTAssertTrue(model.commandFixtureFrame("Set zoom one hundred fifty", reset: true, finalized: true))
+        for _ in 0..<20 where effects.tabZoom.inspects.isEmpty { await Task.yield() }
+        XCTAssertEqual(effects.tabZoom.inspects.count, 1, "one read of the actual zoom")
+        effects.tabZoom.replyInspect(factor: 1.25)
+        XCTAssertEqual(effects.tabZoom.sets.map { $0["factor"] as? Double }, [1.5], "exactly 150%, not 125% × 1.5")
+        XCTAssertEqual(effects.tabZoom.sets.first?["expectedFactor"] as? Double, 1.25)
+        effects.tabZoom.replySet()
+        for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+        let claims = try journalEntries().filter { !before.contains($0.id) }
+        XCTAssertEqual(claims.map(\.phase), [.confirmed])
+        XCTAssertEqual(claims.first?.action, PhraseSlot.setZoomPhrase.rawValue)
+        XCTAssertEqual(claims.first?.target, "150%")
+        XCTAssertEqual(model.desktopCommandStatus, ChromeZoomWording.confirmed(1.5, changed: true))
+        XCTAssertEqual(effects.cues.count, 1, "one cue")
+
+        XCTAssertTrue(model.commandFixtureFrame("Zoom twenty", reset: true, finalized: true))
+        for _ in 0..<20 where effects.tabZoom.inspects.count < 2 { await Task.yield() }
+        if effects.tabZoom.inspects.count == 2 { effects.tabZoom.replyInspect(factor: 1.5) }
+        for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+        XCTAssertEqual(effects.tabZoom.sets.count, 1, "no write for 20%")
+        XCTAssertEqual(model.desktopCommandStatus, ChromeZoomWording.outOfRange(20))
+        XCTAssertEqual(effects.zoomTargets, [], "never key presses for an exact zoom")
+        await model.notificationReplies.shutdown()
+    }
+
+    // Without Bridge support (an older peer, or no reply) an unnumbered step still works with the
+    // normal shortcut; an exact amount refuses truthfully. After a silent Bridge, later steps use
+    // the shortcut at once. — Claude Opus 5.5
+    func testChromeZoomWithoutBridgeSupportKeepsUnnumberedStepsUseful() async throws {
+        let effects = Effects(), engine = RepeatedCommands()
+        effects.chrome = true
+        let model = try model(effects, repetitions: engine)
+        XCTAssertTrue(model.commandFixtureFrame("Zoom in", reset: true, finalized: true))
+        for _ in 0..<20 where effects.tabZoom.inspects.isEmpty { await Task.yield() }
+        XCTAssertEqual(effects.tabZoom.inspects.count, 1)
+        effects.tabZoom.replyInspect(factor: 1, capabilities: ["tabZoomV1", "hostTabZoomV1"])   // Partial upgrade.
+        for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+        XCTAssertEqual(effects.zoomTargets, [117], "one native step after the Bridge refused before any write")
+        XCTAssertEqual(effects.tabZoom.sets.count, 0)
+        XCTAssertTrue(model.commandFixtureFrame("Zoom out", reset: true, finalized: true))
+        for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+        XCTAssertEqual(effects.tabZoom.inspects.count, 1, "no second wait for an unsupported Bridge")
+        XCTAssertEqual(effects.zoomTargets, [117, 117])
+        XCTAssertTrue(model.commandFixtureFrame("Zoom in twenty", reset: true, finalized: true))
+        for _ in 0..<20 where effects.tabZoom.inspects.count < 2 { await Task.yield() }
+        XCTAssertEqual(effects.tabZoom.inspects.count, 2, "an exact amount still asks")
+        for _ in 0..<20 where effects.tabZoom.inspects.isEmpty { await Task.yield() }
+        effects.tabZoom.replyInspect(factor: 1, capabilities: ["tabZoomV1"])
+        for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+        XCTAssertEqual(model.desktopCommandStatus, ChromeZoomWording.unavailable(.percent(.zoomIn, 20)))
+        XCTAssertEqual(effects.zoomTargets, [117, 117], "never key presses for a percentage")
         await model.notificationReplies.shutdown()
     }
 

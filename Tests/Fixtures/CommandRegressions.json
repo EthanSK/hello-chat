@@ -75,6 +75,10 @@
     "setSpeedPhrase": [
       "value",
       "invalid"
+    ],
+    "setZoomPhrase": [
+      "value",
+      "invalid"
     ]
   },
   "cases": [
@@ -2909,6 +2913,37 @@
         "owner": "integration",
         "dispatch": [],
         "refusal": "not a Codex speed"
+      }
+    },
+    {
+      "id": "ZOOMSET-01",
+      "slot": "setZoomPhrase",
+      "polarity": "positive",
+      "text": "Set zoom to 150 percent",
+      "final": true,
+      "tags": [
+        "value"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "setZoomPhrase:150%"
+        ]
+      }
+    },
+    {
+      "id": "ZOOMSET-N1",
+      "slot": "setZoomPhrase",
+      "polarity": "negative",
+      "text": "Set zoom zero",
+      "final": true,
+      "tags": [
+        "invalid"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "refusal": "zero is not a zoom amount"
       }
     },
     {

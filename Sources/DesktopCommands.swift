@@ -203,19 +203,32 @@ struct DesktopCommandResult: Equatable {
     }
 
     var zoomTarget: pid_t? { environment.zoom.frontmost() }
-    // OI-178/OI-186 (Percentage Zoom). Every target is unsupported today: no app H Chat can reach
-    // has a supported read of its exact current zoom plus an exact set (see GateModel's
-    // requestZoomPercent). Nothing is sent. A future target needs both, read fresh per command,
-    // and must report the read-back value, never a computed one. — Claude Opus 5.5
+    // OI-178/OI-186 (Percentage Zoom). An exact amount needs a supported read of the target's
+    // current zoom plus an exact set. Only Google Chrome has one, through Agent Flow Bridge's
+    // tab-zoom protocol (ChromeTabZoom; GateModel routes Chrome there before reaching this).
+    // Every other target is refused truthfully, with nothing sent:
+    //   Codex window and in-app browser: private persisted value and private IPC only;
+    //   Safari: no zoom term in its scripting dictionary; other apps: no generic readback.
+    // Never N key presses for N percent, never a stored counter. — Claude Opus 5.5
     func zoomPercent(_ direction: ZoomDirection, percent: Int, pid: pid_t?) -> DesktopCommandResult {
+        zoomExactUnsupported(.percent(direction, percent), pid: pid)
+    }
+    func zoomExactUnsupported(_ request: ZoomRequest, pid: pid_t?, afterStep: Bool = false) -> DesktopCommandResult {
         // Name the app only while it is still the frozen target, through the injected ports
         // (no extra process lookup); otherwise say “the front app”.
         let name = pid != nil && environment.zoom.frontmost() == pid ? environment.frontmostName() : nil
-        return DesktopCommandResult(message: Self.zoomPercentUnsupported(direction, percent: percent, app: name),
-                                    diagnostic: "percent-unsupported")
+        let message = afterStep ? Self.zoomExactAfterStep(request, app: name) : Self.zoomExactUnsupported(request, app: name)
+        return DesktopCommandResult(message: message, diagnostic: "percent-unsupported")
     }
     static func zoomPercentUnsupported(_ direction: ZoomDirection, percent: Int, app: String?) -> String {
-        "Can't read \(app ?? "the front app")'s zoom, so \(direction.title) \(percent)% wasn't sent."
+        zoomExactUnsupported(.percent(direction, percent), app: app)
+    }
+    static func zoomExactUnsupported(_ request: ZoomRequest, app: String?) -> String {
+        "Can't read \(app ?? "the front app")'s zoom, so \(ChromeZoomWording.spoken(request)) wasn't sent."
+    }
+    // A number heard after one native step was already sent (“Zoom in”, then “twenty”).
+    static func zoomExactAfterStep(_ request: ZoomRequest, app: String?) -> String {
+        "Sent one zoom step to \(app ?? "the front app"), but can't read its zoom, so \(ChromeZoomWording.spoken(request)) wasn't sent."
     }
     func zoom(_ direction: ZoomDirection, expectedPID: pid_t? = nil, dispatched: () -> Void = {}) -> DesktopCommandResult {
         let target = environment.frontmostName() ?? "the front app"

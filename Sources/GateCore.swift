@@ -96,7 +96,10 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     case pauseVideoPhrase, playVideoPhrase, rewindVideoPhrase, rewindFivePhrase, rewindTenPhrase
     case pauseMusicPhrase, playMusicPhrase, spotifyVolumePhrase, outputVolumePhrase, youtubeVolumePhrase, nextTrackPhrase
     case callDotPhrase, hangUpDotPhrase
-    case switchAppPhrase, openAppPhrase, switchInputPhrase, zoomInPhrase, zoomOutPhrase, showVoicePhrase, backPhrase, forwardPhrase, setSpeedPhrase, showTranscriptionPhrase, codexWidthHalfPhrase, codexWidePhrase, showChatPhrase
+    // OI-178/OI-186 (Chrome Zoom): absolute “Set zoom N” follows Zoom out, so Home lists it directly
+    // below Zoom out (Home's Mac group follows this case order). Only its own position is new: every
+    // other slot keeps its relative order, saved key, sound and matching priority. — Claude Opus 5.5
+    case switchAppPhrase, openAppPhrase, switchInputPhrase, zoomInPhrase, zoomOutPhrase, setZoomPhrase, showVoicePhrase, backPhrase, forwardPhrase, setSpeedPhrase, showTranscriptionPhrase, codexWidthHalfPhrase, codexWidePhrase, showChatPhrase
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -128,6 +131,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .switchInputPhrase: return "Switch input phrase"
         case .zoomInPhrase: return "Zoom in phrase"
         case .zoomOutPhrase: return "Zoom out phrase"
+        case .setZoomPhrase: return "Set zoom phrase"
         case .showVoicePhrase: return "Show Voice phrase"
         case .showChatPhrase: return "Show chat phrase"
         case .showTranscriptionPhrase: return "Show live transcription phrase"
@@ -146,6 +150,8 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .spotifyVolumePhrase, .outputVolumePhrase, .youtubeVolumePhrase:
             return "Say a phrase followed by a volume from 0 to 100. \(Self.volumeChangeHelp)"
         case .setSpeedPhrase: return "Say a phrase followed by Standard, Fast or Ultrafast."
+        // Chrome's own zoom range (ChromeZoomMath.range); other apps refuse an exact amount. — Claude Opus 5.5
+        case .setZoomPhrase: return "Say a phrase followed by a zoom from 25 to 500 percent. Google Chrome only."
         case .showChatPhrase: return "Say a phrase followed by the chat’s name. An approximate name works when it has one clear match."
 
         default: return nil
@@ -186,6 +192,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .switchInputPhrase: return "Switch input"
         case .zoomInPhrase: return "Zoom in"
         case .zoomOutPhrase: return "Zoom out"
+        case .setZoomPhrase: return "Set zoom"
         case .showVoicePhrase: return "Show voice"
         case .showChatPhrase: return "Show chat"
         case .showTranscriptionPhrase: return "Show live transcription"
@@ -200,15 +207,19 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     // A rewind or volume amount is itself a number, so its repeat count needs an explicit “times”.
     // The scheduler's admission and the transcript's argument colour read this one rule (formerly
     // inline in GateModel.reserveSpeech; unchanged). — Claude Opus 5.5
-    var repeatCountRequiresTimes: Bool { isRewind || [.spotifyVolumePhrase, .outputVolumePhrase, .youtubeVolumePhrase].contains(self) }
+    // Set zoom joins them: its own amount is a number (“Set zoom 150”), so only “N times” repeats it.
+    // — Claude Opus 5.5
+    var repeatCountRequiresTimes: Bool { isRewind || [.spotifyVolumePhrase, .outputVolumePhrase, .youtubeVolumePhrase, .setZoomPhrase].contains(self) }
     // OI-178/OI-186 (Percentage Zoom): “Zoom in 20” means 20 percent, so only “N times” repeats
     // these commands; a bare number is the command's own percentage (ZoomPercent). — Claude Opus 5.5
     var bareNumberIsArgument: Bool { [.zoomInPhrase, .zoomOutPhrase].contains(self) }
     // Commands whose trigger is followed by a spoken argument (an app, title, value or rewind
     // duration). One list shared by GateModel's continuation forms and StandaloneWake's
     // same-owner collapse; formerly GateModel's local `argumentSlots`. — Claude Opus 5.5
+    // Set zoom's percentage is such a value: “Set zoom” alone is unfinished, never a command.
+    // — Claude Opus 5.5
     var takesSpokenArgument: Bool {
-        [.switchAppPhrase, .openAppPhrase, .showChatPhrase, .setSpeedPhrase,
+        [.switchAppPhrase, .openAppPhrase, .showChatPhrase, .setSpeedPhrase, .setZoomPhrase,
          .outputVolumePhrase, .spotifyVolumePhrase, .youtubeVolumePhrase, .rewindVideoPhrase].contains(self)
     }
     var settingsTitle: String {
@@ -224,7 +235,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     // Desktop phrases act on Mac apps and never reach Codex Voice either.
     var controlsDot: Bool { [.callDotPhrase, .hangUpDotPhrase].contains(self) }
     static let dotSlots = allCases.filter(\.controlsDot)
-    var controlsDesktop: Bool { [.switchAppPhrase, .openAppPhrase, .switchInputPhrase, .zoomInPhrase, .zoomOutPhrase, .showVoicePhrase, .outputVolumePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase].contains(self) }
+    var controlsDesktop: Bool { [.switchAppPhrase, .openAppPhrase, .switchInputPhrase, .zoomInPhrase, .zoomOutPhrase, .setZoomPhrase, .showVoicePhrase, .outputVolumePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase].contains(self) }
     // Ethan's later “Actually, no … above unsilence” replaces Silence-first: the pair
     // follows the microphone rows, preserving every other row's relative order. — GPT-6.1 Sol
     static let voiceSlots = allCases.filter { !$0.controlsVideo && !$0.controlsMusic && !$0.controlsDesktop && !$0.controlsDot }
@@ -339,6 +350,15 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
             .zoomInPhrase: ["Zoom in": ["Zoom inn", "Zoom it in"]],
             .zoomOutPhrase: ["Zoom out": ["Zoom it out", "Zoom back out"]],
             .setSpeedPhrase: ["Set speed": ["Set speed to", "Set the speed", "Set the speed to"]],
+            // OI-178/OI-186 (Chrome Zoom): Ethan's absolute “Zoom N” and “Set zoom N” forms, as stock
+            // spellings of the one Set zoom trigger (like Set speed's), so they share its sound,
+            // repeat choice and on/off switch, and a saved dictionary, deleted row or another
+            // action's exact phrase keeps precedence. A bare “Zoom” never takes “Zoom in”/“Zoom out”:
+            // the shared resolver gives a longer complete phrase the words it contains
+            // (DirectCommandSequence.resolve, “A longer complete target owns its prefix”), and the
+            // value parser needs a number right after the trigger, so “Zoom in 20” is never Set zoom.
+            // — Claude Opus 5.5
+            .setZoomPhrase: ["Set zoom": ["Set zoom to", "Set the zoom", "Set the zoom to"], "Zoom": ["Zoom to"]],
             .showVoicePhrase: ["Show voice": ["Show the voice chat", "Show voice chat", "Show Codex Voice",
                                               "Sho voice"]],
             .showTranscriptionPhrase: ["Show live transcription": ["Show the live transcription"]],
@@ -404,6 +424,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .switchInputPhrase: return .switchInput
         case .zoomInPhrase: return .zoomIn
         case .zoomOutPhrase: return .zoomOut
+        case .setZoomPhrase: return .setZoom
         case .showVoicePhrase: return .showVoice
         case .showChatPhrase: return .showChat
         case .showTranscriptionPhrase: return .showTranscription
@@ -421,6 +442,7 @@ enum CodexWidthPreset: String, CaseIterable {
 
 enum PhraseAction: String, CaseIterable {
     case wake, end, muteMicrophone, unmuteMicrophone, silenceSpeakers, unsilenceSpeakers, pauseVideo, playVideo, rewind, rewindFive, rewindTen, mediaPlayPause, spotifyVolume, outputVolume, youtubeVolume, nextTrack, back, forward, callDot, hangUpDot, app, switchInput, zoomIn, zoomOut, showVoice, setSpeed, showTranscription, codexWidth, showChat
+    case setZoom // OI-178/OI-186 absolute Chrome zoom (“Set zoom 150”). — Claude Opus 5.5
     case muteChat, unmuteChat // OI-187 combined microphone and speaker commands. — Claude Opus 5.5
     // Former “brackets Codex” scope stays on the microphone/speed rows. Ethan's
     // 28 November exact Voice titles already name call playback/start/end. — GPT-6.1 Sol
@@ -453,6 +475,7 @@ enum PhraseAction: String, CaseIterable {
         case .switchInput: return "Switch input"
         case .zoomIn: return "Zoom in"
         case .zoomOut: return "Zoom out"
+        case .setZoom: return "Set zoom"
         case .showVoice: return "Show Voice"
         case .showChat: return "Show chat"
         case .showTranscription: return "Show live transcription"
@@ -676,7 +699,10 @@ enum PhraseList {
             // custom primaries, deletions and microphone command separate.
             // — GPT-6.1 Sol
             ("speakerSpeakAgainPhrase20261206", [(.unsilencePhrase, ["Speak again"])]),
-            ("switchInputPhrases20261203", [(.switchInputPhrase, ["Switch input"])])
+            ("switchInputPhrases20261203", [(.switchInputPhrase, ["Switch input"])]),
+            // Both requested absolute forms are editable rows and work with spellings off.
+            // A later deleted row stays deleted; this is not a second phrase source. — GPT-6.1 Sol
+            ("setZoomShortPhrase20261209", [(.setZoomPhrase, ["Zoom"])])
         ]
         for batch in batches where !defaults.bool(forKey: batch.key) {
             let saved = defaults.object(forKey: defaultsKey)
@@ -1429,9 +1455,10 @@ struct PhrasePattern: Equatable {
         // Fixed Voice commands can precede another complete request in the same
         // recognizer update (Ethan's Start then Show live transcription). Only
         // prefixes with an unfinished argument stay excluded. — GPT-6.1 Sol
+        // Set zoom waits for its percentage like the other value prefixes. — Claude Opus 5.5
         return ![PhraseSlot.switchAppPhrase, .openAppPhrase, .showChatPhrase,
                  .spotifyVolumePhrase, .outputVolumePhrase, .youtubeVolumePhrase,
-                 .setSpeedPhrase].contains(slot)
+                 .setSpeedPhrase, .setZoomPhrase].contains(slot)
     }
     // Existing exact custom commands could already own these formerly unsupported durations.
     // Cache only derived recognition ownership, never a second editable phrase store. — GPT-6.1 Sol
@@ -1447,6 +1474,13 @@ struct PhrasePattern: Equatable {
     func reservingCustomVolumePhrases(_ phrases: [String]) -> Self {
         guard (slot == .youtubeVolumePhrase && PhraseList.key(text) == "videovolume")
             || (slot == .outputVolumePhrase && PhraseList.key(text) == "volume") else { return self }
+        return reservingCustomArguments(phrases, allowEmbeddedPrefix: true) { _, _ in true }
+    }
+    // The newly introduced absolute Zoom prefix must preserve existing saved scripts, just as
+    // the shorter Volume prefix does. Existing Zoom in/out owners retain their precedence.
+    // Found and fixed by GPT-6.1 Sol.
+    func reservingCustomZoomPhrases(_ phrases: [String]) -> Self {
+        guard slot == .setZoomPhrase else { return self }
         return reservingCustomArguments(phrases, allowEmbeddedPrefix: true) { _, _ in true }
     }
     private func reservingCustomArguments(_ phrases: [String], allowEmbeddedPrefix: Bool = false, accepts: ([String], (start: Int, end: Int)) -> Bool) -> Self {

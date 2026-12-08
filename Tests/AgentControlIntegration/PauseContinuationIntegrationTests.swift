@@ -110,6 +110,8 @@ import FluidAudio
                                                       ("Set volume plus", "ten", "outputVolumePhrase"),
                                                       ("YouTube volume plus", "ten", "youtubeVolumePhrase"),
                                                       ("Set speed", "fast", "setSpeedPhrase"),
+                                                      // OI-178/OI-186: Set zoom's amount after a pause. — Claude Opus 5.5
+                                                      ("Set zoom", "150", "setZoomPhrase"),
                                                       ("Open", "Safari", "app"),
                                                       ("Open app Fixture", "Editor", "app")] {
                             runs.removeAll()
@@ -117,6 +119,7 @@ import FluidAudio
                             XCTAssertEqual(runs.map(\.0), [action], "Native EOU before \(right), gap\(gap), \(mode), \(backend.rawValue)")
                             if action.hasSuffix("VolumePhrase") { XCTAssertEqual(runs.first?.1, "relative:10") }
                             if action == "setSpeedPhrase" { XCTAssertEqual(runs.first?.1, "fast") }
+                            if action == "setZoomPhrase" { XCTAssertEqual(runs.first?.1, "150%") }
                         }
                     }
                 }
@@ -876,6 +879,8 @@ import FluidAudio
                 case .switchAppPhrase, .openAppPhrase: text += " Fixture Editor"; action = "app"
                 case .spotifyVolumePhrase, .outputVolumePhrase, .youtubeVolumePhrase: text += " plus ten"
                 case .setSpeedPhrase: text += " fast"
+                // Set zoom alone is unfinished; its amount completes it. — Claude Opus 5.5
+                case .setZoomPhrase: text += " 150"
                 case .showChatPhrase: text += " project notes"
                 default: break
                 }
