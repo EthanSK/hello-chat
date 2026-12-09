@@ -17,10 +17,18 @@ import Foundation
         core.audioStarted(at: 10)
         return core
     }
+    static func typing() -> NotificationReplyCore {
+        var value = announcing()
+        value.audioEnded(at: 10.5, completed: true, now: 10.5)
+        check(value.beginTyping(now: 11), "Typed fixture starts through the real admission")
+        check(value.updateTypedText("Keep this typed draft"), "Typed fixture owns its separate draft")
+        return value
+    }
     static func assertNoStop(_ core: NotificationReplyCore, _ name: String) {
         check(core.reason != "user-stop-speaking" && !core.canDispatch, name)
     }
     static func main() {
+        navigationChecks()
         let command = recognition("Shut up", [11, 11.2])
         var core = announcing(); core.observe(command, now: 11.4)
         check(core.phase == .cancelled && core.reason == "user-stop-speaking", "Stable command stops the negotiated current announcement")
@@ -178,6 +186,154 @@ import Foundation
             check(core.phase == .unavailable && core.reason == "command-spellings-conflict" && !core.canDispatch && core.acceptedControls.isEmpty,
                   "A saved send/discard collision can neither send nor dismiss")
         }
+        typedDismissalContextChecks()
+        typedUncertainDismissalChecks()
         print("Notification speech stop: \(checks) pure checks passed; no microphone, audio, app or delivery.")
     }
+
+    // Typed text remains user-owned while the same listener checks dismissal.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    static func typedDismissalContextChecks() {
+        for phrase in ["Shut up", "Go away"] {
+            var core = typing()
+            let typedRevision = core.textRevision
+            for index in 0..<300 {
+                let now = 12 + Double(index) * 3
+                core.ownerSeen(at: now)
+                core.observe(recognition("room speech", [now - 0.4, now - 0.2]), now: now)
+            }
+            check(core.phase == .composing && core.draftText == "Keep this typed draft", "Ordinary speech beyond 256 batches cannot erase a typed draft")
+            check(core.textRevision == typedRevision, "Room speech cannot republish an unchanged typed editor")
+            core.ownerSeen(at: 912)
+            core.observe(recognition(phrase, [912.1, 912.3]), now: 912.5)
+            check(core.reason == "user-dismissed" && core.draftText.isEmpty && !core.canDispatch, "A real dismissal still works after long typed ownership")
+        }
+
+        let ordinary = String(repeating: "room ", count: 7_000)
+        var core = typing()
+        let longPrefix = ordinary + "Go"
+        let prefixTimes = (0..<7_001).map { 12 + Double($0) * 0.001 }
+        core.ownerSeen(at: 20)
+        core.observe(recognition(longPrefix, prefixTimes), now: 20)
+        check(core.phase == .composing && core.draftText == "Keep this typed draft", "One ordinary recognition over 32 KiB cannot consume the typed-draft allowance")
+        core.observe(recognition("away", [19.4]), now: 20.2)
+        check(core.reason == "user-dismissed", "A dismissal prefix at the large-frame edge still joins the next batch")
+
+        let batch = UUID(), text = ordinary + "Go away"
+        let times = (0..<7_002).map { 12 + Double($0) * 0.001 }
+        core = typing(); core.ownerSeen(at: 20)
+        core.observe(recognition(text, times, stable: 7_000, batch: batch), now: 20)
+        check(core.phase == .composing && core.finalizeThrough != nil, "A pending dismissal keeps native-final confirmation after old context is trimmed")
+        core.observe(recognition(text, times, batch: batch), now: 20.2)
+        check(core.reason == "user-dismissed", "The exact unchanged timed candidate confirms after trimming")
+
+        core = typing(); core.ownerSeen(at: 20)
+        core.observe(recognition(text, times, stable: 7_000, batch: batch), now: 20)
+        core.observe(recognition(ordinary + "Go tomorrow", times, stable: 7_000, batch: batch), now: 20.2)
+        check(core.phase == .composing && core.draftText == "Keep this typed draft", "A revised pending dismissal cannot discard the typed draft")
+        core.observe(recognition(text, times, batch: batch), now: 20.3)
+        check(core.phase == .composing, "A rejected old timed candidate cannot revive on a later callback")
+        core.observe(recognition("Go away", [20.4, 20.6]), now: 20.8)
+        check(core.reason == "user-dismissed", "A genuinely new timed dismissal remains available")
+
+        core = typing(); core.ownerSeen(at: 20)
+        core.observe(recognition(ordinary + "Go.", prefixTimes), now: 20)
+        core.observe(recognition("away", [19.4]), now: 20.2)
+        check(core.phase == .composing && core.draftText == "Keep this typed draft", "Trimming retains the real cross-batch sentence break")
+        core.observe(recognition("Shut up", [20.4, 20.6]), now: 20.8)
+        check(core.reason == "user-dismissed", "A later complete dismissal is unaffected by the earlier sentence")
+
+        core = typing()
+        check(!core.updateTypedText(String(repeating: "x", count: 32_769)) && core.draftText == "Keep this typed draft", "The separate typed size limit still rejects oversized edits without deleting the draft")
+        core.tick(now: 21)
+        check(core.reason == "owner-lost", "Actual owner expiry remains a cancellation")
+
+        core = announcing(); core.audioEnded(at: 10.5, completed: true, now: 10.5)
+        core.observe(recognition("Reply my draft", [11, 11.2, 11.4]), now: 11.6)
+        for index in 0..<257 {
+            let now = 12 + Double(index) * 0.2
+            core.ownerSeen(at: now)
+            core.observe(recognition("room speech", [now - 0.15, now - 0.03]), now: now)
+        }
+        check(core.reason == "reply-size-limit" && !core.canDispatch, "Spoken reply history retains its existing finite size limit")
+    }
+
+    // Refuse uncertain spoken dismissal without borrowing ownership of the
+    // keyboard draft. Real app/owner cancellation remains separate.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    static func typedUncertainDismissalChecks() {
+        let malformed = NotificationReplyCore.Recognition(batch: UUID(), text: "room speech",
+            words: [.init(text: "room", start: 12, end: 12.1)], stableWords: 1)
+        var core = typing()
+        let typedRevision = core.textRevision
+        core.observe(malformed, now: 12.5)
+        check(core.phase == .composing && core.draftText == "Keep this typed draft", "Malformed microphone metadata cannot erase a keyboard draft")
+        check(core.finalizeThrough == nil && core.textRevision == typedRevision && !core.canDispatch, "Uncertain dismissal grants no action or editor revision")
+        core.observe(recognition("Shut up", [12, 12.2]), now: 12.7)
+        check(core.phase == .composing, "A pre-refusal timed command cannot revive unknown context")
+        core.observe(recognition("Shut up", [13, 13.2]), now: 13.4)
+        check(core.reason == "user-dismissed", "Fresh confirmed dismissal still works after malformed metadata")
+
+        let pending = UUID()
+        core = typing()
+        core.observe(recognition("Go away", [12, 12.2], stable: 0, batch: pending), now: 12.4)
+        core.observe(malformed, now: 12.6)
+        core.observe(recognition("Go away", [12, 12.2], batch: pending), now: 12.8)
+        check(core.phase == .composing && core.finalizeThrough == nil && core.draftText == "Keep this typed draft", "A pending control retired on uncertainty cannot later discard the draft")
+        core.observe(recognition("Go away", [13, 13.2]), now: 13.4)
+        check(core.reason == "user-dismissed", "New words can confirm a genuinely later dismissal")
+
+        let batch = UUID()
+        core = typing()
+        core.observe(recognition("room speech", [12, 12.2], batch: batch), now: 12.4)
+        core.observe(recognition("other speech", [12, 12.2], batch: batch), now: 12.6)
+        check(core.phase == .composing && core.draftText == "Keep this typed draft", "Changed stable room words retire only spoken control proof")
+        core.observe(recognition("Go away", [13, 13.2]), now: 13.4)
+        check(core.reason == "user-dismissed", "Native-proof refusal cannot disable later valid dismissal")
+
+        core = typing()
+        core.observe(.init(batch: UUID(), text: "room", words: [.init(text: "room", start: .nan, end: 12.1)], stableWords: 1), now: 12.5)
+        check(core.phase == .composing && core.draftText == "Keep this typed draft", "Nonfinite native timing is refused without modifying typed ownership")
+        core = typing(); core.observe(malformed, now: 21)
+        check(core.reason == "owner-lost" && core.draftText.isEmpty, "Refusing a microphone result cannot bypass a genuinely expired owner")
+        for reason in ["voiceActive", "originStale", "desktopUnavailable"] {
+            core = typing(); core.cancel(reason); core.observe(malformed, now: 12.5)
+            check(core.phase == .cancelled && core.reason == reason && core.draftText.isEmpty && !core.canDispatch, "Uncertainty cannot revive a real app cancellation: \(reason)")
+        }
+
+        core = announcing(); core.observe(malformed, now: 12.5)
+        check(core.reason == "recognition-timing-unavailable", "The original non-typed malformed-recognition cancellation remains")
+        core = announcing()
+        core.observe(recognition("room speech", [12, 12.2], batch: batch), now: 12.4)
+        core.observe(recognition("other speech", [12, 12.2], batch: batch), now: 12.6)
+        check(core.reason == "finalized-recognition-changed", "The original non-typed stable-word guard remains")
+    }
+    static func navigationChecks() {
+        for phrase in ["Show notification chat", "Go to notification chat"] {
+            var core = announcing()
+            var approved = false, attempts = 0
+            core.approveSpokenControl = { candidate in
+                if candidate.control == .openChat { attempts += 1; return approved }
+                return true
+            }
+            let words = phrase.split(separator: " ")
+            let update = recognition(phrase, words.indices.map { 11 + Double($0) * 0.15 })
+            core.observe(update, now: 12)
+            check(core.openChatRequests == 0 && core.phase == .announcing, "Pending verdict has no navigation effect")
+            approved = true; core.tick(now: 12.1)
+            check(core.openChatRequests == 1 && !core.canDispatch && core.phase == .announcing, "Approved navigation preserves the speaking owner")
+            core.tick(now: 12.2)
+            check(core.openChatRequests == 1 && attempts >= 2, "The same occurrence is not replayed after verification")
+            core = typing(); core.observe(update, now: 12)
+            check(core.openChatRequests == 1 && core.draftText == "Keep this typed draft" && core.phase == .composing, "Navigation leaves typed Reply open and unchanged")
+        }
+        var core = announcing(); core.audioEnded(at: 10.5, completed: true, now: 10.5)
+        core.observe(recognition("Reply Hello, WORLD! Show notification chat", [11,11.1,11.2,11.3,11.4,11.5]), now: 11.8)
+        check(core.phase == .composing && core.openChatRequests == 1 && core.draftText == "Hello, WORLD!", "Spoken navigation removes only its own words, preserving draft case and punctuation")
+        core = typing()
+        core.observe(.init(batch: UUID(), text: "bad", words: [], stableWords: 0), now: 12)
+        core.observe(recognition("Show notification chat", [11,11.2,11.4]), now: 12.5)
+        check(core.openChatRequests == 0 && core.phase == .composing, "Uncertain typed context cannot revive an older navigation")
+    }
+
 }

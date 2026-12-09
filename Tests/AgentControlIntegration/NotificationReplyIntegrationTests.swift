@@ -306,6 +306,7 @@ import SwiftUI
         coordinator.compositionVideo = ReplyVideo()
         coordinator.settings.enabled = true
         let clock = Clock(), calls = Calls(), relays = Relays()
+        coordinator.physicalInputCounters = { [] }
         coordinator.clock = { clock.time }; coordinator.wallClock = { clock.wallBase + clock.time }
         coordinator.currentReadiness = { .ready }
         coordinator.captureOrigin = { _, _, _ in origin }
@@ -2383,6 +2384,52 @@ import SwiftUI
                   actualExecutable: executable, launched: launched, terminated: false)
         }
         return (bundle, tool, executable, launched)
+    }
+    func testSpokenNavigationAndDecisionsShareTheOriginalNotificationOwner() async throws {
+        for scenario in ["allowed", "negative", "input-changed", "expired"] {
+            let intended = scenario != "negative", shouldOpen = scenario == "allowed"
+            let f = try fixture(), event = UUID(), m = f.coordinator
+            var inputEpoch: [UInt32] = [0]
+            m.physicalInputCounters = { inputEpoch }
+            _ = try bindOpenChatDesktop(f)
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: "NotificationDecision." + UUID().uuidString))
+            var requests: [URLRequest] = []
+            m.commandVerification = CommandVerification(preferences: defaults,
+                credentials: .init(read: { "sk-inert-native-fixture-never-networked" }, save: { _ in }),
+                client: .init(send: { request in
+                    requests.append(request)
+                    let response = Data("{\"answers\":[{\"name\":\"intended_command\",\"type\":\"predicate\",\"probability\":\(intended ? 0.99 : 0.01)}],\"usage\":{\"input_tokens\":100}}".utf8)
+                    return (response, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                }))
+            var opened: [UUID] = [], controls: [NotificationReplyControl] = []
+            m.openOrigin = { _, thread in opened.append(thread); return true }
+            m.acceptedControl = { control, _ in controls.append(control) }
+            _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "", spokenText: "Fixture notification.", manualFinish: true, stopSpeaking: true)
+            f.clock.time = 100.1
+            _ = try m.audioStarted(event: event, instance: m.instance, uptime: 100.1, wall: f.clock.wallBase + 100.1)
+            f.clock.time = 101
+            var adapter = NotificationReplySpeech()
+            let times = [(word: "show", start: 0.2, end: 0.3), (word: "notification", start: 0.3, end: 0.4), (word: "chat", start: 0.4, end: 0.5)]
+            let frame = try XCTUnwrap(adapter.observe(text: "Show notification chat", timings: times, inputTime: 0.7,
+                capturedAt: 101, finalWords: 3, ended: true))
+            m.recognized(frame)
+            if scenario == "input-changed" { inputEpoch = [1] }
+            if scenario == "expired" { f.clock.time += 30 }
+            for _ in 0..<1000 where requests.isEmpty || (shouldOpen && opened.isEmpty) { await Task.yield() }
+            XCTAssertEqual(requests.count, 1)
+            XCTAssertEqual(opened, shouldOpen ? [f.origin.thread] : [], scenario)
+            XCTAssertEqual(controls, shouldOpen ? [.openChat] : [], scenario)
+            let body = try JSONSerialization.jsonObject(with: XCTUnwrap(requests.first?.httpBody)) as! [String: Any]
+            let inputs = body["input"] as! [[String: Any]], parts = inputs[0]["content"] as! [[String: Any]]
+            let payload = parts[0]["data"] as! [String: Any], words = payload["words"] as! [[String: Any]]
+            XCTAssertEqual(words[0]["start"] as? Double, 0.2, "JSON retains exact provider time, never capture offset")
+            XCTAssertEqual(payload["candidate"] as? String, "Show notification chat")
+            let state = try m.status(event: event, instance: m.instance)
+            if scenario != "expired" { XCTAssertEqual(state["phase"] as? String, "announcing") }
+            XCTAssertEqual(f.calls.count, 0, "Navigation and a verdict cannot submit a reply")
+            await m.shutdown()
+            try? FileManager.default.removeItem(at: f.root)
+        }
     }
     func testOpenChatUsesRenderedEventWithoutChangingTypedDraft() async throws {
         let f = try fixture(), event = UUID(), m = f.coordinator

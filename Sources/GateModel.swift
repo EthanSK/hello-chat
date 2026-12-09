@@ -406,6 +406,7 @@ struct CommandFixtureDependencies {
     var accessibilityTrusted: () -> Bool
     var physicalInputCounters: () -> [UInt32]
     var desktopCommands: DesktopCommands
+    var commandVerification: CommandVerification? = nil
 }
 
 extension GateModel {
@@ -430,6 +431,7 @@ extension GateModel {
         owners.accessibilityTrusted = dependencies.accessibilityTrusted
         owners.physicalInputCounters = dependencies.physicalInputCounters
         owners.desktopCommands = dependencies.desktopCommands
+        owners.commandVerification = dependencies.commandVerification ?? CommandVerification(credentials: .absent)
         owners.commandFixture = construction
         return GateModel(enableSpotifyControl: false, voice: construction.execution.fixtureVoice ?? dependencies.voice, speechModels: dependencies.speechModels,
             videoBridge: dependencies.videoBridge, listeningAccess: dependencies.listeningAccess,
@@ -925,6 +927,7 @@ extension GateModel {
     // discount, cached wait or new deadline is introduced. — GPT-6.1 Sol
     private func acceptedFinalizationWait(_ action: String, range: Range<Int>) -> Double {
         if action == "speakerOutput" { return speakerOutputDetector.finalizationWait(over: range) }
+        if action == "notificationOpenChat" { return notificationChatDetector.finalizationWait(over: range) }
         if let audio = VoiceAudioPhrase(rawValue: action) {
             return audioPhraseDetectors[audio]?.finalizationWait(over: range) ?? 0
         }
@@ -1121,6 +1124,13 @@ extension GateModel {
                         }
                         guard let verificationInput else { refuse(.verificationTimesMissing); return }
                         guard self.repetitions.shouldRun(step) else { refuse(.admissionExpired); return }
+                        let current = { !self.quitting && self.enabled && self.detectionRunning && !self.notificationReplies.interceptsSpeech
+                            && self.commandVerification.revision == verificationRevision
+                            && self.phraseConfiguration == verificationPhrases
+                            && self.transcriptBatchID == verificationDocument && self.receiptSession == verificationSession
+                            && self.commandContext.text.hasPrefix(verificationPrefix)
+                            && !self.commandAvailability.disabledIDs.contains(command) }
+                        guard current() else { refuse(.verificationChanged); return }
                         let timeout = self.repetitions.dispatchDeadline(for: step).map { $0 - Diagnostics.now } ?? 5
                         let started = Diagnostics.now
                         do {
@@ -1128,12 +1138,7 @@ extension GateModel {
                             Diagnostics.shared.record("command.verification", numbers: ["duration_ms": (Diagnostics.now - started) * 1000,
                                 "input_tokens": Double(result.inputTokens), "cached_tokens": Double(result.cachedTokens)],
                                 info: ["action": action, "intended": String(result.intended)])
-                            guard !self.quitting, self.enabled, self.detectionRunning, !self.notificationReplies.interceptsSpeech,
-                                  self.commandVerification.revision == verificationRevision,
-                                  self.phraseConfiguration == verificationPhrases,
-                                  self.transcriptBatchID == verificationDocument, self.receiptSession == verificationSession,
-                                  self.commandContext.text.hasPrefix(verificationPrefix),
-                                  !self.commandAvailability.disabledIDs.contains(command) else { refuse(.verificationChanged); return }
+                            guard current() else { refuse(.verificationChanged); return }
                             guard self.repetitions.shouldRun(step) else { refuse(.admissionExpired); return }
                             guard result.intended else { refuse(.notIntended); return }
                             execute(step, true)
@@ -1726,6 +1731,15 @@ extension GateModel {
     @Published private(set) var speakerOutputStatus: String?
     private var showVoiceDetector = StandaloneWake()
     private var showTranscriptionDetector = StandaloneWake()
+    private var notificationChatDetector = StandaloneWake()
+    private var notificationChatPatterns: [PhrasePattern] {
+        guard notificationReplies.settings.enabled else { return [] }
+        return notificationReplies.commandForms().openChatForms.filter { words in
+            !customLiteralPhrases.contains { PhraseMatcher.words($0) == words }
+        }.map {
+            PhrasePattern(text: $0.joined(separator: " "), similar: false, targetOwner: "notificationOpenChat")
+        }
+    }
     private var switchInputDetector = StandaloneWake()
     @Published var switchInputPhrase = PhraseSlot.switchInputPhrase.savedValue() {
         didSet { UserDefaults.standard.set(switchInputPhrase, forKey: PhraseSlot.switchInputPhrase.rawValue); updatePhrases() }
@@ -1816,6 +1830,19 @@ extension GateModel {
         let requested = revealLiveTranscription()
         finishCommand(receipt, requested ? .submitted : .failedBeforeDispatch,
                       detail: requested ? "Requested H Chat at Live transcription." : "Open H Chat from the menu bar, then try again.")
+    }
+    private func requestNotificationChat(event: UUID?, input: [UInt32]?, receipt: UUID) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let valid = { !self.quitting && self.enabled && self.notificationReplies.settings.enabled
+                && self.repetitions.shouldRun(receipt) && self.notificationReplies.presentedChatEvent == event
+                && input == self.readPhysicalInputCounters() }
+            guard let event, valid() else { self.finishCommand(receipt, .failedBeforeDispatch); return }
+            let opened = await self.notificationReplies.openPresentedOrigin(event: event, valid: valid,
+                started: { self.transferSpeech(receipt) })
+            self.finishCommand(receipt, opened ? .confirmed : .unknown,
+                detail: opened ? "Opened the notification's original chat." : "Notification chat wasn't opened.")
+        }
     }
     // A named request carries its entry's private ID. The bare phrase keeps the 3 December
     // destination. Both use the same guarded selector and readback. — Claude Opus 5.5
@@ -2280,7 +2307,7 @@ extension GateModel {
         (configuredPatterns[.showTranscriptionPhrase] ?? []).contains { customOwnsNewStockPhrase($0, slot: .showTranscriptionPhrase) }
     }
     var phrasePatterns: [PhrasePattern] {
-        PhraseSlot.allCases.flatMap { patterns(for: $0) } + activeSwitchInputCommands.map(\.pattern) + activeSpeakerCommands.map(\.pattern)
+        PhraseSlot.allCases.flatMap { patterns(for: $0) } + activeSwitchInputCommands.map(\.pattern) + activeSpeakerCommands.map(\.pattern) + notificationChatPatterns
     }
     // Every phrase for an audio action, with the section that owns it, so the cue follows the match.
     private func patterns(for action: VoiceAudioPhrase) -> [(slot: PhraseSlot, pattern: PhrasePattern)] {
@@ -2530,6 +2557,7 @@ extension GateModel {
         self.dock = owners.dock ?? DockMonitor()
         self.desktopSession = owners.desktopSession ?? DesktopSessionMonitor()
         self.notificationReplies = owners.notificationReplies ?? NotificationReplyCoordinator()
+        self.notificationReplies.commandVerification = self.commandVerification
         self.notificationHUD = owners.notificationHUD ?? NotificationReplyHUD()
         self.readDesktopState = owners.desktopState ?? { DesktopSessionState.current }
         self.readCodexApplicationPID = owners.codexApplicationPID ?? { VoiceBridge.currentApplication()?.processIdentifier }
@@ -2775,12 +2803,17 @@ extension GateModel {
                          endReplySpellings: self.phraseDictionaries[NotificationReplyCore.Commands.endReplySpellingKey],
                          cancelReplySpellings: self.phraseDictionaries[NotificationReplyCore.Commands.cancelReplySpellingKey],
                          stopSpeakingSpellings: self.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey],
-                         alternateSpellings: self.similarPhrases)
+                         alternateSpellings: self.similarPhrases,
+                         openChatSpellings: self.phraseDictionaries[NotificationReplyCore.Commands.openChatSpellingKey])
         }
+        var notificationCommandsEnabled = notificationReplies.settings.enabled
         let notificationSettingsChanged = notificationReplies.settings.changed
         notificationReplies.settings.changed = { [weak self] in
             notificationSettingsChanged?()
-            self?.updateRecognitionWordHints()
+            if let self, notificationCommandsEnabled != self.notificationReplies.settings.enabled {
+                notificationCommandsEnabled = self.notificationReplies.settings.enabled
+                self.updatePhrases()
+            } else { self?.updateRecognitionWordHints() }
         }
         notificationReplies.resetRecognition = { [weak self] in
             guard let self else { return }
@@ -2843,7 +2876,10 @@ extension GateModel {
             guard let self, self.notificationReplies.controlAttempt(event: attempt.event, control: attempt.control)?.id == attempt.id else { return }
             let result: String
             let detail: String
-            if attempt.control == .stop || attempt.control == .cancel {
+            if attempt.control == .openChat {
+                result = released == true ? "Confirmed" : "Result unconfirmed"
+                detail = result
+            } else if attempt.control == .stop || attempt.control == .cancel {
                 result = released.map { $0 ? "Confirmed" : "Result unconfirmed" } ?? "Running"
                 detail = released == nil ? NotificationReplyHUDContent.statusTitle(phase, reason: reason) : result
             } else {
@@ -3991,6 +4027,7 @@ extension GateModel {
         nextTrackDetector.reset(); historyDetectors.reset()
         showVoiceDetector.reset()
         showTranscriptionDetector.reset()
+        notificationChatDetector.reset()
         switchInputDetector.reset()
         switchInputNamedDetector.reset()
         showChatDetector.reset()
@@ -4029,7 +4066,7 @@ extension GateModel {
             patterns(for: slot).map { ($0, slot.takesSpokenArgument, false, [.switchAppPhrase, .openAppPhrase, .showChatPhrase].contains(slot),
                                       ValueArgumentContinuation.predicate(for: slot)) }
         } + (activeSpeakerCommands + activeSwitchInputCommands).map { ($0.pattern, false, true, false, nil as ((ArraySlice<String>) -> Bool)?) }
-        continuationForms = commands.flatMap { pattern, takesArgument, preservesDevicePause, ownsArgument, argument in
+        continuationForms = notificationChatPatterns.map { .init(words: PhraseMatcher.words($0.text), takesArgument: false, owner: $0.ownerKey) } + commands.flatMap { pattern, takesArgument, preservesDevicePause, ownsArgument, argument in
             let spellings = PhraseMatcher.knownSpellings(for: pattern.text, similar: pattern.similar, ending: pattern.ending,
                 dictionaries: pattern.dictionaries)
             let saved = pattern.similar ? pattern.dictionaries[PhraseList.key(pattern.text)] ?? [] : []
@@ -4043,7 +4080,7 @@ extension GateModel {
         if cancelPendingApps { cancelAppCommands() }
         listener.contextualPhrases = PhraseSlot.allCases.flatMap { patterns(for: $0).map(\.text) } + activeSpeakerCommands.map { $0.pattern.text }
             + activeSwitchInputCommands.map { $0.pattern.text }
-            + [NotificationReplyCore.Commands.replyPhrase, NotificationReplyCore.Commands.endReplyPhrase, NotificationReplyCore.Commands.cancelReplyPhrase, NotificationReplyCore.Commands.stopSpeakingPhrase]
+            + [NotificationReplyCore.Commands.replyPhrase, NotificationReplyCore.Commands.endReplyPhrase, NotificationReplyCore.Commands.cancelReplyPhrase, NotificationReplyCore.Commands.stopSpeakingPhrase, NotificationReplyCore.Commands.openChatPhrase]
         updateRecognitionWordHints()
         endPhrase.reset()
         standaloneWake.reset()
@@ -4067,7 +4104,7 @@ extension GateModel {
         }
         let notificationPhrases = notificationReplies.settings.enabled
             ? [NotificationReplyCore.Commands.replyPhrase, NotificationReplyCore.Commands.endReplyPhrase,
-               NotificationReplyCore.Commands.cancelReplyPhrase, NotificationReplyCore.Commands.stopSpeakingPhrase] : []
+               NotificationReplyCore.Commands.cancelReplyPhrase, NotificationReplyCore.Commands.stopSpeakingPhrase, NotificationReplyCore.Commands.openChatPhrase] : []
         listener.recognitionWordHints = RecognitionWordHints.phrases(configuration: phraseConfiguration,
             enabledSlots: Set(PhraseSlot.allCases.filter { commandAvailability.isEnabled($0) }),
             speakerPrefix: activeSpeakerCommands.isEmpty ? nil : SpeakerOutputSettings.lines(speakerOutputSettings.prefixes).first,
@@ -4878,6 +4915,7 @@ extension GateModel {
         historyDetectors.audio(level: level, seconds: seconds, at: audioTime)
         showVoiceDetector.audio(level: level, seconds: seconds, at: audioTime)
         showTranscriptionDetector.audio(level: level, seconds: seconds, at: audioTime)
+        notificationChatDetector.audio(level: level, seconds: seconds, at: audioTime)
         switchInputDetector.audio(level: level, seconds: seconds, at: audioTime)
         switchInputNamedDetector.audio(level: level, seconds: seconds, at: audioTime)
         showChatDetector.audio(level: level, seconds: seconds, at: audioTime)
@@ -5023,6 +5061,7 @@ extension GateModel {
         historyDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         showVoiceDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         showTranscriptionDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
+        notificationChatDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         switchInputDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         switchInputNamedDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         spotifyVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
@@ -5137,6 +5176,7 @@ extension GateModel {
             historyDetectors.cancelPending(aliases: historyPatterns, endPatterns: endPatterns)
             showVoiceDetector.cancelPending(patterns: patterns(for: .showVoicePhrase), endPatterns: endPatterns)
             showTranscriptionDetector.cancelPending(patterns: patterns(for: .showTranscriptionPhrase), endPatterns: endPatterns)
+            notificationChatDetector.cancelPending(patterns: notificationChatPatterns, endPatterns: endPatterns)
             switchInputDetector.cancelPending(patterns: patterns(for: .switchInputPhrase), endPatterns: endPatterns)
             switchInputNamedDetector.cancelPending(patterns: activeSwitchInputCommands.map(\.pattern), endPatterns: endPatterns)
             spotifyVolumeDetector.cancelPending(prefixes: patterns(for: .spotifyVolumePhrase), endPatterns: endPatterns)
@@ -5422,6 +5462,27 @@ extension GateModel {
                   requestLiveTranscription(receipt: id)
                 }
               }
+            }
+        }
+        let notificationPatterns = notificationChatPatterns
+        if let first = notificationPatterns.first,
+           notificationChatDetector.poll(at: Diagnostics.now, phrase: first.text, similar: false,
+             patterns: notificationPatterns, directOnly: true, collectOccurrences: true, utteranceEnded: utteranceEnded) {
+            for occurrence in notificationChatDetector.occurrences {
+                let words = occurrence.words
+                // Freeze the actual panel owner before any inference. A newer notification must
+                // never become the destination of this older request. — GPT-6.1 Sol
+                let event = notificationReplies.presentedChatEvent
+                var input: [UInt32]?
+                starts.add(covering: words) { [self] in
+                    if let id = reserveSpeech("notificationOpenChat", target: event?.uuidString ?? "", range: words,
+                        revisionCheck: { [weak self] in self?.notificationChatDetector.permitsFixedRepeat(in: $0) == true },
+                        cue: .dedicated(.notificationChat), startsAtOwner: true,
+                        onAccepted: { _ in input = readPhysicalInputCounters() },
+                        repeatAction: { [weak self] id in self?.requestNotificationChat(event: event, input: input, receipt: id) }) {
+                        requestNotificationChat(event: event, input: input, receipt: id)
+                    }
+                }
             }
         }
         let inputPatterns = patterns(for: .switchInputPhrase)

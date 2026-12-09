@@ -34,6 +34,12 @@ struct CommandVerificationInput: Codable, Equatable {
                   guard let start = word.start, let end = word.end else { return false }
                   return start.isFinite && end.isFinite && start >= 0 && end >= start
               }) else { return nil }
+        var previous: [String: Double] = [:]
+        for word in native[range] {
+            let clock = word.clock ?? "single_native_clock"
+            if let prior = previous[clock], word.start! < prior { return nil }
+            previous[clock] = word.start!
+        }
         let sentences = sentence.matches(in: text, range: NSRange(location: 0, length: source.length)).map(\.range)
         let candidateChars = NSRange(location: matches[range.lowerBound].range.location,
             length: NSMaxRange(matches[range.upperBound - 1].range) - matches[range.lowerBound].range.location)
@@ -201,14 +207,29 @@ struct CommandVerificationClient {
         return result
     }
 
-    func testConnection() async throws -> CommandVerificationResult {
+    enum ConnectionExample: String, CaseIterable {
+        case command, mention, quoted, playback, overlap, negated
+        var text: String {
+            switch self {
+            case .command: return "Pause video."
+            case .mention: return "The phrase pause video is the shortcut we discussed yesterday."
+            case .quoted: return "She wrote ‘pause video’ as an example in the instructions."
+            case .playback: return "In this tutorial the narrator demonstrates the words pause video."
+            case .overlap: return "The film is still talking. Please pause video for me."
+            case .negated: return "Do not pause video; keep it playing."
+            }
+        }
+    }
+    func testConnection(example: ConnectionExample = .command) async throws -> CommandVerificationResult {
         guard !testing else { throw CommandVerificationClient.Failure.unavailable }
         testing = true
         defer { testing = false }
         // An explicit connection sample contains no recording and cannot enter a command handler.
         // Its missing audio clock is stated honestly, rather than inventing timestamps. — GPT-6.1 Sol
+        let tokens = example.text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        let first = tokens.indices.first { tokens[$0] == "pause" && $0 + 1 < tokens.count && tokens[$0 + 1] == "video" }!
         let sample = CommandVerificationInput(candidate: "Pause video", command: "pauseVideoPhrase",
-            transcript: "Pause video.", words: [], candidateWordStart: 0, candidateWordEnd: 2,
+            transcript: example.text, words: [], candidateWordStart: first, candidateWordEnd: first + 2,
             timestampSource: "configuration_test_no_audio", recognitionContext: "configuration_test")
         let result = try await verify(sample, timeout: 5)
         lastStatus = "Connection tested · \(result.inputTokens) input tokens. No command ran."

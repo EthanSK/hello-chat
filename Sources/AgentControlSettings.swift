@@ -10,9 +10,9 @@ extension HAgentControl {
         }
         add("settings.read") { [unowned self] _ in .init(.confirmed, try self.settingsSnapshot()) }
         add("verification.read") { [model] _ in .init(.confirmed, model.commandVerification.snapshot) }
-        add("verification.test", "action") { [model] request in
+        add("verification.test", "action", ["example": .oneOf(CommandVerification.ConnectionExample.allCases.map(\.rawValue))]) { [model] request in
             try request.checkExpiry()
-            let result = try await model.commandVerification.testConnection()
+            let result = try await model.commandVerification.testConnection(example: CommandVerification.ConnectionExample(rawValue: request.string("example"))!)
             return .init(.confirmed, ["intended": result.intended, "inputTokens": result.inputTokens,
                 "maximumInputCostUSD": result.maximumInputCostUSD, "commandRan": false])
         }
@@ -59,6 +59,26 @@ extension HAgentControl {
             }
             do { try model.commandVerification.saveKey(value) }
             catch { throw HControlFailure.invalid("Couldn’t save API key. Check the key and Keychain access.") }
+        }
+        write("settings.notificationSpellings", ["control": .oneOf(NotificationReplyControl.allCases.map(\.rawValue)), "text": .text]) { [model] request in
+            guard let control = NotificationReplyControl(rawValue: request.string("control")) else { throw HControlFailure.invalid("Unknown notification command.") }
+            let entries = try PhraseDictionary.parse(request.string("text"))
+            let candidate = NotificationReplyCore.Commands(
+                replySpellings: control == .reply ? entries : model.phraseDictionaries[NotificationReplyCore.Commands.replySpellingKey],
+                endReplySpellings: control == .end ? entries : model.phraseDictionaries[NotificationReplyCore.Commands.endReplySpellingKey],
+                cancelReplySpellings: control == .cancel ? entries : model.phraseDictionaries[NotificationReplyCore.Commands.cancelReplySpellingKey],
+                stopSpeakingSpellings: control == .stop ? entries : model.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey],
+                openChatSpellings: control == .openChat ? entries : model.phraseDictionaries[NotificationReplyCore.Commands.openChatSpellingKey])
+            guard !candidate.hasConflictingFinishes else { throw HControlFailure.conflict("Notification command spellings overlap.") }
+            model.phraseDictionaries[control.spellingKey] = entries
+        }
+        add("notification.read") { [model] _ in .init(.confirmed, ["event": model.notificationReplies.presentedChatEvent?.uuidString.lowercased() ?? ""]) }
+        add("notification.openChat", "action", ["event": .text]) { [model] request in
+            guard let event = UUID(uuidString: request.string("event")), model.notificationReplies.presentedChatEvent == event else {
+                throw HControlFailure.unavailable("That notification is no longer shown.")
+            }
+            let opened = await model.notificationReplies.openPresentedOrigin(event: event)
+            return .init(opened ? .confirmed : .unknown, ["opened": opened, "replySent": false])
         }
         if InputNoiseReductionAvailability.isAvailable { bools["inputNoiseReductionEnabled"] = \.inputNoiseReductionEnabled }
         for (name, key) in bools {
@@ -299,6 +319,7 @@ extension HAgentControl {
             "notificationReplySpellings": model.phraseDictionaries[NotificationReplyCore.Commands.replySpellingKey] ?? NotificationReplyCore.Commands.defaultReplySpellings,
             "notificationEndReplySpellings": model.phraseDictionaries[NotificationReplyCore.Commands.endReplySpellingKey] ?? NotificationReplyCore.Commands.defaultEndReplySpellings,
             "notificationCancelReplySpellings": model.phraseDictionaries[NotificationReplyCore.Commands.cancelReplySpellingKey] ?? NotificationReplyCore.Commands.defaultCancelReplySpellings,
+            "notificationOpenChatSpellings": model.phraseDictionaries[NotificationReplyCore.Commands.openChatSpellingKey] ?? NotificationReplyCore.Commands.defaultOpenChatSpellings,
             "notificationStopSpeakingSpellings": model.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey] ?? NotificationReplyCore.Commands.defaultStopSpeakingSpellings,
             "ultrafastForNewVoiceChats": UserDefaults.standard.object(forKey: CodexVoiceSpeed.preferenceKey) as? Bool ?? true,
             "reuseLastCreatedVoiceChat": VoiceChatReuseSettings().enabled,

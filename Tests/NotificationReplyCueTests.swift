@@ -72,7 +72,7 @@ import Foundation
         core = waiting()
         core.observe(recognition("Shut up", [11, 11.2]), now: 11.5)
         check(core.acceptedControls == [.stop] && core.reason == "user-dismissed", "Post-audio dismissal owns its cue without claiming speech stopped")
-        check(NotificationReplyControl.allCases.count == 4, "Cue ownership covers all four current controls")
+        check(NotificationReplyControl.allCases.count == 5, "Cue ownership covers all five current controls")
         print("Notification control cue identities: \(checks) checks; failures=\(failures); no sound or dispatch")
         exit(failures == 0 ? 0 : 1)
     }

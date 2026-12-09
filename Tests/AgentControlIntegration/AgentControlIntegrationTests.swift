@@ -469,7 +469,7 @@ extension AgentControlIntegrationTests {
         let catalog = try await read([:], "capabilities")
         let operations = try XCTUnwrap(catalog["operations"] as? [String: Object])
         XCTAssertEqual(operations["commands.list"]?["kind"] as? String, "read")
-        XCTAssertEqual(operations.count, 108)
+        XCTAssertEqual(operations.count, 115)
         for bad: Object in [["profile": "Shareable"], ["profile": NSNull()], ["profile": 1], ["view": NSNull()],
                             ["view": "html"], ["extra": true], ["profile": "shareable", "view": "voice"],
                             ["cursor": NSNull()], ["cursor": ""], ["cursor": "malformed"]] {
@@ -560,7 +560,7 @@ extension AgentControlIntegrationTests {
         XCTAssertNil(shared["settingsRevision"])
         let rows = try XCTUnwrap(inventory["commands"] as? [Object])
         XCTAssertEqual(Set(rows.compactMap { $0["id"] as? String }).count, rows.count)
-        XCTAssertEqual(rows.filter { $0["kind"] as? String == "independent" }.count, 4)
+        XCTAssertEqual(rows.filter { $0["kind"] as? String == "independent" }.count, 5)
         XCTAssertEqual(rows.filter { $0["recognition"] as? String == "retired" }.count, 2)
         XCTAssertEqual(rows.filter { $0["kind"] as? String == "custom" }.count, 2)
         XCTAssertEqual(Set(rows.compactMap { $0["groupID"] as? String }), Set(HomeCommand.all.map(\.id)))

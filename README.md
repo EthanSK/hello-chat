@@ -51,7 +51,7 @@ Notification Replies' four controls also have distinct quiet cues, with **Sound*
 
 For safe conversation about the app, call the helper **H Chat** and its End command **B Chat**. These are discussion names, not extra voice commands. The default dictionary no longer accepts the old UI-name alias or B/Be/Bee spellings as End. Every command phrase, End included, is matched literally wherever it's heard, so use these names when discussing a command. Matching and transcript highlighting share the dictionary.
 
-Speech recognition runs on your Mac, by default with the bundled Nemotron model through Core ML, using CPU and Neural Engine with GPU off. Hello Chat then drives Codex through its own Voice shortcut and End Voice control. There's no Agent Flow, proxy, server, account or API key involved in detection.
+Speech recognition runs on your Mac, by default with the bundled Nemotron model through Core ML, using CPU and Neural Engine with GPU off. Hello Chat then drives Codex through its own Voice shortcut and End Voice control. Local phrase detection needs no Agent Flow, proxy, server, account or API key. The optional Decisions verifier described below uses an OpenAI API key before a matched spoken command runs.
 
 ## Requirements
 
@@ -233,6 +233,14 @@ Commands are saved in `CustomPhrases.json` in H Chat's Application Support folde
 
 Both `arguments` and `workingDirectory` are optional. H Chat starts the script once after a complete matching utterance and doesn't retry it. Removing a command in its gear leaves the script file in place.
 
+## Command verification
+
+Home → Settings starts with **Command verification (OpenAI Decisions)** and its API key controls. Once a key is configured, verification is on by default; turn it off to keep the existing literal phrase matching. With no configured key, commands keep their existing behavior. Save the key in macOS Keychain, then use **Test connection** for a small sample check that runs no command.
+
+A local match of a complete enabled command is still required. When verification is on, H Chat sends that candidate, roughly one or two available surrounding sentences, and exact available recognizer word times as JSON to OpenAI Decisions. It requests one intended-command verdict before the existing handler. Mentioned, quoted or playback wording should be refused; text alone cannot establish who spoke. There is no new silence wait, but network inference takes time. Unavailable timestamps, an unreadable saved key, API errors, timeouts and changed or expired requests skip the command. Buttons and shortcuts retain their existing behavior.
+
+The current Decisions model is gpt-6-luna, at $0.10 per million uncached input tokens with no output charge. Status reports measured input tokens and a conservative uncached cost estimate. A positive verdict is permission to try the original command, not proof its effect happened. Recognition and audio remain local; this optional feature sends transcript text and timestamps. See [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions).
+
 ## Notification replies
 
 Say **Shut up** or **Go away** to stop the current notification's speech and close its floating
@@ -250,7 +258,7 @@ Click **Type reply** in the floating panel to type instead. Press **Return** or 
 
 Edit each notification control’s alternate spellings from its gear in the same Settings section. **And reply** is a built-in alternate for **End reply**. An empty spelling list keeps only the main phrase; **Recognize alternate spellings** applies to these controls too. A send spelling must finish the command: ordinary wording such as “read that and reply tomorrow” stays in the answer.
 
-After Codex accepts the reply, H Chat brings its exact originating chat forward. A failed or cancelled reply does not open a chat automatically. The floating panel also has an explicit **Open chat** button, including on its retained result: it opens that notification’s original chat without sending, changing or cancelling the reply. Navigation requires the verified current Codex process. Opening failure never resends an accepted reply.
+After Codex accepts the reply, H Chat brings its exact originating chat forward. A failed or cancelled reply does not open a chat automatically. Say **Show notification chat** or **Go to notification chat**, or use the floating panel’s **Open chat** button, including on its retained result: it opens that notification’s original chat without sending, changing or cancelling the reply. Navigation requires the verified current Codex process. Opening failure never resends an accepted reply.
 
 This uses H Chat's existing microphone and selected local speech model. It adds no second recognizer and saves no audio. A detected active Codex Voice call, a pending Voice start, or newer input in the original chat prevents reply submission. During an active call, a negotiated notification can listen only for its own dismissal; it cannot start or send a Reply. A pending Voice start remains protected. An unreadable Voice status alone does not discard an ordinary notification reply. Spoken input requires listening; typed input retains the desktop, Voice and exact-origin checks without depending on microphone capture. Agent Flow recording can continue while H Chat listens for Reply; notification speech keeps its separate suppression check. The reply body cannot execute ambient H Chat commands. The ordinary Save transcripts preference still applies to the shared listener.
 
@@ -336,6 +344,8 @@ After updating from a version that bundled every model, a saved Parakeet choice 
 All four Core ML choices run with `cpuAndNeuralEngine`, so GPU is excluded. Before listening, Hello Chat requires a Neural Engine and checks that Core ML's compute plan puts most of the encoder there. That's a compiler estimate, not measured utilisation: the CPU still handles audio, decoding and part of the model, and there's no Neural Engine-only mode. Apple doesn't expose where Apple Speech runs, so its Neural Engine use is unverified, and its work happens in a system service outside Hello Chat's own CPU and memory figures.
 
 ## Privacy and Data
+
+- **Optional command verification**: when on with a configured key, sends a matched command, genuine nearby transcript and exact recognizer timestamps to OpenAI Decisions. It sends no audio. The key stays in macOS Keychain; turn verification off on Home to keep the existing local literal command behavior. Network requests add latency and use separately billed API input tokens.
 
 - **Audio** is never saved. Command recognition uses the microphone you choose. Voice Clarity, when explicitly made available, processes the verified Codex helper’s output locally and plays it through the same device. Its default music condition can also measure other playback on that output without replaying or saving it.
 - **Transcripts** are saved locally by default in `~/Library/Application Support/HelloChat/Transcripts/YYYY-MM-DD/`, one JSON file per recognition context with the latest text, model, microphone name and rough phrase timestamps. Files are `0600` and folders `0700`. Turn off **Save transcripts** to stop; existing files stay.
