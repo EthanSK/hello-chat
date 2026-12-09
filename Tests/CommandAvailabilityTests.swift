@@ -4,7 +4,9 @@ import Foundation
 @main enum CommandAvailabilityTests {
     static func main() {
         let commands = HomeCommand.all
-        precondition(commands.count == 31) // Includes the two directional Chat rows and Set zoom (OI-178/OI-186); personal window scripts have no built-in row.
+        precondition(commands.count == 32) // Agent Flow joins the directional Chat rows and Set zoom; personal window scripts have no built-in row.
+        precondition(HomeCommand.containing(.agentFlowPhrase)?.id == PhraseSlot.agentFlowPhrase.rawValue)
+        precondition(HomeCommand.containing(.agentFlowPhrase)?.slots == [.agentFlowPhrase])
         precondition(Set(commands.map(\.id)).count == commands.count)
         precondition(Set(commands.flatMap(\.slots)) == Set(PhraseSlot.allCases.filter { !$0.isRetiredWindowPreset }), "Every active phrase slot inherits a command switch")
         precondition(HomeCommand.containing(.codexWidthHalfPhrase) == nil && HomeCommand.containing(.codexWidePhrase) == nil)
