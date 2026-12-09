@@ -342,7 +342,6 @@ final class CommandFixtureIsolation { // Main-actor use only, through its GateMo
 // fixture supplies all of them, non-observing and synthetic, before construction.
 // Found by GPT-6.2 Astra; implemented by Claude Opus 5.5. — Claude Opus 5.5
 struct GateModelOwners {
-    var commandVerification: CommandVerification?
     var voiceCalls: VoiceCallMonitor?
     var dock: DockMonitor?
     var desktopSession: DesktopSessionMonitor?
@@ -408,7 +407,6 @@ struct CommandFixtureDependencies {
     var accessibilityTrusted: () -> Bool
     var physicalInputCounters: () -> [UInt32]
     var desktopCommands: DesktopCommands
-    var commandVerification: CommandVerification? = nil
     var chromeTabZoom: ChromeTabZoom
 }
 
@@ -434,7 +432,6 @@ extension GateModel {
         owners.accessibilityTrusted = dependencies.accessibilityTrusted
         owners.physicalInputCounters = dependencies.physicalInputCounters
         owners.desktopCommands = dependencies.desktopCommands
-        owners.commandVerification = dependencies.commandVerification ?? CommandVerification(credentials: .absent)
         owners.chromeTabZoom = dependencies.chromeTabZoom
         owners.commandFixture = construction
         return GateModel(enableSpotifyControl: false, voice: construction.execution.fixtureVoice ?? dependencies.voice, speechModels: dependencies.speechModels,
@@ -449,7 +446,6 @@ extension GateModel {
 #endif
 
 @MainActor final class GateModel: ObservableObject {
-    let commandVerification: CommandVerification
     @Published private(set) var enabled = false
     @Published private(set) var busy = false {
         didSet { if !busy { scheduleObservedVoiceEnd() } }
@@ -631,7 +627,6 @@ extension GateModel {
     enum CommandSkipReason: String {
         /// The freshness deadline for the measured spoken words had passed at admission.
         case admissionExpired
-        case notIntended, verificationUnavailable, verificationChanged, verificationTimesMissing
         /// RepeatedCommands.begin reported the supplied repeat count as invalid (outside 1–100).
         case invalidRepeatCount
         case voiceUnknown, callChanged, tooNew, userInput, desktopUnavailable, controlsUnavailable
@@ -639,10 +634,6 @@ extension GateModel {
         var clause: String {
             switch self {
             case .admissionExpired: return "it came too late"
-            case .notIntended: return "OpenAI didn’t identify an intended command"
-            case .verificationUnavailable: return "command verification failed"
-            case .verificationChanged: return "the command changed during verification"
-            case .verificationTimesMissing: return "native word timings were unavailable"
             case .invalidRepeatCount: return "the repeat count wasn’t 1 to 100"
             case .voiceUnknown: return "H Chat couldn’t identify the Voice call"
             case .callChanged: return "the Voice call changed"
@@ -936,7 +927,6 @@ extension GateModel {
     private var speechCallScope = SpeechCallScope()
     private var latestAudioTime: Double = 0
     private var receiptWordEnds: [Double] = []
-    private var pendingCommandVerification: Task<Void, Never>?
     private var commandContext = CommandRecognitionContext()
     private var continuationForms: [CommandRecognitionContext.Form] = []
     private var commandCaptureGeneration: UUID?
@@ -1075,19 +1065,7 @@ extension GateModel {
                 }
                 // Set only by the scheduler's own invalid-count guard, never inferred from a nil step.
                 var invalidRepeatCount = false
-                let verifiesIntent = commandVerification.requiresVerification
-                let verificationInput = verifiesIntent ? CommandVerificationInput.make(command: action,
-                    text: commandContext.text, range: range, native: commandContext.nativeWordTimings.enumerated().map { index, timed in
-                        .init(text: commandContext.spans[index].word, start: timed?.span.start, end: timed?.span.end,
-                              clock: timed?.clock.uuidString.lowercased())
-                    },
-                    context: transcriptBatchID, meaning: HomeCommand.forAction(action)?.verificationMeaning) : nil
-                let verificationPrefix = commandContext.text
-                let verificationDocument = transcriptBatchID
-                let verificationSession = receiptSession
-                let verificationRevision = commandVerification.revision
-                let verificationPhrases = phraseConfiguration
-                let execute: (UUID, Bool) -> Void = { [weak self] step, verified in
+                let execute: (UUID) -> Void = { [weak self] step in
                     guard let self else { return }
 #if DEBUG
                     if let fixture = self.commandFixtureDispatch, self.commandFixtureUsesSink(for: action) {
@@ -1098,13 +1076,7 @@ extension GateModel {
                         return
                     }
 #endif
-                    if reserving && !verified { return }
-                    if verified {
-                        guard !self.quitting, !self.commandAvailability.disabledIDs.contains(command), self.repetitions.shouldRun(step) else { self.finishCommand(step, .superseded); return }
-                        if !startsAtOwner, !self.transferSpeech(step) { return }
-                        repeatAction(step)
-                        return
-                    }
+                    if reserving { return }
                     Task { @MainActor [weak self] in
                         guard let self else { return }
                         guard !self.quitting, !self.commandAvailability.disabledIDs.contains(command), self.repetitions.shouldRun(step) else { self.finishCommand(step, .superseded); return }
@@ -1124,50 +1096,10 @@ extension GateModel {
                         onAcceptedAt(root, spokenAt)
                     }, onStart: { [weak self] root in
                         self?.beginSpokenAttempt(root, cue: startCue)
-                    }) { [weak self] step in
-                    guard let self else { return }
-                    guard verifiesIntent, self.repetitions.isFirst(step) else { execute(step, false); return }
-                    // Ethan's Decisions verifier gates this existing receipt, not a model-generated
-                    // action. The original dispatch expiry and call owner still apply after inference.
-                    // No quiet gap, deadline extension, retry or failure fallback is added. — GPT-6.1 Sol
-                    let preceding = self.pendingCommandVerification
-                    self.pendingCommandVerification = Task { @MainActor [weak self] in
-                        // Keep the existing spoken admission order. Expired queued candidates are
-                        // refused by their original permit, not given a new inference allowance. — GPT-6.1 Sol
-                        await preceding?.value
-                        guard let self else { return }
-                        @MainActor func refuse(_ reason: CommandSkipReason) {
-                            self.finishCommand(step, .failedBeforeDispatch)
-                            self.publishCommandSkip(id, reason: reason)
-                        }
-                        guard let verificationInput else { refuse(.verificationTimesMissing); return }
-                        guard self.repetitions.shouldRun(step) else { refuse(.admissionExpired); return }
-                        let current = { !self.quitting && self.enabled && self.detectionRunning && !self.notificationReplies.interceptsSpeech
-                            && self.commandVerification.revision == verificationRevision
-                            && self.phraseConfiguration == verificationPhrases
-                            && self.transcriptBatchID == verificationDocument && self.receiptSession == verificationSession
-                            && self.commandContext.text.hasPrefix(verificationPrefix)
-                            && !self.commandAvailability.disabledIDs.contains(command) }
-                        guard current() else { refuse(.verificationChanged); return }
-                        let timeout = self.repetitions.dispatchDeadline(for: step).map { $0 - Diagnostics.now } ?? 5
-                        let started = Diagnostics.now
-                        do {
-                            let result = try await self.commandVerification.verify(verificationInput, timeout: timeout)
-                            Diagnostics.shared.record("command.verification", numbers: ["duration_ms": (Diagnostics.now - started) * 1000,
-                                "input_tokens": Double(result.inputTokens), "cached_tokens": Double(result.cachedTokens),
-                                "probability": result.probability],
-                                info: ["action": action, "intended": String(result.intended)])
-                            guard current() else { refuse(.verificationChanged); return }
-                            guard self.repetitions.shouldRun(step) else { refuse(.admissionExpired); return }
-                            guard result.intended else { refuse(.notIntended); return }
-                            execute(step, true)
-                        } catch {
-                            // Error bodies can echo transcript or credentials: log only a fixed class.
-                            Diagnostics.shared.record("command.verification.failed", info: ["action": action,
-                                "reason": (error as? CommandVerificationClient.Failure)?.diagnosticCode ?? "credential_or_cancelled"])
-                            refuse(.verificationUnavailable)
-                        }
-                    }
+                    }) { step in
+                    // Direct dispatch: matching and the existing occurrence/action guards own
+                    // admission. No external intended-command classifier or network wait. — Codex
+                    execute(step)
                 }
                 reserving = false
                 if discard, repetitions.contains(id) { publishCommandSkip(id, reason: .commandBusy) }
@@ -1175,7 +1107,6 @@ extension GateModel {
                     finishCommand(id, .failedBeforeDispatch, detail: "Use a repeat count from 1 to 100.")
                     if invalidRepeatCount { publishCommandSkip(id, reason: .invalidRepeatCount) }
                 }
-                if verifiesIntent { return nil }
 #if DEBUG
                 if commandFixtureUsesSink(for: action) { return nil } // The sink also owns its first dispatch.
 #endif
@@ -2612,12 +2543,10 @@ extension GateModel {
         // OI-196: typed values and Show Chat titles take the shared light-blue argument role.
         PhraseHighlights.argumentSpans = CommandArgumentPresentation.spans
         self.voiceCalls = owners.voiceCalls ?? VoiceCallMonitor()
-        self.commandVerification = owners.commandVerification ?? CommandVerification()
         self.receipts = owners.receipts ?? SpokenCommandJournal.shared
         self.dock = owners.dock ?? DockMonitor()
         self.desktopSession = owners.desktopSession ?? DesktopSessionMonitor()
         self.notificationReplies = owners.notificationReplies ?? NotificationReplyCoordinator()
-        self.notificationReplies.commandVerification = self.commandVerification
         self.notificationHUD = owners.notificationHUD ?? NotificationReplyHUD()
         self.readDesktopState = owners.desktopState ?? { DesktopSessionState.current }
         self.readCodexApplicationPID = owners.codexApplicationPID ?? { VoiceBridge.currentApplication()?.processIdentifier }

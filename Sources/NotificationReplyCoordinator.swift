@@ -123,7 +123,6 @@ import Foundation
     // Its exact thread already belongs to the existing Session. — GPT-6.1 Sol
     private var presentedOriginEvent: UUID?
     private var openingOrigin = false
-    var commandVerification: CommandVerification?
     var physicalInputCounters: () -> [UInt32] = CodexChatSpeed.physicalInputCounters
     private var originTasks: [UUID: Task<Void, Never>] = [:]
     private var originAgain: Set<UUID> = []
@@ -500,51 +499,11 @@ import Foundation
         if let requested = session.core.finalizeThrough { finalizeRecognition?(requested) }
         publish(session)
     }
-    // Notification controls share the same optional verifier as ambient commands, but retain
-    // their own frozen dictionary, occurrence, native-final and exact-event delivery guards.
-    // An API verdict only releases this detector; it never invokes an executable action. — GPT-6.1 Sol
+    // The same local control matcher owns admission; opening the notification chat retains
+    // its physical-input snapshot. No external classifier gates Reply, Stop or navigation. — Codex
     private func approveSpokenControl(_ candidate: NotificationReplyCore.ControlCandidate, in session: Session) -> Bool {
-        guard let verifier = commandVerification, verifier.requiresVerification else {
-            if candidate.control == .openChat { session.navigationInput = physicalInputCounters() }
-            return true
-        }
-        let identity = candidate.identity + ":" + verifier.revision.uuidString
-        // Retire only proof whose native words have left the core's bounded context. Never
-        // evict a still-present negative and accidentally bill/recheck it on every tick. — GPT-6.1 Sol
-        if let oldest = candidate.words.first?.start {
-            session.spokenApprovals = session.spokenApprovals.filter { $0.value.through >= oldest }
-        }
-        if let approved = session.spokenApprovals[identity] {
-            if candidate.control == .openChat {
-                guard approved.input == physicalInputCounters() else { return false }
-                session.navigationInput = approved.input
-            }
-            return approved.allowed
-        }
-        guard session.verificationTasks.isEmpty,
-              let input = CommandVerificationInput.make(command: "notification." + candidate.control.rawValue,
-                text: candidate.text, range: candidate.range,
-                native: candidate.words.map { .init(text: $0.text, start: $0.nativeStart, end: $0.nativeEnd, clock: $0.nativeClock?.uuidString.lowercased()) },
-                context: candidate.context) else { return false }
-        let revision = verifier.revision, inputEpoch = physicalInputCounters()
-        let expiry = min(now + candidate.confirmationSeconds,
-                         candidate.words[candidate.range.upperBound - 1].end + candidate.commandSeconds)
-        session.verificationTasks[identity] = Task { @MainActor [weak self, weak session] in
-            guard let self, let session else { return }
-            defer { session.verificationTasks[identity] = nil }
-            var intended = false
-            do { intended = try await verifier.verify(input, timeout: max(0, expiry - self.now)).intended }
-            catch { /* The verifier keeps a bounded, credential-free failure status. */ }
-            session.spokenApprovals[identity] = (false, candidate.words[candidate.range.upperBound - 1].end, inputEpoch)
-            guard !Task.isCancelled, self.sessions[session.event] === session, self.active == session.event,
-                  !session.core.releaseRequested, self.captureReadiness(session) == .ready,
-                  verifier.revision == revision, self.now <= expiry,
-                  candidate.control != .openChat || self.physicalInputCounters() == inputEpoch else { return }
-            session.spokenApprovals[identity] = (intended, candidate.words[candidate.range.upperBound - 1].end, inputEpoch)
-            session.core.tick(now: self.now)
-            self.publish(session)
-        }
-        return false
+        if candidate.control == .openChat { session.navigationInput = physicalInputCounters() }
+        return true
     }
     func processed(through time: Double) {
         guard let id = active, let session = sessions[id] else { return }
@@ -649,9 +608,7 @@ import Foundation
         var controlAttempts: [ControlAttempt] = []
         var handledChatRequests = 0
         var navigationTask: Task<Void, Never>?
-        var spokenApprovals: [String: (allowed: Bool, through: Double, input: [UInt32])] = [:]
         var navigationInput: [UInt32]?
-        var verificationTasks: [String: Task<Void, Never>] = [:]
         var queuedAt: Double?
         var releaseRequestedAt: Double?
         var replyIdentity: NotificationReplyOrigin.ReplyIdentity?
@@ -1020,8 +977,6 @@ import Foundation
         }
     }
     private func retireHeavyState(_ session: Session) {
-        session.verificationTasks.values.forEach { $0.cancel() }
-        session.verificationTasks.removeAll(); session.spokenApprovals.removeAll()
         session.navigationTask?.cancel(); session.navigationTask = nil
         session.spokenText = ""
         // A claimed host send may arrive after cancellation. Retain only its digest and existing watcher until the same finite bound. — GPT-6.1 Sol

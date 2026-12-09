@@ -6,8 +6,6 @@ python3 -B .agents/skills/hello-chat/scripts/test-install-staging.py
 speed_sources=(Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/VoiceBridge.swift Sources/SpotifyVolumeSession.swift Sources/VoiceCallMonitor.swift Sources/VoiceObserverRegistration.swift Sources/Diagnostics.swift Sources/VoicePeerPriority.swift Sources/VoicePeerMailbox.swift Sources/VoiceChatReuse.swift Sources/CodexChatSpeed.swift Sources/ModelBarVoiceSpeed.swift Sources/CodexConfigClient.swift Sources/CodexVoiceSpeed.swift Sources/CodexVoiceDraft.swift Tests/CodexChatSpeedTests.swift)
 build_dir="${HELLOCHAT_BUILD_DIR:-$PWD/.build.noindex}"
 mkdir -p "$build_dir"
-swiftc -swift-version 5 -parse-as-library Sources/CommandVerification.swift Tests/CommandVerificationTests.swift -o "$build_dir/CommandVerificationTests"
-"$build_dir/CommandVerificationTests"
 swiftc -swift-version 5 -parse-as-library Sources/CommandInventory.swift Tests/CommandInventoryTests.swift -o "$build_dir/CommandInventoryTests"
 "$build_dir/CommandInventoryTests"
 swiftc -swift-version 5 -parse-as-library Sources/InputNoiseReduction.swift Tests/InputNoiseReductionTests.swift -o "$build_dir/InputNoiseReductionTests" -framework AVFoundation -framework AudioToolbox

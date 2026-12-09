@@ -30,52 +30,6 @@ import Darwin
         // A stdio MCP server over the same mailbox. Like the CLI above, it never starts H Chat,
         // listening, a window or a call; it only reaches an already running desktop. — Claude Opus 5.5
         if arguments == ["--mcp"] { exit(HChatMCP.command()) }
-        // A classifier regression uses the signed app's existing credential owner. This role
-        // never constructs GateModel, listens, shows UI or enters an action handler. Real audio
-        // timestamps cannot be manufactured by this explicitly text-only check. — GPT-6.1 Sol
-        if arguments.first == "--check-command-verification" {
-            guard [2, 3].contains(arguments.count),
-                  let attributes = try? FileManager.default.attributesOfItem(atPath: arguments[1]),
-                  attributes[.type] as? FileAttributeType == .typeRegular,
-                  let size = attributes[.size] as? NSNumber, size.intValue <= 32768,
-                  let bytes = try? Data(contentsOf: URL(fileURLWithPath: arguments[1])), bytes.count <= 32768,
-                  var input = try? JSONDecoder().decode(CommandVerificationInput.self, from: bytes),
-                  input.timestampSource == "configuration_test_no_audio", input.words.isEmpty,
-                  let command = HomeCommand.forAction(input.command) else {
-                print("invalid-verification-sample"); exit(2)
-            }
-            input.commandMeaning = command.verificationMeaning
-            // An optional private, create-only fixture retains the provider response for a failed
-            // no-action check. Never retain request headers, the key, or a live utterance here.
-            var client = CommandVerificationClient()
-            if arguments.count == 3 {
-                let fd = open(arguments[2], O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
-                guard fd >= 0 else { print("response-file-unavailable"); exit(2) }
-                let responseFile = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-                let send = client.send
-                client.send = { request in
-                    let result = try await send(request)
-                    guard result.0.count <= 1_048_576 else { throw CommandVerificationClient.Failure.invalidResponse }
-                    try responseFile.write(contentsOf: result.0)
-                    try responseFile.close()
-                    return result
-                }
-            }
-            Task { @MainActor in
-                do {
-                    let result = try await CommandVerification(client: client).verify(input, timeout: 5)
-                    let report: [String: Any] = ["intended": result.intended, "probability": result.probability,
-                        "inputTokens": result.inputTokens, "maximumInputCostUSD": result.maximumInputCostUSD,
-                        "commandRan": false]
-                    print(String(decoding: try JSONSerialization.data(withJSONObject: report, options: .sortedKeys), as: UTF8.self))
-                    exit(0)
-                } catch {
-                    print("verification-failed:" + ((error as? CommandVerificationClient.Failure)?.diagnosticCode ?? "credential_unavailable"))
-                    exit(1)
-                }
-            }
-            dispatchMain()
-        }
         if arguments.first == "--codex-window-frame" {
             guard let command = CodexWindowWidth.FrameCommand(arguments: Array(arguments.dropFirst())) else {
                 print("invalid-window-frame"); exit(2)
@@ -851,7 +805,6 @@ struct MainView: View {
                     }
                 }
                 Section("Settings") {
-                    CommandVerificationRow(verification: model.commandVerification)
                     Toggle(isOn: Binding(get: { model.listeningToggleOn }, set: { _ in model.toggle() })) {
                         HStack(spacing: 6) {
                             Text("Listening enabled")

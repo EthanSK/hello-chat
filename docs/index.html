@@ -231,7 +231,7 @@
     <section class="section" id="privacy" aria-labelledby="privacy-title">
       <div class="section-head">
         <h2 id="privacy-title">Privacy</h2>
-        <p class="section-lead">Speech recognition runs on your Mac. Optional command verification sends matched text and nearby context to OpenAI; the conversation itself happens in Codex.</p>
+        <p class="section-lead">Speech recognition runs on your Mac. The conversation itself happens in Codex.</p>
       </div>
       <div class="pair">
         <div class="pair-col">
@@ -240,7 +240,6 @@
             <li>Listens to the microphone you choose, only while listening is on.</li>
             <li>Recognises speech locally, by default with the bundled Nemotron model through Core ML on CPU and Neural Engine, with GPU off.</li>
             <li>Doesn’t save audio.</li>
-            <li>Optional OpenAI Decisions verification uses an API key saved in macOS Keychain. It sends a matched command, available nearby transcript and exact recognizer timestamps to OpenAI before the existing command runs. Turn it off on Home to keep literal matching. No extra silence wait is added; network inference takes time. Text cannot identify who spoke.</li>
             <li>Saves transcripts of what it heard as JSON with rough phrase timestamps. This is on by default; turn off Save transcripts in Settings → Transcript Archive to stop.</li>
             <li>Keeps listening while Voice or Agent Flow is recording, so wake and end phrases still work. Transcripts can include your side of the conversation and background speech.</li>
             <li>Keeps transcripts on your Mac unless you set up the optional Google Drive backup.</li>

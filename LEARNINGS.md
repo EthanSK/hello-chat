@@ -1,5 +1,10 @@
 # Hello Chat engineering notes
 
+## 2026-12-09 — Keep command dispatch independent of the retired intent API
+
+The optional Decisions experiment refused real matched commands on network/response failures. Ethan withdrew that gate and requested direct dispatch. Remove the client, credential reader, Home editor, native control operations and both ambient/notification inference paths together; turning off one UI setting alone does not retire an experiment. Preserve the existing local occurrence/repeat, owner, expiry and target checks. The directional Agent Flow start feature is separate work and must not enter this urgent restoration build.
+
+
 ## 8 December 2026 — Repeated Voice preflight reads can expire a fresh spoken Start
 
 A manual Codex Voice hotkey worked while four spoken starts reported `CancellationError` before `voice.key.prepared` or `voice.shortcut.sent`. The live checks repeatedly returned incomplete controls from a present Codex process. The original lookup plus two retries consumed about two seconds; optional reuse also added another read even when its handler returned no target. The native startup path now retries only a missing process, retains its fresh pre-dispatch call check, and repeats the post-reuse check only after a real preparation effect or an eligible target. Reuse navigation reports its actual effect for manual callers too. No command deadline, keyboard binding, current-call guard or explicit cancellation rule is relaxed.

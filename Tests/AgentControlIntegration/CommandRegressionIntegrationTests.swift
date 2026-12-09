@@ -229,7 +229,6 @@ import XCTest
                          preparePreferences: () -> Void = {}, journalDirectory: URL? = nil, trapsOnDenial: Bool = false,
                          constructionProbe: (@MainActor (CommandFixtureDependencies, CommandFixtureConstruction) throws -> Void)? = nil,
                          microphones: MicrophoneInputs.Hardware? = nil,
-                         verification: CommandVerification? = nil,
                          sink: @escaping (String, String, UUID) -> Void) throws -> Row {
         resetOwnedPreferences()
         UserDefaults.standard.set(soundEffects, forKey: "soundEffects")
@@ -344,7 +343,7 @@ import XCTest
             frontmostPID: { Self.syntheticPID },
             accessibilityTrusted: { true },
             physicalInputCounters: { ledger.read("physicalInputCounters"); return [0, 0, 0, 0] },   // Fixed four-slot snapshot.
-            desktopCommands: DesktopCommands(environment: desktop), commandVerification: verification,
+            desktopCommands: DesktopCommands(environment: desktop),
             // No proof means no Chrome target: a zoom here stays on the denied native path.
             chromeTabZoom: ChromeTabZoom(transport: InertTabZoomTransport(ledger: ledger), now: { 0 }, schedule: { _, _ in {} },
                 frontmost: { Self.syntheticPID }, proof: { _ in nil }))
@@ -4326,83 +4325,19 @@ import XCTest
 }
 
 extension CommandRegressionIntegrationTests {
-    // Feed real listener matching/admission, with the classifier and every effect replaced by
-    // inert ports. These checks prove gating/ownership, not a model's acoustic judgment. — GPT-6.1 Sol
-    func testDecisionsAtTheExistingSpokenAdmission() async throws {
+    // Exercise the actual listener/admission/scheduler with inert effects. An obsolete saved
+    // verifier setting cannot add an API dependency or suppress a local complete command. — Codex
+    func testDirectCommandsDispatchWithoutAnExternalIntentVerdict() async throws {
         guard let profile = try regressionProfile() else { return }
-        let cases: [(String, Double, Int)] = [
-            ("Pause video", 0.98, 1),
-            ("I said pause video while describing the shortcut", 0.03, 0),
-            ("The narrator says pause video in the tutorial", 0.02, 0),
-            ("Please pause video while the film keeps talking", 0.95, 1),
-            ("Next track two times", 0.98, 2)
-        ]
-        for (index, item) in cases.enumerated() {
-            var requests: [[String: Any]] = [], runs: [String] = []
-            let verifier = CommandVerification(credentials: .init(read: { "sk-inert-admission-fixture" }, save: { _ in }),
-                client: .init(send: { request in
-                    let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
-                    requests.append(body)
-                    let data = Data("{\"answers\":[{\"name\":\"intended_command\",\"type\":\"predicate\",\"probability\":\(item.1)}],\"usage\":{\"input_tokens\":100}}".utf8)
-                    return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-                }))
-            verifier.enabled = true
-            let row = try makeRow("decisions-\(index)", profile: profile, verification: verifier) { action, _, _ in runs.append(action) }
+        for (index, text) in ["Pause video", "Please pause video while the film keeps talking", "Next track two times"].enumerated() {
+            var runs: [String] = []
+            let row = try makeRow("direct-dispatch-\(index)", profile: profile,
+                preparePreferences: { UserDefaults.standard.set(true, forKey: "commandVerificationEnabled") }) { action, _, _ in runs.append(action) }
             let now = Diagnostics.now
-            XCTAssertTrue(row.model.commandFixtureFrame(item.0, reset: true, timings: Self.spans(item.0),
-                capturedAt: now, inputAudioTime: Self.spans(item.0).last!.end, liveDeadline: now + 5))
+            XCTAssertTrue(row.model.commandFixtureFrame(text, reset: true, timings: Self.spans(text),
+                capturedAt: now, inputAudioTime: Self.spans(text).last!.end, liveDeadline: now + 5))
             for _ in 0..<500 where row.engine.hasPendingWork { await Task.yield() }
-            XCTAssertEqual(runs.count, item.2, item.0)
-            XCTAssertEqual(requests.count, 1, "One check per matched occurrence, including a repeat total")
-            if let body = requests.first,
-               let input = body["input"] as? [[String: Any]],
-               let content = input.first?["content"] as? [[String: Any]],
-               let data = content.first?["data"] as? [String: Any] {
-                XCTAssertEqual(data["transcript"] as? String, item.0)
-                XCTAssertFalse((data["words"] as? [[String: Any]] ?? []).isEmpty)
-            } else { XCTFail("Missing real candidate/context/timestamps HTTP path") }
-            _ = await row.model.commandFixtureTeardown()
-            XCTAssertTrue(row.ledger.denied.isEmpty)
-        }
-    }
-
-    func testDecisionsRefuseRevisedExpiredDisabledAndMissingTimeRequests() async throws {
-        guard let profile = try regressionProfile() else { return }
-        for mode in ["revised", "expired", "disabled", "no-times", "error"] {
-            var held: CheckedContinuation<(Data, URLResponse), Error>?
-            var requests = 0, runs = 0
-            let verifier = CommandVerification(credentials: .init(read: { "sk-inert-stale-fixture" }, save: { _ in }),
-                client: .init(send: { _ in
-                    requests += 1
-                    if requests > 1 {
-                        let data = Data(#"{"answers":[{"name":"intended_command","type":"predicate","probability":0.01}],"usage":{"input_tokens":100}}"#.utf8)
-                        return (data, HTTPURLResponse(url: URL(string: "https://api.openai.com/v1/decisions")!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-                    }
-                    return try await withCheckedThrowingContinuation { held = $0 }
-                }))
-            verifier.enabled = true
-            let row = try makeRow("decisions-\(mode)", profile: profile, verification: verifier) { _, _, _ in runs += 1 }
-            let now = Diagnostics.now
-            var clock = now
-            row.engine.clock = { clock }
-            if mode == "disabled" { verifier.enabled = false }
-            XCTAssertTrue(row.model.commandFixtureFrame("Pause video", reset: true,
-                timings: mode == "no-times" ? nil : Self.spans("Pause video"), capturedAt: now,
-                inputAudioTime: 1.35, liveDeadline: now + 5))
-            for _ in 0..<500 where requests == 0 && row.engine.hasPendingWork { await Task.yield() }
-            if mode == "revised" {
-                XCTAssertTrue(row.model.commandFixtureFrame("I said pause video", timings: Self.spans("I said pause video"),
-                    capturedAt: now + 0.1, inputAudioTime: 1.75, liveDeadline: now + 5))
-            }
-            if mode == "expired" { clock = now + 10 }
-            if mode == "error" { held?.resume(throwing: URLError(.timedOut)); held = nil }
-            if let waiting = held {
-                let data = Data(#"{"answers":[{"name":"intended_command","type":"predicate","probability":0.99}],"usage":{"input_tokens":100}}"#.utf8)
-                waiting.resume(returning: (data, HTTPURLResponse(url: URL(string: "https://api.openai.com/v1/decisions")!, statusCode: 200, httpVersion: nil, headerFields: nil)!))
-            }
-            for _ in 0..<500 where row.engine.hasPendingWork { await Task.yield() }
-            XCTAssertEqual(runs, mode == "disabled" ? 1 : 0, mode)
-            XCTAssertEqual(requests, ["disabled", "no-times"].contains(mode) ? 0 : mode == "revised" ? 2 : 1, mode)
+            XCTAssertEqual(runs.count, index == 2 ? 2 : 1, text)
             _ = await row.model.commandFixtureTeardown()
             XCTAssertTrue(row.ledger.denied.isEmpty)
         }
