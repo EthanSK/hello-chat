@@ -306,6 +306,7 @@ import SwiftUI
         coordinator.compositionVideo = ReplyVideo()
         coordinator.settings.enabled = true
         let clock = Clock(), calls = Calls(), relays = Relays()
+        coordinator.physicalInputCounters = { [] }
         coordinator.clock = { clock.time }; coordinator.wallClock = { clock.wallBase + clock.time }
         coordinator.currentReadiness = { .ready }
         coordinator.captureOrigin = { _, _, _ in origin }
@@ -775,7 +776,7 @@ import SwiftUI
         }
         await m.shutdown()
     }
-    func testStopHintUsesTheSameFrozenEchoGuardAsRecognition() async throws {
+    func testStopHintAndRecognitionFollowLiteralPolicyRegardlessOfAnnouncementText() async throws {
         for ownText in ["Ordinary fixture.", "The Shut up command is available."] {
             let f = try fixture(), event = UUID(), m = f.coordinator
             var shown: [NotificationReplyCoordinator.Presentation] = []
@@ -784,7 +785,12 @@ import SwiftUI
                 spokenText: ownText, manualFinish: true, stopSpeaking: true)
             f.clock.time = 100.1
             _ = try m.audioStarted(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
-            XCTAssertEqual(shown.last?.canSayStopSpeaking, ownText == "Ordinary fixture.")
+            XCTAssertEqual(shown.last?.canSayStopSpeaking, true)
+            f.clock.time = 101
+            m.recognized(.init(batch: UUID(), text: "Shut up", words: [
+                .init(text: "shut", start: 100.5, end: 100.65), .init(text: "up", start: 100.7, end: 100.85)], stableWords: 2))
+            XCTAssertEqual(try m.status(event: event, instance: m.instance)["reason"] as? String, "user-stop-speaking",
+                "Text in our announcement is not proof of who spoke this timed command")
             XCTAssertEqual(try m.status(event: event, instance: m.instance)["stopSpeaking"] as? Bool, true,
                 "Negotiated support remains distinct from this event's usable main phrase")
             await m.shutdown()
@@ -847,6 +853,90 @@ import SwiftUI
         XCTAssertEqual(f.calls.count, 0)
         await m.shutdown()
     }
+    // Ethan, 8 December: notification dismissal owns these words even during Voice.
+    // Every real Voice/shortcut/submit port remains the fixture's inert refusal. — GPT-6.1 Sol
+    func testNotificationDismissalDuringActiveVoiceNeverAcquiresReplyOrVoiceAuthority() async throws {
+        for initiallyActive in [false, true] {
+            let f = try fixture(), m = f.coordinator, event = UUID()
+            m.currentReadiness = { initiallyActive ? .voiceActive : .ready }
+            m.currentDismissalReadiness = { .ready }
+            var presentations: [NotificationReplyCoordinator.Presentation?] = [], cues: [NotificationReplyControl] = []
+            m.showPresentation = { presentations.append($0) }
+            m.acceptedControl = { control, _ in cues.append(control) }
+            m.openOrigin = { _, _ in XCTFail("Dismissal must not navigate or change Voice"); return false }
+            let initial = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "Original fixture.", manualFinish: true, stopSpeaking: true)
+            XCTAssertEqual(initial["phase"] as? String, "preparing")
+            XCTAssertEqual(initial["canSayReply"] as? Bool, !initiallyActive)
+            f.clock.time = 100.1
+            _ = try m.audioStarted(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
+            m.currentReadiness = { .voiceActive }
+            m.checkBounds()
+            XCTAssertEqual(try m.status(event: event, instance: m.instance)["phase"] as? String, "announcing")
+            f.clock.time = 101
+            m.recognized(.init(batch: UUID(), text: "Go away", words: [
+                .init(text: "go", start: 100.5, end: 100.65), .init(text: "away", start: 100.7, end: 100.85)], stableWords: 2))
+            let stopped = try m.status(event: event, instance: m.instance)
+            XCTAssertEqual(stopped["reason"] as? String, "user-stop-speaking")
+            XCTAssertEqual(cues, [.stop]); XCTAssertFalse(m.interceptsSpeech)
+            XCTAssertTrue(presentations.last.map { $0 == nil } == true, "Accepted Stop hides the active panel immediately")
+            XCTAssertEqual(f.calls.count, 0, "Neither active Voice nor notification dismissal authorizes any reply submission")
+            let cancelled = try m.cancel(event: event, instance: m.instance, reason: "native-cleanup")
+            XCTAssertEqual(cancelled["reason"] as? String, "user-stop-speaking")
+            await m.waitForPendingDelivery(); await m.shutdown()
+        }
+    }
+
+    func testNotificationDismissalCannotBypassListenerOrDesktopGuards() async throws {
+        for blocked: NotificationReplyCoordinator.Readiness in [.disabled, .listeningOff, .listenerUnavailable, .desktopUnavailable, .codexUnavailable, .voiceActive] {
+            let f = try fixture(), m = f.coordinator, event = UUID()
+            m.currentReadiness = { .voiceActive }; m.currentDismissalReadiness = { blocked }
+            let result = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "Original fixture.", manualFinish: true, stopSpeaking: true)
+            XCTAssertEqual(result["reason"] as? String, "voiceActive")
+            XCTAssertFalse(m.interceptsSpeech); XCTAssertEqual(f.calls.count, 0)
+            await m.shutdown()
+        }
+    }
+
+    func testPostAudioDismissalUsesOrdinaryCancellationAndPermanentlyHidesPanel() async throws {
+        for phrase in ["Shut up", "Go away"] {
+            let f = try fixture(), m = f.coordinator, event = UUID()
+            var presentations: [NotificationReplyCoordinator.Presentation?] = [], cues: [NotificationReplyControl] = []
+            m.showPresentation = { presentations.append($0) }; m.acceptedControl = { control, _ in cues.append(control) }
+            _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "Original fixture.", manualFinish: true, stopSpeaking: true)
+            f.clock.time = 100.1
+            _ = try m.audioStarted(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
+            f.clock.time = 100.4
+            _ = try m.audioEnded(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time, completed: true)
+            let words = phrase.lowercased().split(separator: " ").enumerated().map { i, word in
+                NotificationReplyCore.Word(text: String(word), start: 100.5 + Double(i) * 0.2, end: 100.65 + Double(i) * 0.2)
+            }
+            f.clock.time = 101
+            m.recognized(.init(batch: UUID(), text: phrase, words: words, stableWords: words.count))
+            let result = try m.status(event: event, instance: m.instance)
+            XCTAssertEqual(result["reason"] as? String, "user-dismissed", "Completed audio must not fabricate a native Stop proof")
+            XCTAssertEqual(cues, [.stop]); XCTAssertTrue(presentations.last.map { $0 == nil } == true)
+            _ = try await m.mediaReleased(event: event, instance: m.instance, released: true)
+            m.checkBounds()
+            XCTAssertTrue(presentations.last.map { $0 == nil } == true, "Cleanup cannot resurrect the dismissed event")
+            XCTAssertEqual(cues, [.stop]); XCTAssertEqual(f.calls.count, 0)
+            await m.waitForPendingDelivery(); await m.shutdown()
+        }
+    }
+
+    func testDismissalOnlyPanelDoesNotPromiseTypingOrReply() {
+        let value = NotificationReplyCoordinator.Presentation(event: UUID(), phase: .waiting, reason: "",
+            spokenText: "Original fixture.", canSayStopSpeaking: true, canSayReply: false)
+        let content = NotificationReplyHUDContent(presentation: value)
+        XCTAssertEqual(content.title, "Notification")
+        XCTAssertEqual(content.detail, "Say Shut up to dismiss.")
+        let announcing = NotificationReplyHUDContent(presentation: .init(event: UUID(), phase: .announcing, reason: "",
+            spokenText: "Original fixture.", canSayStopSpeaking: true, canSayReply: false))
+        XCTAssertEqual(announcing.detail, "Say Shut up to stop speaking.")
+    }
+
     func testStaleOriginCannotBecomeAStopRequest() async throws {
         let f = try fixture(), event = UUID(), m = f.coordinator
         _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
@@ -2294,6 +2384,54 @@ import SwiftUI
                   actualExecutable: executable, launched: launched, terminated: false)
         }
         return (bundle, tool, executable, launched)
+    }
+    func testSpokenNavigationAndDecisionsShareTheOriginalNotificationOwner() async throws {
+        for scenario in ["allowed", "negative", "input-changed", "expired"] {
+            let intended = scenario != "negative", shouldOpen = scenario == "allowed"
+            let f = try fixture(), event = UUID(), m = f.coordinator
+            var inputEpoch: [UInt32] = [0]
+            m.physicalInputCounters = { inputEpoch }
+            _ = try bindOpenChatDesktop(f)
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: "NotificationDecision." + UUID().uuidString))
+            var requests: [URLRequest] = []
+            m.commandVerification = CommandVerification(preferences: defaults,
+                credentials: .init(read: { "sk-inert-native-fixture-never-networked" }, save: { _ in }),
+                client: .init(send: { request in
+                    requests.append(request)
+                    let response = Data("{\"answers\":[{\"name\":\"intended_command\",\"type\":\"predicate\",\"probability\":\(intended ? 0.99 : 0.01)}],\"usage\":{\"input_tokens\":100}}".utf8)
+                    return (response, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                }))
+            var opened: [UUID] = [], controls: [NotificationReplyControl] = []
+            m.openOrigin = { _, thread in opened.append(thread); return true }
+            m.acceptedControl = { control, _ in controls.append(control) }
+            _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "", spokenText: "Fixture notification.", manualFinish: true, stopSpeaking: true)
+            f.clock.time = 100.1
+            _ = try m.audioStarted(event: event, instance: m.instance, uptime: 100.1, wall: f.clock.wallBase + 100.1)
+            f.clock.time = 101
+            var adapter = NotificationReplySpeech()
+            let times = [(word: "show", start: 0.2, end: 0.3), (word: "notification", start: 0.3, end: 0.4), (word: "chat", start: 0.4, end: 0.5)]
+            let frame = try XCTUnwrap(adapter.observe(text: "Show notification chat", timings: times, inputTime: 0.7,
+                capturedAt: 101, finalWords: 3, ended: true))
+            m.recognized(frame)
+            if scenario == "input-changed" { inputEpoch = [1] }
+            if scenario == "expired" { f.clock.time += 30 }
+            for _ in 0..<1000 where requests.isEmpty || (shouldOpen && opened.isEmpty) { await Task.yield() }
+            XCTAssertEqual(requests.count, scenario == "expired" ? 0 : 1, scenario)
+            XCTAssertEqual(opened, shouldOpen ? [f.origin.thread] : [], scenario)
+            XCTAssertEqual(controls, shouldOpen ? [.openChat] : [], scenario)
+            if scenario != "expired" {
+                let body = try JSONSerialization.jsonObject(with: XCTUnwrap(requests.first?.httpBody)) as! [String: Any]
+                let inputs = body["input"] as! [[String: Any]], parts = inputs[0]["content"] as! [[String: Any]]
+                let payload = parts[0]["data"] as! [String: Any], words = payload["words"] as! [[String: Any]]
+                XCTAssertEqual(words[0]["start"] as? Double, 0.2, "JSON retains exact provider time, never capture offset")
+                XCTAssertEqual(payload["candidate"] as? String, "Show notification chat")
+            }
+            let state = try m.status(event: event, instance: m.instance)
+            if scenario != "expired" { XCTAssertEqual(state["phase"] as? String, "announcing") }
+            XCTAssertEqual(f.calls.count, 0, "Navigation and a verdict cannot submit a reply")
+            await m.shutdown()
+            try? FileManager.default.removeItem(at: f.root)
+        }
     }
     func testOpenChatUsesRenderedEventWithoutChangingTypedDraft() async throws {
         let f = try fixture(), event = UUID(), m = f.coordinator

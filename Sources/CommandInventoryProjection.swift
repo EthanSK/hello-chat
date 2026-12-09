@@ -126,13 +126,14 @@ import Foundation
                 spellingSource: saved == nil ? "default" : "saved", configuredSpellings: saved ?? stock,
                 effectiveSpellings: state == "active" ? values.dropFirst().map { $0.joined(separator: " ") } : [])
             return .init(kind: .independent, id: key, title: title,
-                scope: key == Commands.stopSpeakingSpellingKey ? "nextNotificationAnnouncement" : "nextNotificationReply",
+                scope: [Commands.stopSpeakingSpellingKey, Commands.openChatSpellingKey].contains(key) ? "currentNotification" : "nextNotificationReply",
                 configuredEnabled: enabled, recognition: state, phrases: [form])
         }
         return [command(Commands.replySpellingKey, Commands.replyPhrase, Commands.defaultReplySpellings, forms.replyForms),
                 command(Commands.endReplySpellingKey, Commands.endReplyPhrase, Commands.defaultEndReplySpellings, forms.endReplyForms),
                 command(Commands.cancelReplySpellingKey, Commands.cancelReplyPhrase, Commands.defaultCancelReplySpellings, forms.cancelReplyForms),
-                command(Commands.stopSpeakingSpellingKey, Commands.stopSpeakingPhrase, Commands.defaultStopSpeakingSpellings, forms.stopSpeakingForms)]
+                command(Commands.stopSpeakingSpellingKey, Commands.stopSpeakingPhrase, Commands.defaultStopSpeakingSpellings, forms.stopSpeakingForms),
+                command(Commands.openChatSpellingKey, Commands.openChatPhrase, Commands.defaultOpenChatSpellings, forms.openChatForms)]
     }
 
     private func inventorySpeakers() -> CommandInventory.Row {

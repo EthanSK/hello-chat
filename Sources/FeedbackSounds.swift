@@ -68,6 +68,7 @@ extension AVAudioPlayer: FeedbackPlayback {}
         case notificationReplyAccepted = "NotificationReplyAccepted"
         case notificationReplyEnded = "NotificationReplyEnded", notificationReplyCancelled = "NotificationReplyCancelled"
         case notificationSpeakingStopped = "NotificationSpeakingStopped"
+        case notificationChatOpened = "NotificationChatOpened"
         case videoPaused = "VideoPaused", videoPlayed = "VideoPlayed", rewind = "Rewind", rewindFive = "RewindFive", rewindTen = "RewindTen"
         case musicPause = "MusicPause", musicPlay = "MusicPlay"
         case spotifyVolume = "SpotifyVolume"
@@ -95,6 +96,7 @@ extension AVAudioPlayer: FeedbackPlayback {}
         // distinct defaults under Ethan's every-command cue preference. — GPT-6.1 Sol
         case notificationReply = "NotificationReplyAccepted", notificationEnd = "NotificationReplyEnded"
         case notificationCancel = "NotificationReplyCancelled", notificationStop = "NotificationSpeakingStopped"
+        case notificationChat = "NotificationChatOpened"
         var cue: Cue {
             switch self {
             case .speakerOutput: return .speakerOutput
@@ -102,6 +104,7 @@ extension AVAudioPlayer: FeedbackPlayback {}
             case .notificationEnd: return .notificationReplyEnded
             case .notificationCancel: return .notificationReplyCancelled
             case .notificationStop: return .notificationSpeakingStopped
+            case .notificationChat: return .notificationChatOpened
             }
         }
     }
@@ -368,6 +371,7 @@ extension NotificationReplyControl {
         case .end: return .notificationEnd
         case .cancel: return .notificationCancel
         case .stop: return .notificationStop
+        case .openChat: return .notificationChat
         }
     }
 }

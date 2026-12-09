@@ -662,12 +662,14 @@ import Foundation
         var pending: [VoiceCallAudioChannel: Bool] = [:]
         var posted: [VoiceCallAudioChannel] = [], changed = Set<VoiceCallAudioChannel>()
         var stop: Outcome.Reason?, message: String?, reads = 0
+        var lastRead = VoiceCallAudioReading()
         let backoff: [TimeInterval] = [0.05, 0.1, 0.15, 0.25, 0.4]
         while stop == nil && transport.now() < deadline {
             // Use the reader's existing two-second ceiling within this operation's original
             // deadline. Repeating a truncated 120 ms scan cannot discover a 150 ms tree.
             // This is an IPC limit, not an added wait after a readable control. — GPT-6.1 Sol
             let reading = await read(min(2, deadline - transport.now()))
+            lastRead = reading
             reads += 1
             latest = nil // Never keep a previous success when the newest read or guard fails.
             guard transport.now() < deadline else { stop = .expired; latest = nil; break }
@@ -794,6 +796,7 @@ import Foundation
                 // no-key case, so a newer manual change cannot inherit a stale success.
                 guard transport.now() < deadline else { stop = .expired; latest = nil; break }
                 let final = await read(min(2, deadline - transport.now()))
+                lastRead = final
                 reads += 1
                 latest = nil
                 guard transport.now() < deadline else { stop = .expired; break }
@@ -839,7 +842,13 @@ import Foundation
         let phase: Outcome.Phase = confirmed ? .confirmed : ((!posted.isEmpty || partial) ? .unconfirmed : .notRun)
         let reason = confirmed ? nil : (stop ?? (bound == nil ? .noCall : .unreadable))
         diagnostics?.record("voice.chat_audio.finished", numbers: ["reads": Double(reads), "keys": Double(posted.count)],
-            info: ["phase": phase.rawValue, "reason": reason?.rawValue ?? "none", "target": target ? "muted" : "unmuted"])
+            info: ["phase": phase.rawValue, "reason": reason?.rawValue ?? "none", "target": target ? "muted" : "unmuted",
+                   // Preserve the failed native-read branch instead of losing it behind expiry.
+                   // Metadata only; no extra read, retry, state write or relaxed guard. — GPT-6.1 Sol
+                   "read_failure": String(lastRead.failure.prefix(160)),
+                   "read_identified": String(lastRead.identified), "read_owner": String(lastRead.hasOwner),
+                   "read_mic": String(lastRead.microphoneMuted != nil && lastRead.microphoneControl != nil),
+                   "read_speakers": String(lastRead.speakersMuted != nil && lastRead.speakerControl != nil)])
         return Outcome(targetMuted: target, phase: phase, reason: reason, channels: results, posts: posted, message: message)
     }
     func chatAudioIntent(targetMuted: Bool, call: String?, spokenAt: Double,
@@ -1190,10 +1199,12 @@ struct VoiceCallAudioReading: Equatable {
                                  endControlAvailable: audio.endAvailable, controlsComplete: audio.failure.isEmpty,
                                  scanFailure: audio.failure)
         }
+        var localReason = "unknown"
+        environment.trace = { reason, _, _, _ in localReason = reason.rawValue }
         let receipt = VoicePeerControl.localStatus(environment: environment)
         guard receipt.status == .active, let call = receipt.call, let application, call.pid == application.pid,
               let now = lookup(), now.pid == application.pid, now.launch == application.launch else {
-            return Self(failure: receipt.status == .active ? "process_changed" : "call_" + receipt.status.rawValue)
+            return Self(failure: receipt.status == .active ? "process_changed" : "call_" + localReason + (audio.failure.isEmpty ? "" : ":" + audio.failure))
         }
         return Self(call: (call.thread.uuidString + ":" + call.session.uuidString).lowercased(), pid: call.pid,
                     launch: application.launch, startedAtMilliseconds: receipt.startedAtMilliseconds,

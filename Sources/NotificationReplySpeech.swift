@@ -34,7 +34,7 @@ struct NotificationReplySpeech {
         guard !text.isEmpty else { return nil }
         if ended { stableWords = supplied.count }
         if let finalWords { stableWords = max(stableWords, finalWords) }
-        let mapped: [NotificationReplyCore.Word] = reliable ? supplied.map { .init(text: $0.word, start: $0.start + clockOffset, end: $0.end + clockOffset) } : []
+        let mapped: [NotificationReplyCore.Word] = reliable ? supplied.map { .init(text: $0.word, start: $0.start + clockOffset, end: $0.end + clockOffset, nativeStart: $0.start, nativeEnd: $0.end, nativeClock: batch) } : []
         // Agreeing prefixes across real inference progress can start composition without a pause; they never finalize End reply. — GPT-6.1 Sol
         let advanced = revision.map { value in previousRevision.map { value > $0 } ?? false } ?? false
         let confirmed = advanced ? zip(previousWords, mapped).prefix {

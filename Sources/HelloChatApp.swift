@@ -772,6 +772,7 @@ struct MainView: View {
                     }
                 }
                 Section("Settings") {
+                    CommandVerificationRow(verification: model.commandVerification)
                     Toggle(isOn: Binding(get: { model.listeningToggleOn }, set: { _ in model.toggle() })) {
                         HStack(spacing: 6) {
                             Text("Listening enabled")
@@ -1520,6 +1521,7 @@ struct CommandSoundPicker: View {
         case .notificationEnd: return NotificationReplyControl.end.title
         case .notificationCancel: return NotificationReplyControl.cancel.title
         case .notificationStop: return NotificationReplyControl.stop.title
+        case .notificationChat: return NotificationReplyControl.openChat.title
         }
     }
     var body: some View {
@@ -2321,7 +2323,9 @@ struct SettingsView: View {
                 stopSpeakingSpellings: Binding(get: { model.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey] },
                     set: { model.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey] = $0 }),
                 similar: model.similarPhrases, readiness: { model.notificationReplies.readiness }, preview: model.previewSound,
-                typingReadiness: { model.notificationReplies.typingReadiness })
+                typingReadiness: { model.notificationReplies.typingReadiness },
+                openChatSpellings: Binding(get: { model.phraseDictionaries[NotificationReplyCore.Commands.openChatSpellingKey] },
+                    set: { model.phraseDictionaries[NotificationReplyCore.Commands.openChatSpellingKey] = $0 }))
             // Custom commands, including their file and recovery controls, are edited only on Home.
             Section("Automatic Listening") {
                 Toggle("Listen automatically when docked", isOn: $model.automaticListening)

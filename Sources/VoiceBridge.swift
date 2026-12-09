@@ -732,8 +732,13 @@ struct VoiceBridge {
             guard let element, !CFEqual(element, end), let role = metadata(element), surface(element) == owner else { return nil }
             let value = e.attribute(kAXValueAttribute, element)
             if value.0 == .success {
-                guard let number = value.1 as? NSNumber, number.doubleValue == 0 || number.doubleValue == 1,
-                      (number.intValue == 1) == muted else { return nil }
+                // Codex33981's ordinary buttons expose an empty AXValue; their exact
+                // action label supplies the state. Checkboxes still require a real,
+                // consistent numeric value. No unknown state authorizes a toggle. — GPT-6.1 Sol
+                if role != kAXButtonRole || (value.1 as? String) != "" {
+                    guard let number = value.1 as? NSNumber, number.doubleValue == 0 || number.doubleValue == 1,
+                          (number.intValue == 1) == muted else { return nil }
+                }
             } else if role == kAXCheckBoxRole || ![.attributeUnsupported, .noValue].contains(value.0) { return nil }
             return clock() < deadline ? ControlIdentity(element: element) : nil
         }

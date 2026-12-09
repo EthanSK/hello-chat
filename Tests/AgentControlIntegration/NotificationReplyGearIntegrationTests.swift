@@ -38,9 +38,9 @@ import XCTest
     // pressing Done belong to the signed app's manual check, not this render fixture.
     // Rendering never writes a spelling choice. — GPT-6.1 Sol
     func testNotificationControlEditorsRenderEveryRealActionWithoutSaving() async throws {
-        XCTAssertEqual(NotificationReplyControl.allCases.map(\.phrase), ["Reply", "End reply", "Cancel reply", "Shut up"])
+        XCTAssertEqual(NotificationReplyControl.allCases.map(\.phrase), ["Reply", "End reply", "Cancel reply", "Shut up", "Show notification chat"])
         XCTAssertEqual(NotificationReplyControl.allCases.map(\.identifier),
-                       ["notificationReplySpellings", "notificationEndReplySpellings", "notificationCancelReplySpellings", "notificationStopSpeakingSpellings"])
+                       ["notificationReplySpellings", "notificationEndReplySpellings", "notificationCancelReplySpellings", "notificationStopSpeakingSpellings", "notificationOpenChatSpellings"])
         let name = "HChatNotificationGearTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }

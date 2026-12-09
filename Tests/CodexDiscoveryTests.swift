@@ -266,7 +266,7 @@ private enum PassiveCallAudioTests {
         let counts = [mainAndFloating(), optionalMetadata(), independentUnknowns(), endFailures(),
                       ownerAndDuplicateFailures(), dotExclusion(), malformedParentsAndScopes(), deadlinesAndPermissions()]
         let total = counts.reduce(0, +)
-        precondition(total == 131, "Every declared passive Chat collector case must execute")
+        precondition(total == 135, "Every declared passive Chat collector case must execute")
         print("Passed \(total) passive Chat audio collector fixtures; every AX/app port was injected and no UI write ran")
     }
     private static func unknown(_ state: VoiceBridge.CallAudioState) {
@@ -322,7 +322,17 @@ private enum PassiveCallAudioTests {
         for name in ["microphone", "speakers"] { missingButtonValue.set(kAXValueAttribute, on: name, .noValue, nil) }
         let state = missingButtonValue.read(); missingButtonValue.assertOwner(state)
         precondition(state.microphoneMuted == true && state.speakersMuted == true)
-        return cases + 1
+        cases += 1
+        // Actual Codex33981 AXButtons return success + an empty string for AXValue;
+        // the exact action label carries their state. Check both directions without keys.
+        for muted in [false, true] {
+            let f = Fixture(microphoneMuted: muted, speakersMuted: muted)
+            for name in ["microphone", "speakers"] { f.set(kAXValueAttribute, on: name, .success, "" as CFString) }
+            let value = f.read(); f.assertOwner(value)
+            precondition(value.microphoneMuted == muted && value.speakersMuted == muted)
+            cases += 1
+        }
+        return cases
     }
     private static let badEnabled: [Reply] = [(.success, NSNumber(value: false)), (.success, "true" as CFString),
         (.success, NSNumber(value: 2)), (.success, [NSNumber(value: 1)] as CFArray),
@@ -331,7 +341,7 @@ private enum PassiveCallAudioTests {
         (.success, NSNumber(value: 2)), (.success, [NSNumber(value: 0)] as CFArray), (.success, nil), (.cannotComplete, nil), (.invalidUIElement, nil)]
     private static let badValue: [Reply] = [(.success, NSNumber(value: 0)), (.success, NSNumber(value: 2)),
         (.success, NSNumber(value: 0.5)), (.success, "1" as CFString), (.success, [NSNumber(value: 1)] as CFArray),
-        (.success, nil), (.attributeUnsupported, nil), (.noValue, nil), (.cannotComplete, nil)]
+        (.success, nil), (.success, "" as CFString), (.attributeUnsupported, nil), (.noValue, nil), (.cannotComplete, nil)]
     private static let badRoles: [Reply] = [(.success, "AXStaticText" as CFString), (.success, NSNumber(value: 1)), (.noValue, nil)]
     private static func independentUnknowns() -> Int {
         var cases = 0

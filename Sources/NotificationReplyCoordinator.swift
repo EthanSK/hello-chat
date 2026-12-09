@@ -75,6 +75,9 @@ import Foundation
     // Typing still needs verified desktop/Voice/source identity, but a microphone
     // interruption cannot replace or destroy an already user-owned typed draft.
     var currentTypedReadiness: (() -> Readiness)?
+    // Same listener/desktop guards, excluding only an already-active Voice call.
+    // This port cannot authorize reply capture, submission, or Voice control. — GPT-6.1 Sol
+    var currentDismissalReadiness: (() -> Readiness)?
     var commandForms: () -> NotificationReplyCore.Commands = { .init() }
     var resetRecognition: (() -> Void)?
     enum WakeMatch { case contains, whole, prefix }
@@ -120,6 +123,8 @@ import Foundation
     // Its exact thread already belongs to the existing Session. — GPT-6.1 Sol
     private var presentedOriginEvent: UUID?
     private var openingOrigin = false
+    var commandVerification: CommandVerification?
+    var physicalInputCounters: () -> [UInt32] = CodexChatSpeed.physicalInputCounters
     private var originTasks: [UUID: Task<Void, Never>] = [:]
     private var originAgain: Set<UUID> = []
     private var deliveryTasks: [UUID: Task<Void, Never>] = [:]
@@ -136,23 +141,30 @@ import Foundation
     }
     // Reuse ShowVoiceCommand's verified native deep-link route; never navigate by current selection. — GPT-6.1 Sol
     var openOrigin: (Int32, UUID) async -> Bool = { pid, thread in
+        await NotificationReplyCoordinator.openNativeOrigin(pid, thread, { true }, { true })
+    } { didSet { guardedOpenOrigin = nil } }
+    var guardedOpenOrigin: ((Int32, UUID, @escaping () -> Bool, @escaping () -> Bool) async -> Bool)? = NotificationReplyCoordinator.openNativeOrigin
+    private static func openNativeOrigin(_ pid: Int32, _ thread: UUID,
+                                         _ beforeOpen: @escaping () -> Bool, _ stillValid: @escaping () -> Bool) async -> Bool {
         guard let link = URL(string: "codex://threads/" + thread.uuidString.lowercased()) else { return false }
-        return await VoiceBridge.openChat(pid, link)
+        return await VoiceBridge.openChat(pid, link, activate: true, beforeOpen: beforeOpen, didOpen: {},
+                                         stillValid: stillValid, beforeFocus: nil, accessibilityValid: nil)
     }
     private var now: Double { clock() }
     var interceptsSpeech: Bool { active.flatMap { sessions[$0]?.core.interceptsSpeech } ?? false }
     var isComposing: Bool { active.flatMap { sessions[$0]?.core.phase } == .composing }
     var hasOpenAttempt: Bool { sessions.values.contains { !$0.releaseAcknowledged || ($0.relay != nil && $0.core.canDispatch) || ($0.core.phase == .queued && $0.origin != nil) } || !deliveryTasks.isEmpty }
     func controlAttempt(event: UUID, control: NotificationReplyControl) -> ControlAttempt? {
-        sessions[event]?.controlAttempts.first { $0.control == control }
+        sessions[event]?.controlAttempts.last { $0.control == control }
     }
+    var presentedChatEvent: UUID? { presentedOriginEvent.flatMap { sessions[$0]?.presentationDismissed == false ? $0 : nil } }
     // Ethan permits Reply while Agent Flow records. Speech suppression belongs to the speaker;
     // this existing shared listener still respects Voice, desktop, settings and frame-loss guards. — GPT-6.1 Sol
     var readiness: Readiness { !settings.enabled ? .disabled : currentReadiness() }
     var typingReadiness: Readiness { !settings.enabled ? .disabled : currentTypedReadiness?() ?? currentReadiness() }
     func canUseSpokenReply(event: UUID) -> Bool {
         guard let core = sessions[event]?.core else { return false }
-        return core.spokenInputAvailable && !core.typedReply
+        return core.replyEnabled && core.spokenInputAvailable && !core.typedReply
     }
     var lifecycleCounts: (sessions: Int, watchers: Int, textBytes: Int, checkingBounds: Bool) {
         (sessions.count, sessions.values.reduce(0) { $0 + $1.observers.count },
@@ -191,8 +203,13 @@ import Foundation
         // An undocked Mac may stop automatic listening. Explicit typing needs no
         // microphone, but still requires the independent desktop/Voice/Codex proof.
         let typedOnly = manualFinish && [.listeningOff, .listenerUnavailable].contains(speech) && typingReadiness == .ready
-        let admitted: Readiness = typedOnly ? .ready : speech
-        let session = Session(event: event, thread: thread, turn: turn, question: question, spokenText: spokenText, at: now, limits: settings.limits, commands: commandForms(), manualFinish: manualFinish, stopSpeaking: stopSpeaking, spokenInputAvailable: !typedOnly)
+        let dismissalOnly = stopSpeaking && speech == .voiceActive && currentDismissalReadiness?() == .ready
+        let admitted: Readiness = typedOnly || dismissalOnly ? .ready : speech
+        let session = Session(event: event, thread: thread, turn: turn, question: question, spokenText: spokenText, at: now, limits: settings.limits, commands: commandForms(), manualFinish: manualFinish, stopSpeaking: stopSpeaking, spokenInputAvailable: !typedOnly, replyEnabled: !dismissalOnly)
+        session.core.approveSpokenControl = { [weak self, weak session] candidate in
+            guard let self, let session else { return false }
+            return self.approveSpokenControl(candidate, in: session)
+        }
         if admitted == .ready, let desktop = currentDesktop(),
            let launched = desktopLaunchDate(desktop.executable, desktop.pid) {
             session.boundDesktop = (desktop.executable, desktop.pid, launched)
@@ -209,7 +226,7 @@ import Foundation
                 // evidence may take real work, but cannot extend that authority.
                 // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
                 if wallClock() >= expiresAt { session.core.cancel("prepare-expired", unavailable: true) }
-                else if dispatchReadiness(session) != .ready { session.core.cancel(dispatchReadiness(session).rawValue, unavailable: true) }
+                else if captureReadiness(session) != .ready { session.core.cancel(captureReadiness(session).rawValue, unavailable: true) }
                 else { session.origin = origin; installObservers(session) }
             } catch { session.core.cancel(Self.reason(error), unavailable: true) }
             publish(session)
@@ -466,6 +483,9 @@ import Foundation
         guard let id = active, let session = sessions[id] else { return }
         let capture = captureReadiness(session)
         guard capture == .ready else { cancelAll(capture.rawValue); return }
+        // Typing may outlive capture. The retained typed draft needs no microphone,
+        // but a spoken dismissal still requires the current shared listener. — GPT-6.1 Sol
+        if session.core.typedReply, readiness != .ready { return }
         session.core.observe(recognition, now: now)
         if session.core.canYieldUnclaimedSpeech(recognition, now: now),
            matchesWake?(recognition.text, .whole) == true,
@@ -479,6 +499,52 @@ import Foundation
         }
         if let requested = session.core.finalizeThrough { finalizeRecognition?(requested) }
         publish(session)
+    }
+    // Notification controls share the same optional verifier as ambient commands, but retain
+    // their own frozen dictionary, occurrence, native-final and exact-event delivery guards.
+    // An API verdict only releases this detector; it never invokes an executable action. — GPT-6.1 Sol
+    private func approveSpokenControl(_ candidate: NotificationReplyCore.ControlCandidate, in session: Session) -> Bool {
+        guard let verifier = commandVerification, verifier.requiresVerification else {
+            if candidate.control == .openChat { session.navigationInput = physicalInputCounters() }
+            return true
+        }
+        let identity = candidate.identity + ":" + verifier.revision.uuidString
+        // Retire only proof whose native words have left the core's bounded context. Never
+        // evict a still-present negative and accidentally bill/recheck it on every tick. — GPT-6.1 Sol
+        if let oldest = candidate.words.first?.start {
+            session.spokenApprovals = session.spokenApprovals.filter { $0.value.through >= oldest }
+        }
+        if let approved = session.spokenApprovals[identity] {
+            if candidate.control == .openChat {
+                guard approved.input == physicalInputCounters() else { return false }
+                session.navigationInput = approved.input
+            }
+            return approved.allowed
+        }
+        guard session.verificationTasks.isEmpty,
+              let input = CommandVerificationInput.make(command: "notification." + candidate.control.rawValue,
+                text: candidate.text, range: candidate.range,
+                native: candidate.words.map { .init(text: $0.text, start: $0.nativeStart, end: $0.nativeEnd, clock: $0.nativeClock?.uuidString.lowercased()) },
+                context: candidate.context) else { return false }
+        let revision = verifier.revision, inputEpoch = physicalInputCounters()
+        let expiry = min(now + candidate.confirmationSeconds,
+                         candidate.words[candidate.range.upperBound - 1].end + candidate.commandSeconds)
+        session.verificationTasks[identity] = Task { @MainActor [weak self, weak session] in
+            guard let self, let session else { return }
+            defer { session.verificationTasks[identity] = nil }
+            var intended = false
+            do { intended = try await verifier.verify(input, timeout: max(0, expiry - self.now)).intended }
+            catch { /* The verifier keeps a bounded, credential-free failure status. */ }
+            session.spokenApprovals[identity] = (false, candidate.words[candidate.range.upperBound - 1].end, inputEpoch)
+            guard !Task.isCancelled, self.sessions[session.event] === session, self.active == session.event,
+                  !session.core.releaseRequested, self.captureReadiness(session) == .ready,
+                  verifier.revision == revision, self.now <= expiry,
+                  candidate.control != .openChat || self.physicalInputCounters() == inputEpoch else { return }
+            session.spokenApprovals[identity] = (intended, candidate.words[candidate.range.upperBound - 1].end, inputEpoch)
+            session.core.tick(now: self.now)
+            self.publish(session)
+        }
+        return false
     }
     func processed(through time: Double) {
         guard let id = active, let session = sessions[id] else { return }
@@ -504,14 +570,21 @@ import Foundation
     // state changes. Revalidate the exact current Codex owner at the click and
     // use the existing UUID deep-link route, never a title/foreground fallback.
     // A retired heavy reply still retains its small Session/thread identity. — GPT-6.1 Sol
-    func openPresentedOrigin(event: UUID) async -> Bool {
+    func openPresentedOrigin(event: UUID, valid: @escaping () -> Bool = { true }, started: @escaping () -> Bool = { true }) async -> Bool {
         guard !openingOrigin, !Task.isCancelled, presentedOriginEvent == event,
               let session = sessions[event], !session.presentationDismissed,
               currentReadiness() != .desktopUnavailable,
               let desktop = currentDesktop(), desktopLaunchDate(desktop.executable, desktop.pid) != nil else { return false }
         openingOrigin = true
         defer { openingOrigin = false }
-        let opened = await openOrigin(desktop.pid, session.thread)
+        let stillValid = { [weak self, weak session] in
+            guard let self, let session else { return false }
+            return valid() && !Task.isCancelled && self.presentedChatEvent == event && !session.presentationDismissed
+        }
+        let beforeOpen = { stillValid() && started() }
+        let opened: Bool
+        if let guardedOpenOrigin { opened = await guardedOpenOrigin(desktop.pid, session.thread, beforeOpen, stillValid) }
+        else { opened = beforeOpen() ? await openOrigin(desktop.pid, session.thread) : false }
         Diagnostics.shared.record("notification.reply.open_chat", info: ["notification_event": event.uuidString,
             "thread": session.thread.uuidString, "opened": String(opened)])
         return opened
@@ -567,6 +640,11 @@ import Foundation
         var mediaReleaseConfirmed: Bool?
         var presentationDismissed = false
         var controlAttempts: [ControlAttempt] = []
+        var handledChatRequests = 0
+        var navigationTask: Task<Void, Never>?
+        var spokenApprovals: [String: (allowed: Bool, through: Double, input: [UInt32])] = [:]
+        var navigationInput: [UInt32]?
+        var verificationTasks: [String: Task<Void, Never>] = [:]
         var queuedAt: Double?
         var releaseRequestedAt: Double?
         var replyIdentity: NotificationReplyOrigin.ReplyIdentity?
@@ -590,10 +668,10 @@ import Foundation
         var presentedTextRevision = -1
         var observers: [DispatchSourceFileSystemObject] = []
         let lease = NotificationReplyLease()
-        init(event: UUID, thread: UUID, turn: UUID?, question: String, spokenText: String, at: Double, limits: NotificationReplyCore.Limits, commands: NotificationReplyCore.Commands, manualFinish: Bool, stopSpeaking: Bool, spokenInputAvailable: Bool = true) {
+        init(event: UUID, thread: UUID, turn: UUID?, question: String, spokenText: String, at: Double, limits: NotificationReplyCore.Limits, commands: NotificationReplyCore.Commands, manualFinish: Bool, stopSpeaking: Bool, spokenInputAvailable: Bool = true, replyEnabled: Bool = true) {
             self.event = event; self.thread = thread; self.turn = turn; self.question = question; self.spokenText = spokenText
             spokenFingerprint = Data(SHA256.hash(data: Data(spokenText.utf8)))
-            core = .init(at: at, limits: limits, commands: commands, manualFinish: manualFinish, stopSpeaking: stopSpeaking, spokenText: spokenText, spokenInputAvailable: spokenInputAvailable)
+            core = .init(at: at, limits: limits, commands: commands, manualFinish: manualFinish, stopSpeaking: stopSpeaking, spokenInputAvailable: spokenInputAvailable, replyEnabled: replyEnabled)
         }
         deinit { observers.forEach { $0.cancel() } }
     }
@@ -608,6 +686,9 @@ import Foundation
     }
     private func captureReadiness(_ session: Session) -> Readiness {
         let value = dispatchReadiness(session)
+        if value == .voiceActive, session.core.stopSpeaking,
+           (!session.core.replyEnabled || [.preparing, .announcing].contains(session.core.phase)),
+           currentDismissalReadiness?() == .ready { return .ready }
         if value == .codexUnavailable, session.core.manualFinish, session.core.phase == .composing,
            let desktop = session.boundDesktop, desktopLaunchDate(desktop.executable, desktop.pid) == desktop.launched {
             return .ready
@@ -656,7 +737,7 @@ import Foundation
                 "instance": instance.uuidString.lowercased(), "statusFile": files.path(session.event).path,
                 "phase": session.core.phase.rawValue, "reason": session.core.reason, "releaseRequested": session.core.releaseRequested,
                 "releaseAcknowledged": session.releaseAcknowledged, "replyAccepted": session.core.acceptedControls.contains(.reply),
-                "canSayReply": session.core.spokenInputAvailable,
+                "canSayReply": session.core.replyEnabled && session.core.spokenInputAvailable,
                 "manualFinish": session.core.manualFinish,
                 "stopSpeaking": session.core.stopSpeaking,
                 "ownerLeaseSeconds": NotificationReplyCore.ownerLeaseSeconds,
@@ -673,8 +754,12 @@ import Foundation
                            "commandDrainSeconds": limits.commandDrainSeconds, "maxHoldSeconds": limits.maxHoldSeconds]]
     }
     private func publish(_ session: Session, preservingRecognition: Bool = false) {
+        drainChatNavigation(session)
         if session.core.releaseRequested, session.releaseRequestedAt == nil { session.releaseRequestedAt = now }
         for control in NotificationReplyControl.allCases { acknowledge(control, in: session) }
+        if session.core.acceptedControls.contains(.stop), session.core.releaseRequested, !session.presentationDismissed {
+            dismiss(event: session.event)
+        }
         if session.core.releaseRequested, active == session.event {
             active = nil
             if !preservingRecognition { resetRecognition?() }
@@ -715,6 +800,36 @@ import Foundation
         guard session.core.acceptedControls.contains(control), !session.controlAttempts.contains(where: { $0.control == control }) else { return }
         session.controlAttempts.append(.init(id: UUID(), event: session.event, control: control, startedAt: wallClock()))
         acceptedControl?(control, session.event)
+    }
+    private func drainChatNavigation(_ session: Session) {
+        guard session.navigationTask == nil, session.handledChatRequests < session.core.openChatRequests else { return }
+        session.navigationTask = Task { @MainActor [weak self, weak session] in
+            guard let self, let session else { return }
+            defer { session.navigationTask = nil }
+            while session.handledChatRequests < session.core.openChatRequests {
+                let expires = min(self.now + session.core.limits.confirmationSeconds,
+                                  session.core.openChatDeadlines[session.handledChatRequests])
+                let input = session.navigationInput ?? self.physicalInputCounters()
+                session.handledChatRequests += 1
+                var attempt: ControlAttempt?
+                let opened = await self.openPresentedOrigin(event: session.event, valid: { [weak self, weak session] in
+                    guard let self, let session else { return false }
+                    return self.now <= expires && !session.core.releaseRequested && self.captureReadiness(session) == .ready
+                        && self.physicalInputCounters() == input
+                }, started: { [weak self, weak session] in
+                    guard let self, let session else { return false }
+                    let accepted = ControlAttempt(id: UUID(), event: session.event, control: .openChat, startedAt: self.wallClock())
+                    attempt = accepted
+                    session.controlAttempts.append(accepted)
+                    if session.controlAttempts.count > 64,
+                       let old = session.controlAttempts.firstIndex(where: { $0.control == .openChat }) { session.controlAttempts.remove(at: old) }
+                    self.acceptedControl?(.openChat, session.event)
+                    return true
+                })
+                if let attempt { self.commandOutcome?(attempt, opened ? .delivered : .unavailable, opened ? "chat-opened" : "chat-open-unconfirmed", opened) }
+                guard !Task.isCancelled else { return }
+            }
+        }
     }
     // Initial Say Reply still resumes after TTS. Only an accepted manual reply gets
     // a separate named share, including visual replies after the speaker exited. — GPT-6.1 Sol
@@ -762,7 +877,7 @@ import Foundation
             replyAccepted: accepted, manualFinish: session.core.manualFinish, confirmingFinish: session.core.confirmingFinish, media: session.media,
             canTypeReply: session.core.canBeginTyping && session.origin != nil && session.lease.valid,
             typingReply: session.core.typingReply, canSubmitTypedReply: session.core.canSubmitTypedReply && session.typingError == nil,
-            typingError: session.typingError, canSayReply: session.core.spokenInputAvailable, canOpenChat: true))
+            typingError: session.typingError, canSayReply: session.core.replyEnabled && session.core.spokenInputAvailable, canOpenChat: true))
     }
     private func startTimer() {
         guard timer == nil else { return }
@@ -898,6 +1013,9 @@ import Foundation
         }
     }
     private func retireHeavyState(_ session: Session) {
+        session.verificationTasks.values.forEach { $0.cancel() }
+        session.verificationTasks.removeAll(); session.spokenApprovals.removeAll()
+        session.navigationTask?.cancel(); session.navigationTask = nil
         session.spokenText = ""
         // A claimed host send may arrive after cancellation. Retain only its digest and existing watcher until the same finite bound. — GPT-6.1 Sol
         if awaitingRelayArrival(session) { return }

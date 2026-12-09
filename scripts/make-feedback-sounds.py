@@ -140,6 +140,7 @@ write("NotificationReplyAccepted", hits(0.18, (0.0,), (1046.5,), SPRING, 35, 0.1
 write("NotificationReplyEnded", hits(0.24, (0.0, 0.13), (1396.91, 2093.0), WOOD, 27, 0.08), gain=0.35)
 write("NotificationReplyCancelled", hits(0.29, (0.0, 0.075, 0.21), (415.30, 311.13, 207.65), BUBBLE, 26, 0.065), gain=0.35)
 write("NotificationSpeakingStopped", hits(0.16, (0.0,), (196.0,), WOOD, 22, 0.13), gain=0.35)
+write("NotificationChatOpened", hits(0.28, (0.0, 0.12), (587.33, 1174.66), BUBBLE, 25, 0.08), gain=0.35)
 
 # A distinct ascending three-note cue after the requested chat speed is confirmed. — GPT-6.1 Sol
 write("SetSpeed", hits(0.24, (0.0, 0.065, 0.13), (493.88, 739.99, 1108.73), WOOD, 28, 0.09))

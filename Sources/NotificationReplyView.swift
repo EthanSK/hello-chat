@@ -30,7 +30,7 @@ extension NotificationReplyCoordinator.Readiness {
     }
 }
 
-/// The four real notification controls, in their existing order. Fixed phrases keep their saved
+/// The notification controls, in their existing order. Fixed phrases keep their saved
 /// alternate spellings; each also owns its cue under the later all-command sound request. — GPT-6.1 Sol
 extension NotificationReplyControl {
     var phrase: String {
@@ -39,6 +39,7 @@ extension NotificationReplyControl {
         case .end: return NotificationReplyCore.Commands.endReplyPhrase
         case .cancel: return NotificationReplyCore.Commands.cancelReplyPhrase
         case .stop: return NotificationReplyCore.Commands.stopSpeakingPhrase
+        case .openChat: return NotificationReplyCore.Commands.openChatPhrase
         }
     }
     // Rows keep the existing names; the caption below shows the configured phrase, as on Home.
@@ -49,6 +50,7 @@ extension NotificationReplyControl {
         case .end: return NotificationReplyCore.Commands.defaultEndReplySpellings
         case .cancel: return NotificationReplyCore.Commands.defaultCancelReplySpellings
         case .stop: return NotificationReplyCore.Commands.defaultStopSpeakingSpellings
+        case .openChat: return NotificationReplyCore.Commands.defaultOpenChatSpellings
         }
     }
     // Existing spelling-button identifiers, kept on the same button inside each gear.
@@ -58,6 +60,7 @@ extension NotificationReplyControl {
         case .end: return "notificationEndReplySpellings"
         case .cancel: return "notificationCancelReplySpellings"
         case .stop: return "notificationStopSpeakingSpellings"
+        case .openChat: return "notificationOpenChatSpellings"
         }
     }
     var settingsIdentifier: String {
@@ -66,6 +69,7 @@ extension NotificationReplyControl {
         case .end: return "notificationEndReplySettings"
         case .cancel: return "notificationCancelReplySettings"
         case .stop: return "notificationStopSpeakingSettings"
+        case .openChat: return "notificationOpenChatSettings"
         }
     }
     func help(commandSeconds: Double) -> String {
@@ -74,6 +78,7 @@ extension NotificationReplyControl {
         case .end: return "Sends your reply to the original chat."
         case .cancel: return "Discards your reply. Nothing is sent."
         case .stop: return "Stops the notification that’s speaking and cancels its reply."
+        case .openChat: return "Opens the notification’s original chat and keeps its Reply panel open."
         }
     }
 }
@@ -88,6 +93,7 @@ struct NotificationReplySettingsSection: View {
     let readiness: () -> NotificationReplyCoordinator.Readiness
     let preview: ((FeedbackSounds.Cue) -> Void)?
     var typingReadiness: (() -> NotificationReplyCoordinator.Readiness)? = nil
+    var openChatSpellings: Binding<[String]?> = .constant(nil)
     // Owned by the section, which stays in place, rather than by the row it edits.
     @State private var editing: NotificationReplyControl?
     // Ethan asked for settings gears here, like Home: a title with its info button, the phrase
@@ -130,14 +136,14 @@ struct NotificationReplySettingsSection: View {
         }
     }
     private func dictionary(_ control: NotificationReplyControl) -> Binding<[String]?> {
-        switch control { case .reply: return $replySpellings; case .end: return $endReplySpellings; case .cancel: return $cancelReplySpellings; case .stop: return $stopSpeakingSpellings }
+        switch control { case .reply: return $replySpellings; case .end: return $endReplySpellings; case .cancel: return $cancelReplySpellings; case .stop: return $stopSpeakingSpellings; case .openChat: return openChatSpellings }
     }
     // The same list the editor opens with, and the entries recognition can't use right now.
     private func spellingCount(_ control: NotificationReplyControl) -> (listed: Int, unused: Int) {
         let listed = dictionary(control).wrappedValue ?? control.builtIn
         let forms = NotificationReplyCore.Commands(replySpellings: replySpellings, endReplySpellings: endReplySpellings,
-            cancelReplySpellings: cancelReplySpellings, stopSpeakingSpellings: stopSpeakingSpellings, alternateSpellings: similar)
-        let used: [[String]] = switch control { case .reply: forms.replyForms; case .end: forms.endReplyForms; case .cancel: forms.cancelReplyForms; case .stop: forms.stopSpeakingForms }
+            cancelReplySpellings: cancelReplySpellings, stopSpeakingSpellings: stopSpeakingSpellings, alternateSpellings: similar, openChatSpellings: openChatSpellings.wrappedValue)
+        let used: [[String]] = switch control { case .reply: forms.replyForms; case .end: forms.endReplyForms; case .cancel: forms.cancelReplyForms; case .stop: forms.stopSpeakingForms; case .openChat: forms.openChatForms }
         let main = PhraseMatcher.words(control.phrase).joined(separator: " ")
         let recognized = Set(used.map { $0.joined(separator: " ") }).subtracting([main])
         let unused = similar ? listed.filter { !recognized.contains(PhraseMatcher.words($0).joined(separator: " ")) }.count : 0
@@ -147,7 +153,8 @@ struct NotificationReplySettingsSection: View {
         let forms = NotificationReplyCore.Commands(replySpellings: control == .reply ? entries : replySpellings,
             endReplySpellings: control == .end ? entries : endReplySpellings,
             cancelReplySpellings: control == .cancel ? entries : cancelReplySpellings,
-            stopSpeakingSpellings: control == .stop ? entries : stopSpeakingSpellings)
+            stopSpeakingSpellings: control == .stop ? entries : stopSpeakingSpellings,
+            openChatSpellings: control == .openChat ? entries : openChatSpellings.wrappedValue)
         let starts = Set(forms.replyForms), ends = Set(forms.endReplyForms), cancels = Set(forms.cancelReplyForms)
         if forms.hasConflictingFinishes { return NotificationReplyCore.Commands.finishConflict }
         if !starts.isDisjoint(with: ends) || !starts.isDisjoint(with: cancels) || !ends.isDisjoint(with: cancels) {
@@ -724,10 +731,16 @@ struct NotificationReplyHUDContent: View {
     var openChat: (() -> Void)?
     var offersOpenChat: Bool { presentation.canOpenChat && openChat != nil }
     private var editing: Bool { NotificationReplyHUD.editing(presentation) }
+    // A concurrent Voice call can offer dismissal without offering Reply or typing.
+    // Keep that narrow capability visible instead of promising a nonexistent editor. — GPT-6.1 Sol
+    private var dismissalOnly: Bool {
+        presentation.phase == .waiting && !presentation.canSayReply && !presentation.canTypeReply && presentation.canSayStopSpeaking
+    }
     // Ethan was mid-reply and only saw "Reply cancelled". A pending Reply, End reply or Cancel reply
     // now says it's still being confirmed, and an ending says why, from the reason the session
     // already recorded. A reply that may have gone never says Nothing sent. — Claude Opus 5.5
     var title: String {
+        if dismissalOnly { return "Notification" }
         // Continues the Type reply he clicked. — Claude Opus 5.5
         if editing || (!presentation.canSayReply && presentation.phase == .waiting) { return "Type reply" }
         if presentation.confirmingReply { return "Confirming Reply…" }
@@ -776,9 +789,10 @@ struct NotificationReplyHUDContent: View {
     var detail: String {
         switch presentation.phase {
         case .preparing: return "Getting the original chat ready."
-        case .announcing: return presentation.canSayReply && presentation.canSayStopSpeaking ? "Say \(NotificationReplyCore.Commands.stopSpeakingPhrase) to stop speaking." : "Wait for the notification to finish."
+        case .announcing: return presentation.canSayStopSpeaking ? "Say \(NotificationReplyCore.Commands.stopSpeakingPhrase) to stop speaking." : "Wait for the notification to finish."
         // Saying Reply and pausing don't apply to a typed reply; a paused video still does. — Claude Opus 5.5
         case .waiting:
+            if dismissalOnly { return "Say \(NotificationReplyCore.Commands.stopSpeakingPhrase) to dismiss." }
             if presentation.confirmingReply || editing { return "" }
             return presentation.canSayReply ? "Start within \(Int(presentation.commandSeconds)) seconds." : "Click Type reply within \(Int(presentation.commandSeconds)) seconds."
         case .composing:
@@ -879,6 +893,7 @@ struct NotificationReplyHUDContent: View {
         }
     }
     private var symbol: String {
+        if dismissalOnly { return "speaker.wave.2" }
         if editing || (!presentation.canSayReply && presentation.phase == .waiting) { return "keyboard" }
         switch presentation.phase {
         case .composing: return "waveform"

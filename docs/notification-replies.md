@@ -44,7 +44,7 @@ No new listener/poller is introduced. End/Cancel/guard decisions stop renewal an
 seven-second cleanup allowance from that first decision, followed by actual FIFO finalization.
 Legacy/no-feature deadlines and the finite five-second initial opportunity stay unchanged.
 
-An explicit click can take over the same manual attempt as a typed draft. The app alone owns that draft; recognition cannot edit it or execute controls within it. The panel becomes keyboard-eligible only on the clicked display after synchronous app admission. Return or **Submit reply** sends; Shift–Return adds a new line, and Command–Return remains supported. Input-method confirmation and held-key repeats do not submit. Cancel uses the existing dismissal; submission uses the canonical `end-reply` media/FIFO cleanup and once-only claim. The envelope records `inputKind:typed` and `finish:reply-button` instead of claiming microphone transcription.
+An explicit click can take over the same manual attempt as a typed draft. The app alone owns that draft; recognition cannot edit it or execute words typed inside it. An explicitly spoken notification dismissal can still close the panel when the shared listener is currently available. The panel becomes keyboard-eligible only on the clicked display after synchronous app admission. Return or **Submit reply** sends; Shift–Return adds a new line, and Command–Return remains supported. Input-method confirmation and held-key repeats do not submit. Cancel uses the existing dismissal; submission uses the canonical `end-reply` media/FIFO cleanup and once-only claim. The envelope records `inputKind:typed` and `finish:reply-button` instead of claiming microphone transcription.
 
 If listening is off or unavailable, a manual-capable client may receive a typed-only opportunity only after the independent desktop, Voice and Codex checks pass. No microphone is started. Audio exit or confirmed visual readiness still opens the actual opportunity; it ends at the existing five-second bound without inventing a recognition drain. `canSayReply:false` prevents spoken-control promises. Legacy automatic clients retain their old admission behavior.
 
@@ -63,12 +63,23 @@ Clients may also opt into `stopSpeaking:true` when the app advertises that optio
 the calling queue, client and native speaker all support the exact-instance stop receipt. The first
 supported client requires negotiated manual composition as well, so an old speaker cannot promise
 a stop it cannot perform. Missing/false leaves ordinary speech unchanged. Snapshots echo the flag.
-Only an actually announcing attempt accepts the configured Shut up form through the existing
-timed, native-confirmed listener. It cancels unsent with `user-stop-speaking`: no new Reply window,
-fallback, send or navigation. Partial recognition requests the existing native final without a
-post-command quiet wait. Negated, mentioned, quoted and revised-away controls are refused. If the
-original notification contains that exact form, it is conservatively ignored because recognition
-cannot distinguish a human repetition from the announcement. Other configured forms remain usable.
+The existing configured Shut up control also has the default Go away spelling. During actual
+announcing it cancels unsent with `user-stop-speaking`, preserving the negotiated native child-stop
+request and immediately dismissing that event's floating panel. In waiting/composing, including an
+already typed draft when the existing listener still runs, the same control uses ordinary
+`user-dismissed` cancellation. Completed audio cannot manufacture a stopped-child proof.
+Partial recognition requests the existing native final without a post-command quiet wait.
+Complete configured forms are literal within the owned timed recognition, including surrounding
+speech. Revised-away, discontinuous, stale and future words remain ineligible. Stored notification text cannot identify who spoke a timed command and does not veto a configured form.
+The exact event/instance/native-child source checks remain authoritative.
+Explicit empty/custom spelling overrides and the global alternate-spelling switch are preserved.
+Cross-control spelling/prefix conflicts refuse the attempt before either send or discard.
+
+During a verified active Codex Voice call, a negotiated notification may be admitted for dismissal
+only, using the same selected listener and desktop checks. It receives `canSayReply:false`, cannot
+begin or submit Reply, and cannot change Voice audio/call state. Pending Voice startup, unavailable
+listening and the remaining exact-origin/owner guards are unchanged. Ordinary replies continue to
+use the independent Voice guard. No second listener, media toggle or call-control fallback is added.
 
 The existing private app status carries the exact event/instance and this explicit reason.
 Only its negotiated native speaker checks that authoritative file during the existing playback
@@ -200,7 +211,7 @@ identity and phase/reason/releaseRequested fields. Status never returns captured
 
 H Chat's current SpeechListener supplies both commands and reply text. Existing model and input
 choices are unchanged. Disabled listening is unavailable, not silently enabled. Codex Voice and
-Agent Flow recording have separate policies. Active or unknown Codex Voice cancels only the notification reply. Agent Flow recording may continue while H Chat uses its existing selected listener for Reply; notification speech remains suppressed by the speaker’s existing guard. Ordinary H Chat commands remain available outside the bounded reply attempt. During an admitted finite attempt, its speech is consumed before ambient
+Agent Flow recording have separate policies. Active Codex Voice prevents Reply capture and submission; a negotiated notification may retain only its dismissal control. An unknown Voice reading alone does not cancel an ordinary reply. Agent Flow recording may continue while H Chat uses its existing selected listener for Reply; notification speech remains suppressed by the speaker’s existing guard. Ordinary H Chat commands remain available outside the bounded reply attempt. During an admitted finite attempt, its speech is consumed before ambient
 command matching, so a dictated reply cannot launch apps, switch audio or start/end a call. A complete configured wake can yield an unused waiting opportunity, preserving the same fresh recognition frame for normal command admission. At a no-command expiry, only a fresh unclaimed configured wake prefix may retain its context. Neither path extends the reply window, replays stored speech or releases an accepted or typed reply.
 
 Reply starts composition; End reply sends and Cancel reply discards. Pauses never submit.
