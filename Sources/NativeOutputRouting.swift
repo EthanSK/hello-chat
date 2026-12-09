@@ -39,7 +39,7 @@ struct NativeOutputRouting {
             }
             let candidates = try hardware.devices().filter { $0.name == name }
             guard candidates.count == 1, let target = candidates.first else {
-                return .failure("Connect this output in macOS Sound settings. Outputs with the same name must be renamed first.", beforeDispatch: true)
+                return .failure(candidates.isEmpty ? SpeakerSwitchText.unavailable : SpeakerSwitchText.duplicate, beforeDispatch: true)
             }
             let before = try hardware.snapshot()
             if before.output == Identity(id: target.id, uid: target.uid) {

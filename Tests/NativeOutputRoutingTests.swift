@@ -34,8 +34,10 @@ import Foundation
         check(staleDuringRead.router.switchTo("Speaker", dispatchBefore: 11).phase == .failedBeforeDispatch && staleDuringRead.writes == 0, "Recheck expiry at actual write")
         let missing = Fixture();missing.devices = [missing.old]
         check(missing.router.switchTo("Speaker").phase == .failedBeforeDispatch && missing.writes == 0, "Disconnected outputs require user connection first")
+        check(missing.router.switchTo("Speaker").message == SpeakerSwitchText.unavailable, "Absence is not duplicate-name evidence")
         let duplicate = Fixture();duplicate.devices.append(.init(id: 5, uid: "duplicate", name: "Speaker"))
         check(duplicate.router.switchTo("Speaker").phase == .failedBeforeDispatch && duplicate.writes == 0, "Duplicate names never pick a device")
+        check(duplicate.router.switchTo("Speaker").message == SpeakerSwitchText.duplicate, "Only actual duplicate connected names get duplicate guidance")
         for takeover in 0..<4 {
             let f = Fixture()
             f.onInventory = { count in

@@ -288,7 +288,18 @@ import Foundation
         }
         precondition(favourites(String(repeating: " ", count: 70_000) + valid) == [], "An oversized settings file is ignored")
         precondition(!FileManager.default.fileExists(atPath: marker.path), "Listing never executed the helper")
+        // Admission uses one injected inventory and never invokes hardware or a live helper.
+        try! valid.write(to: audio.config, atomically: true, encoding: .utf8)
+        let absent = SpeakerOutput.switchTo("Unknown", helper: audio, connected: { [] })
+        precondition(absent.phase == .failedBeforeDispatch && absent.message == SpeakerSwitchText.unavailable)
+        var inventories = 0
+        let ambiguous = SpeakerOutput.switchTo("Kitchen", helper: audio, connected: { inventories += 1; return ["Kitchen", "Kitchen"] })
+        precondition(ambiguous.phase == .failedBeforeDispatch && ambiguous.message == SpeakerSwitchText.duplicate && inventories == 1)
+        precondition(!FileManager.default.fileExists(atPath: marker.path), "Missing or duplicate outputs must never launch the helper")
         let fake = audio.script
+        try! "import json,sys\nprint(json.dumps({'status':'ok','output':sys.argv[-1]}))\n".write(to: fake, atomically: true, encoding: .utf8)
+        precondition(SpeakerOutput.switchTo("Bose", helper: audio, connected: { [] }).verified,
+                     "A unique known disconnected favourite reaches its safe reconnect helper")
         try? FileManager.default.removeItem(at: audio.config)
         var edited = SpeakerOutputSettings(prefixes: "Switch audio\n", destinations: [.init(names: "Kitchen\n", output: "Device")],
                                            prefixSpellings: ["deletedphrase": ["Retired"]])
@@ -326,6 +337,16 @@ import Foundation
         precondition(!failure.verified && failure.message == "Output unavailable")
         try! "import json\nprint(json.dumps({'status':'failed','errors':[]}))\n".write(to: fake, atomically: true, encoding: .utf8)
         precondition(SpeakerOutput.run("Example device", helper: audio).message == "Couldn't switch audio.")
+        for flag in ["true", "false", "null"] {
+            try! ("import json\nprint(json.dumps({'status':'failed','connection_attempted':" + ["true":"True", "false":"False", "null":"None"][flag]! + ", 'errors':['Output verification failed']}))\n").write(to: fake, atomically: true, encoding: .utf8)
+            let result = SpeakerOutput.run("Example device", helper: audio)
+            precondition(result.phase == .unknown && result.message == (flag == "true" ? "Reconnect attempted. Output verification failed" : "Output verification failed"),
+                         "Only a true dispatch receipt names a reconnect attempt; later routing failure stays honest")
+        }
+        for invalid in ["1", "\"true\""] {
+            let data = Data(("{\"status\":\"failed\",\"connection_attempted\":" + invalid + "}").utf8)
+            precondition((try? JSONDecoder().decode(SpeakerOutputResult.self, from: data)) == nil, "The optional receipt is strictly Boolean")
+        }
         // Destination actions use harmless child processes and an injected route,
         // never the live output helper or CoreAudio. — GPT-6.1 Sol
         let oldJSON = Data("{\"id\":\"00000000-0000-0000-0000-000000000001\",\"names\":\"Headset\",\"output\":\"Fixture\"}".utf8)

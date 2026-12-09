@@ -550,6 +550,10 @@ enum SpeakerSwitchText {
     }
     static func couldNotStart(_ title: String) -> String { "Couldn't start \(title). Audio wasn't switched." }
     static func stopUnconfirmed(_ title: String) -> String { "\(title) didn't confirm it stopped. Audio wasn't switched." }
+    // Keep absence and actual name ambiguity separate (Ethan's Bathroom report, 8 December).
+    static let unavailable = "Connect this output in macOS Sound settings."
+    static let duplicate = "Outputs with the same name must be renamed first."
+    static let reconnectAttempted = "Reconnect attempted."
     static let expired = "The speaker request expired."
     static func stopped(_ title: String) -> String { "Stopped \(title)." }
     static func alreadyStopped(_ title: String) -> String { "\(title) is already stopped." }
@@ -1000,6 +1004,11 @@ struct SpeakerOutputResult: Decodable {
     let output: String?
     let warnings: [String]?
     let errors: [String]?
+    let connectionAttempted: Bool?
+    private enum CodingKeys: String, CodingKey {
+        case status, output, warnings, errors
+        case connectionAttempted = "connection_attempted"
+    }
 }
 
 struct SpeakerSwitchOutcome {
@@ -1161,11 +1170,16 @@ enum SpeakerOutput {
     // `gate` (from the speaker owner) is admitted at the actual write: the helper's launch or the
     // native output write, after inventory and favourites were read. — Claude Opus 5.5
     static func switchTo(_ output: String, dispatchBefore: Double? = nil, gate: SpeakerLaunchGate? = nil,
-                         helper: AudioOutputHelper = Self.helper, native: NativeOutputRouting = .init()) -> SpeakerSwitchOutcome {
+                         helper: AudioOutputHelper = Self.helper, native: NativeOutputRouting = .init(),
+                         connected: () -> [String] = connectedOutputs) -> SpeakerSwitchOutcome {
         guard helper.installed else {
             return native.switchTo(output, dispatchBefore: dispatchBefore, gate: gate)
         }
-        guard available(helper: helper).contains(output) else { return .failure("Output is unavailable or has a duplicate name.", beforeDispatch: true) }
+        let matches = connected().filter { $0 == output }
+        guard matches.count < 2 else { return .failure(SpeakerSwitchText.duplicate, beforeDispatch: true) }
+        guard !matches.isEmpty || helper.favourites().contains(output) else {
+            return .failure(SpeakerSwitchText.unavailable, beforeDispatch: true)
+        }
         return run(output, helper: helper, dispatchBefore: dispatchBefore, gate: gate)
     }
     static func run(_ output: String, helper: AudioOutputHelper, dispatchBefore: Double? = nil, gate: SpeakerLaunchGate? = nil) -> SpeakerSwitchOutcome {
@@ -1196,7 +1210,10 @@ enum SpeakerOutput {
                 return SpeakerSwitchOutcome(phase: .confirmed, message: message)
             }
             let errors = (result.errors ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            return .failure(errors.isEmpty ? "Couldn't switch audio." : errors.joined(separator: " "))
+            let detail = errors.isEmpty ? "Couldn't switch audio." : errors.joined(separator: " ")
+            // This optional helper receipt proves only connect dispatch, never connection or routing.
+            // Old helpers remain compatible; missing/false fields never imply an attempt.
+            return .failure(result.connectionAttempted == true ? SpeakerSwitchText.reconnectAttempted + " " + detail : detail)
         } catch { return .failure("Couldn't start audio switch: \(error.localizedDescription)", beforeDispatch: true) }
     }
 }
