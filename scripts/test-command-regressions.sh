@@ -89,7 +89,7 @@ ok = n > 0 and main["executed"] == main["total"] == main["armedAtConstruction"] 
 ok = ok and main["startedRoots"] == main["sinkRoots"] > 0 \
     and main["staticCues"] == main["staticCueRequests"] > 0 \
     and main["syntheticCues"] == main["staticCues"] and main["lifecycleMutationsRefused"] == 5 \
-    and main["continuedArguments"] == 8
+    and main["continuedArguments"] == 9
 ok = ok and reply["executed"] == reply["armedAtConstruction"] == 1 and clean(reply) \
     and reply["admitted"] == reply["relays"] == reply["opens"] == 0 \
     and reply["outputVolumeReads"] == reply["inputCounterReads"] == 0 \
@@ -102,14 +102,14 @@ ok = ok and batch["executed"] == batch["armedAtConstruction"] == 1 and clean(bat
     and batch["outputVolumeReads"] == batch["inputCounterReads"] == 0
 sys.exit(0 if ok else 1)'
 python3 -I -c "$validator" "$receipt" "$reply_receipt" "$title_receipt" "$batch_receipt" "$total" \
-  || { echo "Command regression gate: the receipts do not match the $total fixtures and the measured isolation counters" >&2; exit 1; }
+  || { python3 -I -c 'import json,sys; print("Measured fixture counters:", json.dumps({p:json.load(open(p)) for p in sys.argv[1:]},sort_keys=True))' "$receipt" "$reply_receipt" "$title_receipt" "$batch_receipt" >&2; echo "Command regression gate: the receipts do not match the $total fixtures and the measured isolation counters" >&2; exit 1; }
 # R12 broken-input proof: the same validator must refuse two deliberately broken copies of the real
 # main receipt (one launched Voice audio task; one missing teardown-dismissal key). Inside the
 # private profile only; a validator that accepts either one fails the gate. — Claude Opus 5.5
 broken="$profile/broken-receipt.json"
 for mutation in 'data["voiceAudioTaskLaunches"] = 1' 'del data["teardownDismissals"]' \
                 'data["startedRoots"] = data["sinkRoots"] - 1' 'data["staticCues"] = data["staticCueRequests"] + 1' \
-                'del data["lifecycleMutationsRefused"]' 'del data["continuedArguments"]' 'data["continuedArguments"] = 7'; do
+                'del data["lifecycleMutationsRefused"]' 'del data["continuedArguments"]' 'data["continuedArguments"] = 8'; do
   python3 -I -c 'import json, sys
 data = json.load(open(sys.argv[1])); exec(sys.argv[3])
 json.dump(data, open(sys.argv[2], "w"))' "$receipt" "$broken" "$mutation"
