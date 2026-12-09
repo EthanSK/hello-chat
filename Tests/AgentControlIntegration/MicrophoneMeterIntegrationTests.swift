@@ -34,7 +34,7 @@ import XCTest
             XCTAssertEqual(model.meter.display, display)
         }
         // + settings.commandPlurals and settings.namedMicrophones (plurals and agent control, 4 December 2026). — Claude Opus 5.5
-        XCTAssertEqual(control.operations.count, 115, "The inventory adds one read without restoring the retired writer")
+        XCTAssertEqual(control.operations.count, 113, "Direct dispatch removes four verifier operations; Agent Flow adds two controls")
         XCTAssertEqual(control.operations["commands.list"]?.kind, "read")
         XCTAssertNil(control.operations["settings.inputNoiseReductionEnabled"])
         await model.notificationReplies.shutdown()

@@ -469,7 +469,12 @@ extension AgentControlIntegrationTests {
         let catalog = try await read([:], "capabilities")
         let operations = try XCTUnwrap(catalog["operations"] as? [String: Object])
         XCTAssertEqual(operations["commands.list"]?["kind"] as? String, "read")
-        XCTAssertEqual(operations.count, 115)
+        XCTAssertEqual(operations.count, 113) // Removed four verification operations; added two Agent Flow controls.
+        for retired in ["verification.read", "verification.test", "settings.commandVerificationEnabled", "settings.commandVerificationKeyFromClipboard"] {
+            XCTAssertNil(operations[retired])
+        }
+        XCTAssertEqual(operations["agentFlow.status"]?["kind"] as? String, "read")
+        XCTAssertEqual(operations["agentFlow.start"]?["kind"] as? String, "action")
         for bad: Object in [["profile": "Shareable"], ["profile": NSNull()], ["profile": 1], ["view": NSNull()],
                             ["view": "html"], ["extra": true], ["profile": "shareable", "view": "voice"],
                             ["cursor": NSNull()], ["cursor": ""], ["cursor": "malformed"]] {
