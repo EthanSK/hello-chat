@@ -133,8 +133,9 @@ enum PhraseHighlights {
     static var argumentSpans: (String, [PhrasePattern], [Range<Int>]) -> [CommandArgumentSpan] = { _, _, _ in [] }
     // The per-command repeat-count choice (missing means on), keyed like reserveSpeech.
     static var repeatCountsEnabled: (String) -> Bool = { CommandRepetition.enabled($0) }
+    // Set zoom's amount comes from its own parser too (OI-178/OI-186). — Claude Opus 5.5
     private static let argumentEvidenceSlots: Set<PhraseSlot> = [.spotifyVolumePhrase, .outputVolumePhrase,
-        .youtubeVolumePhrase, .setSpeedPhrase, .showChatPhrase]
+        .youtubeVolumePhrase, .setSpeedPhrase, .setZoomPhrase, .showChatPhrase]
 
     // OI-196: resolve the command once, including its measured pre-reset words, and return
     // just the new document. Clip the finished runs by UTF-16 so signed amounts keep the
@@ -320,8 +321,16 @@ enum PhraseHighlights {
         guard written.words == tokens else { return nil }
         let boundaries = written.boundaries.union(context.repeatBoundaries)
         let limit = boundaries.filter { $0 >= end }.min() ?? tokens.count
+        let slot = PhraseSlot(rawValue: action)
+        // OI-178/OI-186: Zoom's own percentage (“Zoom in {20 percent}”) is coloured as its
+        // argument, whatever the repeat-count choice. — Claude Opus 5.5
+        if slot?.bareNumberIsArgument == true,
+           let percent = ZoomPercent.argument(in: tokens, after: end, limit: limit, invalidCounts: written.invalidCounts) {
+            return end..<(end + percent.words)
+        }
         guard case .value(_, let used) = CommandRepetition.scheduledCount(in: tokens, after: end, limit: limit,
-                  invalidCounts: written.invalidCounts, requiresTimes: PhraseSlot(rawValue: action)?.repeatCountRequiresTimes == true),
+                  invalidCounts: written.invalidCounts, requiresTimes: slot?.repeatCountRequiresTimes == true,
+                  bareNumberIsArgument: slot?.bareNumberIsArgument == true),
               repeatCountsEnabled(HomeCommand.forAction(action)?.id ?? action) else { return nil }
         return end..<(end + used)
     }

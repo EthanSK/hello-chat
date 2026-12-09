@@ -93,6 +93,27 @@ import SwiftUI
         await model.notificationReplies.shutdown()
     }
 
+    func testSavedScriptsRetainNewZoomWordsAndTheirPriorRewindOwner() async throws {
+        try isolatedHome()
+        let file = CustomScriptPhrases.file, previous = try? Data(contentsOf: CustomScriptPhrases.file)
+        defer { if let previous { try? previous.write(to: file) } else { try? FileManager.default.removeItem(at: file) } }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let command = CustomScriptPhrases.Command(name: "Existing zoom words", phrases: ["Zoom 150 demo", "Please zoom 200", "Rewind video seven seconds zoom 150"],
+            executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+        let data = try JSONEncoder().encode([command]); try data.write(to: file)
+        let model = GateModel(enableSpotifyControl: false)
+        model.loadCustomScriptPhrases()
+        for phrase in command.phrases { XCTAssertFalse(model.reservesCustomPhrase(phrase), "New zoom cannot steal an existing saved script: " + phrase) }
+        XCTAssertTrue(model.reservesCustomPhrase("Rewind video five seconds zoom 150"), "Pre-existing fixed Five seconds keeps its established priority")
+        var detector = SetZoomPhrase()
+        detector.audio(level: 0.2, seconds: 0.1, at: 0)
+        detector.update("Zoom 150", at: 1, timings: nil)
+        XCTAssertTrue(detector.poll(at: 1, prefixes: model.patterns(for: .setZoomPhrase)).isEmpty, "An unfinished saved script keeps ownership")
+        XCTAssertEqual(try Data(contentsOf: file), data)
+        XCTAssertFalse(model.runningCustomScript)
+        await model.notificationReplies.shutdown()
+    }
+
     func testSavedScriptRetainsNewVideoVolumeWordsWithoutRunningIt() async throws {
         try isolatedHome()
         let file = CustomScriptPhrases.file

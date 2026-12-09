@@ -218,7 +218,7 @@ import Foundation
             .presentingDestination(prefix: "Switch audio", connector: " to")
         let microphone = PhrasePattern(text: "Switch input to the desk mic", similar: false, targetOwner: "input:desk")
             .presentingDestination(prefix: "Switch input", connector: " to the")
-        let argumentPatterns = [PhraseSlot.spotifyVolumePhrase, .outputVolumePhrase, .youtubeVolumePhrase, .setSpeedPhrase,
+        let argumentPatterns = [PhraseSlot.spotifyVolumePhrase, .outputVolumePhrase, .youtubeVolumePhrase, .setSpeedPhrase, .setZoomPhrase,
                                 .showChatPhrase, .rewindVideoPhrase, .rewindFivePhrase, .playVideoPhrase, .zoomInPhrase,
                                 .muteChatPhrase, .switchAppPhrase, .openAppPhrase, .switchInputPhrase]
             .flatMap { slot in
@@ -273,6 +273,14 @@ import Foundation
             ("Set speed to ultra fast", "[Set speed] to {ultra fast}"),
             ("Set speed fast", "[Set speed] {fast}"),
             ("Set speed banana", "[Set speed] banana"),
+            // OI-178/OI-186: absolute Set zoom's amount (and unit) is its argument; “to” stays
+            // neutral, and no value (zero, a sign) colours nothing. — Claude Opus 5.5
+            ("Set zoom", "[Set zoom]"),
+            ("Set zoom 150", "[Set zoom] {150}"),
+            ("Set zoom to one hundred fifty percent", "[Set zoom] to {one hundred fifty percent}"),
+            ("Set zoom 150 three times", "[Set zoom] {150} {three times}"),
+            ("Set zoom zero", "[Set zoom] zero"),
+            ("Set zoom -5", "[Set zoom] -5"),
             // Neighbouring commands keep their own words; a later operator is never borrowed.
             ("Set volume fifty play video", "[Set volume] {fifty} [play video]"),
             ("Set volume fifty - play video", "[Set volume] {fifty} - [play video]"),
@@ -290,9 +298,14 @@ import Foundation
             // Scheduler-owned repeat counts on a fixed command, and their refusals.
             ("Zoom in three times", "[Zoom in] {three times}"),
             ("Zoom in three", "[Zoom in] {three}"),
-            ("Zoom in three ideas", "[Zoom in] three ideas"),
+            // Literal policy (8 December 2026): a complete Zoom amount counts amid other words. — Claude Opus 5.5
+            ("Zoom in three ideas", "[Zoom in] {three} ideas"),
+            ("Zoom in one hundred fifty percent", "[Zoom in] {one hundred fifty percent}"),
             ("Zoom in three play video", "[Zoom in] {three} [play video]"),
             ("Zoom in -3", "[Zoom in] -3"),
+            // OI-178/OI-186: Zoom's percentage is its own argument. — Claude Opus 5.5
+            ("Zoom in 20 percent", "[Zoom in] {20 percent}"),
+            ("Zoom in twenty please", "[Zoom in] {twenty} please"),
             // Non-arguments: a fixed literal with a number, and a prefix awaiting its argument.
             ("Rewind video five seconds", "[Rewind video five seconds]"),
             ("Switch app Chrome two times", "[Switch app] Chrome two times") ]

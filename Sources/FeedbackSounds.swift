@@ -86,6 +86,9 @@ extension AVAudioPlayer: FeedbackPlayback {}
         // microphone-only sound choice is never shared. Assets come from
         // scripts/make-feedback-sounds.py. — Claude Opus 5.5
         case chatMuted = "ChatMuted", chatUnmuted = "ChatUnmuted"
+        // OI-178/OI-186: absolute Set zoom owns its own cue and preference key, separate from the
+        // Zoom in/out sweeps. Asset from scripts/make-feedback-sounds.py. — Claude Opus 5.5
+        case setZoom = "SetZoom"
     }
     // Bundled non-slot defaults stay typed. Named custom actions instead own
     // stable recipes in CustomCommandSound.Store; the old CustomScript asset
@@ -411,6 +414,7 @@ extension PhraseSlot {
         case .openAppPhrase: return .openApp
         case .zoomInPhrase: return .zoomIn
         case .zoomOutPhrase: return .zoomOut
+        case .setZoomPhrase: return .setZoom
         case .showVoicePhrase: return .showVoice
         case .showChatPhrase: return .showChat
         case .switchInputPhrase: return .switchInput

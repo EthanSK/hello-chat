@@ -66,7 +66,7 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
         var checks = 0
         func check(_ condition: Bool, _ message: String) { precondition(condition, message); checks += 1 }
         typealias Cue = FeedbackSounds.Cue
-        let commandCues: Set<Cue> = [.silent, .videoPaused, .videoPlayed, .rewind, .rewindFive, .rewindTen, .musicPause, .musicPlay, .spotifyVolume, .outputVolume, .youtubeVolume, .nextTrack, .back, .forward, .callDot, .hangUpDot, .switchApp, .openApp, .switchInput, .zoomIn, .zoomOut, .showVoice, .showChat, .showTranscription, .codexWidthHalf, .codexWide, .setSpeed, .customScript, .speakerOutput, .chatMuted, .chatUnmuted]
+        let commandCues: Set<Cue> = [.silent, .videoPaused, .videoPlayed, .rewind, .rewindFive, .rewindTen, .musicPause, .musicPlay, .spotifyVolume, .outputVolume, .youtubeVolume, .nextTrack, .back, .forward, .callDot, .hangUpDot, .switchApp, .openApp, .switchInput, .zoomIn, .zoomOut, .setZoom, .showVoice, .showChat, .showTranscription, .codexWidthHalf, .codexWide, .setSpeed, .customScript, .speakerOutput, .chatMuted, .chatUnmuted]
 
         // Each phrase slot owns a distinct sound, including the two ways to silence speakers.
         let slotCues = Set(PhraseSlot.allCases.map(\.cue))
@@ -107,6 +107,8 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
         check(VideoCommand.allCases.map(\.slot.cue) == [.videoPaused, .videoPlayed, .rewindFive, .rewindTen, .rewind], "Video commands")
         check([AppCommandKind.switchApp, .openApp].map(\.slot.cue) == [.switchApp, .openApp], "App commands")
         check(ZoomDirection.allCases.map(\.slot.cue) == [.zoomIn, .zoomOut], "Zoom commands")
+        // OI-178/OI-186: absolute Set zoom has its own cue, distinct from both steps. — Claude Opus 5.5
+        check(PhraseSlot.setZoomPhrase.cue == .setZoom && Cue.setZoom.rawValue == "SetZoom", "Set zoom command")
 
         // Edited phrases and spoken app names never change which sound plays: the slot decides.
         var video = CommandPhraseDetectors<VideoCommand>()

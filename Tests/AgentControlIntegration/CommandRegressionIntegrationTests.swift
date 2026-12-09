@@ -136,6 +136,14 @@ import XCTest
         init(ledger: Ledger) { self.ledger = ledger }
         func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?) { ledger.deny("video.post") }
     }
+    // OI-178/OI-186 (Chrome Zoom): the regression fixture never posts a tab-zoom request; any
+    // attempt is a ledger denial. — Claude Opus 5.5
+    private final class InertTabZoomTransport: TabZoomTransport {
+        let ledger: Ledger
+        var onReply: (@MainActor (String) -> Void)?
+        init(ledger: Ledger) { self.ledger = ledger }
+        func post(payload: String) { ledger.deny("tabZoom.post") }
+    }
     fileprivate final class InertReplyVideo: NotificationReplyVideoHolding {
         var acquired = Set<UUID>(), released = Set<UUID>()
         func acquire(_ owner: UUID, changed: @escaping (NotificationReplyCoordinator.MediaHold) -> Void) { acquired.insert(owner); changed(.none) }
@@ -336,7 +344,10 @@ import XCTest
             frontmostPID: { Self.syntheticPID },
             accessibilityTrusted: { true },
             physicalInputCounters: { ledger.read("physicalInputCounters"); return [0, 0, 0, 0] },   // Fixed four-slot snapshot.
-            desktopCommands: DesktopCommands(environment: desktop), commandVerification: verification)
+            desktopCommands: DesktopCommands(environment: desktop), commandVerification: verification,
+            // No proof means no Chrome target: a zoom here stays on the denied native path.
+            chromeTabZoom: ChromeTabZoom(transport: InertTabZoomTransport(ledger: ledger), now: { 0 }, schedule: { _, _ in {} },
+                frontmost: { Self.syntheticPID }, proof: { _ in nil }))
         let construction = profile.construction(execution: execution, sink: sink)
         try constructionProbe?(dependencies, construction)
         guard let model = GateModel.commandFixture(dependencies, construction: construction) else {
@@ -1498,6 +1509,9 @@ import XCTest
             ("Spotify volume", "plus ten", ["spotifyVolumePhrase:relative:10"], ["plus ten"]),
             ("Spotify volume", "−10", ["spotifyVolumePhrase:relative:-10"], ["−10"]),
             ("Set speed", "ultra fast", ["setSpeedPhrase:ultrafast"], ["ultra fast"]),
+            // OI-178/OI-186: Set zoom's amount and unit continue its trigger; “to” stays neutral,
+            // and the receipt target is the heard amount with “%”. — Claude Opus 5.5
+            ("Set zoom", "to 150 percent", ["setZoomPhrase:150%"], ["150 percent"]),
             ("Show chat", "pause music notes", ["showChatPhrase:pause music notes"], ["pause music notes"]),
             ("Open app Show chat", "Yellow Show chat budget", ["app:showchatyellow", "showChatPhrase:budget"], ["Yellow", "budget"]),
             ("Fixture lights", "to 50", ["custom"], [])

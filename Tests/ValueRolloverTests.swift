@@ -216,6 +216,15 @@ import Foundation
             let speedArgument = ValueArgumentContinuation.predicate(for: .setSpeedPhrase)!
             check(speedArgument(["to"][...]) && speedArgument(["ultra"][...]) && !speedArgument(["ten"][...]) && !speedArgument(["nonsense", "show"][...]),
                   "CTX-R9: Set speed uses its own named-choice grammar")
+            // OI-178/OI-186: Set zoom stays unfinished through a streaming amount, unit and count,
+            // but “in”/“out” after a bare “Zoom” is never an unfinished Set zoom. — Claude Opus 5.5
+            let zoomArgument = ValueArgumentContinuation.predicate(for: .setZoomPhrase)!
+            for tail in [[], ["to"], ["one", "hundred"], ["a", "hundred", "and"], ["150", "per"], ["150", "percent", "three", "times"]] as [[String]] {
+                check(zoomArgument(tail[...]), "CTX-R9: a possible zoom amount stays an unfinished owner: \(tail)")
+            }
+            for tail in [["in"], ["out"], ["nonsense", "show", "chat"]] as [[String]] {
+                check(!zoomArgument(tail[...]), "CTX-R9: words that cannot be a zoom amount end the Set zoom owner: \(tail)")
+            }
             check(ValueArgumentContinuation.predicate(for: .showChatPhrase) == nil && ValueArgumentContinuation.predicate(for: .switchAppPhrase) == nil,
                   "CTX-R9: titles and app names keep accepting any words")
             // OWN-R9 (Astra finding 2 and the typed-value review): words already claimed across a value owner

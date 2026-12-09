@@ -123,8 +123,11 @@ import Darwin
                   ["check", "claim"].contains(arguments[8]) else { print("invalid"); exit(2) }
             let action = arguments[6], supplied = arguments[7]
             let supported = Set(PhraseSlot.allCases.map(\.rawValue) + VoiceAudioAction.allCases.map(\.rawValue) + ["app", "speakerOutput"])
+            // OI-178/OI-186: Zoom in/out receipts carry no value for a step or count, and “N%” for a
+            // percentage (ZoomRequest.receiptTarget), so either form is valid there. — Claude Opus 5.5
+            let optionalValue = [PhraseSlot.zoomInPhrase.rawValue, PhraseSlot.zoomOutPhrase.rawValue].contains(action)
             guard supported.contains(action), supplied.count <= 160,
-                  (action == "app" || action == "speakerOutput" || [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue, PhraseSlot.setSpeedPhrase.rawValue].contains(action)) == !supplied.isEmpty else { print("invalid"); exit(2) }
+                  optionalValue || (action == "app" || action == "speakerOutput" || [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue, PhraseSlot.setSpeedPhrase.rawValue, PhraseSlot.setZoomPhrase.rawValue].contains(action)) == !supplied.isEmpty else { print("invalid"); exit(2) }
             let target: String
             switch action {
             case "app": target = AppNameSpellings(saved: UserDefaults.standard.object(forKey: AppNameSpellings.defaultsKey)).commandTarget(supplied)
@@ -150,6 +153,21 @@ import Darwin
             case PhraseSlot.setSpeedPhrase.rawValue:
                 guard let speed = CodexSpeed.allCases.first(where: { $0.relayValue == supplied.lowercased() }) else { print("invalid"); exit(2) }
                 target = speed.relayValue
+            case PhraseSlot.setZoomPhrase.rawValue:
+                // OI-178/OI-186: H Chat records Set zoom's receipt as the heard amount with “%”
+                // (ZoomRequest.receiptTarget, “150%”). Accept “150” or “150%” and compare that same
+                // form; anything else is not a Set zoom amount. — Claude Opus 5.5
+                let digits = supplied.hasSuffix("%") ? String(supplied.dropLast()) : supplied
+                guard let percent = Int(digits), percent > 0 else { print("invalid"); exit(2) }
+                target = "\(percent)%"
+            case PhraseSlot.zoomInPhrase.rawValue, PhraseSlot.zoomOutPhrase.rawValue:
+                // Empty for a step or count; otherwise the same “N%” form as Set zoom.
+                if supplied.isEmpty { target = "" }
+                else {
+                    let digits = supplied.hasSuffix("%") ? String(supplied.dropLast()) : supplied
+                    guard let percent = Int(digits), percent > 0 else { print("invalid"); exit(2) }
+                    target = "\(percent)%"
+                }
             default: target = ""
             }
             let callKey = thread.uuidString.lowercased() + ":" + session.uuidString.lowercased()
@@ -1415,8 +1433,13 @@ private extension PhraseSlot {
         case .playMusicPhrase: return "Presses the Mac’s Play/Pause key. If the current media is already playing, it can pause."
         case .switchAppPhrase, .openAppPhrase: return "Say a phrase followed by an app name. H Chat opens it or brings it forward."
         case .switchInputPhrase: return "Switches the Mac microphone. Say a phrase followed by the name of a microphone you’ve added in this command’s settings. On its own, the phrase uses your command microphone or the choice in those settings. Speaker output stays the same."
-        case .zoomInPhrase: return "Sends Zoom In to the app you’re using."
-        case .zoomOutPhrase: return "Sends Zoom Out to the app you’re using."
+        // OI-178/OI-186 (Chrome Zoom): drafted by Claude Sonnet per the product-copy guide's tooltip
+        // rule, then checked against the zoom owner (GateModel.runZoom, ChromeZoomMath.range): an
+        // unnumbered step still reaches every app; a number, and Set zoom, work only in Chrome through
+        // the Bridge's tab-zoom support, never clamp, and send nothing elsewhere. — Claude Opus 5.5
+        case .zoomInPhrase: return "Sends Zoom In to the app you’re using. With a number, it raises Google Chrome’s zoom by that percent of its current zoom, through Agent Flow Bridge. In other apps, a number sends nothing. A result outside 25% to 500% does nothing. Numbers require the updated bridge."
+        case .zoomOutPhrase: return "Sends Zoom Out to the app you’re using. With a number, it lowers Google Chrome’s zoom by that percent of its current zoom, through Agent Flow Bridge. In other apps, a number sends nothing. A result outside 25% to 500% does nothing. Numbers require the updated bridge."
+        case .setZoomPhrase: return "Sets Google Chrome’s zoom to the percent you say, from 25 to 500, through Agent Flow Bridge. In other apps, nothing is sent. Outside that range, or without a number, it does nothing. Requires the updated bridge."
         case .showVoicePhrase: return "Opens the current Voice chat in Codex, or your last Voice chat if the call has ended."
         case .showChatPhrase: return "Say a phrase followed by an approximate chat name. H Chat opens one clear match in Codex. Searches pinned chats by default; change the scope in the gear."
         case .showTranscriptionPhrase: return "Brings H Chat to the front and scrolls Home to Live transcription. The transcript and your Voice call stay as they are."
@@ -1473,6 +1496,9 @@ private struct RepeatCountToggle: View {
             return first + " Always include “times”, since a number alone can be a distance."
         case PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue:
             return first + " Always include “times”, since a number alone is the volume."
+        // OI-178/OI-186: a number after Set zoom is its zoom amount (repeatCountRequiresTimes). — Claude Opus 5.5
+        case PhraseSlot.setZoomPhrase.rawValue:
+            return first + " Always include “times”, since a number alone is the zoom."
         case PhraseSlot.pauseMusicPhrase.rawValue, PhraseSlot.playMusicPhrase.rawValue:
             return first + " Without a number, it runs once. Each run is another Play/Pause press, so an even number can leave playback as it was."
         default:
@@ -1736,7 +1762,7 @@ struct CommandPhrasesView: View {
                 Text("On: searches the current Codex sidebar’s pinned chats. Off: includes other local Codex chats. Similar names need a clear best match. This opens the chat without starting Voice.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if let slot = slots.first(where: { $0 == .switchAppPhrase || $0 == .spotifyVolumePhrase || $0 == .outputVolumePhrase || $0 == .youtubeVolumePhrase || $0 == .setSpeedPhrase }), let example = slot.example {
+            if let slot = slots.first(where: { $0 == .switchAppPhrase || $0 == .spotifyVolumePhrase || $0 == .outputVolumePhrase || $0 == .youtubeVolumePhrase || $0 == .setSpeedPhrase || $0 == .setZoomPhrase }), let example = slot.example {
                 Text(example).font(.caption).foregroundStyle(.secondary)
             }
             ScrollViewReader { reader in
@@ -1826,6 +1852,7 @@ struct CommandPhrasesView: View {
         if slot == .switchAppPhrase { return main + " Chrome" }
         if slot == .spotifyVolumePhrase || slot == .outputVolumePhrase || slot == .youtubeVolumePhrase { return main + " forty percent" }
         if slot == .setSpeedPhrase { return main + " Ultrafast" }
+        if slot == .setZoomPhrase { return main + " 150" } // OI-178/OI-186 — Claude Opus 5.5
         return main
     }
     private func add(to slot: PhraseSlot) {

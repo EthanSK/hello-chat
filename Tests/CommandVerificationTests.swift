@@ -9,6 +9,11 @@ import Foundation
             checks += 1
             guard value() else { fatalError(note) }
         }
+        check(CommandVerificationClient.Failure.http(401).diagnosticCode == "http_401", "HTTP diagnosis retains a fixed status without a body")
+        check(CommandVerificationClient.Failure.http(-1).diagnosticCode == "http_unknown", "Unexpected status stays bounded")
+        check(CommandVerificationClient.Failure.timeout.diagnosticCode == "timeout", "A timeout is distinguishable from API refusal")
+        check(CommandVerificationClient.Failure.invalidResponse.diagnosticCode == "invalid_response", "Malformed response is distinguishable")
+        check(CommandVerificationClient.Failure.unavailable.diagnosticCode == "unavailable", "Transport availability stays a fixed class")
         let context = UUID()
         let text = "The film is playing. Pause video. I need a minute."
         let tokens = ["the", "film", "is", "playing", "pause", "video", "i", "need", "a", "minute"]

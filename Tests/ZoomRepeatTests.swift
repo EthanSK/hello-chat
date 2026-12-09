@@ -10,12 +10,28 @@ import Foundation
             .outward: .init(slot: .zoomOutPhrase, text: "Zoom out", similar: true, dictionaries: .init())]
         let patterns = PhraseSlot.allCases.map { PhrasePattern(slot: $0, text: $0.defaultText, similar: true, dictionaries: .init()) }
         var checks = 0, failures = 0
-        func check(_ raw: String, _ inward: Int, _ outward: Int = 0, revise: Bool = false) {
+        // OI-178/OI-186 (Percentage Zoom): the harness mirrors GateModel.requestZoom. A percentage
+        // after the phrase (ZoomPercent, read by the scheduler's own boundary) goes to the
+        // percentage owner and is recorded in `percents`, never as steps; “N times” stays a
+        // repeat. `outcome` is the root's final published scheduler outcome. — Claude Opus 5.5
+        func check(_ raw: String, _ inward: Int, _ outward: Int = 0, revise: Bool = false, first: String = "Zoom in",
+                   percents expectedPercents: [Int] = [], outcome expectedOutcome: RepeatedCommands.Outcome? = nil) {
             var detectors = CommandPhraseDetectors<Direction>()
             detectors.audio(level: 0.2, seconds: 0.1)
             let engine = RepeatedCommands()
             var effects: [Direction] = []
-            for frame in revise ? ["Zoom in", raw] : [raw] {
+            var percents: [Int] = []
+            var outcome: RepeatedCommands.Outcome?
+            engine.onProgress = { if let value = $0.outcome { outcome = value } }
+            // The zoom owner's native route (GateModel.reviseZoom): an amount or invalid number
+            // heard after a sent step stops the root as unknown; a count keeps native rules.
+            engine.argumentOwner = { _, spoken in
+                switch spoken {
+                case .percent, .invalid: return .stop
+                case .bare, .times: return .declined
+                }
+            }
+            for frame in revise ? [first, raw] : [raw] {
                 let text = frame.replacingOccurrences(of: " | ", with: " ")
                 let tokens = CommandRepetition.tokens(text)
                 let parts = frame.components(separatedBy: " | ")
@@ -34,7 +50,9 @@ import Foundation
                 }
                 engine.poll()
                 for match in detectors.poll(at: 1, patterns: rows, directOnly: true) {
-                    engine.begin(id: UUID(), range: match.range, repeats: true, command: (match.command == .inward ? PhraseSlot.zoomInPhrase : .zoomOutPhrase).rawValue) { step in
+                    if let percent = engine.zoomPercent(after: match.range.upperBound) { percents.append(percent.value); continue }
+                    engine.begin(id: UUID(), range: match.range, repeats: true, bareNumberIsArgument: true,
+                                 command: (match.command == .inward ? PhraseSlot.zoomInPhrase : .zoomOutPhrase).rawValue) { step in
                         effects.append(match.command)
                         engine.finish(step, .submitted)
                     }
@@ -45,17 +63,28 @@ import Foundation
                 failures += 1
                 print("Unexpected effects \(effects.count), expected \(inward) + \(outward), revision=\(revise): \(raw)")
             }
+            checks += 1
+            if percents != expectedPercents {
+                failures += 1
+                print("Unexpected percentages \(percents), expected \(expectedPercents): \(raw)")
+            }
+            if let expectedOutcome {
+                checks += 1
+                if outcome != expectedOutcome { failures += 1; print("Unexpected outcome \(String(describing: outcome)), expected \(expectedOutcome): \(raw)") }
+            }
         }
         check("Well zoom in", 1)
-        check("Well, please zoom in three", 3)
+        check("Well, please zoom in three", 0, percents: [3])
         check("Uh zoom in", 1)
-        check("Zoom in three zoom out", 3, 1)
-        check("Zoom in three and then zoom out", 3, 1)
-        check("Zoom in three | zoom out", 3, 1)
-        check("Zoom in three. Zoom out", 3, 1)
+        check("Zoom in three zoom out", 0, 1, percents: [3])
+        check("Zoom in three and then zoom out", 0, 1, percents: [3])
+        check("Zoom in three | zoom out", 0, 1, percents: [3])
+        check("Zoom in three. Zoom out", 0, 1, percents: [3])
         check("Zoom in three times then zoom out two times", 3, 2)
-        check("Zoom in three | also something else", 3)
-        check("Zoom in three ideas", 1)
+        check("Zoom in three | also something else", 0, percents: [3])
+        // Literal policy (8 December 2026): a complete amount counts amid other words, so this is
+        // a 3% request (formerly one step under the removed nothing-else-follows rule). — Claude Opus 5.5
+        check("Zoom in three ideas", 0, percents: [3])
         // Optional count attachment keeps its existing physical-gap grammar; the core phrase
         // still acts once even when a later count no longer belongs to it. — GPT-6.1 Sol
         check("Zoom in | zero", 1)
@@ -67,7 +96,9 @@ import Foundation
         for prefix in ["I said well", "Don't well", "I said | please", "Don't |", "for example |", "The command |", "I said | well", "I will |"] {
             check(prefix + " zoom in", 1)
         }
-        for suffix in ["-5", "−5", "10.5 times", "10,5 times", "one hundred and one times", "one hundred one", "101 times",
+        // “one hundred one” is now a 101% amount (ZoomAmount reads past 100); it is never steps.
+        check("Zoom in one hundred one", 0, percents: [101])
+        for suffix in ["-5", "−5", "10.5 times", "10,5 times", "one hundred and one times", "101 times",
                        "10000000000000000000000000"] {
             check("Zoom in " + suffix, 0)
         }
@@ -81,13 +112,29 @@ import Foundation
         check("for example | zoom in then zoom out", 1, 1)
         check("I will | zoom in then zoom out", 1, 1)
         check("The zoom in command is not working | well zoom in", 2)
-        check("Zoom in three and then zoom out works", 3, 1)
-        check("Zoom in three and then zoom out on that diagram", 3, 1)
-        check("Zoom in three and then zoom out tomorrow", 3, 1)
+        check("Zoom in three and then zoom out works", 0, 1, percents: [3])
+        check("Zoom in three and then zoom out on that diagram", 0, 1, percents: [3])
+        check("Zoom in three and then zoom out tomorrow", 0, 1, percents: [3])
         check("Zoom in three times. Tomorrow is quiet", 3)
-        check("Zoom in three | minutes later", 3)
-        check("Well zoom in three | also something", 3)
+        check("Zoom in three | minutes later", 0, percents: [3])
+        check("Well zoom in three | also something", 0, percents: [3])
         check("Zoom in three times | on the diagram", 3)
+        // OI-178/OI-186 (Percentage Zoom, Ethan's contract): a bare number or “N percent” is a
+        // percentage of the target's actual zoom, never N key presses; “N times” still repeats.
+        // The historical 8 December burst: each phrase is one root, no step sent for a number.
+        check("Zoom in twenty percent", 0, percents: [20])
+        check("Zoom out 20 per cent please", 0, percents: [20])
+        check("Zoom in one hundred", 0, percents: [100])
+        check("Zoom out twenty", 0, percents: [20])
+        check("Zoom in one hundred zoom out one hundred", 0, percents: [100, 100])
+        check("Zoom out three times", 0, 3)
+        check("Zoom in twenty percent three times", 0)
+        check("Zoom in one hundred fifty", 0, percents: [150])
+        check("Zoom in twenty and open Safari", 0, percents: [20])
+        // Streaming: the bare step was already sent when “twenty” arrives. No further keys, and
+        // the root becomes unknown (the step stands; the percentage was not applied).
+        check("Zoom out twenty", 0, 1, revise: true, first: "Zoom out", outcome: .unknown)
+        check("Zoom out three times", 0, 3, revise: true, first: "Zoom out", outcome: .submitted)
         // Opus found later narration could retract a completed count or kill
         // the remaining step. Exercise both actual scheduler states without keys.
         for complete in [false, true] {

@@ -35,12 +35,25 @@ private final class Probe {
             zoomPosts += 1; return true
         }
         let repeated = RepeatedCommands()
-        repeated.update(["zoom", "in", "five"], timings: nil)
-        repeated.begin(id: UUID(), range: 0..<2, repeats: true) { step in
+        repeated.update(["zoom", "in", "five", "times"], timings: nil)
+        repeated.begin(id: UUID(), range: 0..<2, repeats: true, bareNumberIsArgument: true) { step in
             if case .success = repeatedZoom.perform(.zoomIn) { repeated.finish(step, .submitted) }
             else { repeated.finish(step, .failedBeforeDispatch) }
         }
-        check(zoomPosts == 5, "Zoom in five submits exactly five injected native actions")
+        check(zoomPosts == 5, "Zoom in five times submits exactly five injected native actions")
+        // OI-178/OI-186: a bare number after Zoom is a percentage, so the scheduler never turns it
+        // into native presses; its owner reports the percentage instead. — Claude Opus 5.5
+        let percent = RepeatedCommands()
+        percent.update(["zoom", "in", "five"], timings: nil)
+        var percentageRequests: [Int] = []
+        let percentStep = percent.begin(id: UUID(), range: 0..<2, repeats: true, bareNumberIsArgument: true) { step in
+            if let amount = percent.zoomPercent(after: 2)?.value { percentageRequests.append(amount) }
+            percent.finish(step, .submitted)
+        }
+        check(percentStep != nil && percentageRequests == [5] && zoomPosts == 5,
+              "Zoom in five reaches its percentage owner once and sends no native key presses")
+        check(DesktopCommands.zoomPercentUnsupported(.zoomIn, percent: 20, app: "Codex") == "Can't read Codex's zoom, so zoom in 20% wasn't sent.",
+              "Percentage refusal names the app, the request and that nothing was sent")
         var mediaPosts = 0, mediaCues = 0
         var mediaEnvironment = DesktopCommands.Environment()
         mediaEnvironment.mediaPlayPause.session = { .interactive }
@@ -139,9 +152,9 @@ private final class Probe {
         // Existing keys/defaults stay in order; Width and Show chat append their own entries.
         check(PhraseSlot.voiceSlots.count == 9 && PhraseSlot.voiceSlots.contains(.muteChatPhrase) && PhraseSlot.voiceSlots.contains(.unmuteChatPhrase)
               && PhraseSlot.videoSlots == [.pauseVideoPhrase, .playVideoPhrase, .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase, .youtubeVolumePhrase], "Existing groups remain intact alongside the two combined Voice controls")
-        check(PhraseSlot.desktopSlots == [.outputVolumePhrase, .switchAppPhrase, .openAppPhrase, .switchInputPhrase, .zoomInPhrase, .zoomOutPhrase, .showVoicePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase], "Desktop fields follow them")
-        check(PhraseSlot.desktopSlots.map(\.rawValue) == ["outputVolumePhrase", "switchAppPhrase", "openAppPhrase", "switchInputPhrase", "zoomInPhrase", "zoomOutPhrase", "showVoicePhrase", "backPhrase", "forwardPhrase", "setSpeedPhrase", "showTranscriptionPhrase", "codexWidthHalfPhrase", "codexWidePhrase", "showChatPhrase"], "Canonical preference names")
-        check(PhraseSlot.desktopSlots.map(\.defaultText) == ["Volume", "Switch app", "Open app", "Switch input", "Zoom in", "Zoom out",
+        check(PhraseSlot.desktopSlots == [.outputVolumePhrase, .switchAppPhrase, .openAppPhrase, .switchInputPhrase, .zoomInPhrase, .zoomOutPhrase, .setZoomPhrase, .showVoicePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase], "Desktop fields follow them")
+        check(PhraseSlot.desktopSlots.map(\.rawValue) == ["outputVolumePhrase", "switchAppPhrase", "openAppPhrase", "switchInputPhrase", "zoomInPhrase", "zoomOutPhrase", "setZoomPhrase", "showVoicePhrase", "backPhrase", "forwardPhrase", "setSpeedPhrase", "showTranscriptionPhrase", "codexWidthHalfPhrase", "codexWidePhrase", "showChatPhrase"], "Canonical preference names")
+        check(PhraseSlot.desktopSlots.map(\.defaultText) == ["Volume", "Switch app", "Open app", "Switch input", "Zoom in", "Zoom out", "Set zoom",
             "Show voice", "Go back", "Go forward", "Set speed", "Show live transcription", "Codex width half", "Codex wide", "Show chat"], "Defaults")
         check(PhraseSlot.outputVolumePhrase.previousVoiceDefault == "Set volume", "The former output primary remains a supported legacy row")
         check(PhraseSlot.switchAppPhrase.example != nil && PhraseSlot.openAppPhrase.example == nil && PhraseSlot.zoomInPhrase.example == nil,

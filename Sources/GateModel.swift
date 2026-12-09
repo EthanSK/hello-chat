@@ -358,6 +358,8 @@ struct GateModelOwners {
     var physicalInputCounters: (() -> [UInt32])?
     // Lazy in GateModel, but updatePhrases() inside init evaluates it (installed-app catalogue).
     var desktopCommands: DesktopCommands?
+    // OI-178/OI-186: Chrome tab zoom through Agent Flow Bridge.
+    var chromeTabZoom: ChromeTabZoom?
 #if DEBUG
     // Set only by GateModel.commandFixture(_:construction:), the fixture's single entry point.
     fileprivate(set) var commandFixture: CommandFixtureConstruction?
@@ -369,7 +371,7 @@ struct GateModelOwners {
             ("receipts", receipts != nil), ("desktopState", desktopState != nil),
             ("codexApplicationPID", codexApplicationPID != nil), ("frontmostPID", frontmostPID != nil),
             ("accessibilityTrusted", accessibilityTrusted != nil), ("physicalInputCounters", physicalInputCounters != nil),
-            ("desktopCommands", desktopCommands != nil)]
+            ("desktopCommands", desktopCommands != nil), ("chromeTabZoom", chromeTabZoom != nil)]
         return supplied.filter { !$0.present }.map { $0.name }
     }
 #endif
@@ -407,6 +409,7 @@ struct CommandFixtureDependencies {
     var physicalInputCounters: () -> [UInt32]
     var desktopCommands: DesktopCommands
     var commandVerification: CommandVerification? = nil
+    var chromeTabZoom: ChromeTabZoom
 }
 
 extension GateModel {
@@ -432,6 +435,7 @@ extension GateModel {
         owners.physicalInputCounters = dependencies.physicalInputCounters
         owners.desktopCommands = dependencies.desktopCommands
         owners.commandVerification = dependencies.commandVerification ?? CommandVerification(credentials: .absent)
+        owners.chromeTabZoom = dependencies.chromeTabZoom
         owners.commandFixture = construction
         return GateModel(enableSpotifyControl: false, voice: construction.execution.fixtureVoice ?? dependencies.voice, speechModels: dependencies.speechModels,
             videoBridge: dependencies.videoBridge, listeningAccess: dependencies.listeningAccess,
@@ -561,6 +565,17 @@ extension GateModel {
     }
     private var speedRequests: [UUID: SpokenSpeed] = [:]
     private var speedTail: Task<Void, Never>?
+    // OI-178/OI-186 (Set zoom): links one spoken “Set zoom N” occurrence (the value detector's id)
+    // to the scheduler root its first value reserved, so later revisions of the same words
+    // (“Set zoom 1…” → “Set zoom 150”) re-target that one root instead of starting a second zoom.
+    // The zoom itself (route, request, Chrome chain) lives in `zoomOccurrences`; this holds no
+    // value of its own. `valid` turns false when the words are withdrawn, and at every reset.
+    // — Claude Opus 5.5
+    private final class SpokenAbsoluteZoom {
+        var root: UUID?
+        var valid = true
+    }
+    private var setZoomRequests: [UUID: SpokenAbsoluteZoom] = [:]
     private final class SpokenOutputVolume {
         var value: VolumeAdjustment
         let device: Result<SystemOutputVolume.Device, Error>
@@ -620,7 +635,7 @@ extension GateModel {
         /// RepeatedCommands.begin reported the supplied repeat count as invalid (outside 1–100).
         case invalidRepeatCount
         case voiceUnknown, callChanged, tooNew, userInput, desktopUnavailable, controlsUnavailable
-        case noTarget, searchBusy, chatUnresolved, commandBusy, unsupportedVolume, outputChanged, previousVoiceMissing, targetChanged
+        case noTarget, searchBusy, chatUnresolved, commandBusy, unsupportedZoom, invalidZoom, zoomContextUnavailable, unsupportedVolume, outputChanged, previousVoiceMissing, targetChanged
         var clause: String {
             switch self {
             case .admissionExpired: return "it came too late"
@@ -639,6 +654,9 @@ extension GateModel {
             case .chatUnresolved: return "H Chat couldn’t identify one matching chat"
             case .searchBusy: return "a chat search was already running"
             case .commandBusy: return "another command was still running"
+            case .unsupportedZoom: return "this app has no verified exact zoom control"
+            case .invalidZoom: return "the resulting zoom was outside 25% to 500%"
+            case .zoomContextUnavailable: return "H Chat couldn’t verify the Chrome tab"
             case .unsupportedVolume: return "this output has no software volume control"
             case .outputChanged: return "the audio output changed"
             case .previousVoiceMissing: return "H Chat couldn’t find a previous Voice chat"
@@ -1094,7 +1112,7 @@ extension GateModel {
                         repeatAction(step)
                     }
                 }
-                let step = repetitions.begin(id: id, range: range, repeats: repeatCounts ?? CommandRepetition.enabled(command), requiresTimes: PhraseSlot(rawValue: action)?.repeatCountRequiresTimes == true, valueArgument: [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue, PhraseSlot.setSpeedPhrase.rawValue].contains(action), discard: discard, command: command,
+                let step = repetitions.begin(id: id, range: range, repeats: repeatCounts ?? CommandRepetition.enabled(command), requiresTimes: PhraseSlot(rawValue: action)?.repeatCountRequiresTimes == true, bareNumberIsArgument: PhraseSlot(rawValue: action)?.bareNumberIsArgument == true, valueArgument: [PhraseSlot.spotifyVolumePhrase.rawValue, PhraseSlot.outputVolumePhrase.rawValue, PhraseSlot.youtubeVolumePhrase.rawValue, PhraseSlot.setSpeedPhrase.rawValue, PhraseSlot.setZoomPhrase.rawValue].contains(action), discard: discard, command: command,
                     revisionOwner: action, revisionCheck: check, sealedArgument: finalizedArgument && (action == PhraseSlot.showChatPhrase.rawValue || action == PhraseSlot.switchInputPhrase.rawValue),
                     serialGroup: serialGroup, firstDispatchBefore: dispatchBefore, spokenAt: spokenAt,
                     onInvalidCount: { invalidRepeatCount = true },
@@ -1145,7 +1163,7 @@ extension GateModel {
                         } catch {
                             // Error bodies can echo transcript or credentials: log only a fixed class.
                             Diagnostics.shared.record("command.verification.failed", info: ["action": action,
-                                "reason": error is CommandVerificationClient.Failure ? "api" : "credential_or_cancelled"])
+                                "reason": (error as? CommandVerificationClient.Failure)?.diagnosticCode ?? "credential_or_cancelled"])
                             refuse(.verificationUnavailable)
                         }
                     }
@@ -1673,6 +1691,12 @@ extension GateModel {
     @Published var zoomOutPhrase = PhraseSlot.zoomOutPhrase.savedValue() {
         didSet { UserDefaults.standard.set(zoomOutPhrase, forKey: "zoomOutPhrase"); updatePhrases() }
     }
+    // OI-178/OI-186: a new slot with no saved key reads its default (“Set zoom”) and is enabled by
+    // default (CommandAvailability stores only disabled commands), so an upgrade adds it without
+    // rewriting any other saved phrase, deletion or off choice. — Claude Opus 5.5
+    @Published var setZoomPhrase = PhraseSlot.setZoomPhrase.savedValue() {
+        didSet { UserDefaults.standard.set(setZoomPhrase, forKey: PhraseSlot.setZoomPhrase.rawValue); updatePhrases() }
+    }
     // Extra explicit phrases listed below each section's main phrase (Ethan, 14 November 2026).
     // One store serves both the + rows and slash entry; each main phrase keeps its existing key.
     @Published private(set) var phraseAliases: [PhraseSlot: [PhraseRow]] =
@@ -2043,6 +2067,8 @@ extension GateModel {
     private var spotifyVolumeDetector = SpotifyCommandVolumePhrase()
     private var outputVolumeDetector = OutputCommandVolumePhrase()
     private var speedDetector = ChatSpeedPhrase()
+    // OI-178/OI-186: absolute “Set zoom N”, the same shared value detector as Set speed. — Claude Opus 5.5
+    private var setZoomDetector = SetZoomPhrase()
     private var youtubeVolumeDetector = VolumeCommandPhrase()
     // Near misses stay in history only. An amount without a configured prefix never
     // replaces Ethan’s Last Command, which belongs to actual attempts. There is
@@ -2214,6 +2240,30 @@ extension GateModel {
     }
     private var desktopStatusRequiresInactiveVoice = false
     private var observedVoicePresence: VoiceCallPresence = .unknown
+    // OI-178/OI-186 (Chrome Zoom): one spoken zoom occurrence per scheduler root. — Claude Opus 5.5
+    @MainActor final class SpokenZoom {
+        enum Route { case undecided, inspecting, chrome(TabZoomChain), native, refused }
+        var request: ZoomRequest
+        let pid: pid_t?
+        let slot: PhraseSlot
+        let repeats: Bool
+        var trigger: Range<Int>?
+        var route: Route = .undecided
+        // Confirmed actual changes: after one, a later refusal is unknown, not “couldn't run”.
+        var effects = 0
+        var confirmedOnce = false
+        init(request: ZoomRequest, pid: pid_t?, slot: PhraseSlot, trigger: Range<Int>?) {
+            repeats = CommandRepetition.enabled(slot.rawValue)
+            // N times obeys the saved Repeat count switch on both browser and native routes.
+            // Percentage arguments remain values even when counts are off. — GPT-6.1 Sol
+            if case .steps(let direction, let count) = request { self.request = .steps(direction, repeats ? count : 1) }
+            else { self.request = request }
+            self.pid = pid; self.slot = slot; self.trigger = trigger
+        }
+    }
+    private var zoomOccurrences: [UUID: SpokenZoom] = [:]
+    // Agent Flow Bridge's separate tab-zoom protocol (TAB_ZOOM.md); injected by tests.
+    let chromeTabZoom: ChromeTabZoom
     private var zoomPatterns: [ZoomDirection: [PhrasePattern]] {
         Dictionary(uniqueKeysWithValues: ZoomDirection.allCases.map { ($0, patterns(for: $0.slot)) })
     }
@@ -2279,15 +2329,19 @@ extension GateModel {
     private var configuredRewindPatterns: [PhrasePattern] = []
     private var configuredVideoVolumePatterns: [PhrasePattern] = []
     private var configuredOutputVolumePatterns: [PhrasePattern] = []
+    private var configuredSetZoomPatterns: [PhrasePattern] = []
     func patterns(for slot: PhraseSlot) -> [PhrasePattern] {
         if slot == .rewindVideoPhrase { return commandAvailability.isEnabled(slot) ? configuredRewindPatterns : [] }
         if slot == .youtubeVolumePhrase { return commandAvailability.isEnabled(slot) ? configuredVideoVolumePatterns : [] }
         if slot == .outputVolumePhrase { return commandAvailability.isEnabled(slot) ? configuredOutputVolumePatterns : [] }
-        guard [.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .switchInputPhrase].contains(slot) else { return compiledPatterns[slot] ?? [] }
+        if slot == .setZoomPhrase { return commandAvailability.isEnabled(slot) ? configuredSetZoomPatterns.filter { !customOwnsNewStockPhrase($0, slot: slot) } : [] }
+        // OI-178/OI-186: Set zoom is new too, so an existing custom script with the same exact phrase
+        // (“Set zoom”, “Zoom to”) keeps it. — Claude Opus 5.5
+        guard [.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .switchInputPhrase, .setZoomPhrase].contains(slot) else { return compiledPatterns[slot] ?? [] }
         return (compiledPatterns[slot] ?? []).filter { !customOwnsNewStockPhrase($0, slot: slot) }
     }
     private func customOwnsNewStockPhrase(_ pattern: PhrasePattern, slot: PhraseSlot) -> Bool {
-        [PhraseSlot.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .switchInputPhrase].contains(slot) && customScriptPhrases?.command(for: pattern.text) != nil
+        [PhraseSlot.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .switchInputPhrase, .setZoomPhrase].contains(slot) && customScriptPhrases?.command(for: pattern.text) != nil
     }
     // Formerly rebuildRewindOwnership; both argument families preserve the same saved script owner. — GPT-6.1 Sol
     private func rebuildArgumentOwnership() {
@@ -2295,7 +2349,7 @@ extension GateModel {
         // Rebuild on phrase/file edits, never scan every custom alias on each audio frame. — GPT-6.1 Sol
         let scripts = (customScriptPhrases?.entries ?? []).flatMap(\.phrases)
         let previousOwners = configuredPatterns.filter { $0.key != .rewindVideoPhrase }.values.flatMap { $0 }
-            .map { $0.reservingCustomVolumePhrases(scripts) }
+            .map { $0.reservingCustomVolumePhrases(scripts).reservingCustomZoomPhrases(scripts) }
         let owners = scripts.filter { text in
             let words = PhraseMatcher.words(text)
             return !previousOwners.contains {
@@ -2305,6 +2359,7 @@ extension GateModel {
         configuredRewindPatterns = (configuredPatterns[.rewindVideoPhrase] ?? []).map { $0.reservingCustomRewinds(owners) }
         configuredVideoVolumePatterns = (configuredPatterns[.youtubeVolumePhrase] ?? []).map { $0.reservingCustomVolumePhrases(scripts) }
         configuredOutputVolumePatterns = (configuredPatterns[.outputVolumePhrase] ?? []).map { $0.reservingCustomVolumePhrases(scripts) }
+        configuredSetZoomPatterns = (configuredPatterns[.setZoomPhrase] ?? []).map { $0.reservingCustomZoomPhrases(scripts) }
     }
     var transcriptionPhraseConflict: Bool {
         (configuredPatterns[.showTranscriptionPhrase] ?? []).contains { customOwnsNewStockPhrase($0, slot: .showTranscriptionPhrase) }
@@ -2404,6 +2459,7 @@ extension GateModel {
         case .codexWidePhrase: return \.codexWidePhrase
         case .zoomInPhrase: return \.zoomInPhrase
         case .zoomOutPhrase: return \.zoomOutPhrase
+        case .setZoomPhrase: return \.setZoomPhrase
         }
     }
     var controlPhrases: [String] { VoiceAudioPhrase.allCases.flatMap { $0.slots.flatMap { patterns(for: $0).map(\.text) } } }
@@ -2573,6 +2629,8 @@ extension GateModel {
         self.repetitions = repetitions ?? RepeatedCommands()
         self.feedback = feedback ?? FeedbackSounds()
         self.videoBridge = videoBridge ?? VideoBridge()
+        self.chromeTabZoom = owners.chromeTabZoom ?? ChromeTabZoom(transport: DistributedTabZoomTransport(),
+            now: { Int(Date().timeIntervalSince1970 * 1000) }, schedule: VideoBridge.mainScheduler)
         self.listeningAccess = listeningAccess
         let permission = listeningAccess.permission()
         micAllowed = permission == .authorized
@@ -2604,6 +2662,8 @@ extension GateModel {
                 }
             }
         }
+        // OI-178/OI-186: Zoom in/out revisions (bare → number → times) go to their zoom owner.
+        self.repetitions.argumentOwner = { [weak self] root, spoken in self?.reviseZoom(root, spoken) ?? .declined }
         // R10: an injected app/zoom/media owner replaces the lazy live default before
         // updatePhrases() below first reads it. Production passes none. — Claude Opus 5.5
         if let suppliedDesktopCommands = owners.desktopCommands { desktopCommands = suppliedDesktopCommands }
@@ -3131,19 +3191,264 @@ extension GateModel {
         }
     }
     func refreshVideoBridge() { if !quitting { videoBridge.refresh() } }
+    // OI-178/OI-186 (Chrome Zoom, Ethan's contract of 8 December 2026). One spoken zoom
+    // occurrence: unnumbered, “N times”, “Zoom in/out N [percent]”, or (startZoom's other
+    // caller) absolute “Set zoom N”. The root covers the trigger words only; the amount after them
+    // is this owner's argument (the scheduler's count rule leaves a valid amount alone), read here
+    // and again at every revision, so a corrected amount re-targets the same root. — Claude Opus 5.5
+    private func requestZoom(_ direction: ZoomDirection, range: Range<Int>, pid: pid_t?) {
+        guard !quitting else { return }
+        let words = range
+        let request: ZoomRequest
+        switch repetitions.zoomSpoken(after: range.upperBound) {
+        case .percent(let value):
+            request = .percent(direction, value)
+        case .times(let count): request = .steps(direction, count)
+        // .invalid: the scheduler's own count check refuses this root at admission.
+        case .bare, .invalid: request = .steps(direction, 1)
+        }
+        startZoom(request, slot: direction.slot, range: words, pid: pid)
+    }
+
+    private func startZoom(_ request: ZoomRequest, slot: PhraseSlot, range: Range<Int>, pid: pid_t?,
+                           measuredFinalizationWait: Double = 0, trigger: Range<Int>? = nil, onReserved: @escaping (UUID) -> Void = { _ in }) {
+        let zoom = SpokenZoom(request: request, pid: pid, slot: slot, trigger: trigger)
+        guard let step = reserveSpeech(slot.rawValue, target: request.receiptTarget, range: range,
+            measuredFinalizationWait: measuredFinalizationWait, serialGroup: "desktop.zoom", repeatCounts: zoom.repeats, startsAtOwner: true,
+            // A chained percentage must inspect AFTER its predecessor settles. Independent
+            // one-shot roots otherwise read the same old factor and race each other. Reuse the
+            // scheduler's existing owner group; do not delay unrelated commands or extend expiry.
+            // Found and fixed by GPT-6.1 Sol.
+            onReserved: { [weak self] root in self?.rememberZoom(zoom, root: root); onReserved(root) },
+            repeatAction: { [weak self] id in self?.runZoom(zoom, step: id) }) else { return }
+        runZoom(zoom, step: step)
+    }
+
+    private func rememberZoom(_ zoom: SpokenZoom, root: UUID) {
+#if DEBUG
+        // A constructor-selected sink settles its own count steps without entering this real
+        // browser/native owner. Do not attach an undecided route that would consume its revisions.
+        // Real Zoom-owner fixtures below keep their real route. Found and fixed by GPT-6.1 Sol.
+        if commandFixtureDispatch != nil && commandFixtureUsesSink(for: zoom.slot.rawValue) { return }
+#endif
+        // Bounded by the scheduler's own record lifetime: a retired root can't revise.
+        zoomOccurrences = zoomOccurrences.filter { repetitions.contains($0.key) }
+        zoomOccurrences[root] = zoom
+    }
+
+    // One run (step) of a zoom root. The route is chosen once, at the first run, and every
+    // later step or revision of the same occurrence keeps it:
+    //   Chrome front app → inspect through Agent Flow Bridge → `chrome(chain)`: exact factor
+    //     arithmetic and a bound API set, never key presses. If the Bridge is unavailable before
+    //     any write, an unnumbered step or count falls back to `native`; an exact amount refuses.
+    //   Any other app → `native` shortcut steps, or `refused` for an exact amount (no supported
+    //     readback; see the target matrix in DesktopCommands.zoomExactUnsupported).
+    // Like history navigation, every step belongs to the app that heard the original command:
+    // never refocus it or redirect later steps. — GPT-6.2 Astra; Claude Opus 5.5
+    private func runZoom(_ zoom: SpokenZoom, step: UUID) {
+        guard !quitting else { finishCommand(step, .superseded); return }
+        guard let pid = zoom.pid, pid > 0 else { finishCommand(step, .superseded); return }
+        switch zoom.route {
+        case .undecided:
+            if let proof = chromeTabZoom.proof(for: pid) {
+                zoom.route = .inspecting
+                chromeTabZoom.inspect(proof) { [weak self] result in self?.inspectedZoom(zoom, step: step, result) }
+            } else if zoom.request.needsExactZoom {
+                zoom.route = .refused
+                let result = desktopCommands.zoomExactUnsupported(zoom.request, pid: pid)
+                endZoom(zoom, step: step, message: result.message, diagnostic: result.diagnostic)
+            } else {
+                zoom.route = .native
+                nativeZoom(zoom, step: step)
+            }
+        case .inspecting:
+            // Unreachable: the scheduler runs one step of a root at a time.
+            finishCommand(step, .superseded)
+        case .chrome(let chain):
+            setChromeZoom(zoom, chain: chain, step: step)
+        case .native:
+            nativeZoom(zoom, step: step)
+        case .refused:
+            finishCommand(step, .failedBeforeDispatch)
+        }
+    }
+
+    private func inspectedZoom(_ zoom: SpokenZoom, step: UUID, _ result: ChromeTabZoom.InspectResult) {
+        // A stop, End or capture-age expiry while asking stays the scheduler's decision.
+        guard !quitting, repetitions.shouldRun(step) else { zoom.route = .refused; finishCommand(step, .superseded); return }
+        switch result {
+        case .ready(let chain):
+            zoom.route = .chrome(chain)
+            Diagnostics.shared.record("desktop.zoom.chrome.inspected", numbers: ["percent": chain.originalFactor * 100],
+                                      info: ["scope": chain.scope])
+            setChromeZoom(zoom, chain: chain, step: step)
+        case .unavailable(let reason):
+            Diagnostics.shared.record("desktop.zoom.chrome.unavailable", info: ["reason": reason])
+            if zoom.request.needsExactZoom {
+                zoom.route = .refused
+                endZoom(zoom, step: step, message: ChromeZoomWording.unavailable(zoom.request), diagnostic: "chrome-unavailable")
+            } else {
+                // Nothing was written: the normal shortcut still works without the Bridge. A count
+                // heard while asking is applied with the existing native rules first.
+                zoom.route = .native
+                if let root = repetitions.root(for: step) { repetitions.recountNative(root) }
+                nativeZoom(zoom, step: step)
+            }
+        }
+    }
+
     // One shortcut pair to the frontmost app. Reports dispatch, not whether the app zoomed.
-    private func requestZoom(_ direction: ZoomDirection, range: Range<Int>, pid: pid_t?, receipt: UUID? = nil) {
-        guard !quitting else { finishCommand(receipt, .superseded); return }
-        guard let id = receipt ?? reserveSpeech(direction.slot.rawValue, range: range, startsAtOwner: true,
-            repeatAction: { [weak self] id in self?.requestZoom(direction, range: range, pid: pid, receipt: id) }) else { return }
-        // Like history navigation, repeats belong to the app that heard the original
-        // command. Never refocus it or redirect later shortcuts. — GPT-6.2 Astra
-        guard let pid, pid > 0 else { finishCommand(id, .superseded, skip: .noTarget); return }
-        guard transferSpeech(id) else { return }
-        let result = desktopCommands.zoom(direction, expectedPID: pid) // OI194: cued at its start.
-        finishCommand(id, result.diagnostic == "sent" ? .submitted : .failedBeforeDispatch, detail: result.message)
+    private func nativeZoom(_ zoom: SpokenZoom, step: UUID) {
+        guard transferSpeech(step) else { return }
+        guard case .steps(let direction, _) = zoom.request else { finishCommand(step, .failedBeforeDispatch); return }
+        let result = desktopCommands.zoom(direction, expectedPID: zoom.pid)
+        finishCommand(step, result.diagnostic == "sent" ? .submitted : .failedBeforeDispatch, detail: result.message)
         Diagnostics.shared.record("desktop.zoom", info: ["direction": direction.rawValue, "outcome": result.diagnostic])
         if let message = result.message { desktopCommandStatus = message }
+    }
+
+    // Sets the occurrence's current request, computed from the factor it first inspected, with the
+    // chain's one-use binding (the original or a confirmed successor). Never a retry: a missing or
+    // uncertain reply ends the chain, and later revisions report rather than guess. — Claude Opus 5.5
+    private func setChromeZoom(_ zoom: SpokenZoom, chain: TabZoomChain, step: UUID) {
+        switch ChromeZoomMath.target(zoom.request, original: chain.originalFactor, default: chain.defaultFactor) {
+        case .defaultUnavailable:
+            // Inspection wrote nothing. Chrome itself can still perform its normal step without
+            // H Chat inventing a default factor; a later percentage cannot replay that native step.
+            zoom.route = .native
+            if let root = repetitions.root(for: step) { repetitions.recountNative(root) }
+            nativeZoom(zoom, step: step)
+        case .atLimit(let direction):
+            guard transferSpeech(step) else { return }
+            let message = ChromeZoomWording.atLimit(direction)
+            finishCommand(step, .confirmed, detail: message, hasDispatched: false)
+            desktopCommandStatus = message
+        case .outOfRange(let percent):
+            endZoom(zoom, step: step, message: ChromeZoomWording.outOfRange(percent), diagnostic: "chrome-out-of-range")
+        case .factor(let factor):
+            // A later step of “N times”, or a revision that lands on the factor already confirmed:
+            // the result is already true, so nothing is sent.
+            if zoom.confirmedOnce, ChromeZoomMath.equal(factor, chain.lastConfirmedFactor) {
+                guard transferSpeech(step) else { return }
+                finishCommand(step, .confirmed, detail: ChromeZoomWording.confirmed(chain.lastConfirmedFactor, changed: zoom.effects > 0),
+                              hasDispatched: false)
+                return
+            }
+            guard repetitions.shouldRun(step), commandAvailability.isEnabled(zoom.slot) else { finishCommand(step, .superseded); return }
+            chromeTabZoom.set(chain, factor: factor, willAttempt: { [weak self] in self?.transferSpeech(step) == true }) { [weak self] result in
+                guard let self else { return }
+                let phase: SpokenCommandJournal.Phase
+                let message: String
+                let outcome: String
+                switch result {
+                case .confirmed(let actual, let changed):
+                    zoom.confirmedOnce = true
+                    if changed { zoom.effects += 1 }
+                    phase = .confirmed; message = ChromeZoomWording.confirmed(actual, changed: changed); outcome = changed ? "confirmed" : "unchanged"
+                    self.finishCommand(step, phase, detail: message, hasDispatched: changed)
+                case .refused(let reason):
+                    // Nothing was attempted by this request. After an earlier confirmed change the
+                    // occurrence's overall result is not what was finally asked: unknown.
+                    phase = zoom.effects > 0 ? .unknown : .failedBeforeDispatch
+                    message = zoom.effects > 0 ? ChromeZoomWording.revisionRefused : ChromeZoomWording.refused
+                    outcome = "refused-" + reason
+                    self.finishCommand(step, phase, detail: message)
+                case .uncertain(let reason):
+                    phase = .unknown; message = ChromeZoomWording.uncertain; outcome = "uncertain-" + reason
+                    self.finishCommand(step, phase, detail: message)
+                }
+                self.desktopCommandStatus = message
+                Diagnostics.shared.record("desktop.zoom.chrome", numbers: ["percent": factor * 100],
+                                          info: ["outcome": outcome, "form": zoom.request.diagnostic])
+            }
+        }
+    }
+
+    private func endZoom(_ zoom: SpokenZoom, step: UUID, message: String?, diagnostic: String) {
+        let root = repetitions.root(for: step)
+        finishCommand(step, zoom.effects > 0 ? .unknown : .failedBeforeDispatch, detail: message)
+        if zoom.effects == 0, let root {
+            // The parser supplied the exact trigger. A refused absolute value stays neutral;
+            // only its command words turn orange. Receipt/claim ranges are unchanged. — GPT-6.1 Sol
+            if let trigger = zoom.trigger { bindCommandMark(root, to: trigger) }
+            let reason: CommandSkipReason = diagnostic == "chrome-out-of-range" ? .invalidZoom
+                : diagnostic == "chrome-unavailable" ? .zoomContextUnavailable : .unsupportedZoom
+            publishCommandSkip(root, reason: reason)
+        }
+        Diagnostics.shared.record("desktop.zoom.refused", info: ["outcome": diagnostic, "form": zoom.request.diagnostic])
+        if let message { desktopCommandStatus = message }
+    }
+
+    // Absolute “Set zoom N” (setZoomPhrase): its value detector supplies the first value through
+    // startZoom(.absolute(N), slot: .setZoomPhrase, …) and every revision through this. An
+    // absolute value is idempotent, so the existing value-revision path (reviseValue) re-runs the
+    // same root with the new percentage, set through the confirmed successor. A route without
+    // exact zoom (native, refused) never turns a revised value into another effect. Returns false
+    // when the revision was refused (the receipt is then invalidated, as other value owners do).
+    // — Claude Opus 5.5
+    @discardableResult func reviseAbsoluteZoom(root: UUID, value: Int?, range: Range<Int>, trigger: Range<Int>?, finishingUtterance: Bool) -> Bool {
+        guard let zoom = zoomOccurrences[root], case .absolute(let current) = zoom.request else { return false }
+        guard let value, value > 0 else { repetitions.invalidateValue(root); return false }
+        zoom.trigger = trigger
+        switch zoom.route {
+        case .native, .refused:
+            repetitions.invalidateValue(root); return false
+        case .undecided, .inspecting, .chrome:
+            let request = ZoomRequest.absolute(value)
+            return repetitions.reviseValue(root, range: range, reapply: value != current, finishingUtterance: finishingUtterance) {
+                guard receipts.retarget(root, to: request.receiptTarget, revisingValue: true) else { return false }
+                zoom.request = request
+                repetitionDetails[root] = nil
+                return true
+            }
+        }
+    }
+    // Starts one absolute “Set zoom N” occurrence (called by the setZoomPhrase value detector).
+    func requestAbsoluteZoom(_ value: Int, range: Range<Int>, trigger: Range<Int>?, measuredFinalizationWait: Double, onReserved: @escaping (UUID) -> Void) {
+        guard !quitting else { return }
+        startZoom(.absolute(value), slot: .setZoomPhrase, range: range, pid: desktopCommands.zoomTarget,
+                  measuredFinalizationWait: measuredFinalizationWait, trigger: trigger, onReserved: onReserved)
+    }
+
+    // RepeatedCommands.argumentOwner: a streaming revision of a Zoom in/out root's words.
+    private func reviseZoom(_ root: UUID, _ spoken: ZoomSpoken) -> RepeatedCommands.ArgumentRevision {
+        guard let zoom = zoomOccurrences[root] else { return .declined }
+        let direction: ZoomDirection
+        switch zoom.request {
+        case .steps(let value, _), .percent(let value, _): direction = value
+        case .absolute: return .declined
+        }
+        let request: ZoomRequest?
+        switch spoken {
+        case .bare: request = .steps(direction, 1)
+        case .times(let count): request = .steps(direction, zoom.repeats ? count : 1)
+        case .percent(let value): request = .percent(direction, value)
+        case .invalid: request = nil
+        }
+        switch zoom.route {
+        case .native, .refused:
+            if let request, !request.needsExactZoom { return .declined } // Existing native counts.
+            if case .native = zoom.route, let request {
+                // Formerly the status kept “Sent zoom out to …” although the heard amount was never
+                // sent. Say what was and wasn't done. — Claude Opus 5.5
+                let message = desktopCommands.zoomExactUnsupported(request, pid: zoom.pid, afterStep: true).message
+                repetitionDetails[root] = (nil, message)
+                if let message { desktopCommandStatus = message }
+            }
+            return .stop
+        case .undecided, .inspecting:
+            // The first run reads the latest request when the Bridge answers; nothing to re-run.
+            guard let request else { return .stop }
+            zoom.request = request
+            return .unchanged
+        case .chrome:
+            guard let request else { return .stop }
+            guard request != zoom.request else { return .unchanged }
+            zoom.request = request
+            _ = receipts.retarget(root, to: request.receiptTarget, revisingValue: true)
+            repetitionDetails[root] = nil
+            return .retarget
+        }
     }
     private func requestSpeakerOutput(_ output: String, range: Range<Int>, receipt: UUID? = nil) {
         guard !quitting else { finishCommand(receipt, .superseded); return }
@@ -3885,7 +4190,7 @@ extension GateModel {
         }
         return configuredPatterns.filter { $0.key != slot }.contains { entry in
             if entry.key == .showChatPhrase, customScriptPhrases?.command(for: utterance) != nil { return false }
-            return (entry.key == .rewindVideoPhrase ? configuredRewindPatterns : entry.key == .youtubeVolumePhrase ? configuredVideoVolumePatterns : entry.key == .outputVolumePhrase ? configuredOutputVolumePatterns : entry.value).contains { pattern in
+            return (entry.key == .rewindVideoPhrase ? configuredRewindPatterns : entry.key == .youtubeVolumePhrase ? configuredVideoVolumePatterns : entry.key == .outputVolumePhrase ? configuredOutputVolumePatterns : entry.key == .setZoomPhrase ? configuredSetZoomPatterns : entry.value).contains { pattern in
                 guard !customOwnsNewStockPhrase(pattern, slot: entry.key), !pattern.matches(in: words, forReservation: true).isEmpty else { return false }
                 guard let dictionaries = savedDictionaries else { return true }
                 return !PhrasePattern(slot: entry.key, text: pattern.text, similar: similarPhrases, dictionaries: dictionaries)
@@ -4020,6 +4325,7 @@ extension GateModel {
         repetitions.boundary()
         spotifyVolumeRequests.removeAll()
         speedRequests.values.forEach { $0.valid = false }; speedRequests.removeAll()
+        setZoomRequests.values.forEach { $0.valid = false }; setZoomRequests.removeAll()
         outputVolumeRequests.values.forEach { $0.valid = false }; outputVolumeRequests.removeAll()
         youtubeVolumeRequests.values.forEach { $0.valid = false }; youtubeVolumeRequests.removeAll()
         finalValueFrame = false
@@ -4036,6 +4342,7 @@ extension GateModel {
         showChatDetector.reset()
         spotifyVolumeDetector.reset()
         speedDetector.reset()
+        setZoomDetector.reset()
         outputVolumeDetector.reset()
         youtubeVolumeDetector.reset()
         dotPhraseDetectors.reset()
@@ -4924,6 +5231,7 @@ extension GateModel {
         showChatDetector.audio(level: level, seconds: seconds, at: audioTime)
         spotifyVolumeDetector.audio(level: level, seconds: seconds, at: audioTime)
         speedDetector.audio(level: level, seconds: seconds, at: audioTime)
+        setZoomDetector.audio(level: level, seconds: seconds, at: audioTime)
         outputVolumeDetector.audio(level: level, seconds: seconds, at: audioTime)
         youtubeVolumeDetector.audio(level: level, seconds: seconds, at: audioTime)
         dotPhraseDetectors.audio(level: level, seconds: seconds, at: audioTime)
@@ -5069,6 +5377,7 @@ extension GateModel {
         switchInputNamedDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         spotifyVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         speedDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
+        setZoomDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         outputVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         youtubeVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         dotPhraseDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
@@ -5106,7 +5415,7 @@ extension GateModel {
             case .mutePhrase, .unmutePhrase, .silentPhrase, .silencePhrase, .unsilencePhrase,
                  .muteChatPhrase, .unmuteChatPhrase,
                  .switchAppPhrase, .openAppPhrase, .showChatPhrase, .spotifyVolumePhrase,
-                 .outputVolumePhrase, .youtubeVolumePhrase, .setSpeedPhrase, .codexWidePhrase,
+                 .outputVolumePhrase, .youtubeVolumePhrase, .setSpeedPhrase, .setZoomPhrase, .codexWidePhrase,
                  .codexWidthHalfPhrase: return false
             }
         }
@@ -5123,7 +5432,7 @@ extension GateModel {
         }
         let transcript = commandContext.text
         defer {
-            if finalValueFrame { spotifyVolumeDetector.endUtterance(); outputVolumeDetector.endUtterance(); speedDetector.endUtterance(); youtubeVolumeDetector.endUtterance(); finalValueFrame = false }
+            if finalValueFrame { spotifyVolumeDetector.endUtterance(); outputVolumeDetector.endUtterance(); speedDetector.endUtterance(); setZoomDetector.endUtterance(); youtubeVolumeDetector.endUtterance(); finalValueFrame = false }
         }
         // REGRESSION ORDER-R9 (Astra finding 4): every family used to reserve and start inside its
         // own poll, in a fixed family order. Next track was polled before Music, so “Pause music
@@ -5184,6 +5493,7 @@ extension GateModel {
             switchInputNamedDetector.cancelPending(patterns: activeSwitchInputCommands.map(\.pattern), endPatterns: endPatterns)
             spotifyVolumeDetector.cancelPending(prefixes: patterns(for: .spotifyVolumePhrase), endPatterns: endPatterns)
             speedDetector.cancelPending(prefixes: patterns(for: .setSpeedPhrase), endPatterns: endPatterns)
+            setZoomDetector.cancelPending(prefixes: patterns(for: .setZoomPhrase), endPatterns: endPatterns)
             outputVolumeDetector.cancelPending(prefixes: patterns(for: .outputVolumePhrase), endPatterns: endPatterns)
             youtubeVolumeDetector.cancelPending(prefixes: patterns(for: .youtubeVolumePhrase), endPatterns: endPatterns)
             dotPhraseDetectors.cancelPending(aliases: dotPatterns, endPatterns: endPatterns)
@@ -5397,6 +5707,31 @@ extension GateModel {
                     repeatAction: { [weak self] id in self?.requestChatSpeed(request, receipt: id) }) {
                     requestChatSpeed(request, receipt: id)
                 }
+            }
+            }
+        }
+        // OI-178/OI-186 (Set zoom): the same lifecycle as Set speed above. A new occurrence starts one
+        // zoom root through the zoom owner, which reserves it (one receipt, one cue at its start),
+        // reads the front app once and refuses apps or amounts it can't set exactly. A revision of
+        // the same words (a streaming “Set zoom one…” becoming “Set zoom one hundred fifty”) goes to
+        // that same root: a new amount re-targets it, withdrawn or broken words invalidate it (nil),
+        // and nothing ever starts a second zoom for one occurrence. Every start runs in spoken word
+        // order through `starts`, like the other value commands. — Claude Opus 5.5
+        for command in setZoomDetector.poll(at: Diagnostics.now, prefixes: patterns(for: .setZoomPhrase), freshWordsFrom: commandContext.prefixCount, utteranceEnded: utteranceEnded,
+            onDecision: { Diagnostics.shared.record("desktop.zoom.set.evaluated", info: ["decision": $0]) }) {
+            standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: [command.pattern])
+            starts.add(covering: command.range) { [self] in
+            if command.revised {
+                // No root yet means the first value never reserved (refused or covered): nothing to revise.
+                guard let request = setZoomRequests[command.id], request.valid, let root = request.root else { return }
+                if command.invalid { request.valid = false; repetitionDetails[root] = nil }
+                reviseAbsoluteZoom(root: root, value: command.invalid ? nil : command.value.percent, range: command.range, trigger: command.trigger,
+                                   finishingUtterance: finalValueFrame)
+            } else {
+                let request = SpokenAbsoluteZoom()
+                setZoomRequests[command.id] = request
+                requestAbsoluteZoom(command.value.percent, range: command.range, trigger: command.trigger, measuredFinalizationWait: command.finalizationWait,
+                                    onReserved: { request.root = $0 })
             }
             }
         }
