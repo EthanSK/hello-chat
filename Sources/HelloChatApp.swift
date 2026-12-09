@@ -1455,6 +1455,7 @@ private extension PhraseSlot {
         case .setZoomPhrase: return "Sets Google Chrome’s zoom to the percent you say, from 25 to 500, through Agent Flow Bridge. In other apps, nothing is sent. Outside that range, or without a number, it does nothing. Requires the updated bridge."
         case .showVoicePhrase: return "Opens the current Voice chat in Codex, or your last Voice chat if the call has ended."
         case .showChatPhrase: return "Say a phrase followed by an approximate chat name. H Chat opens one clear match in Codex. Searches pinned chats by default; change the scope in the gear."
+        case .agentFlowPhrase: return "Starts a voice recording in Agent Flow. If it’s already recording, it keeps recording."
         case .showTranscriptionPhrase: return "Brings H Chat to the front and scrolls Home to Live transcription. The transcript and your Voice call stay as they are."
         case .codexWidthHalfPhrase, .codexWidePhrase: return "Resizes the Codex window on your chosen display, aligned to its right edge. Half uses 50% of usable width; Wide uses your saved size. Height and vertical position stay the same when they fit."
         case .setSpeedPhrase: return "Sets Standard, Fast or Ultrafast in the current Codex Voice chat through Model Bar. Model and reasoning stay the same. Codex may remember this speed for future chats. Without a speed name, it does nothing."
@@ -1636,6 +1637,7 @@ struct PhraseFields: View, Equatable {
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier(command.id + "Phrases")
+                        if slot == .agentFlowPhrase { AgentFlowDependencyRow() }
                         if let inputMicrophones, group.contains(.switchInputPhrase) {
                             Text(inputMicrophones)
                                 .font(.caption).foregroundStyle(.secondary)
@@ -1651,6 +1653,31 @@ struct PhraseFields: View, Equatable {
             }
         }
     }
+}
+
+// Uses the installed app's declared protocol and real lifecycle events, with the same
+// dependency-link pattern as video commands. No extra editable setting or polling. — Codex
+@MainActor private struct AgentFlowDependencyRow: View {
+    @State private var dependency = AgentFlowRecording.Dependency.updateRequired
+    var body: some View {
+        Group {
+            if dependency != .available {
+                HStack {
+                    Link(dependency == .missing ? "Install Agent Flow" : "Update Agent Flow",
+                         destination: AgentFlowRecording.installURL)
+                        .help("Agent Flow is required for this recording command.")
+                        .accessibilityIdentifier("installAgentFlowRecordingLink")
+                    Button { refresh() } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.borderless).help("Check Agent Flow again")
+                        .accessibilityLabel("Check Agent Flow again")
+                }.font(.caption)
+            }
+        }
+        .task { refresh() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in refresh() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in refresh() }
+    }
+    private func refresh() { dependency = AgentFlowRecording.dependency() }
 }
 
 // The command gear and Settings compose the same Spotify controls and saved limit. — GPT-6.1 Sol

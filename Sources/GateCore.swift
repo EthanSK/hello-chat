@@ -100,6 +100,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     // below Zoom out (Home's Mac group follows this case order). Only its own position is new: every
     // other slot keeps its relative order, saved key, sound and matching priority. — Claude Opus 5.5
     case switchAppPhrase, openAppPhrase, switchInputPhrase, zoomInPhrase, zoomOutPhrase, setZoomPhrase, showVoicePhrase, backPhrase, forwardPhrase, setSpeedPhrase, showTranscriptionPhrase, codexWidthHalfPhrase, codexWidePhrase, showChatPhrase
+    case agentFlowPhrase
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -135,6 +136,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .showVoicePhrase: return "Show Voice phrase"
         case .showChatPhrase: return "Show chat phrase"
         case .showTranscriptionPhrase: return "Show live transcription phrase"
+        case .agentFlowPhrase: return "Agent Flow phrase"
         case .codexWidthHalfPhrase: return "Codex width half phrase"
         case .codexWidePhrase: return "Codex wide phrase"
         case .setSpeedPhrase: return "Set speed phrase"
@@ -196,6 +198,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .showVoicePhrase: return "Show voice"
         case .showChatPhrase: return "Show chat"
         case .showTranscriptionPhrase: return "Show live transcription"
+        case .agentFlowPhrase: return "Agent Flow"
         case .codexWidthHalfPhrase: return "Codex width half"
         case .codexWidePhrase: return "Codex wide"
         case .setSpeedPhrase: return "Set speed"
@@ -235,7 +238,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     // Desktop phrases act on Mac apps and never reach Codex Voice either.
     var controlsDot: Bool { [.callDotPhrase, .hangUpDotPhrase].contains(self) }
     static let dotSlots = allCases.filter(\.controlsDot)
-    var controlsDesktop: Bool { [.switchAppPhrase, .openAppPhrase, .switchInputPhrase, .zoomInPhrase, .zoomOutPhrase, .setZoomPhrase, .showVoicePhrase, .outputVolumePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase].contains(self) }
+    var controlsDesktop: Bool { [.switchAppPhrase, .openAppPhrase, .switchInputPhrase, .zoomInPhrase, .zoomOutPhrase, .setZoomPhrase, .showVoicePhrase, .outputVolumePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .agentFlowPhrase].contains(self) }
     // Ethan's later “Actually, no … above unsilence” replaces Silence-first: the pair
     // follows the microphone rows, preserving every other row's relative order. — GPT-6.1 Sol
     static let voiceSlots = allCases.filter { !$0.controlsVideo && !$0.controlsMusic && !$0.controlsDesktop && !$0.controlsDot }
@@ -248,7 +251,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         + voiceSlots.filter { $0 != .wakePhrase && $0 != .sleepPhrase }
     // The Mac group's own order: Switch input, then Switch/Open app. Home lists it after
     // Voice, video and music, directly below Switch audio (see HomeCommand.all). — Claude Opus 5.5
-    static let homeAppSlots: [PhraseSlot] = [.switchInputPhrase, .switchAppPhrase, .openAppPhrase]
+    static let homeAppSlots: [PhraseSlot] = [.switchInputPhrase, .switchAppPhrase, .openAppPhrase, .agentFlowPhrase]
     // Ethan requested personal window scripts, not built-in commands. Keep stored keys
     // readable, but remove their Home rows and automatic command ownership.
     // Found by Ethan. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
@@ -362,6 +365,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
             .showVoicePhrase: ["Show voice": ["Show the voice chat", "Show voice chat", "Show Codex Voice",
                                               "Sho voice"]],
             .showTranscriptionPhrase: ["Show live transcription": ["Show the live transcription"]],
+            .agentFlowPhrase: ["Agent Flow": ["Agents flow", "Agentflow", "Agent flo", "Asian flow", "Start Agent Flow"]],
             // The prefix's spellings also extend every named-microphone phrase. The retired
             // stock text keeps its forms for anyone who re-adds it as a row. — Claude Opus 5.5
             .switchInputPhrase: ["Switch input": ["Switch the input", "Switch microphone", "Switch the microphone", "Switch mic", "Change input", "Change the input"],
@@ -428,6 +432,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .showVoicePhrase: return .showVoice
         case .showChatPhrase: return .showChat
         case .showTranscriptionPhrase: return .showTranscription
+        case .agentFlowPhrase: return .agentFlow
         case .codexWidthHalfPhrase, .codexWidePhrase: return .codexWidth
         case .setSpeedPhrase: return .setSpeed
         }
@@ -442,6 +447,7 @@ enum CodexWidthPreset: String, CaseIterable {
 
 enum PhraseAction: String, CaseIterable {
     case wake, end, muteMicrophone, unmuteMicrophone, silenceSpeakers, unsilenceSpeakers, pauseVideo, playVideo, rewind, rewindFive, rewindTen, mediaPlayPause, spotifyVolume, outputVolume, youtubeVolume, nextTrack, back, forward, callDot, hangUpDot, app, switchInput, zoomIn, zoomOut, showVoice, setSpeed, showTranscription, codexWidth, showChat
+    case agentFlow
     case setZoom // OI-178/OI-186 absolute Chrome zoom (“Set zoom 150”). — Claude Opus 5.5
     case muteChat, unmuteChat // OI-187 combined microphone and speaker commands. — Claude Opus 5.5
     // Former “brackets Codex” scope stays on the microphone/speed rows. Ethan's
@@ -479,6 +485,7 @@ enum PhraseAction: String, CaseIterable {
         case .showVoice: return "Show Voice"
         case .showChat: return "Show chat"
         case .showTranscription: return "Show live transcription"
+        case .agentFlow: return "Agent Flow"
         case .codexWidth: return "Codex width"
         case .setSpeed: return "Set speed (Codex Voice)"
         }

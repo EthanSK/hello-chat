@@ -1,5 +1,9 @@
 # Hello Chat engineering notes
 
+## 9 December 2026 — Start-only Agent Flow recording
+
+Reuse Agent Flow’s existing NewChatRecording service with its explicitly typed recording-only action. Its original expiry survives async admission; a compatible read-only status probe precedes one start. A missing reply remains uncertain and never authorizes a toggle or retry. Existing app-name/title ownership must protect “Open Agent Flow” and “Show chat Agent Flow” from the shorter recording command. The real GateModel owner fixture reproduced the app-name overlap before the existing app detector’s pending-name protection was reused. The same client serves explicit native reads/actions; reads never cold-launch. Installed provider status confirms protocol support, not a started microphone capture.
+
 ## 2026-12-09 — Keep command dispatch independent of the retired intent API
 
 The optional Decisions experiment refused real matched commands on network/response failures. Ethan withdrew that gate and requested direct dispatch. Remove the client, credential reader, Home editor, native control operations and both ambient/notification inference paths together; turning off one UI setting alone does not retire an experiment. Preserve the existing local occurrence/repeat, owner, expiry and target checks. The directional Agent Flow start feature is separate work and must not enter this urgent restoration build.

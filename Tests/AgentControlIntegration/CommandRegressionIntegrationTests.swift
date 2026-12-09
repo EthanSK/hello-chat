@@ -4352,3 +4352,95 @@ private extension UserDefaults {
     }
 }
 #endif
+
+
+extension CommandRegressionIntegrationTests {
+    func testAgentFlowRecordingUsesTheRealTypedOwnerAndPreservesOverlaps() async throws {
+        guard let profile = try regressionProfile() else { return }
+        let phrases = ["Agent Flow", "Agents flow", "Agentflow", "Agent flo", "Asian flow", "Start Agent Flow",
+                       "Agent Flow three times", "Open Agent Flow", "Show chat Agent Flow", "Agent"]
+        for text in phrases {
+            var recording = false, captureStarts = 0, starts = 0, probes = 0
+            var client: AgentFlowRecording!
+            let target = AgentFlowRecording.Target(pid: 42, launchedAt: Date(timeIntervalSince1970: 100))
+            var access = AgentFlowRecording.Access()
+            access.dependency = { .available }; access.target = { target }
+            access.launch = { XCTFail("An existing provider must not be launched"); return false }
+            access.send = { id, action, _, expires in
+                if action == .startRecording {
+                    starts += 1
+                    XCTAssertNotNil(expires, "Original action deadline crosses the existing native wire")
+                    if !recording { recording = true; captureStarts += 1 }
+                } else { probes += 1 }
+                client.receive(object: id.uuidString, fields: ["version": 1, "recordingStartOnlyProtocol": 1,
+                    "action": action.rawValue, "providerPid": 42, "phase": "ready", "recording": recording, "starting": false])
+            }
+            client = AgentFlowRecording(access: access, observeNative: false)
+            var sinks: [String] = []
+            let row = try makeRow("agent-flow-" + UUID().uuidString, profile: profile, appNames: ["Agent Flow"],
+                execution: .agentFlowOwner(client: client)) { action, _, _ in sinks.append(action) }
+            let now = Diagnostics.now, times = Self.spans(text)
+            XCTAssertTrue(row.model.commandFixtureFrame(text, reset: true, timings: times,
+                capturedAt: now, inputAudioTime: times.last!.end, liveDeadline: now + 5))
+            for _ in 0..<1000 where row.engine.hasPendingWork { await Task.yield() }
+            let expected = text == "Agent Flow three times" ? 3 : ["Open Agent Flow", "Show chat Agent Flow", "Agent"].contains(text) ? 0 : 1
+            XCTAssertEqual(starts, expected, text)
+            XCTAssertEqual(probes, expected, text)
+            XCTAssertEqual(captureStarts, expected == 0 ? 0 : 1, "Repeated Start never toggles or replaces capture: " + text)
+            if expected > 0 {
+                XCTAssertEqual(row.boundary.lifecycle.filter { $0.event == "start" }.count, 1, "One cue/start for the occurrence, including repeats")
+                XCTAssertTrue(sinks.isEmpty)
+                XCTAssertTrue(row.model.commandFixtureFrame(text, timings: times,
+                    capturedAt: now + 0.05, inputAudioTime: times.last!.end, liveDeadline: now + 5))
+                for _ in 0..<200 where row.engine.hasPendingWork { await Task.yield() }
+                XCTAssertEqual(starts, expected, "Same recorded occurrence cannot dispatch twice")
+            }
+            _ = await row.model.commandFixtureTeardown()
+            XCTAssertTrue(row.ledger.denied.isEmpty)
+        }
+    }
+
+    func testAgentFlowRecordingDependencyAndFailedReceiptsCannotClaimSuccess() async throws {
+        guard let profile = try regressionProfile() else { return }
+        for dependency in [AgentFlowRecording.Dependency.missing, .updateRequired, .available] {
+            var client: AgentFlowRecording!, sent = 0
+            let target = AgentFlowRecording.Target(pid: 42, launchedAt: Date(timeIntervalSince1970: 100))
+            var access = AgentFlowRecording.Access()
+            access.dependency = { dependency }; access.target = { target }
+            access.send = { id, action, _, _ in
+                sent += 1
+                client.receive(object: id.uuidString, fields: ["version": 1, "recordingStartOnlyProtocol": 1,
+                    "action": action.rawValue, "providerPid": 42, "phase": action == .recordingStatus ? "ready" : "failed",
+                    "recording": false, "starting": false])
+            }
+            client = AgentFlowRecording(access: access, observeNative: false)
+            let row = try makeRow("agent-flow-failure-" + UUID().uuidString, profile: profile,
+                execution: .agentFlowOwner(client: client)) { _, _, _ in XCTFail("Real owner cannot use the generic sink") }
+            let now = Diagnostics.now, text = "Agent Flow", times = Self.spans(text)
+            XCTAssertTrue(row.model.commandFixtureFrame(text, reset: true, timings: times,
+                capturedAt: now, inputAudioTime: times.last!.end, liveDeadline: now + 5))
+            for _ in 0..<1000 where row.engine.hasPendingWork { await Task.yield() }
+            XCTAssertEqual(sent, dependency == .available ? 2 : 0)
+            let entry = try XCTUnwrap(try chatOwnerRows(row).last)
+            XCTAssertNotEqual(entry.phase, .confirmed)
+            XCTAssertEqual(entry.phase, dependency == .available ? .unknown : .failedBeforeDispatch)
+            let control = HAgentControl(row.model, zoom: InterfaceZoom(), updater: AppUpdater())
+            XCTAssertEqual(control.operations["agentFlow.status"]?.kind, "read")
+            XCTAssertEqual(control.operations["agentFlow.start"]?.kind, "action")
+            func request(_ name: String, _ arguments: [String: Any] = [:], expires: Double = Date().timeIntervalSince1970 + 5) throws -> HControlRequest {
+                try HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
+                    "expiresAt": expires, "operation": name, "arguments": arguments]))
+            }
+            do { _ = try await control.handle(request("agentFlow.start", ["toggle": true])); XCTFail("No generic toggle or extra field is supported") }
+            catch HControlFailure.invalid {}
+            let status = try await control.handle(request("agentFlow.status"))
+            XCTAssertEqual(status.state, dependency == .available ? .confirmed : .unavailable)
+            XCTAssertEqual(sent, dependency == .available ? 3 : 0, "Read-only control probes without starting")
+            let started = try await control.handle(request("agentFlow.start"))
+            XCTAssertEqual(started.state, dependency == .available ? .unknown : .unavailable)
+            XCTAssertEqual(sent, dependency == .available ? 5 : 0, "The explicit action shares the same typed start-only owner")
+            _ = await row.model.commandFixtureTeardown()
+            XCTAssertTrue(row.ledger.denied.isEmpty)
+        }
+    }
+}

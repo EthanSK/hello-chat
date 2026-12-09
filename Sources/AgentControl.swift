@@ -87,6 +87,12 @@ import Foundation
             let status = await Task.detached { VoicePeerControl.localStatus() }.value
             return .init(status.status == .unknown ? .unknown : .confirmed, ["status": status.status.rawValue, "call": status.call?.token as Any? ?? NSNull()])
         }
+        add("agentFlow.status") { [model] request in
+            await model.agentFlowStatus(before: request.expires)
+        }
+        add("agentFlow.start", "action") { [model] request in
+            await model.startAgentFlowRecording(before: request.expires)
+        }
         add("voice.cancelStart", "action", ["startRequestId": .uuid]) { [unowned self] request in
             try request.checkExpiry()
             guard let id = UUID(uuidString: request.string("startRequestId")), self.activeAction == id else {

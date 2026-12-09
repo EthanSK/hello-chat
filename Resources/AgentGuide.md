@@ -83,6 +83,7 @@ For an authorized local development update, `update.prepareLocal` prepares the s
 - **Listening:** `listening.set` turns H Chat's local recognition on or off. Turning it off keeps an existing Voice call.
 - **Media:** `music.toggle`, `music.nextTrack`, `video.control`, `video.volume`, `spotify.volume`, `spotify.volume.preset`.
 - **Desktop:** `desktop.open` takes a bundle ID from `desktop.apps`. `desktop.navigate` and `desktop.zoom` act on the frontmost app.
+- **Agent Flow:** `agentFlow.status` reads the installed recording-only provider without opening it. `agentFlow.start` starts recording once or keeps an existing recording running; it never stops recording or creates a chat. An accepted start is not a confirmed capture.
 - **Audio routing:** `output.switch` takes an output name from `devices`. `output.volume` takes the `uid` from `output.volume.read`, so it refuses if the output changed. `input.selectConfigured` changes the Mac's default input exactly like the spoken Switch input command (see below).
 - **H Chat itself:** `window.open`, `window.zoom`, `history.open`, `diagnostics.show`, `sound.preview`, `recognition.check`, `voice.refresh`, `video.refresh`, `update.check`, `update.resume` and `app.quit`. Several of these show a window or play a sound, so use them only when asked.
 

@@ -168,3 +168,6 @@ set_zoom_glide = voice(0.32, lambda t: 440.0 * 2 ** min(1, t / 0.1), SWEEP,
                        lambda t: min(1, t / 0.01) * math.exp(-max(0.0, t - 0.1) * 9))
 set_zoom_tick = hits(0.32, (0.1,), (1760.0,), WOOD, 40, 0.06)
 write("SetZoom", [glide + 0.5 * tick for glide, tick in zip(set_zoom_glide, set_zoom_tick)])
+
+# Agent Flow recording: three soft rising taps, distinct from launching an app.
+write("AgentFlowRecording", hits(0.3, (0.0, 0.09, 0.18), (440.0, 554.37, 659.25), WOOD, 23, 0.1))

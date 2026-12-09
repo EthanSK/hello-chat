@@ -195,6 +195,11 @@ enum CommandFixtureExecution {
     // Only a constructor-armed model with the private fixture's inert DesktopCommands ports
     // can exercise the real spoken app queue. All other commands stay at the sink. — GPT-6.2 Astra
     case appOwner
+    case agentFlowOwner(client: AgentFlowRecording)
+    func ownsAgentFlow(_ action: String) -> Bool {
+        guard case .agentFlowOwner = self else { return false }
+        return action == PhraseSlot.agentFlowPhrase.rawValue
+    }
     func ownsApp(_ action: String) -> Bool {
         guard case .appOwner = self else { return false }
         return action == "app"
@@ -230,12 +235,12 @@ enum CommandFixtureExecution {
         case .singleChannelOwner: return VoiceAudioAction(rawValue: action)?.controlsSpeakers == true
         case .chatAudioOwner(let ports):
             return ownsChatAudio(action) || (ports.rawSpeakers != nil && VoiceAudioAction(rawValue: action)?.controlsSpeakers == true)
-        case .sink, .speakerOutputOwner, .deviceValueOwner, .voiceCallOwner, .spotifyVolumeOwner, .showVoiceOwner, .appOwner: return false
+        case .sink, .speakerOutputOwner, .deviceValueOwner, .voiceCallOwner, .spotifyVolumeOwner, .showVoiceOwner, .appOwner, .agentFlowOwner: return false
         }
     }
     @MainActor var fixtureVoice: NativeVoice? {
         switch self {
-        case .sink, .speakerOutputOwner, .deviceValueOwner, .spotifyVolumeOwner, .showVoiceOwner, .appOwner: return nil
+        case .sink, .speakerOutputOwner, .deviceValueOwner, .spotifyVolumeOwner, .showVoiceOwner, .appOwner, .agentFlowOwner: return nil
         case .voiceCallOwner(let ports): return ports.makeVoice()
         case .chatAudioOwner(let ports): return ports.makeVoice()
         case .singleChannelOwner(let post):
@@ -957,6 +962,7 @@ extension GateModel {
         case .hangUpDotPhrase: return dotPhraseDetectors.finalizationWait(.hangUp, range: range)
         case .showVoicePhrase: return showVoiceDetector.finalizationWait(over: range)
         case .showTranscriptionPhrase: return showTranscriptionDetector.finalizationWait(over: range)
+        case .agentFlowPhrase: return agentFlowDetector.finalizationWait(over: range)
         case .switchInputPhrase: return max(switchInputDetector.finalizationWait(over: range), switchInputNamedDetector.finalizationWait(over: range))
         case .zoomInPhrase: return zoomPhraseDetectors.finalizationWait(.zoomIn, range: range)
         case .zoomOutPhrase: return zoomPhraseDetectors.finalizationWait(.zoomOut, range: range)
@@ -1687,6 +1693,10 @@ extension GateModel {
     @Published private(set) var speakerOutputStatus: String?
     private var showVoiceDetector = StandaloneWake()
     private var showTranscriptionDetector = StandaloneWake()
+    private var agentFlowDetector = StandaloneWake()
+    private var agentFlowRecording: AgentFlowRecording?
+    private var agentFlowTask: Task<Void, Never>?
+    private var agentFlowGeneration = UUID()
     private var notificationChatDetector = StandaloneWake()
     private var notificationChatPatterns: [PhrasePattern] {
         notificationReplies.presentedChatEvent == nil ? [] : configuredNotificationChatPatterns
@@ -1761,6 +1771,72 @@ extension GateModel {
     }
     @Published var showTranscriptionPhrase = PhraseSlot.showTranscriptionPhrase.savedValue() {
         didSet { UserDefaults.standard.set(showTranscriptionPhrase, forKey: "showTranscriptionPhrase"); updatePhrases() }
+    }
+    @Published var agentFlowPhrase = PhraseSlot.agentFlowPhrase.savedValue() {
+        didSet { UserDefaults.standard.set(agentFlowPhrase, forKey: PhraseSlot.agentFlowPhrase.rawValue); updatePhrases() }
+    }
+    private func requestAgentFlowRecording(receipt: UUID) {
+        guard agentFlowTask == nil else { finishCommand(receipt, .failedBeforeDispatch); return }
+        guard let client = agentFlowClient() else { finishCommand(receipt, .failedBeforeDispatch); return }
+        let deadline = repetitions.dispatchDeadline(for: receipt) ?? (Diagnostics.now + 5)
+        let generation = agentFlowGeneration
+        agentFlowTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var sent = false
+            let outcome = await client.start(before: deadline,
+                valid: { !Task.isCancelled && self.agentFlowGeneration == generation && !self.quitting && self.enabled && self.detectionRunning
+                    && self.commandAvailability.isEnabled(.agentFlowPhrase)
+                    && self.readDesktopState() == .interactive && self.repetitions.shouldRun(receipt) },
+                willAttempt: {
+                    guard self.transferSpeech(receipt) else { return false }
+                    sent = true; return true
+                })
+            guard self.agentFlowGeneration == generation else {
+                self.finishCommand(receipt, sent ? .unknown : .superseded); return
+            }
+            self.agentFlowTask = nil
+            let phase: SpokenCommandJournal.Phase = outcome == .recording ? .confirmed
+                : outcome == .starting ? .submitted : sent ? .unknown : .failedBeforeDispatch
+            self.finishCommand(receipt, phase, detail: outcome.message)
+        }
+    }
+    private func cancelAgentFlowRecording() {
+        agentFlowGeneration = UUID()
+        agentFlowTask?.cancel(); agentFlowRecording?.cancel(); agentFlowTask = nil
+    }
+    private func agentFlowClient() -> AgentFlowRecording? {
+#if DEBUG
+        if case .agentFlowOwner(let injected) = commandFixtureExecution { agentFlowRecording = injected; return injected }
+        guard !commandFixtureRefuses("agentFlow.recording") else { return nil }
+#endif
+        if agentFlowRecording == nil { agentFlowRecording = AgentFlowRecording() }
+        return agentFlowRecording
+    }
+    // Explicit agent controls share the same start-only owner, with no spoken cue or listening
+    // requirement. Reads never cold-launch the provider; a stale action never obtains a new permit.
+    func agentFlowStatus(before expires: Double) async -> HControlOutcome {
+        guard let client = agentFlowClient() else { return .init(.unavailable) }
+        let dependency = client.dependency
+        let reply = await client.status(before: Diagnostics.now + max(0, expires - Date().timeIntervalSince1970),
+            valid: { !self.quitting && Date().timeIntervalSince1970 < expires })
+        return .init(reply?.phase == "ready" ? .confirmed : .unavailable,
+            ["installed": dependency != .missing, "compatible": dependency == .available,
+             "recording": reply.map { $0.recording as Any } ?? NSNull(),
+             "starting": reply.map { $0.starting as Any } ?? NSNull()])
+    }
+    func startAgentFlowRecording(before expires: Double) async -> HControlOutcome {
+        guard let client = agentFlowClient() else { return .init(.unavailable) }
+        let result = await client.start(before: Diagnostics.now + min(5, max(0, expires - Date().timeIntervalSince1970)),
+            valid: { !self.quitting && !Task.isCancelled && Date().timeIntervalSince1970 < expires
+                && self.readDesktopState() == .interactive }, willAttempt: { true })
+        let state: HControlOutcome.State
+        switch result {
+        case .recording: state = .confirmed
+        case .starting: state = .accepted
+        case .uncertain, .failed: state = .unknown
+        case .unavailable, .expired: state = .unavailable
+        }
+        return .init(state, message: result.message)
     }
     enum HomeSection: String { case liveTranscription, speechModel, commands }
     struct HomeRevealRequest: Equatable {
@@ -2269,11 +2345,11 @@ extension GateModel {
         if slot == .setZoomPhrase { return commandAvailability.isEnabled(slot) ? configuredSetZoomPatterns.filter { !customOwnsNewStockPhrase($0, slot: slot) } : [] }
         // OI-178/OI-186: Set zoom is new too, so an existing custom script with the same exact phrase
         // (“Set zoom”, “Zoom to”) keeps it. — Claude Opus 5.5
-        guard [.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .switchInputPhrase, .setZoomPhrase].contains(slot) else { return compiledPatterns[slot] ?? [] }
+        guard [.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .switchInputPhrase, .setZoomPhrase, .agentFlowPhrase].contains(slot) else { return compiledPatterns[slot] ?? [] }
         return (compiledPatterns[slot] ?? []).filter { !customOwnsNewStockPhrase($0, slot: slot) }
     }
     private func customOwnsNewStockPhrase(_ pattern: PhrasePattern, slot: PhraseSlot) -> Bool {
-        [PhraseSlot.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .switchInputPhrase, .setZoomPhrase].contains(slot) && customScriptPhrases?.command(for: pattern.text) != nil
+        [PhraseSlot.showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .switchInputPhrase, .setZoomPhrase, .agentFlowPhrase].contains(slot) && customScriptPhrases?.command(for: pattern.text) != nil
     }
     // Formerly rebuildRewindOwnership; both argument families preserve the same saved script owner. — GPT-6.1 Sol
     private func rebuildArgumentOwnership() {
@@ -2385,6 +2461,7 @@ extension GateModel {
         case .showVoicePhrase: return \.showVoicePhrase
         case .showChatPhrase: return \.showChatPhrase
         case .showTranscriptionPhrase: return \.showTranscriptionPhrase
+        case .agentFlowPhrase: return \.agentFlowPhrase
         case .switchInputPhrase: return \.switchInputPhrase
         case .setSpeedPhrase: return \.setSpeedPhrase
         case .codexWidthHalfPhrase: return \.codexWidthHalfPhrase
@@ -4266,6 +4343,7 @@ extension GateModel {
         nextTrackDetector.reset(); historyDetectors.reset()
         showVoiceDetector.reset()
         showTranscriptionDetector.reset()
+        agentFlowDetector.reset()
         notificationChatDetector.reset()
         switchInputDetector.reset()
         switchInputNamedDetector.reset()
@@ -4281,6 +4359,7 @@ extension GateModel {
     }
     private func updatePhrases(cancelPendingApps: Bool = true) {
         cancelShowChat()
+        cancelAgentFlowRecording()
         rebuildPhraseConfiguration()
         let literals = customLiteralPhrases
         pluralLiteralPhrases = literals
@@ -5155,6 +5234,7 @@ extension GateModel {
         historyDetectors.audio(level: level, seconds: seconds, at: audioTime)
         showVoiceDetector.audio(level: level, seconds: seconds, at: audioTime)
         showTranscriptionDetector.audio(level: level, seconds: seconds, at: audioTime)
+        agentFlowDetector.audio(level: level, seconds: seconds, at: audioTime)
         notificationChatDetector.audio(level: level, seconds: seconds, at: audioTime)
         switchInputDetector.audio(level: level, seconds: seconds, at: audioTime)
         switchInputNamedDetector.audio(level: level, seconds: seconds, at: audioTime)
@@ -5302,6 +5382,7 @@ extension GateModel {
         historyDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         showVoiceDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         showTranscriptionDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
+        agentFlowDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         notificationChatDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         switchInputDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         switchInputNamedDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
@@ -5336,6 +5417,7 @@ extension GateModel {
                 return videoPhraseDetectors.permitsRepeat(video, in: range)
             case .showVoicePhrase: return showVoiceDetector.permitsFixedRepeat(in: range)
             case .showTranscriptionPhrase: return showTranscriptionDetector.permitsFixedRepeat(in: range)
+            case .agentFlowPhrase: return agentFlowDetector.permitsFixedRepeat(in: range)
             case .callDotPhrase: return dotPhraseDetectors.permitsRepeat(.start, in: range)
             case .hangUpDotPhrase: return dotPhraseDetectors.permitsRepeat(.hangUp, in: range)
             case .switchInputPhrase: return switchInputNamedDetector.permitsFixedRepeat(in: range)
@@ -5418,6 +5500,7 @@ extension GateModel {
             historyDetectors.cancelPending(aliases: historyPatterns, endPatterns: endPatterns)
             showVoiceDetector.cancelPending(patterns: patterns(for: .showVoicePhrase), endPatterns: endPatterns)
             showTranscriptionDetector.cancelPending(patterns: patterns(for: .showTranscriptionPhrase), endPatterns: endPatterns)
+            agentFlowDetector.cancelPending(patterns: patterns(for: .agentFlowPhrase), endPatterns: endPatterns)
             notificationChatDetector.cancelPending(patterns: notificationChatPatterns, endPatterns: endPatterns)
             switchInputDetector.cancelPending(patterns: patterns(for: .switchInputPhrase), endPatterns: endPatterns)
             switchInputNamedDetector.cancelPending(patterns: activeSwitchInputCommands.map(\.pattern), endPatterns: endPatterns)
@@ -5730,6 +5813,32 @@ extension GateModel {
                   requestLiveTranscription(receipt: id)
                 }
               }
+            }
+        }
+        let recordingPatterns = patterns(for: .agentFlowPhrase)
+        if let first = recordingPatterns.first,
+           agentFlowDetector.poll(at: Diagnostics.now, phrase: first.text, similar: first.similar,
+                patterns: recordingPatterns, directOnly: true, collectOccurrences: true, utteranceEnded: utteranceEnded) {
+            standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: recordingPatterns)
+            for occurrence in agentFlowDetector.occurrences {
+                let words = occurrence.words
+                // “Open Agent Flow” names an app, not a recording request. Reuse the app
+                // detector's existing title protection, including its still-pending name.
+                // Never invent a second prefix list or act on the preview. — Codex
+                if commandContext.claimedByApp(in: words) { continue }
+                var appPreview = appCommandDetector
+                let apps = pollAppCommands(&appPreview)
+                if apps.contains(where: { candidate in
+                    guard let app = candidate.wordRange else { return false }
+                    return app.lowerBound < words.lowerBound && app.overlaps(words)
+                }) || appPreview.holdsPendingAppName(containing: words) { continue }
+                starts.add(covering: words) { [self] in
+                    if let id = reserveSpeech(PhraseSlot.agentFlowPhrase.rawValue, range: words,
+                        serialGroup: "agentFlowRecording", startsAtOwner: true,
+                        repeatAction: { [weak self] id in self?.requestAgentFlowRecording(receipt: id) }) {
+                        requestAgentFlowRecording(receipt: id)
+                    }
+                }
             }
         }
         let notificationPatterns = notificationChatPatterns
@@ -6248,7 +6357,7 @@ extension GateModel {
         return commandFixtureIsolation == nil || !(commandFixtureExecution.ownsSpeakerOutput(action) || commandFixtureExecution.ownsVoiceAudio(action)
             || commandFixtureExecution.ownsDeviceValue(action) || commandFixtureExecution.ownsVoiceCall(action)
             || commandFixtureExecution.ownsSpotifyVolume(action) || commandFixtureExecution.ownsShowVoice(action)
-            || commandFixtureExecution.ownsApp(action))
+            || commandFixtureExecution.ownsApp(action) || commandFixtureExecution.ownsAgentFlow(action))
     }
     func recordCommandFixtureDispatch(_ sink: @escaping (String, String, UUID) -> Void) -> Bool {
         guard hasCommandFixtureHome else { return false }
@@ -6567,6 +6676,9 @@ extension GateModel {
         await notificationReplies.shutdown()
         showVoiceTask?.cancel()
         cancelShowChat()
+        let pendingAgentFlow = agentFlowTask
+        cancelAgentFlowRecording()
+        await pendingAgentFlow?.value
         let pendingSpeed = speedTail; pendingSpeed?.cancel()
         let pendingModelBar = modelBarLaunchTask
         modelBarLaunch.cancel(); pendingModelBar?.cancel(); modelBarLaunchExpiry?.cancel()
