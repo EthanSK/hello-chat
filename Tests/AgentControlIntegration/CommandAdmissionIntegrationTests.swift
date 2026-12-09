@@ -385,6 +385,43 @@ import XCTest
         await model.notificationReplies.shutdown()
     }
 
+    func testRefusedAbsoluteZoomKeepsItsArgumentNeutralAndExplainsTheSkip() async throws {
+        let effects = Effects(), engine = RepeatedCommands()
+        effects.chrome = true
+        let model = try model(effects, repetitions: engine)
+        XCTAssertTrue(model.commandFixtureFrame("Set zoom twenty", reset: true, finalized: true))
+        for _ in 0..<20 where effects.tabZoom.inspects.isEmpty { await Task.yield() }
+        effects.tabZoom.replyInspect(factor: 1.25)
+        for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+        XCTAssertEqual(effects.tabZoom.sets.count, 0)
+        XCTAssertEqual(effects.cues, [])
+        XCTAssertEqual(model.commandOutcomeHighlights.map(\.range), [0..<2], "Only the actual trigger is marked as skipped")
+        XCTAssertTrue(model.lastCommandMessage.contains("outside 25% to 500%"))
+        await model.notificationReplies.shutdown()
+    }
+
+    func testBrowserZoomCountsOffKeepsPercentagesAndOnlyOneNormalStep() async throws {
+        let slot = PhraseSlot.zoomInPhrase.rawValue
+        let previous = CommandRepetition.enabled(slot)
+        CommandRepetition.setEnabled(false, command: slot)
+        defer { CommandRepetition.setEnabled(previous, command: slot) }
+        for (phrase, original, expected) in [("Zoom in three times", 1.25, 1.5), ("Zoom in twenty", 1.0, 1.2)] {
+            let effects = Effects(), engine = RepeatedCommands()
+            effects.chrome = true
+            let model = try model(effects, repetitions: engine)
+            XCTAssertTrue(model.commandFixtureFrame(phrase, reset: true, finalized: true))
+            for _ in 0..<20 where effects.tabZoom.inspects.isEmpty { await Task.yield() }
+            effects.tabZoom.replyInspect(factor: original)
+            XCTAssertEqual(effects.tabZoom.sets.last?["factor"] as? Double, expected, phrase)
+            effects.tabZoom.replySet()
+            for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+            XCTAssertEqual(effects.tabZoom.sets.count, 1)
+            XCTAssertEqual(effects.zoomTargets, [])
+            XCTAssertEqual(effects.cues.count, 1)
+            await model.notificationReplies.shutdown()
+        }
+    }
+
     func testChainedZoomReadsEachResultInSpokenOrder() async throws {
         let effects = Effects(), engine = RepeatedCommands()
         effects.chrome = true

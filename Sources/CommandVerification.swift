@@ -73,7 +73,19 @@ struct CommandVerificationResult: Equatable {
 }
 
 struct CommandVerificationClient {
-    enum Failure: Error, Equatable { case http(Int), invalidResponse, timeout, unavailable }
+    enum Failure: Error, Equatable {
+        case http(Int), invalidResponse, timeout, unavailable
+        // The02:19 natural failure lost its cause because the caller recorded only “api”.
+        // These fixed codes contain no response body, transcript or credential. — GPT-6.1 Sol
+        var diagnosticCode: String {
+            switch self {
+            case .http(let status): return (100...599).contains(status) ? "http_\(status)" : "http_unknown"
+            case .invalidResponse: return "invalid_response"
+            case .timeout: return "timeout"
+            case .unavailable: return "unavailable"
+            }
+        }
+    }
     typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
     var send: Transport = { request in try await session.data(for: request) }
 

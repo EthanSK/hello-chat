@@ -55,7 +55,7 @@ import XCTest
         guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
               home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).path else { throw XCTSkip("Use the fixture") }
-        let screen = try XCTUnwrap(WindowDisplay.preferredScreen)
+        guard let screen = WindowDisplay.preferredScreen else { throw XCTSkip("No screen") }
         let key = "NSWindow Frame main"
         let old = UserDefaults.standard.object(forKey: key)
         defer { UserDefaults.standard.set(old, forKey: key) }

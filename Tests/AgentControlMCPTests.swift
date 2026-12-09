@@ -463,13 +463,15 @@ import Foundation
         let directory = HControlMailbox.directory
         precondition(directory.path.hasPrefix(home.path + "/"))
         defer { try? FileManager.default.removeItem(at: directory) }
-        let effects = HandlerLog()
+        let effects = HandlerLog(), finishes = HandlerLog()
+        let started = ProcessInfo.processInfo.systemUptime
         let operations: [String: Any] = ["fixture.slow": ["kind": "action", "arguments": ["type": "object", "properties": [:], "additionalProperties": false]]]
         let mailbox = HControlMailbox { request in
             if request.operation == "capabilities" { return .init(.confirmed, ["operations": operations]) }
             guard request.operation == "fixture.slow" else { return .init(.invalid) }
             effects.record(request.id.uuidString.lowercased())
             try? await Task.sleep(nanoseconds: 3_600_000_000)
+            finishes.record("finished")
             return .init(.confirmed)
         }
         try! await MainActor.run { try mailbox.start() }
@@ -487,6 +489,13 @@ import Foundation
         for _ in 0..<40 {
             if let returnedID, let id = UUID(uuidString: returnedID), case .final = HControlMailbox.lookup(id) { finished = true; break }
             try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        if !finished || effects.all.count != 1 {
+            // Failure-only fixed metadata survives disposable-profile cleanup; no payload/body.
+            // Keep the original wait and all once-only assertions. — GPT-6.1 Sol
+            let state = returnedID.flatMap(UUID.init(uuidString:)).map { String(describing: HControlMailbox.lookup($0)) } ?? "no-request-id"
+            print("MCP_EOF_FAILURE elapsed=\(ProcessInfo.processInfo.systemUptime - started) handlerFinishes=\(finishes.all.count) effects=\(effects.all.count) lookup=\(state)")
+            fflush(stdout)
         }
         check(finished && effects.all.count == 1, "The original request finishes without a replay after EOF")
         withExtendedLifetime(mailbox) {}

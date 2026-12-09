@@ -1163,7 +1163,7 @@ extension GateModel {
                         } catch {
                             // Error bodies can echo transcript or credentials: log only a fixed class.
                             Diagnostics.shared.record("command.verification.failed", info: ["action": action,
-                                "reason": error is CommandVerificationClient.Failure ? "api" : "credential_or_cancelled"])
+                                "reason": (error as? CommandVerificationClient.Failure)?.diagnosticCode ?? "credential_or_cancelled"])
                             refuse(.verificationUnavailable)
                         }
                     }
@@ -2246,11 +2246,20 @@ extension GateModel {
         var request: ZoomRequest
         let pid: pid_t?
         let slot: PhraseSlot
+        let repeats: Bool
+        var trigger: Range<Int>?
         var route: Route = .undecided
         // Confirmed actual changes: after one, a later refusal is unknown, not “couldn't run”.
         var effects = 0
         var confirmedOnce = false
-        init(request: ZoomRequest, pid: pid_t?, slot: PhraseSlot) { self.request = request; self.pid = pid; self.slot = slot }
+        init(request: ZoomRequest, pid: pid_t?, slot: PhraseSlot, trigger: Range<Int>?) {
+            repeats = CommandRepetition.enabled(slot.rawValue)
+            // N times obeys the saved Repeat count switch on both browser and native routes.
+            // Percentage arguments remain values even when counts are off. — GPT-6.1 Sol
+            if case .steps(let direction, let count) = request { self.request = .steps(direction, repeats ? count : 1) }
+            else { self.request = request }
+            self.pid = pid; self.slot = slot; self.trigger = trigger
+        }
     }
     private var zoomOccurrences: [UUID: SpokenZoom] = [:]
     // Agent Flow Bridge's separate tab-zoom protocol (TAB_ZOOM.md); injected by tests.
@@ -3202,10 +3211,10 @@ extension GateModel {
     }
 
     private func startZoom(_ request: ZoomRequest, slot: PhraseSlot, range: Range<Int>, pid: pid_t?,
-                           measuredFinalizationWait: Double = 0, onReserved: @escaping (UUID) -> Void = { _ in }) {
-        let zoom = SpokenZoom(request: request, pid: pid, slot: slot)
+                           measuredFinalizationWait: Double = 0, trigger: Range<Int>? = nil, onReserved: @escaping (UUID) -> Void = { _ in }) {
+        let zoom = SpokenZoom(request: request, pid: pid, slot: slot, trigger: trigger)
         guard let step = reserveSpeech(slot.rawValue, target: request.receiptTarget, range: range,
-            measuredFinalizationWait: measuredFinalizationWait, serialGroup: "desktop.zoom", startsAtOwner: true,
+            measuredFinalizationWait: measuredFinalizationWait, serialGroup: "desktop.zoom", repeatCounts: zoom.repeats, startsAtOwner: true,
             // A chained percentage must inspect AFTER its predecessor settles. Independent
             // one-shot roots otherwise read the same old factor and race each other. Reuse the
             // scheduler's existing owner group; do not delay unrelated commands or extend expiry.
@@ -3359,6 +3368,9 @@ extension GateModel {
         let root = repetitions.root(for: step)
         finishCommand(step, zoom.effects > 0 ? .unknown : .failedBeforeDispatch, detail: message)
         if zoom.effects == 0, let root {
+            // The parser supplied the exact trigger. A refused absolute value stays neutral;
+            // only its command words turn orange. Receipt/claim ranges are unchanged. — GPT-6.1 Sol
+            if let trigger = zoom.trigger { bindCommandMark(root, to: trigger) }
             let reason: CommandSkipReason = diagnostic == "chrome-out-of-range" ? .invalidZoom
                 : diagnostic == "chrome-unavailable" ? .zoomContextUnavailable : .unsupportedZoom
             publishCommandSkip(root, reason: reason)
@@ -3374,9 +3386,10 @@ extension GateModel {
     // exact zoom (native, refused) never turns a revised value into another effect. Returns false
     // when the revision was refused (the receipt is then invalidated, as other value owners do).
     // — Claude Opus 5.5
-    @discardableResult func reviseAbsoluteZoom(root: UUID, value: Int?, range: Range<Int>, finishingUtterance: Bool) -> Bool {
+    @discardableResult func reviseAbsoluteZoom(root: UUID, value: Int?, range: Range<Int>, trigger: Range<Int>?, finishingUtterance: Bool) -> Bool {
         guard let zoom = zoomOccurrences[root], case .absolute(let current) = zoom.request else { return false }
         guard let value, value > 0 else { repetitions.invalidateValue(root); return false }
+        zoom.trigger = trigger
         switch zoom.route {
         case .native, .refused:
             repetitions.invalidateValue(root); return false
@@ -3391,10 +3404,10 @@ extension GateModel {
         }
     }
     // Starts one absolute “Set zoom N” occurrence (called by the setZoomPhrase value detector).
-    func requestAbsoluteZoom(_ value: Int, range: Range<Int>, measuredFinalizationWait: Double, onReserved: @escaping (UUID) -> Void) {
+    func requestAbsoluteZoom(_ value: Int, range: Range<Int>, trigger: Range<Int>?, measuredFinalizationWait: Double, onReserved: @escaping (UUID) -> Void) {
         guard !quitting else { return }
         startZoom(.absolute(value), slot: .setZoomPhrase, range: range, pid: desktopCommands.zoomTarget,
-                  measuredFinalizationWait: measuredFinalizationWait, onReserved: onReserved)
+                  measuredFinalizationWait: measuredFinalizationWait, trigger: trigger, onReserved: onReserved)
     }
 
     // RepeatedCommands.argumentOwner: a streaming revision of a Zoom in/out root's words.
@@ -3408,7 +3421,7 @@ extension GateModel {
         let request: ZoomRequest?
         switch spoken {
         case .bare: request = .steps(direction, 1)
-        case .times(let count): request = .steps(direction, count)
+        case .times(let count): request = .steps(direction, zoom.repeats ? count : 1)
         case .percent(let value): request = .percent(direction, value)
         case .invalid: request = nil
         }
@@ -5712,12 +5725,12 @@ extension GateModel {
                 // No root yet means the first value never reserved (refused or covered): nothing to revise.
                 guard let request = setZoomRequests[command.id], request.valid, let root = request.root else { return }
                 if command.invalid { request.valid = false; repetitionDetails[root] = nil }
-                reviseAbsoluteZoom(root: root, value: command.invalid ? nil : command.value.percent, range: command.range,
+                reviseAbsoluteZoom(root: root, value: command.invalid ? nil : command.value.percent, range: command.range, trigger: command.trigger,
                                    finishingUtterance: finalValueFrame)
             } else {
                 let request = SpokenAbsoluteZoom()
                 setZoomRequests[command.id] = request
-                requestAbsoluteZoom(command.value.percent, range: command.range, measuredFinalizationWait: command.finalizationWait,
+                requestAbsoluteZoom(command.value.percent, range: command.range, trigger: command.trigger, measuredFinalizationWait: command.finalizationWait,
                                     onReserved: { request.root = $0 })
             }
             }
