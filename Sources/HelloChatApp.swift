@@ -34,7 +34,7 @@ import Darwin
         // never constructs GateModel, listens, shows UI or enters an action handler. Real audio
         // timestamps cannot be manufactured by this explicitly text-only check. — GPT-6.1 Sol
         if arguments.first == "--check-command-verification" {
-            guard arguments.count == 2,
+            guard [2, 3].contains(arguments.count),
                   let attributes = try? FileManager.default.attributesOfItem(atPath: arguments[1]),
                   attributes[.type] as? FileAttributeType == .typeRegular,
                   let size = attributes[.size] as? NSNumber, size.intValue <= 32768,
@@ -45,9 +45,25 @@ import Darwin
                 print("invalid-verification-sample"); exit(2)
             }
             input.commandMeaning = command.verificationMeaning
+            // An optional private, create-only fixture retains the provider response for a failed
+            // no-action check. Never retain request headers, the key, or a live utterance here.
+            var client = CommandVerificationClient()
+            if arguments.count == 3 {
+                let fd = open(arguments[2], O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
+                guard fd >= 0 else { print("response-file-unavailable"); exit(2) }
+                let responseFile = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                let send = client.send
+                client.send = { request in
+                    let result = try await send(request)
+                    guard result.0.count <= 1_048_576 else { throw CommandVerificationClient.Failure.invalidResponse }
+                    try responseFile.write(contentsOf: result.0)
+                    try responseFile.close()
+                    return result
+                }
+            }
             Task { @MainActor in
                 do {
-                    let result = try await CommandVerification().verify(input, timeout: 5)
+                    let result = try await CommandVerification(client: client).verify(input, timeout: 5)
                     let report: [String: Any] = ["intended": result.intended, "probability": result.probability,
                         "inputTokens": result.inputTokens, "maximumInputCostUSD": result.maximumInputCostUSD,
                         "commandRan": false]
