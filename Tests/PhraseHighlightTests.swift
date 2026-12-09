@@ -92,6 +92,29 @@ import Foundation
                                           similar: true, patterns: listedPatterns).filter { $0.kind != nil }
         check(extra.map(\.text) == ["Hey Lantern", "bigger", "Goodnight chat"] && extra.allSatisfy { $0.kind == .exact },
               "Extra wake, End and command phrases highlight green; near misses stay neutral")
+        var transcriptionRows = configuration.rows
+        transcriptionRows[.openAppPhrase] = ["Show"]
+        let transcriptionConfiguration = PhraseConfiguration(rows: transcriptionRows)
+        let transcriptionDictionaries = PhraseDictionaries(savedByTrigger: [:], active: transcriptionConfiguration)
+        let transcriptionPatterns = [PhraseSlot.openAppPhrase, .showTranscriptionPhrase].flatMap { slot in
+            transcriptionConfiguration.phrases(for: slot).map {
+                PhrasePattern(slot: slot, text: $0, similar: true, dictionaries: transcriptionDictionaries)
+            }
+        }
+        for text in ["Show life transcription", "Show the life transcription", "Show the live transcription"] {
+            let full = PhraseHighlights.runs(in: text, phrase: "", similar: true, patterns: transcriptionPatterns)
+            check(full.filter { $0.kind != nil }.map(\.text) == [text], "A complete transcription spelling owns the bare Show prefix: \(text)")
+            check(PhraseHighlights.Cache().runs(in: text, patterns: transcriptionPatterns) == full,
+                  "Cached transcription spelling has the same complete span")
+        }
+        let noTranscriptionSpellings = PhraseDictionaries(savedByTrigger: [PhraseSlot.showTranscriptionPhrase.rawValue: []], active: transcriptionConfiguration)
+        let noTranscriptionPatterns = [PhraseSlot.openAppPhrase, .showTranscriptionPhrase].flatMap { slot in
+            transcriptionConfiguration.phrases(for: slot).map {
+                PhrasePattern(slot: slot, text: $0, similar: true, dictionaries: noTranscriptionSpellings)
+            }
+        }
+        check(PhraseHighlights.runs(in: "Show life transcription", phrase: "", similar: true, patterns: noTranscriptionPatterns)
+            .filter { $0.kind != nil }.map(\.text) == ["Show"], "An explicit empty spelling list still removes Life")
         let transcript = "I said finger bought. Now testing. Finger Bought!"
         let mark = PhraseHighlights.Accepted(phrase: "finger bought", range: 6..<8, in: transcript)!
         func custom(_ text: String, accepted: [PhraseHighlights.Accepted]) -> [PhraseHighlights.Run] {

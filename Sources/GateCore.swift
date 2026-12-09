@@ -304,19 +304,21 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
             .sleepPhrase: ["Goodbye Chat": ["Good buy Chat", "Goodbye Chatt", "Goodbye Charts"], "End chat": ["End chatt", "End the chat"]],
             // OI-187: Chat forms belong to the combined owner; mic forms stay with the microphone.
             // PhraseList.upgradeChatAudioCommands moves saved rows the same way. — Claude Opus 5.5
-            .mutePhrase: ["Mute mic": ["Mute Mike", "Mute the mic", "Mute microphone"]],
-            .unmutePhrase: ["Unmute mic": ["Unmute Mike", "Unmute the mic", "Unmute microphone"]],
-            .muteChatPhrase: ["Mute Chat": ["Mute Chatt"]],
-            .unmuteChatPhrase: ["Unmute Chat": ["Unmute Chatt"]],
-            .silentPhrase: ["Silent Chat": ["Silent Chatt"], "Mute speakers": ["Mute the speakers", "Mute speaker", "Mute the speaker"],
+            // Ethan's optional “the” is a finite spelling of the command words only. Never
+            // strip it from app names, chat titles, custom phrases or the recognizer's text.
+            .mutePhrase: ["Mute mic": ["Mute Mike", "Mute the mic", "Mute microphone", "Mute the microphone"]],
+            .unmutePhrase: ["Unmute mic": ["Unmute Mike", "Unmute the mic", "Unmute microphone", "Unmute the microphone"]],
+            .muteChatPhrase: ["Mute Chat": ["Mute Chatt", "Mute the Chat"]],
+            .unmuteChatPhrase: ["Unmute Chat": ["Unmute Chatt", "Unmute the Chat"]],
+            .silentPhrase: ["Silence Voice": ["Silence the Voice"], "Silent Chat": ["Silent Chatt", "Silent the Chat"], "Mute speakers": ["Mute the speakers", "Mute speaker", "Mute the speaker"],
                             "Silent speakers": ["Silent the speakers"], "Silent speaker": ["Silent the speaker"],
                             // Keep “shush” and its repeated-h transcriptions in one editable dictionary,
                             // bounded by the existing 120-character spelling limit. No global fuzzy rule. — GPT-6.1 Sol
                             "Shush": ["Shoosh", "Shut up", "Be quiet"] + (2...119).map { "S" + String(repeating: "h", count: $0) }
                                 + (2...116).map { "Shus" + String(repeating: "h", count: $0) }],
-            .silencePhrase: ["Silence Chat": ["Silence Chatt"], "Silence speakers": ["Silence the speakers"],
+            .silencePhrase: ["Silence Chat": ["Silence Chatt", "Silence the Chat"], "Silence speakers": ["Silence the speakers"],
                              "Silence speaker": ["Silence the speaker"]],
-            .unsilencePhrase: ["Unsilence Chat": ["Unsilence Chatt", "Unsilenced shot", "Unmute speakers", "Unmute speaker", "Unmute the speakers", "Unmute the speaker"], "Unsilent speakers": ["Unsilent the speakers"],
+            .unsilencePhrase: ["Unsilence Voice": ["Unsilence the Voice"], "Unsilence Chat": ["Unsilence Chatt", "Unsilenced shot", "Unmute speakers", "Unmute speaker", "Unmute the speakers", "Unmute the speaker"], "Unsilent speakers": ["Unsilent the speakers"],
                                "Unsilent speaker": ["Unsilent the speaker"], "Unsilence speakers": ["Unsilence the speakers", "Unsilenced speakers", "Unsilenced the speakers"],
                                "Unsilence speaker": ["Unsilence the speaker", "Unsilenced speaker", "Unsilenced the speaker"]],
             .pauseVideoPhrase: ["Pause video": ["Pause vid", "Paws vid"]],
@@ -335,13 +337,13 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
             // R10: “Support five volume” and “Spot five volume” are two more recovered recognizer
             // forms of the same request, authorized by Ethan via root, under the same precedence.
             // Literal policy: each counts wherever it occurs with a valid amount. — Claude Opus 5.5
-            .spotifyVolumePhrase: ["Spotify volume": ["Spotify volume to", "Set Spotify volume", "Set Spotify volume to", "Spot ify volume",
+            .spotifyVolumePhrase: ["Spotify volume": ["Spotify volume to", "Set Spotify volume", "Set Spotify volume to", "Set the Spotify volume", "Set the Spotify volume to", "Spot ify volume",
                                                       "Spot a five volume", "Spot of five volume",
                                                       "Support five volume", "Spot five volume"]],
             .nextTrackPhrase: ["Next track": ["Next song", "Skip track", "Skip song"]],
             .backPhrase: ["Go back": []],
             .forwardPhrase: ["Go forward": ["Go forth"]],
-            .youtubeVolumePhrase: ["YouTube volume": ["YouTube volume to", "Set YouTube volume", "Set YouTube volume to", "You tube volume"],
+            .youtubeVolumePhrase: ["YouTube volume": ["YouTube volume to", "Set YouTube volume", "Set YouTube volume to", "Set the YouTube volume", "Set the YouTube volume to", "You tube volume"],
                                    "Video volume": ["Video volume to", "Set video volume", "Set video volume to", "Set the video volume", "Set the video volume to"]],
             .outputVolumePhrase: ["Set volume": ["Set volume to", "Set the volume", "Set the volume to", "Change volume", "Change volume to", "System volume", "Computer volume"]],
             .callDotPhrase: ["Call Dot": ["Call my dot", "Call dots", "Call the dot"]],
@@ -362,13 +364,14 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
             // value parser needs a number right after the trigger, so “Zoom in 20” is never Set zoom.
             // — Claude Opus 5.5
             .setZoomPhrase: ["Set zoom": ["Set zoom to", "Set the zoom", "Set the zoom to"], "Zoom": ["Zoom to"]],
-            .showVoicePhrase: ["Show voice": ["Show the voice chat", "Show voice chat", "Show Codex Voice",
+            .showVoicePhrase: ["Show voice": ["Show the voice", "Show the voice chat", "Show voice chat", "Show Codex Voice",
                                               "Sho voice"]],
-            .showTranscriptionPhrase: ["Show live transcription": ["Show the live transcription"]],
+            .showChatPhrase: ["Show chat": ["Show the chat"]],
+            .showTranscriptionPhrase: ["Show live transcription": ["Show the live transcription", "Show life transcription", "Show the life transcription"]],
             .agentFlowPhrase: ["Agent Flow": ["Agents flow", "Agentflow", "Agent flo", "Asian flow", "Start Agent Flow"]],
             // The prefix's spellings also extend every named-microphone phrase. The retired
             // stock text keeps its forms for anyone who re-adds it as a row. — Claude Opus 5.5
-            .switchInputPhrase: ["Switch input": ["Switch the input", "Switch microphone", "Switch the microphone", "Switch mic", "Change input", "Change the input"],
+            .switchInputPhrase: ["Switch input": ["Switch the input", "Switch microphone", "Switch the microphone", "Switch mic", "Switch the mic", "Change input", "Change the input"],
                                  "Switch input headset": ["Switch input to headset", "Switch microphone to headset"]],
         ]
         for (slot, number, numeral) in [(Self.rewindFivePhrase, "five", "5"), (.rewindTenPhrase, "ten", "10")] {
@@ -1326,6 +1329,9 @@ struct PhraseDictionaries: Equatable {
         func respectingExactClaims(_ entries: [String], for slot: PhraseSlot) -> [String] {
             entries.filter { owners[PhraseList.key($0)].map { $0 == slot.action } ?? true }
         }
+        // New factory spellings must not take over a saved script or destination after an
+        // update. Authored spelling lists below remain untouched; only derived defaults yield.
+        let literalKeys = Set(literalPhrases.map(PhraseList.key))
         var forms: [String: [String]] = [:]
         if let configuration {
             for slot in PhraseSlot.allCases {
@@ -1335,6 +1341,7 @@ struct PhraseDictionaries: Equatable {
                         let stock = slot.stockSpellings(for: phrase)
                         let destination = slot.isDefault(phrase) ? PhraseList.key(phrase) : key
                         forms[destination] = respectingExactClaims(stock, for: slot)
+                            .filter { !literalKeys.contains(PhraseList.key($0)) }
                     }
                 }
             }
@@ -1652,7 +1659,9 @@ enum RewindDuration {
         return Int(word[..<first])
     }
     private static func introducer(_ words: [String], at start: Int) -> Int {
-        if words[safe: start] == "by" { return start + 1 }
+        // Ethan's “rewind video to twenty” names the same relative duration. “to” is a
+        // connector, never an absolute seek or a reason to fall back to the saved amount.
+        if words[safe: start] == "by" || words[safe: start] == "to" { return start + 1 }
         if words[safe: start] == "for", numericLooking(words, at: start + 1) { return start + 1 }
         return start
     }

@@ -402,6 +402,16 @@ enum PhraseHighlights {
                     && owned.contains { $0.lowerBound <= candidate.start && candidate.end <= $0.upperBound }
             }
         }
+        // Like admission, a complete configured spelling owns its shorter prefix: “Show life
+        // transcription” beats bare “Show”, and “Unmute the Chat” beats bare “Unmute”.
+        // Accepted app-name evidence above keeps its existing precedence.
+        let completeLiterals = candidates.filter {
+            $0.completeWithoutArgument && $0.pieces.isEmpty && $0.kind != .fuzzy
+        }
+        candidates.removeAll { candidate in
+            !candidate.accepted && candidate.pieces.isEmpty
+                && completeLiterals.contains { $0.start == candidate.start && $0.end > candidate.end }
+        }
         candidates.sort {
             // A resolved app name is data even when a nested phrase crosses its end ("Rewind video
             // twenty"). Its accepted ownership wins before ranking remaining heard phrases.

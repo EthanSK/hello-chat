@@ -53,7 +53,7 @@ import Foundation
         let configured = PhraseDictionaries(savedByTrigger: [:], active: active)
         // These commands ship a literal main phrase without guessed transcription variants.
         // Empty optional spellings still preserve exact recognition and editable overrides. — GPT-6.1 Sol
-        let exactOnlyDefaults: Set<PhraseSlot> = [.codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .backPhrase, .outputVolumePhrase]
+        let exactOnlyDefaults: Set<PhraseSlot> = [.codexWidthHalfPhrase, .codexWidePhrase, .backPhrase, .outputVolumePhrase]
         check(stockRows[.outputVolumePhrase]?.contains("Set volume") == true
             && !PhraseSlot.outputVolumePhrase.stockSpellings(for: "Set volume").isEmpty, "The former primary retains its finite stock spellings as its own legacy row")
         for slot in PhraseSlot.allCases {
@@ -73,6 +73,43 @@ import Foundation
                 }
             }
         }
+        let articlePairs: [(PhraseSlot, String, String)] = [
+            (.mutePhrase, "Mute microphone", "Mute the microphone"),
+            (.unmutePhrase, "Unmute microphone", "Unmute the microphone"),
+            (.muteChatPhrase, "Mute Chat", "Mute the Chat"),
+            (.unmuteChatPhrase, "Unmute Chat", "Unmute the Chat"),
+            (.silentPhrase, "Silence Voice", "Silence the Voice"),
+            (.silencePhrase, "Silence Chat", "Silence the Chat"),
+            (.unsilencePhrase, "Unsilence Voice", "Unsilence the Voice"),
+            (.pauseVideoPhrase, "Pause video", "Pause the video"),
+            (.playVideoPhrase, "Play video", "Play the video"),
+            (.rewindVideoPhrase, "Rewind video", "Rewind the video"),
+            (.pauseMusicPhrase, "Pause music", "Pause the music"),
+            (.playMusicPhrase, "Play music", "Play the music"),
+            (.spotifyVolumePhrase, "Set Spotify volume", "Set the Spotify volume"),
+            (.youtubeVolumePhrase, "Set YouTube volume", "Set the YouTube volume"),
+            (.setSpeedPhrase, "Set speed", "Set the speed"),
+            (.setZoomPhrase, "Set zoom", "Set the zoom"),
+            (.showVoicePhrase, "Show voice", "Show the voice"),
+            (.showChatPhrase, "Show chat", "Show the chat"),
+            (.showTranscriptionPhrase, "Show live transcription", "Show the live transcription"),
+            (.switchInputPhrase, "Switch microphone", "Switch the microphone")
+        ]
+        for (slot, plain, article) in articlePairs {
+            let patterns = active.phrases(for: slot).map {
+                PhrasePattern(slot: slot, text: $0, similar: true, dictionaries: configured)
+            }
+            for text in [plain, article] {
+                check(patterns.contains { $0.kind(for: text) != nil }, "Both article forms belong to the same configured owner: " + text)
+            }
+        }
+        let life = "Show life transcription", transcription = PhraseSlot.showTranscriptionPhrase
+        let savedLife = PhraseDictionaries(savedByTrigger: [:], active: active, literalPhrases: [life])
+        check(PhrasePattern(slot: transcription, text: transcription.defaultText, similar: true, dictionaries: savedLife)
+            .kind(for: life) == nil, "A newly added default spelling yields to the existing exact script")
+        let authoredLife = PhraseDictionaries(savedByTrigger: [transcription.rawValue: [life]], active: active, literalPhrases: [life])
+        check(PhrasePattern(slot: transcription, text: transcription.defaultText, similar: true, dictionaries: authoredLife)
+            .kind(for: life) == .dictionary, "An authored spelling list is retained rather than rewritten")
         let mic = PhrasePattern(slot: .mutePhrase, text: "Mute mic", similar: true, dictionaries: configured)
         check(mic.matches(in: PhraseMatcher.words("un mute mike")).isEmpty, "Split un must not mute a microphone")
         let speaker = PhrasePattern(slot: .silencePhrase, text: "Silence speakers", similar: true, dictionaries: configured)

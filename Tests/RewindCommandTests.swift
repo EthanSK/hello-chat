@@ -401,13 +401,35 @@ import Foundation
         }
         // REGRESSION RW-06: introducer and compact recognizer forms keep the spoken amount.
         for (text, value) in [("Rewind video for twenty seconds", 20), ("Rewind video 20s", 20), ("Rewind video for 20s", 20),
-                              ("Rewind video 45sec", 45), ("Rewind video by 20 secs", 20), ("Rewind video for thirty", 30)] {
+                              ("Rewind video 45sec", 45), ("Rewind video by 20 secs", 20), ("Rewind video for thirty", 30),
+                              ("Rewind video to twenty seconds", 20), ("Rewind video to twenty", 20)] {
             let parsed = argument(text)
             if case .seconds(value, _, _) = parsed { checks += 1 } else { preconditionFailure("RW-06 \(text) parsed as \(String(describing: parsed))") }
             check(outcomes(text) == ["rewind(\(value))"], "RW-06 exact final seek: \(text)")
         }
         check(argument("Rewind video for me") == .bare, "RW-06 an ordinary “for” keeps the bare phrase")
         check(outcomes("Rewind video for me") == ["rewind(saved)"], "RW-06 the bare request keeps the saved amount")
+        for text in ["Rewind video to", "Rewind video to bananas", "Rewind video to zero", "Rewind video to 3601 seconds", "Rewind video to minus five"] {
+            check(outcomes(text).isEmpty, "An incomplete or invalid to-amount never falls back to the saved distance: " + text)
+        }
+        // Include the actual shipped spelling dictionary for the article pair. The original
+        // minimal `all` fixture intentionally has no dictionaries; it cannot prove alias parity.
+        let rewindSlot = PhraseSlot.rewindVideoPhrase
+        let configured = PhrasePattern(slot: rewindSlot, text: rewindSlot.defaultText, similar: true,
+            dictionaries: PhraseDictionaries([PhraseList.key(rewindSlot.defaultText): rewindSlot.stockSpellings(for: rewindSlot.defaultText)]))
+        var withStockSpellings = all; withStockSpellings[.rewind] = [configured]
+        for text in ["Rewind video twenty seconds", "Rewind the video twenty seconds",
+                     "Rewind video to twenty seconds", "Rewind the video to twenty seconds",
+                     "Rewind video to twenty", "Rewind the video to twenty"] {
+            var detector = initial(text)
+            let commands = detector.poll(at: 1, aliases: withStockSpellings, directOnly: true, utteranceEnded: true)
+            check(commands.count == 1 && commands[0].command == .rewind, "Configured article forms share one detector: " + text)
+            if let command = commands.first,
+               case .seconds(20, _, _) = configured.rewindArgument(in: PhraseMatcher.words(text), range: command.range) { checks += 1 }
+            else { preconditionFailure("Configured article form lost its duration: " + text) }
+            check(detector.poll(at: 2, aliases: withStockSpellings, directOnly: true, utteranceEnded: true).isEmpty,
+                  "Article form cannot replay the same seek: " + text)
+        }
         for text in ["Rewind video 20th", "Rewind video 3pm", "Rewind video 0s", "Rewind video 3601s", "Rewind video 20s minutes"] {
             check(outcomes(text).isEmpty, "RW-N1 compact invalid amount: \(text)")
         }

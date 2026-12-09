@@ -4345,6 +4345,415 @@
           ]
         ]
       }
+    },
+    {
+      "id": "RW-TO-1",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "text": "Rewind video to twenty seconds",
+      "final": true,
+      "highlight": [
+        "Rewind video"
+      ],
+      "arguments": [
+        "twenty seconds"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:20"
+        ],
+        "ranges": [
+          "0..<5"
+        ]
+      }
+    },
+    {
+      "id": "RW-TO-2",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "text": "Rewind the video to twenty seconds",
+      "final": true,
+      "highlight": [
+        "Rewind the video"
+      ],
+      "arguments": [
+        "twenty seconds"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:20"
+        ],
+        "ranges": [
+          "0..<6"
+        ]
+      }
+    },
+    {
+      "id": "RW-TO-3",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "text": "Rewind video to twenty",
+      "final": true,
+      "highlight": [
+        "Rewind video"
+      ],
+      "arguments": [
+        "twenty"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:20"
+        ],
+        "ranges": [
+          "0..<4"
+        ]
+      }
+    },
+    {
+      "id": "RW-TO-4",
+      "slot": "rewindVideoPhrase",
+      "polarity": "positive",
+      "text": "Rewind the video to twenty",
+      "final": true,
+      "highlight": [
+        "Rewind the video"
+      ],
+      "arguments": [
+        "twenty"
+      ],
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "rewindVideoPhrase:20"
+        ],
+        "ranges": [
+          "0..<5"
+        ]
+      }
+    },
+    {
+      "id": "RW-TO-N1",
+      "slot": "rewindVideoPhrase",
+      "polarity": "negative",
+      "text": "Rewind video to zero seconds",
+      "final": true,
+      "expect": {
+        "owner": "video",
+        "dispatch": [],
+        "ranges": [],
+        "refusal": "invalid duration"
+      }
+    },
+    {
+      "id": "AF-01",
+      "slot": "agentFlowPhrase",
+      "polarity": "positive",
+      "text": "Agent Flow",
+      "highlight": [
+        "Agent Flow"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "agentFlowPhrase"
+        ],
+        "ranges": [
+          "0..<2"
+        ]
+      }
+    },
+    {
+      "id": "AF-N1",
+      "slot": "agentFlowPhrase",
+      "polarity": "negative",
+      "text": "Agent",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "ranges": [],
+        "refusal": "incomplete phrase"
+      }
+    },
+    {
+      "id": "TRANS-LIFE1",
+      "slot": "showTranscriptionPhrase",
+      "polarity": "positive",
+      "text": "Show life transcription",
+      "highlight": [
+        "Show life transcription"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "showTranscriptionPhrase"
+        ],
+        "ranges": [
+          "0..<3"
+        ]
+      }
+    },
+    {
+      "id": "TRANS-LIFE2",
+      "slot": "showTranscriptionPhrase",
+      "polarity": "positive",
+      "text": "Show the life transcription",
+      "highlight": [
+        "Show the life transcription"
+      ],
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "showTranscriptionPhrase"
+        ],
+        "ranges": [
+          "0..<4"
+        ]
+      }
+    },
+    {
+      "id": "TRANS-LIFE-OFF",
+      "slot": "showTranscriptionPhrase",
+      "polarity": "negative",
+      "text": "Show life transcription",
+      "setup": {
+        "dictionaries": {
+          "showTranscriptionPhrase": []
+        }
+      },
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [],
+        "ranges": [],
+        "refusal": "explicit empty spelling override"
+      }
+    },
+    {
+      "id": "ARTICLE-01",
+      "slot": "mutePhrase",
+      "polarity": "positive",
+      "text": "Mute the microphone",
+      "final": true,
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "muteMicrophone"
+        ],
+        "ranges": [
+          "0..<3"
+        ]
+      },
+      "highlight": [
+        "Mute the microphone"
+      ]
+    },
+    {
+      "id": "ARTICLE-02",
+      "slot": "unmutePhrase",
+      "polarity": "positive",
+      "text": "Unmute the microphone",
+      "final": true,
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "unmuteMicrophone"
+        ],
+        "ranges": [
+          "0..<3"
+        ]
+      },
+      "highlight": [
+        "Unmute the microphone"
+      ]
+    },
+    {
+      "id": "ARTICLE-03",
+      "slot": "muteChatPhrase",
+      "polarity": "positive",
+      "text": "Mute the Chat",
+      "final": true,
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "muteChatPhrase"
+        ],
+        "ranges": [
+          "0..<3"
+        ]
+      },
+      "highlight": [
+        "Mute the Chat"
+      ]
+    },
+    {
+      "id": "ARTICLE-04",
+      "slot": "unmuteChatPhrase",
+      "polarity": "positive",
+      "text": "Unmute the Chat",
+      "final": true,
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "unmuteChatPhrase"
+        ],
+        "ranges": [
+          "0..<3"
+        ]
+      },
+      "highlight": [
+        "Unmute the Chat"
+      ]
+    },
+    {
+      "id": "ARTICLE-05",
+      "slot": "silentPhrase",
+      "polarity": "positive",
+      "text": "Silence the Voice",
+      "final": true,
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "silenceSpeakers"
+        ],
+        "ranges": [
+          "0..<3"
+        ]
+      },
+      "highlight": [
+        "Silence the Voice"
+      ]
+    },
+    {
+      "id": "ARTICLE-06",
+      "slot": "silencePhrase",
+      "polarity": "positive",
+      "text": "Silence the Chat",
+      "final": true,
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "silenceSpeakers"
+        ],
+        "ranges": [
+          "0..<3"
+        ]
+      },
+      "highlight": [
+        "Silence the Chat"
+      ]
+    },
+    {
+      "id": "ARTICLE-07",
+      "slot": "unsilencePhrase",
+      "polarity": "positive",
+      "text": "Unsilence the Voice",
+      "final": true,
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "unsilenceSpeakers"
+        ],
+        "ranges": [
+          "0..<3"
+        ]
+      },
+      "highlight": [
+        "Unsilence the Voice"
+      ]
+    },
+    {
+      "id": "ARTICLE-08",
+      "slot": "showVoicePhrase",
+      "polarity": "positive",
+      "text": "Show the voice",
+      "final": true,
+      "expect": {
+        "owner": "fixed",
+        "dispatch": [
+          "showVoicePhrase"
+        ],
+        "ranges": [
+          "0..<3"
+        ]
+      },
+      "highlight": [
+        "Show the voice"
+      ]
+    },
+    {
+      "id": "ARTICLE-09",
+      "slot": "showChatPhrase",
+      "polarity": "positive",
+      "text": "Show the chat release notes",
+      "final": true,
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "showChatPhrase:*"
+        ]
+      }
+    },
+    {
+      "id": "ARTICLE-10",
+      "slot": "spotifyVolumePhrase",
+      "polarity": "positive",
+      "text": "Set the Spotify volume fifty",
+      "final": true,
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "spotifyVolumePhrase:50"
+        ]
+      }
+    },
+    {
+      "id": "ARTICLE-11",
+      "slot": "youtubeVolumePhrase",
+      "polarity": "positive",
+      "text": "Set the YouTube volume 30",
+      "final": true,
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "youtubeVolumePhrase:30"
+        ]
+      }
+    },
+    {
+      "id": "ARTICLE-12",
+      "slot": "switchInputPhrase",
+      "polarity": "positive",
+      "text": "Switch the mic",
+      "final": true,
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "switchInputPhrase"
+        ]
+      }
+    },
+    {
+      "id": "ARTICLE-CUSTOM",
+      "slot": "customScript",
+      "polarity": "positive",
+      "text": "Mute the Chat",
+      "final": true,
+      "setup": {
+        "existingCustomCommands": [
+          [
+            "Mute the Chat"
+          ]
+        ]
+      },
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "customScript:*"
+        ]
+      },
+      "note": "A valid saved command predating the new article spelling keeps ownership. Show life transcription is already reserved by the historical Show app prefix, so it cannot establish prior working script behavior."
     }
   ]
 }
