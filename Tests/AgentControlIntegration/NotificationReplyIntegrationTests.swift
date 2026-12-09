@@ -2416,14 +2416,16 @@ import SwiftUI
             if scenario == "input-changed" { inputEpoch = [1] }
             if scenario == "expired" { f.clock.time += 30 }
             for _ in 0..<1000 where requests.isEmpty || (shouldOpen && opened.isEmpty) { await Task.yield() }
-            XCTAssertEqual(requests.count, 1)
+            XCTAssertEqual(requests.count, scenario == "expired" ? 0 : 1, scenario)
             XCTAssertEqual(opened, shouldOpen ? [f.origin.thread] : [], scenario)
             XCTAssertEqual(controls, shouldOpen ? [.openChat] : [], scenario)
-            let body = try JSONSerialization.jsonObject(with: XCTUnwrap(requests.first?.httpBody)) as! [String: Any]
-            let inputs = body["input"] as! [[String: Any]], parts = inputs[0]["content"] as! [[String: Any]]
-            let payload = parts[0]["data"] as! [String: Any], words = payload["words"] as! [[String: Any]]
-            XCTAssertEqual(words[0]["start"] as? Double, 0.2, "JSON retains exact provider time, never capture offset")
-            XCTAssertEqual(payload["candidate"] as? String, "Show notification chat")
+            if scenario != "expired" {
+                let body = try JSONSerialization.jsonObject(with: XCTUnwrap(requests.first?.httpBody)) as! [String: Any]
+                let inputs = body["input"] as! [[String: Any]], parts = inputs[0]["content"] as! [[String: Any]]
+                let payload = parts[0]["data"] as! [String: Any], words = payload["words"] as! [[String: Any]]
+                XCTAssertEqual(words[0]["start"] as? Double, 0.2, "JSON retains exact provider time, never capture offset")
+                XCTAssertEqual(payload["candidate"] as? String, "Show notification chat")
+            }
             let state = try m.status(event: event, instance: m.instance)
             if scenario != "expired" { XCTAssertEqual(state["phase"] as? String, "announcing") }
             XCTAssertEqual(f.calls.count, 0, "Navigation and a verdict cannot submit a reply")

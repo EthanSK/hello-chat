@@ -65,10 +65,14 @@ import Foundation
         check(HChatAgentGuide.fullText(guide).contains(instructions), "The full guide contains the startup instructions")
         let lowered = guide.lowercased()
         // Public and safe: no personal paths, people, devices or identifiers, and no spoken trigger.
-        for forbidden in ["/users/", "ethan", "scarlett", "scarlet ", "epos", "macbook", "bluetoothuid", "00-16-94", "@gmail", "api key", "token=",
+        for forbidden in ["/users/", "ethan", "scarlett", "scarlet ", "epos", "macbook", "bluetoothuid", "00-16-94", "@gmail", "token=",
                           "hello chat", "hey chat", "bye chat", "goodbye chat", "end chat", "start chat", "hellochat", ".codex", "skill"] {
             check(!lowered.contains(forbidden), "The public guide contains no \(forbidden)")
         }
+        // Optional Decisions setup legitimately documents API keys; actual credential material
+        // must remain absent from every bundled/public guide. — GPT-6.1 Sol
+        check(guide.range(of: #"sk-(?:proj-)?[A-Za-z0-9_-]{20,}"#, options: .regularExpression) == nil,
+              "The public guide contains no OpenAI secret credential")
         check(guide.contains("\"H Chat\"") && guide.contains("\"B Chat\""), "The guide teaches the safe conversational names")
         check(HChatAgentGuide.instructions(nil) == HChatAgentGuide.fallback && HChatAgentGuide.instructions("no markers") == HChatAgentGuide.fallback,
               "A missing or unmarked guide yields the fallback instructions")
