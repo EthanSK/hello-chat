@@ -45,8 +45,13 @@ private final class Probe {
         // into native presses; its owner reports the percentage instead. — Claude Opus 5.5
         let percent = RepeatedCommands()
         percent.update(["zoom", "in", "five"], timings: nil)
-        check(percent.begin(id: UUID(), range: 0..<2, repeats: true, bareNumberIsArgument: true) { _ in zoomPosts += 1 } == nil
-              && zoomPosts == 5 && percent.zoomPercent(after: 2)?.value == 5, "Zoom in five is five percent, never five presses")
+        var percentageRequests: [Int] = []
+        let percentStep = percent.begin(id: UUID(), range: 0..<2, repeats: true, bareNumberIsArgument: true) { step in
+            if let amount = percent.zoomPercent(after: 2)?.value { percentageRequests.append(amount) }
+            percent.finish(step, .submitted)
+        }
+        check(percentStep != nil && percentageRequests == [5] && zoomPosts == 5,
+              "Zoom in five reaches its percentage owner once and sends no native key presses")
         check(DesktopCommands.zoomPercentUnsupported(.zoomIn, percent: 20, app: "Codex") == "Can't read Codex's zoom, so zoom in 20% wasn't sent.",
               "Percentage refusal names the app, the request and that nothing was sent")
         var mediaPosts = 0, mediaCues = 0

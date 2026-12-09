@@ -635,7 +635,7 @@ extension GateModel {
         /// RepeatedCommands.begin reported the supplied repeat count as invalid (outside 1–100).
         case invalidRepeatCount
         case voiceUnknown, callChanged, tooNew, userInput, desktopUnavailable, controlsUnavailable
-        case noTarget, searchBusy, chatUnresolved, commandBusy, unsupportedVolume, outputChanged, previousVoiceMissing, targetChanged
+        case noTarget, searchBusy, chatUnresolved, commandBusy, unsupportedZoom, invalidZoom, zoomContextUnavailable, unsupportedVolume, outputChanged, previousVoiceMissing, targetChanged
         var clause: String {
             switch self {
             case .admissionExpired: return "it came too late"
@@ -654,6 +654,9 @@ extension GateModel {
             case .chatUnresolved: return "H Chat couldn’t identify one matching chat"
             case .searchBusy: return "a chat search was already running"
             case .commandBusy: return "another command was still running"
+            case .unsupportedZoom: return "this app has no verified exact zoom control"
+            case .invalidZoom: return "the resulting zoom was outside 25% to 500%"
+            case .zoomContextUnavailable: return "H Chat couldn’t verify the Chrome tab"
             case .unsupportedVolume: return "this output has no software volume control"
             case .outputChanged: return "the audio output changed"
             case .previousVoiceMissing: return "H Chat couldn’t find a previous Voice chat"
@@ -2337,7 +2340,7 @@ extension GateModel {
         // Rebuild on phrase/file edits, never scan every custom alias on each audio frame. — GPT-6.1 Sol
         let scripts = (customScriptPhrases?.entries ?? []).flatMap(\.phrases)
         let previousOwners = configuredPatterns.filter { $0.key != .rewindVideoPhrase }.values.flatMap { $0 }
-            .map { $0.reservingCustomVolumePhrases(scripts) }
+            .map { $0.reservingCustomVolumePhrases(scripts).reservingCustomZoomPhrases(scripts) }
         let owners = scripts.filter { text in
             let words = PhraseMatcher.words(text)
             return !previousOwners.contains {
@@ -3202,13 +3205,23 @@ extension GateModel {
                            measuredFinalizationWait: Double = 0, onReserved: @escaping (UUID) -> Void = { _ in }) {
         let zoom = SpokenZoom(request: request, pid: pid, slot: slot)
         guard let step = reserveSpeech(slot.rawValue, target: request.receiptTarget, range: range,
-            measuredFinalizationWait: measuredFinalizationWait, startsAtOwner: true,
+            measuredFinalizationWait: measuredFinalizationWait, serialGroup: "desktop.zoom", startsAtOwner: true,
+            // A chained percentage must inspect AFTER its predecessor settles. Independent
+            // one-shot roots otherwise read the same old factor and race each other. Reuse the
+            // scheduler's existing owner group; do not delay unrelated commands or extend expiry.
+            // Found and fixed by GPT-6.1 Sol.
             onReserved: { [weak self] root in self?.rememberZoom(zoom, root: root); onReserved(root) },
             repeatAction: { [weak self] id in self?.runZoom(zoom, step: id) }) else { return }
         runZoom(zoom, step: step)
     }
 
     private func rememberZoom(_ zoom: SpokenZoom, root: UUID) {
+#if DEBUG
+        // A constructor-selected sink settles its own count steps without entering this real
+        // browser/native owner. Do not attach an undecided route that would consume its revisions.
+        // Real Zoom-owner fixtures below keep their real route. Found and fixed by GPT-6.1 Sol.
+        if commandFixtureDispatch != nil && commandFixtureUsesSink(for: zoom.slot.rawValue) { return }
+#endif
         // Bounded by the scheduler's own record lifetime: a retired root can't revise.
         zoomOccurrences = zoomOccurrences.filter { repetitions.contains($0.key) }
         zoomOccurrences[root] = zoom
@@ -3257,7 +3270,7 @@ extension GateModel {
         switch result {
         case .ready(let chain):
             zoom.route = .chrome(chain)
-            Diagnostics.shared.record("desktop.zoom.chrome.inspected", numbers: ["percent": Double(ChromeZoomMath.percent(chain.originalFactor))],
+            Diagnostics.shared.record("desktop.zoom.chrome.inspected", numbers: ["percent": chain.originalFactor * 100],
                                       info: ["scope": chain.scope])
             setChromeZoom(zoom, chain: chain, step: step)
         case .unavailable(let reason):
@@ -3291,9 +3304,16 @@ extension GateModel {
     private func setChromeZoom(_ zoom: SpokenZoom, chain: TabZoomChain, step: UUID) {
         switch ChromeZoomMath.target(zoom.request, original: chain.originalFactor, default: chain.defaultFactor) {
         case .defaultUnavailable:
-            endZoom(zoom, step: step, message: "Couldn’t read Chrome’s default zoom. No zoom change was sent.", diagnostic: "chrome-default-unavailable")
+            // Inspection wrote nothing. Chrome itself can still perform its normal step without
+            // H Chat inventing a default factor; a later percentage cannot replay that native step.
+            zoom.route = .native
+            if let root = repetitions.root(for: step) { repetitions.recountNative(root) }
+            nativeZoom(zoom, step: step)
         case .atLimit(let direction):
-            endZoom(zoom, step: step, message: ChromeZoomWording.atLimit(direction), diagnostic: "chrome-at-limit")
+            guard transferSpeech(step) else { return }
+            let message = ChromeZoomWording.atLimit(direction)
+            finishCommand(step, .confirmed, detail: message, hasDispatched: false)
+            desktopCommandStatus = message
         case .outOfRange(let percent):
             endZoom(zoom, step: step, message: ChromeZoomWording.outOfRange(percent), diagnostic: "chrome-out-of-range")
         case .factor(let factor):
@@ -3329,14 +3349,20 @@ extension GateModel {
                     self.finishCommand(step, phase, detail: message)
                 }
                 self.desktopCommandStatus = message
-                Diagnostics.shared.record("desktop.zoom.chrome", numbers: ["percent": Double(ChromeZoomMath.percent(factor))],
+                Diagnostics.shared.record("desktop.zoom.chrome", numbers: ["percent": factor * 100],
                                           info: ["outcome": outcome, "form": zoom.request.diagnostic])
             }
         }
     }
 
     private func endZoom(_ zoom: SpokenZoom, step: UUID, message: String?, diagnostic: String) {
+        let root = repetitions.root(for: step)
         finishCommand(step, zoom.effects > 0 ? .unknown : .failedBeforeDispatch, detail: message)
+        if zoom.effects == 0, let root {
+            let reason: CommandSkipReason = diagnostic == "chrome-out-of-range" ? .invalidZoom
+                : diagnostic == "chrome-unavailable" ? .zoomContextUnavailable : .unsupportedZoom
+            publishCommandSkip(root, reason: reason)
+        }
         Diagnostics.shared.record("desktop.zoom.refused", info: ["outcome": diagnostic, "form": zoom.request.diagnostic])
         if let message { desktopCommandStatus = message }
     }

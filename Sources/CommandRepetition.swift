@@ -238,6 +238,7 @@ enum ZoomSpoken: Equatable { case bare, times(Int), percent(Int), invalid }
 // Values outside Chrome's range are refused later with the actual number, never clamped.
 // — Claude Opus 5.5
 enum ZoomAmount {
+    static let supportedChromeFactors: ClosedRange<Double> = 0.25 ... 5
     static func read(_ words: [String], at start: Int) -> (value: Int, words: Int)? {
         guard words.indices.contains(start) else { return nil }
         if let value = Int(words[start]) { return (value, 1) }

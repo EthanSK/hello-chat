@@ -207,7 +207,8 @@ struct DesktopCommandResult: Equatable {
     // current zoom plus an exact set. Only Google Chrome has one, through Agent Flow Bridge's
     // tab-zoom protocol (ChromeTabZoom; GateModel routes Chrome there before reaching this).
     // Every other target is refused truthfully, with nothing sent:
-    //   Codex window and in-app browser: private persisted value and private IPC only;
+    //   Codex window/in-app browser: no verified continuous native read/set path (its transient
+    //   percentage banner is not established as a supported reader);
     //   Safari: no zoom term in its scripting dictionary; other apps: no generic readback.
     // Never N key presses for N percent, never a stored counter. — Claude Opus 5.5
     func zoomPercent(_ direction: ZoomDirection, percent: Int, pid: pid_t?) -> DesktopCommandResult {

@@ -732,6 +732,7 @@ struct MainView: View {
         GeometryReader { viewport in
             ScrollViewReader { scroll in
             Form {
+                VoiceChatReuseExperimentBanner()
                 Section {
                     TranscriptPane(segments: model.transcript.isEmpty ? [] : [model.transcript], phrase: model.wakePhrase, endPhrase: model.sleepPhrase,
                                    similar: model.similarPhrases, enabled: model.enabled,
@@ -2276,7 +2277,7 @@ struct PhraseDictionaryEditor: View {
 
 struct SettingsView: View {
     @AppStorage(CodexVoiceSpeed.preferenceKey) private var ultrafastForNewVoiceChats = true
-    @AppStorage(VoiceChatReuseSettings.enabledKey) private var reuseVoiceChat = true
+    @AppStorage(VoiceChatReuseSettings.enabledKey) private var reuseVoiceChat = VoiceChatReuseSettings.enabledDefault
     // Same fresh-install fallback as VoiceChatReuseSettings (off since 7 Dec 2026); a
     // saved value always wins. A separate literal here could disagree with the reader.
     @AppStorage(VoiceChatReuseSettings.pinnedOnlyKey) private var reuseVoiceChatOnlyIfPinned = VoiceChatReuseSettings.pinnedOnlyDefault

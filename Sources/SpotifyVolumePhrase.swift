@@ -39,8 +39,14 @@ struct SpokenValuePhrase<Value: Equatable> {
     // UTF-16 position of a sign its grammar validated; only presentation reads those. — Claude Opus 5.5
     typealias Parsed = (value: Value, end: Int, start: Int, signUTF16: Int?)
     private let parse: (String, [String], Int, Int) -> Parsed?
-    init(parse: @escaping (String, [String], Int, Int) -> Parsed?) { self.parse = parse }
-    mutating func reset() { self = Self(parse: parse) }
+    // Keep a complete but unreachable request available for an honest refusal, while its invalid
+    // argument stays neutral in the transcript. This predicate changes presentation only.
+    // Found and fixed by GPT-6.1 Sol.
+    private let argumentIsPresentable: (Value) -> Bool
+    init(parse: @escaping (String, [String], Int, Int) -> Parsed?, argumentIsPresentable: @escaping (Value) -> Bool = { _ in true }) {
+        self.parse = parse; self.argumentIsPresentable = argumentIsPresentable
+    }
+    mutating func reset() { self = Self(parse: parse, argumentIsPresentable: argumentIsPresentable) }
     // R9 (Astra finding 1): this owner's continuation test for the words after a complete trigger,
     // from its own parser. True while the words can still become (or are) this value and nothing
     // but a count, unit or courtesy word follows it; false once a word that is not this grammar's
@@ -298,7 +304,7 @@ struct SpokenValuePhrase<Value: Equatable> {
     // that merely starts at the same word. — Claude Opus 5.5
     func completeArguments(in text: String, timings: [(word: String, start: Double, end: Double)]?,
                            prefixes: [PhrasePattern]) -> [DirectCommandSequence.Argument] {
-        var frame = Self(parse: parse)
+        var frame = Self(parse: parse, argumentIsPresentable: argumentIsPresentable)
         frame.text = text; frame.words = PhraseMatcher.words(text); frame.timings = timings
         return frame.commands(prefixes: frame.recognitionOwners(prefixes)).compactMap { command in
             command.trigger.map { DirectCommandSequence.Argument(range: command.range, trigger: $0, owner: command.owner, exact: command.exactTrigger) }
@@ -309,10 +315,10 @@ struct SpokenValuePhrase<Value: Equatable> {
     // still awaiting its value, or a malformed one, has no command here and so no argument colour.
     // No timing is read, as for the existing highlight sequence. — Claude Opus 5.5
     func presentedArguments(in text: String, prefixes: [PhrasePattern]) -> [CommandArgumentSpan] {
-        var frame = Self(parse: parse)
+        var frame = Self(parse: parse, argumentIsPresentable: argumentIsPresentable)
         frame.text = text; frame.words = PhraseMatcher.words(text); frame.timings = nil
         return frame.commands(prefixes: frame.recognitionOwners(prefixes)).compactMap { command in
-            guard let trigger = command.trigger, let start = command.argumentStart,
+            guard argumentIsPresentable(command.value), let trigger = command.trigger, let start = command.argumentStart,
                   trigger.upperBound <= start, start < command.range.upperBound else { return nil }
             return CommandArgumentSpan(trigger: trigger, argument: start..<command.range.upperBound,
                                        signUTF16: command.signUTF16, owner: command.owner)
@@ -385,7 +391,7 @@ struct SpokenZoomPercent: Equatable {
 typealias SetZoomPhrase = SpokenValuePhrase<SpokenZoomPercent>
 
 extension SpokenValuePhrase where Value == SpokenZoomPercent {
-    init() { self.init(parse: Self.parseZoom) }
+    init() { self.init(parse: Self.parseZoom, argumentIsPresentable: { ZoomAmount.supportedChromeFactors.contains(Double($0.percent) / 100) }) }
     // Accepted, after the trigger (“Set zoom”, or a spelling such as “Zoom” / “Set the zoom to”):
     //   - an optional “to” (or its mishearings “two”/“too”), skipped only when an amount follows it,
     //     exactly like the volume grammar, so “Set zoom two hundred” stays 200;

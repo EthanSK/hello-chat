@@ -55,11 +55,15 @@ import XCTest
         guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
               home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).path else { throw XCTSkip("Use the fixture") }
-        guard WindowDisplay.preferredScreen != nil else { throw XCTSkip("No screen") }
+        let screen = try XCTUnwrap(WindowDisplay.preferredScreen)
         let key = "NSWindow Frame main"
         let old = UserDefaults.standard.object(forKey: key)
         defer { UserDefaults.standard.set(old, forKey: key) }
-        let window = NSWindow(contentRect: NSRect(x: 123, y: 234, width: 400, height: 400), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        // The test's saved frame must actually lie on the connected display. A fixed (123,234)
+        // was offscreen on Ethan’s current layout, so AppKit correctly clamped it on restoration.
+        // Keep exact equality and the invisible-window guard. Found and fixed by GPT-6.1 Sol.
+        let savedOrigin = NSPoint(x: screen.visibleFrame.minX + 40, y: screen.visibleFrame.minY + 40)
+        let window = NSWindow(contentRect: NSRect(origin: savedOrigin, size: NSSize(width: 400, height: 400)), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let desired = window.frame
         defer { window.close() }

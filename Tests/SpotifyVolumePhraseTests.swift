@@ -216,29 +216,40 @@ import Foundation
         // its stock spellings, polled after the utterance ends. `zoomArguments` reads the same
         // argument span the transcript highlights (presentedArguments): the amount and its unit,
         // never the “to” connector. Pure: no Chrome, Bridge, keys or saved settings. — Claude Opus 5.5
-        let zoomConfiguration = PhraseConfiguration(rows: [.setZoomPhrase: ["Set zoom"]])
+        let zoomConfiguration = PhraseConfiguration(rows: [.setZoomPhrase: ["Set zoom", "Zoom"]])
         let zoomDictionaries = PhraseDictionaries(savedByTrigger: [:], active: zoomConfiguration)
-        // One “Set zoom” row whose stock spellings (“Zoom”, “Set zoom to”, …) come from its
-        // dictionary, exactly as the app builds it; not a second “Zoom” row. — Claude Opus 5.5
-        let zoomPrefixes = [PhrasePattern(slot: .setZoomPhrase, text: "Set zoom", similar: true, dictionaries: zoomDictionaries)]
+        // The two requested absolute forms are the actual seeded editable rows. Their optional
+        // spellings use the same dictionary; disabling spellings keeps both literal rows.
+        // Found and fixed by GPT-6.1 Sol.
+        let zoomPrefixes = zoomConfiguration.phrases(for: .setZoomPhrase).map {
+            PhrasePattern(slot: .setZoomPhrase, text: $0, similar: true, dictionaries: zoomDictionaries)
+        }
         func zooms(_ text: String) -> [Int] {
             var detector = SetZoomPhrase()
             detector.audio(level: 0.2, seconds: 0.1, at: 0)
-            detector.update(text, at: 1, timings: nil)
+            // The app resolves overlapping editable rows through this same shared sequence.
+            let sequence = DirectCommandSequence(text: text, patterns: zoomPrefixes,
+                arguments: detector.completeArguments(in: text, timings: nil, prefixes: zoomPrefixes))
+            detector.update(text, at: 1, timings: nil, commandSequence: sequence)
             detector.endUtterance()
             return detector.poll(at: 1, prefixes: zoomPrefixes).filter { !$0.invalid }.map(\.value.percent)
         }
         func zoomArguments(_ text: String) -> [String] {
             let words = PhraseMatcher.words(text)
-            return SetZoomPhrase().presentedArguments(in: text, prefixes: zoomPrefixes).map { words[$0.argument].joined(separator: " ") }
+            let spans = Set(SetZoomPhrase().presentedArguments(in: text, prefixes: zoomPrefixes).map(\.argument))
+            return spans.sorted { $0.lowerBound < $1.lowerBound }.map { words[$0].joined(separator: " ") }
         }
         check(zooms("Set zoom 150") == [150] && zoomArguments("Set zoom 150") == ["150"], "Set zoom 150 is 150%, argument “150”")
         check(zooms("Set zoom to one hundred fifty percent") == [150]
               && zoomArguments("Set zoom to one hundred fifty percent") == ["one hundred fifty percent"],
               "Spoken amount with “to” and “percent”: the connector stays outside the argument")
-        check(zooms("Zoom 80") == [80], "The bare Zoom spelling sets 80%")
+        check(zooms("Zoom 80") == [80], "The bare Zoom row sets 80%")
         for text in ["Set zoom", "Set zoom zero", "Set zoom -5"] {
             check(zooms(text).isEmpty && zoomArguments(text).isEmpty, "No zoom value: " + text)
+        }
+        for invalid in ["Set zoom 20", "Zoom 501"] {
+            check(zoomArguments(invalid).isEmpty, "Unreachable absolute argument stays neutral: " + invalid)
+            check(zooms(invalid).count == 1, "Complete unreachable amount remains available for truthful refusal: " + invalid)
         }
         // A bare “Zoom” never claims Zoom in/out: the amount must follow the trigger directly.
         check(zooms("Zoom in 20").isEmpty && zoomArguments("Zoom in 20").isEmpty, "Zoom in 20 is never an absolute Set zoom")

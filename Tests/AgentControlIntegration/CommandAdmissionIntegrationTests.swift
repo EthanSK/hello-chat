@@ -345,6 +345,7 @@ import XCTest
             XCTAssertTrue(model.commandFixtureFrame(phrase, reset: true, finalized: true))
             for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
             XCTAssertEqual(effects.zoomTargets, [], "\(phrase): no key for a percentage")
+            XCTAssertEqual(effects.cues, [], "An unsupported exact target is not an admitted zoom attempt")
             let claims = try journalEntries().filter { !before.contains($0.id) }
             XCTAssertEqual(claims.map(\.phase), [.failedBeforeDispatch], "\(phrase): one root, nothing sent")
             XCTAssertEqual(claims.first?.target, "\(percent)%")
@@ -381,6 +382,28 @@ import XCTest
         XCTAssertEqual(model.desktopCommandStatus, ChromeZoomWording.confirmed(1.5, changed: true))
         XCTAssertEqual(effects.zoomTargets, [], "never key presses for a percentage")
         XCTAssertEqual(effects.cues.count, 1, "one cue")
+        await model.notificationReplies.shutdown()
+    }
+
+    func testChainedZoomReadsEachResultInSpokenOrder() async throws {
+        let effects = Effects(), engine = RepeatedCommands()
+        effects.chrome = true
+        let model = try model(effects, repetitions: engine)
+        XCTAssertTrue(model.commandFixtureFrame("Zoom in twenty zoom out twenty", reset: true, finalized: true))
+        for _ in 0..<20 where effects.tabZoom.inspects.isEmpty { await Task.yield() }
+        XCTAssertEqual(effects.tabZoom.inspects.count, 1, "second command cannot inspect the old factor")
+        effects.tabZoom.replyInspect(factor: 1.25)
+        XCTAssertEqual(effects.tabZoom.sets.last?["factor"] as? Double, 1.5)
+        effects.tabZoom.replySet()
+        for _ in 0..<30 where effects.tabZoom.inspects.count < 2 { await Task.yield() }
+        XCTAssertEqual(effects.tabZoom.inspects.count, 2)
+        effects.tabZoom.replyInspect(factor: 1.5)
+        XCTAssertEqual(effects.tabZoom.sets.last?["factor"] as? Double, 1.2, "second percentage uses the first actual result")
+        effects.tabZoom.replySet()
+        for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
+        XCTAssertEqual(effects.cues.count, 2)
+        XCTAssertEqual(effects.zoomTargets, [])
+        XCTAssertFalse(engine.hasPendingWork)
         await model.notificationReplies.shutdown()
     }
 
@@ -518,12 +541,14 @@ import XCTest
         XCTAssertEqual(effects.zoomTargets, [117], "one native step after the Bridge refused before any write")
         XCTAssertEqual(effects.tabZoom.sets.count, 0)
         XCTAssertTrue(model.commandFixtureFrame("Zoom out", reset: true, finalized: true))
+        for _ in 0..<20 where effects.tabZoom.inspects.count < 2 { await Task.yield() }
+        XCTAssertEqual(effects.tabZoom.inspects.count, 2, "a later occurrence rechecks the actual provider")
+        effects.tabZoom.replyInspect(factor: 1, capabilities: ["tabZoomV1"])
         for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }
-        XCTAssertEqual(effects.tabZoom.inspects.count, 1, "no second wait for an unsupported Bridge")
         XCTAssertEqual(effects.zoomTargets, [117, 117])
         XCTAssertTrue(model.commandFixtureFrame("Zoom in twenty", reset: true, finalized: true))
-        for _ in 0..<20 where effects.tabZoom.inspects.count < 2 { await Task.yield() }
-        XCTAssertEqual(effects.tabZoom.inspects.count, 2, "an exact amount still asks")
+        for _ in 0..<20 where effects.tabZoom.inspects.count < 3 { await Task.yield() }
+        XCTAssertEqual(effects.tabZoom.inspects.count, 3, "an exact amount still asks")
         for _ in 0..<20 where effects.tabZoom.inspects.isEmpty { await Task.yield() }
         effects.tabZoom.replyInspect(factor: 1, capabilities: ["tabZoomV1"])
         for _ in 0..<100 where engine.hasPendingWork { await Task.yield() }

@@ -51,7 +51,7 @@ final class DistributedTabZoomTransport: NSObject, TabZoomTransport {
 
 // This is the Bridge's integration range, not a claim of universal Chrome bounds. — GPT-6.1 Sol
 enum TabZoomValues {
-    static let supported = 0.25 ... 5.0
+    static let supported = ZoomAmount.supportedChromeFactors
     static func equal(_ a: Double, _ b: Double) -> Bool {
         a.isFinite && b.isFinite && abs(a - b) <= 1e-9
     }
@@ -326,7 +326,7 @@ enum ChromeZoomMath {
                                     1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0]
     // The Bridge integration's explicit supported range (TAB_ZOOM.md), which matches desktop
     // Chrome's own limits. Not a claim about every Chrome API surface.
-    static let range: ClosedRange<Double> = 0.25 ... 5
+    static let range = ZoomAmount.supportedChromeFactors
     static func level(_ factor: Double) -> Double { log(factor) / log(1.2) }
     static func equal(_ a: Double, _ b: Double) -> Bool { abs(level(a) - level(b)) <= 0.001 }
     static func ladder(default defaultFactor: Double) -> [Double] {
@@ -343,6 +343,13 @@ enum ChromeZoomMath {
         }
     }
     static func percent(_ factor: Double) -> Int { Int((factor * 100).rounded()) }
+    // Report the actual proportional result, including e.g.125% ×1.03 =128.75%.
+    // Rounding that to129% would hide the value the browser really confirmed. — GPT-6.1 Sol
+    static func percentText(_ factor: Double) -> String {
+        String(format: "%.6f", factor * 100)
+            .replacingOccurrences(of: "0+$", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\\.$", with: "", options: .regularExpression)
+    }
 
     enum Target: Equatable {
         case factor(Double)
@@ -384,20 +391,20 @@ enum ChromeZoomMath {
 // — Claude Opus 5.5
 enum ChromeZoomWording {
     static func confirmed(_ factor: Double, changed: Bool) -> String {
-        changed ? "Chrome zoom is now \(ChromeZoomMath.percent(factor))%" : "Chrome zoom is already \(ChromeZoomMath.percent(factor))%"
+        changed ? "Chrome zoom is now \(ChromeZoomMath.percentText(factor))%" : "Chrome zoom is already \(ChromeZoomMath.percentText(factor))%"
     }
     static func atLimit(_ direction: ZoomDirection) -> String {
         direction == .zoomIn ? "Chrome is already zoomed in as far as it goes." : "Chrome is already zoomed out as far as it goes."
     }
     static func outOfRange(_ percent: Double) -> String {
-        "Chrome zoom can be 25% to 500%, so \(percent)% wasn't set."
+        "Chrome zoom can be 25% to 500%, so \(ChromeZoomMath.percentText(percent / 100))% wasn't set."
     }
     static func unavailable(_ request: ZoomRequest) -> String {
         "Can't read Chrome's zoom, so \(spoken(request)) wasn't sent."
     }
-    static let refused = "Chrome's tab changed, so its zoom wasn't changed."
+    static let refused = "Couldn’t verify the Chrome tab, so its zoom wasn’t changed."
     static let uncertain = "Chrome's zoom may have changed. Check the page."
-    static let revisionRefused = "Chrome's tab changed after the first zoom, so the new amount wasn't set."
+    static let revisionRefused = "The first zoom changed. Couldn’t verify the tab for the new amount."
     static func spoken(_ request: ZoomRequest) -> String {
         switch request {
         case .steps(let direction, let count): return count > 1 ? "\(direction.title) \(count) times" : direction.title
