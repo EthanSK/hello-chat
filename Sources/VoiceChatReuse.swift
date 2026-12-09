@@ -13,15 +13,17 @@ struct VoiceChatReuseSettings: Equatable {
     static let enabledKey = "reuseLastCreatedVoiceChat"
     static let pinnedOnlyKey = "reuseVoiceChatOnlyIfPinned"
     static let rememberedKey = "lastHChatCreatedVoiceChat"
+    static let enabledDefault = false
     static let pinnedOnlyDefault = false
     let enabled: Bool
     let pinnedOnly: Bool
     let rememberedThread: UUID?
 
     init(defaults: UserDefaults = .standard) {
-        // Ethan wants reuse on by default. An explicit saved off choice still wins.
+        // Ethan, 8 Dec 2026: existing-chat opening is experimental and defaults off.
+        // Preserve each explicit saved choice; the UI uses this same missing-value default.
         // — GPT-6.1 Sol
-        enabled = defaults.object(forKey: Self.enabledKey) as? Bool ?? true
+        enabled = defaults.object(forKey: Self.enabledKey) as? Bool ?? Self.enabledDefault
         // Ethan, 7 Dec 2026: the experimental "Only if still pinned" condition now
         // defaults OFF for fresh installs (this overrides the 28 Nov on-default for
         // this one switch only). A saved true or false is still read unchanged, and

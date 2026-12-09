@@ -21,11 +21,14 @@ import SQLite3
         }
         let active = VoicePeerReceipt(status: .active, call: call, startedAtMilliseconds: 100_200)
         var settings = VoiceChatReuseSettings(defaults: defaults)
-        // 7 Dec 2026: a fresh profile keeps reuse on but the pinned-only condition OFF.
-        check(settings.enabled && !settings.pinnedOnly && settings.rememberedThread == nil,
-              "Fresh profiles default reuse on and pinned-only off without inventing a remembered chat")
-        check(settings.eligibility(metadata: metadata(), pinned: nil) == .noRememberedChat, "Absent value: no remembered chat still uses the new-chat path")
-        check(settings.eligibility(metadata: metadata(), pinned: true) == .noRememberedChat, "Missing remembered identity still uses the normal new-chat path")
+        check(!settings.enabled && !settings.pinnedOnly && settings.rememberedThread == nil,
+              "Fresh profiles keep experimental reuse off without inventing a remembered chat")
+        check(settings.eligibility(metadata: metadata(), pinned: nil) == .disabled, "Unset reuse uses the normal new-chat path")
+        check(settings.eligibility(metadata: metadata(), pinned: true) == .disabled, "A pinned chat does not implicitly enable reuse")
+        check(defaults.object(forKey: VoiceChatReuseSettings.enabledKey) == nil, "Reading the default does not save a choice")
+        defaults.set(true, forKey: VoiceChatReuseSettings.pinnedOnlyKey)
+        check(!VoiceChatReuseSettings(defaults: defaults).enabled, "A saved nested condition cannot enable its experimental parent")
+        defaults.removeObject(forKey: VoiceChatReuseSettings.pinnedOnlyKey)
         defaults.set(false, forKey: VoiceChatReuseSettings.enabledKey)
         check(!VoiceChatReuseSettings(defaults: defaults).enabled, "An existing explicit off choice survives the new default")
         defaults.set(true, forKey: VoiceChatReuseSettings.enabledKey)

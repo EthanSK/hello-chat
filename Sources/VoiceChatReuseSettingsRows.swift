@@ -7,7 +7,7 @@ struct VoiceChatReuseSettingsRows: View {
     @Binding var pinnedOnly: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-        Toggle("Use existing Voice chat", isOn: $enabled)
+        Toggle("Use existing Voice chat (experimental)", isOn: $enabled)
             .accessibilityIdentifier("reuseLastCreatedVoiceChat")
             .help("Open Voice in the last Voice chat H Chat created instead of a new chat.")
         HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -23,6 +23,32 @@ struct VoiceChatReuseSettingsRows: View {
         }.padding(.leading, 16)
         Text("Uses the last Voice chat H Chat created. If it’s unavailable, H Chat opens a new chat.")
             .foregroundStyle(.secondary)
+        }
+    }
+}
+
+// Ethan wants active experiments visible on Home. Read the existing choices directly;
+// the nested pin condition is not an active experiment while reuse is off. — GPT-6.1 Sol
+struct VoiceChatReuseExperimentBanner: View {
+    @AppStorage(VoiceChatReuseSettings.enabledKey) private var enabled = VoiceChatReuseSettings.enabledDefault
+    @AppStorage(VoiceChatReuseSettings.pinnedOnlyKey) private var pinnedOnly = VoiceChatReuseSettings.pinnedOnlyDefault
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        if enabled {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Experimental features enabled", systemImage: "flask")
+                    .font(.headline)
+                Text("Existing Voice chat opening")
+                if pinnedOnly { Text("Only if still pinned") }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(Color.orange.opacity(contrast == .increased ? 0.24 : 0.12),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(contrast == .increased ? 0.45 : 0.16)))
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("voiceExperimentsBanner")
         }
     }
 }
