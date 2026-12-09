@@ -772,6 +772,7 @@ struct MainView: View {
                     }
                 }
                 Section("Settings") {
+                    CommandVerificationRow(verification: model.commandVerification)
                     Toggle(isOn: Binding(get: { model.listeningToggleOn }, set: { _ in model.toggle() })) {
                         HStack(spacing: 6) {
                             Text("Listening enabled")

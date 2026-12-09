@@ -215,13 +215,15 @@ import CoreAudio
         if commandRecognitionContext?() == nil { customSpeech = TimedCustomSpeech(); customGroup = nil }
     }
     private(set) var hasAlignedNativeWordTimes = false
+    private(set) var nativeCommandWordTimes: [CommandRecognitionContext.Span]?
     func deliverCommandText(_ text: String, aligned: [CommandRecognitionContext.Span], native: [CommandRecognitionContext.Span]?) {
         // An SDK timestamp may be a real point. The tracker's arrival fallbacks
         // have the same shape and must never authorize a cross-model join.
         // Establish SDK origin and lexical alignment here. The context validates
         // each original clock and checks ordering across the whole junction.
         hasAlignedNativeWordTimes = native?.map(\.word) == PhraseMatcher.words(text)
-        defer { hasAlignedNativeWordTimes = false }
+        nativeCommandWordTimes = hasAlignedNativeWordTimes ? native : nil
+        defer { hasAlignedNativeWordTimes = false; nativeCommandWordTimes = nil }
         onText?(text, aligned)
     }
     // REGRESSION F3-ORDER (R12; GPT-6.2 Astra r11): the built-in frame used to be delivered, and its

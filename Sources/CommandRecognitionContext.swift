@@ -51,6 +51,12 @@ struct CommandRecognitionContext {
     }
     private(set) var text = ""
     private(set) var spans: [Span] = []
+    // The verifier needs the provider's original clock values, before matcher quiet credits or
+    // host rebasing. Keep provenance with this same bounded context across lossless rollovers.
+    // Arrival-only tracker estimates are never promoted to native audio timestamps. — GPT-6.1 Sol
+    private(set) var nativeWordTimings: [(span: Span, clock: UUID)?] = []
+    private var frozenWordTimings: [(span: Span, clock: UUID)?] = []
+    private var nativeClock = UUID()
     private(set) var prefixCount = 0
     private(set) var needsFreshWords = false
     private var frozenText = ""
@@ -581,6 +587,7 @@ struct CommandRecognitionContext {
         let suffix = retainedRaw ?? Self.suffix(text, startingAt: trim)
         frozenText = retainedEnd == previousWords ? suffix : Self.prefix(suffix, wordCount: retainedEnd - trim)
         frozenSpans = Array(spans[trim..<retainedEnd])
+        frozenWordTimings = Array(nativeWordTimings[trim..<retainedEnd])
         frozenHostEnds = Array(hostWordEnds[trim..<retainedEnd])
         frozenPointWords = Set(nativePointWords.filter { $0 >= trim && $0 < retainedEnd }.map { $0 - trim })
         guard !frozenSpans.isEmpty, (trim..<retainedEnd).allSatisfy(hasMeasuredTiming),
@@ -612,6 +619,8 @@ struct CommandRecognitionContext {
         if !needsFreshWords { resumedBeforeWords = false }
         if trim > 0 { customGroup = UUID() }
         text = frozenText; spans = frozenSpans; hostWordEnds = frozenHostEnds; nativePointWords = frozenPointWords
+        nativeWordTimings = frozenWordTimings
+        nativeClock = UUID()
         // A second lossless rotation can precede the first new words. Keep the
         // original physical endpoint, including words beyond an overlong title's retained prefix.
         if !needsFreshWords { previousLastHost = last.end + credit }
@@ -627,7 +636,7 @@ struct CommandRecognitionContext {
     // Ordinary revisions replace the new suffix. Until it arrives, no action can
     // be admitted from frozen old words alone. Return false if continuity failed.
     mutating func update(_ raw: String, timings: [Span], capturedAt: Double?, inputTime: Double?, nativePoints: Bool = false,
-                         forms: [Form]? = nil) -> Bool {
+                         forms: [Form]? = nil, nativeTimings: [Span]? = nil) -> Bool {
         anchorClock(capturedAt: capturedAt, inputTime: inputTime)
         let fresh = Self.softLines(raw), words = PhraseMatcher.words(fresh)
         var kept = true
@@ -701,6 +710,11 @@ struct CommandRecognitionContext {
         text = joined
         prefixCount = frozenSpans.count
         spans = frozenSpans + freshSpans
+        let original = nativeTimings?.map(\.word) == words ? nativeTimings : nil
+        nativeWordTimings = frozenWordTimings + freshSpans.indices.map { index in
+            guard let original, original.indices.contains(index), Self.measured(original[index], nativePoint: true) else { return nil }
+            return (original[index], nativeClock)
+        }
         nativePointWords = frozenPointWords
         if nativePoints, timings.map(\.word) == words {
             nativePointWords.formUnion(timings.indices.filter { timings[$0].start == timings[$0].end && Self.measured(timings[$0], nativePoint: true) }.map { prefixCount + $0 })
