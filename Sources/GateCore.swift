@@ -492,6 +492,14 @@ struct HomeCommand: Identifiable, Equatable {
     let id: String
     let slots: [PhraseSlot]
     var title: String { slots.first?.settingsTitle ?? "Switch audio" }
+    // Registered wake words can look like a greeting, and a speaker name is not an action verb.
+    // Give the intent verifier the existing owner's meaning, never an executable or a second
+    // phrase list. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    var verificationMeaning: String {
+        if id == PhraseSlot.wakePhrase.rawValue { return "Start or bring back a Codex Voice conversation using the configured wake phrase." }
+        if id == Self.speakerOutput.id { return "Switch this Mac's audio output to the speaker named in the candidate." }
+        return title
+    }
     // Captions show saved phrases in order, even when the first repeats the fixed title.
     // Spellings stay in their own editor; this is not a second matching rule. — GPT-6.1 Sol
     func phrases(in configuration: PhraseConfiguration) -> [String] {

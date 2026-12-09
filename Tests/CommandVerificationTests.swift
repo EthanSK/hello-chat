@@ -19,7 +19,8 @@ import Foundation
         let tokens = ["the", "film", "is", "playing", "pause", "video", "i", "need", "a", "minute"]
         let words = tokens.enumerated().map { CommandVerificationInput.Word(text: $0.element,
             start: Double($0.offset) * 0.3, end: Double($0.offset) * 0.3 + 0.2, clock: "injected-native-clock") }
-        let input = CommandVerificationInput.make(command: "pauseVideoPhrase", text: text, range: 4..<6, native: words, context: context)!
+        let input = CommandVerificationInput.make(command: "pauseVideoPhrase", text: text, range: 4..<6, native: words, context: context,
+            meaning: "Pause the browser video")!
         check(input.candidate == "Pause video", "Candidate keeps exact recognized text")
         check(input.transcript == text, "Available surrounding sentences stay intact")
         check(input.words == words, "Real supplied fractional timestamps stay byte-value exact")
@@ -72,6 +73,7 @@ import Foundation
         check(parts[0]["type"] as? String == "input_json", "Candidate/context/timestamps are sent as JSON")
         let evidence = parts[0]["data"] as! [String: Any]
         check(evidence["candidate"] as? String == "Pause video" && evidence["transcript"] as? String == text, "HTTP path carries the real candidate and context")
+        check(evidence["commandMeaning"] as? String == "Pause the browser video", "Verifier receives the registered action's meaning alongside its opaque identifier")
         check(!String(describing: verifier.snapshot).contains("sk-inert"), "MCP status never exports credentials")
         verifier.enabled = false
         check(!verifier.requiresVerification && verifier.revision != revision, "Off is explicit and invalidates old authorization")

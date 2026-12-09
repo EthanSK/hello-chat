@@ -1081,7 +1081,7 @@ extension GateModel {
                         .init(text: commandContext.spans[index].word, start: timed?.span.start, end: timed?.span.end,
                               clock: timed?.clock.uuidString.lowercased())
                     },
-                    context: transcriptBatchID) : nil
+                    context: transcriptBatchID, meaning: HomeCommand.forAction(action)?.verificationMeaning) : nil
                 let verificationPrefix = commandContext.text
                 let verificationDocument = transcriptBatchID
                 let verificationSession = receiptSession
@@ -1154,7 +1154,8 @@ extension GateModel {
                         do {
                             let result = try await self.commandVerification.verify(verificationInput, timeout: timeout)
                             Diagnostics.shared.record("command.verification", numbers: ["duration_ms": (Diagnostics.now - started) * 1000,
-                                "input_tokens": Double(result.inputTokens), "cached_tokens": Double(result.cachedTokens)],
+                                "input_tokens": Double(result.inputTokens), "cached_tokens": Double(result.cachedTokens),
+                                "probability": result.probability],
                                 info: ["action": action, "intended": String(result.intended)])
                             guard current() else { refuse(.verificationChanged); return }
                             guard self.repetitions.shouldRun(step) else { refuse(.admissionExpired); return }

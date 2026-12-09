@@ -23,6 +23,20 @@ struct CodexWindowWidth {
             display = arguments.count == 3 ? arguments[2].uppercased() : ""
         }
     }
+    // Ethan's personal “Codex standard” restores all four captured values. The saved custom
+    // command owns those arguments; no factory preset or second geometry store is added. — GPT-6.1 Sol
+    struct FrameCommand {
+        let frame: CGRect
+        let display: String
+        init?(arguments: [String]) {
+            guard arguments.count == 5, let x = Double(arguments[0]), let y = Double(arguments[1]),
+                  let width = Double(arguments[2]), let height = Double(arguments[3]),
+                  [x, y, width, height].allSatisfy(\.isFinite), width > 0, height > 0,
+                  let display = UUID(uuidString: arguments[4]) else { return nil }
+            frame = CGRect(x: x, y: y, width: width, height: height)
+            self.display = display.uuidString
+        }
+    }
     struct Target: Equatable {
         let pid: pid_t
         let window: CGWindowID
@@ -92,13 +106,27 @@ struct CodexWindowWidth {
     // Revalidate the same native window and physical-input generation before each write.
     // Once a write is uncertain, stop; never retry against a replacement or another window. — GPT-6.1 Sol
     func perform(fraction: Double, dimension: Dimension = .width) -> Outcome {
+        perform(requestedFrame: { Self.frame(fraction: fraction, target: $0, dimension: dimension) })
+    }
+
+    func perform(frame: CGRect) -> Outcome {
+        perform(requestedFrame: { target in
+            guard [frame.minX, frame.minY, frame.width, frame.height].allSatisfy(\.isFinite),
+                  frame.width > 0, frame.height > 0,
+                  frame.minX >= target.usable.minX, frame.minY >= target.usable.minY,
+                  frame.maxX <= target.usable.maxX, frame.maxY <= target.usable.maxY else { return nil }
+            return frame
+        })
+    }
+
+    private func perform(requestedFrame: (Target) -> CGRect?) -> Outcome {
         let e = environment
         // Ethan's 4 December Tall refusal logged no stage, so its guard couldn't be named.
         // Report which early check refused, with Native's reason (such as physical-input) when
         // known. Logging only; the same checks still refuse. Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
         guard e.permitted() else { e.report("ineligible-before-read", nil); return .unavailable }
         guard let before = e.read() else { e.report("read-unavailable", nil); return .unavailable }
-        guard let requested = Self.frame(fraction: fraction, target: before, dimension: dimension) else {
+        guard let requested = requestedFrame(before) else {
             e.report("frame-unavailable", before); return .unavailable
         }
         if Self.close(before.frame, requested) {

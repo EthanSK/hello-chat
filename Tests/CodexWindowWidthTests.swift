@@ -14,6 +14,31 @@ import CoreGraphics
         .init(pid: pid, window: window, display: "fixture-display", usable: usable, frame: frame, interaction: input)
     }
     static func main() {
+        let displayID = "7294E0B1-6F88-4D73-A458-2F19B1798130"
+        let absolute = CodexWindowWidth.FrameCommand(arguments: ["1542", "76", "1875", "1229", displayID])
+        check(absolute?.frame == CGRect(x: 1542, y: 76, width: 1875, height: 1229)
+            && absolute?.display == displayID, "Standard preset retains position, width, height and exact display")
+        for arguments in [["0", "0", "100", "200"], ["0", "0", "0", "200", displayID],
+                          ["0", "0", "100", "-1", displayID], ["nan", "0", "100", "200", displayID],
+                          ["0", "0", "100", "200", "unknown"]] {
+            check(CodexWindowWidth.FrameCommand(arguments: arguments) == nil, "Malformed standard preset refuses before a window read")
+        }
+        do {
+            var observed = target(), writes: [String] = []
+            let plan = CGRect(x: 1300, y: 120, width: 1700, height: 1000)
+            let standard = CodexWindowWidth(environment: .init(read: { observed }, resize: { size in
+                writes.append("size"); observed = target(frame: CGRect(origin: observed.frame.origin, size: size)); return true
+            }, position: { point in
+                writes.append("position"); observed = target(frame: CGRect(origin: point, size: observed.frame.size)); return true
+            }))
+            check(standard.perform(frame: plan) == .confirmed && observed.frame == plan,
+                  "Standard restores both dimensions and position through the existing guarded controller")
+            check(writes == ["size", "position"], "Each native setter runs once")
+            check(standard.perform(frame: plan) == .unchanged && writes.count == 2,
+                  "Repeated standard at the saved frame is a verified no-op")
+            check(standard.perform(frame: CGRect(x: 3500, y: 120, width: 1700, height: 1000)) == .unavailable
+                  && writes.count == 2, "A saved frame outside the bound display never moves another window")
+        }
         check(CodexWindowWidth.PhysicalInput(buttonsDown: [false, false], modifiers: [[], .maskAlphaShift]).isClear,
               "No held input and persistent Caps Lock permit the operation")
         for index in 0..<6 {

@@ -30,6 +30,50 @@ import Darwin
         // A stdio MCP server over the same mailbox. Like the CLI above, it never starts H Chat,
         // listening, a window or a call; it only reaches an already running desktop. — Claude Opus 5.5
         if arguments == ["--mcp"] { exit(HChatMCP.command()) }
+        // A classifier regression uses the signed app's existing credential owner. This role
+        // never constructs GateModel, listens, shows UI or enters an action handler. Real audio
+        // timestamps cannot be manufactured by this explicitly text-only check. — GPT-6.1 Sol
+        if arguments.first == "--check-command-verification" {
+            guard arguments.count == 2,
+                  let attributes = try? FileManager.default.attributesOfItem(atPath: arguments[1]),
+                  attributes[.type] as? FileAttributeType == .typeRegular,
+                  let size = attributes[.size] as? NSNumber, size.intValue <= 32768,
+                  let bytes = try? Data(contentsOf: URL(fileURLWithPath: arguments[1])), bytes.count <= 32768,
+                  var input = try? JSONDecoder().decode(CommandVerificationInput.self, from: bytes),
+                  input.timestampSource == "configuration_test_no_audio", input.words.isEmpty,
+                  let command = HomeCommand.forAction(input.command) else {
+                print("invalid-verification-sample"); exit(2)
+            }
+            input.commandMeaning = command.verificationMeaning
+            Task { @MainActor in
+                do {
+                    let result = try await CommandVerification().verify(input, timeout: 5)
+                    let report: [String: Any] = ["intended": result.intended, "probability": result.probability,
+                        "inputTokens": result.inputTokens, "maximumInputCostUSD": result.maximumInputCostUSD,
+                        "commandRan": false]
+                    print(String(decoding: try JSONSerialization.data(withJSONObject: report, options: .sortedKeys), as: UTF8.self))
+                    exit(0)
+                } catch {
+                    print("verification-failed:" + ((error as? CommandVerificationClient.Failure)?.diagnosticCode ?? "credential_unavailable"))
+                    exit(1)
+                }
+            }
+            dispatchMain()
+        }
+        if arguments.first == "--codex-window-frame" {
+            guard let command = CodexWindowWidth.FrameCommand(arguments: Array(arguments.dropFirst())) else {
+                print("invalid-window-frame"); exit(2)
+            }
+            let screens = MainActor.assumeIsolated { CodexWindowWidth.screens() }
+            guard let native = CodexWindowWidth.Native(display: command.display, screens: screens) else {
+                print("window-unavailable"); exit(1)
+            }
+            let outcome = CodexWindowWidth(environment: native.environment).perform(frame: command.frame)
+            Diagnostics.shared.record("custom.window_frame", info: ["result": outcome.rawValue])
+            Diagnostics.shared.flush()
+            print(outcome.rawValue)
+            exit(outcome == .confirmed || outcome == .unchanged ? 0 : 1)
+        }
         if arguments.first == "--codex-window-size" {
             guard let command = CodexWindowWidth.Command(arguments: Array(arguments.dropFirst())) else {
                 print("invalid-window-size"); exit(2)
