@@ -396,7 +396,7 @@ import XCTest
         XCTAssertEqual(effects.tabZoom.sets.count, 0)
         XCTAssertEqual(effects.cues, [])
         XCTAssertEqual(model.commandOutcomeHighlights.map(\.range), [0..<2], "Only the actual trigger is marked as skipped")
-        XCTAssertTrue(model.lastCommandMessage.contains("outside 25% to 500%"))
+        XCTAssertTrue(try XCTUnwrap(model.lastCommandMessage).contains("outside 25% to 500%"))
         await model.notificationReplies.shutdown()
     }
 
