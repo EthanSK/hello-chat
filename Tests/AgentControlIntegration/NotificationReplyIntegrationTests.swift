@@ -8,6 +8,39 @@ import SwiftUI
 @testable import HelloChat
 
 @MainActor final class NotificationReplyIntegrationTests: XCTestCase {
+    func testPanelDismissStopsOnlyItsNotificationWithoutSpokenCueOrReply() async throws {
+        for activeVoice in [false, true] {
+            let f = try fixture(), m = f.coordinator, event = UUID()
+            m.currentReadiness = { activeVoice ? .voiceActive : .ready }
+            m.currentDismissalReadiness = { .ready }
+            var cues: [NotificationReplyControl] = []
+            let hud = NotificationReplyHUD(showsWindows: false)
+            hud.onDismiss = { m.dismiss(event: $0) }
+            m.showPresentation = { hud.show($0) }
+            m.acceptedControl = { control, _ in cues.append(control) }
+            m.openOrigin = { _, _ in XCTFail("Dismissal cannot navigate or control Voice"); return false }
+            _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "Silent owned notification fixture.", manualFinish: true, stopSpeaking: true)
+            f.clock.time = 100.1
+            _ = try m.audioStarted(event: event, instance: m.instance, uptime: 100.1, wall: f.clock.wallBase + 100.1)
+            m.dismiss(event: UUID())
+            XCTAssertEqual(try m.status(event: event, instance: m.instance)["phase"] as? String, "announcing", "A different panel event cannot stop this speaker")
+            hud.dismissCurrent()
+            let stopped = try m.status(event: event, instance: m.instance)
+            XCTAssertEqual(stopped["phase"] as? String, "cancelled")
+            XCTAssertEqual(stopped["reason"] as? String, "user-stop-speaking")
+            XCTAssertEqual(stopped["stopSpeaking"] as? Bool, true)
+            XCTAssertEqual(stopped["releaseRequested"] as? Bool, true)
+            XCTAssertTrue(hud.panels.isEmpty)
+            XCTAssertTrue(cues.isEmpty, "A Dismiss click is not a recognized spoken command")
+            let cleanup = try m.cancel(event: event, instance: m.instance, reason: "native-cleanup")
+            XCTAssertEqual(cleanup["reason"] as? String, "user-stop-speaking")
+            m.dismiss(event: event)
+            XCTAssertEqual(f.calls.count, 0)
+            XCTAssertTrue(cues.isEmpty)
+            await m.shutdown()
+        }
+    }
     // A real verified download must wait through a reply's held media lease,
     // then switch on its completion publication, without a polling delay.
     // Only one-byte fixture assets are installed; listening stays off. — GPT-6.1 Sol

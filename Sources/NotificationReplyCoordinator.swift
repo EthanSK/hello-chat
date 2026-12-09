@@ -564,7 +564,14 @@ import Foundation
         if presentedOriginEvent == event { presentedOriginEvent = nil }
         if shown == event { shown = nil; showPresentation?(nil) }
         // Hiding cannot retract a queue already in flight; the eventual receipt remains authoritative. — GPT-6.1 Sol
-        if session.core.interceptsSpeech { cancelSession(session, reason: "user-dismissed") }
+        if session.core.interceptsSpeech {
+            var reason = "user-dismissed"
+            if deliveryTasks[event] == nil, session.relay?.sendClaimed != true {
+                session.core.dismiss()
+                reason = session.core.reason
+            }
+            cancelSession(session, reason: reason)
+        }
     }
     // Explicit Open chat only: no draft, reply, cancellation or automatic-send
     // state changes. Revalidate the exact current Codex owner at the click and

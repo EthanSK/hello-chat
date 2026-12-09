@@ -68,6 +68,9 @@ announcing it cancels unsent with `user-stop-speaking`, preserving the negotiate
 request and immediately dismissing that event's floating panel. In waiting/composing, including an
 already typed draft when the existing listener still runs, the same control uses ordinary
 `user-dismissed` cancellation. Completed audio cannot manufacture a stopped-child proof.
+The Shut up button beside Open chat and the floating panel's Dismiss control use the same exact-event speech-stop request while
+its negotiated notification is speaking. It hides the panel immediately, never creates a spoken
+command cue, and leaves Codex Voice untouched. After speech ends, it only dismisses the unsent reply.
 Partial recognition requests the existing native final without a post-command quiet wait.
 Complete configured forms are literal within the owned timed recognition, including surrounding
 speech. Revised-away, discontinuous, stale and future words remain ineligible. Stored notification text cannot identify who spoke a timed command and does not veto a configured form.

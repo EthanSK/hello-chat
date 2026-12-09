@@ -331,6 +331,15 @@ struct NotificationReplyControlEditor: View {
         dismissedEvent = event; presentation = nil; kept = nil; hideTask?.cancel(); hideTask = nil
         refresh(); onDismiss?(event)
     }
+    // Dismiss and Shut up belong to their rendered notification, never a replacement.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    func dismissAction(for value: NotificationReplyCoordinator.Presentation) -> () -> Void {
+        let event = value.event
+        return { [weak self] in
+            guard let self, self.presentation?.event == event else { return }
+            self.dismissCurrent()
+        }
+    }
     /// Hides at once without blocking that event's later updates: preview Hide, close and expiry. — Claude Opus 5.5
     func clear() {
         hideTask?.cancel(); hideTask = nil; presentation = nil; kept = nil
@@ -506,7 +515,7 @@ struct NotificationReplyControlEditor: View {
                 max(46, textHeight(presentation.replyText, size: 14, limit: .greatestFiniteMagnitude, inset: 60) + 12))
             let view = AnyView(NotificationReplyHUDContent(presentation: presentation, isPreview: isPreview,
                 referenceHeight: textHeight(presentation.spokenText, size: 13, limit: referenceLimit),
-                replyHeight: textHeight(presentation.replyText, size: 14, limit: textBudget - referenceLimit), dismiss: { [weak self] in self?.dismissCurrent() },
+                replyHeight: textHeight(presentation.replyText, size: 14, limit: textBudget - referenceLimit), dismiss: dismissAction(for: presentation),
                 editorHeight: editorHeight,
                 beginTyping: { [weak self] in self?.beginTyping(on: id) },
                 typedTextChanged: { [weak self] in self?.typedTextChanged($0) },
@@ -982,6 +991,11 @@ struct NotificationReplyHUDContent: View {
                         Button("Open chat") { openChat?() }
                             .accessibilityIdentifier("notificationReplyOpenChat")
                             .help("Open this notification’s Codex chat.")
+                        if let dismiss {
+                            Button(NotificationReplyCore.Commands.stopSpeakingPhrase, action: dismiss)
+                                .accessibilityIdentifier("notificationReplyShutUp")
+                                .help(NotificationReplyControl.stop.help(commandSeconds: 0))
+                        }
                     }
                     Spacer(minLength: 0)
                     if editing {

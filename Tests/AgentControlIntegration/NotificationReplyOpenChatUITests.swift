@@ -24,6 +24,25 @@ import XCTest
         defer { hud.clear(); defaults.removePersistentDomain(forName: suite) }
         try body(hud)
     }
+    func testDismissAndShutUpKeepTheRenderedEventWhenThePanelChanges() throws {
+        try withHUD { hud in
+            var dismissed: [UUID] = []
+            hud.onDismiss = { dismissed.append($0) }
+            let old = value(phase: .announcing), current = value(phase: .announcing)
+            hud.show(old)
+            let oldAction = hud.dismissAction(for: old)
+            hud.show(current)
+            oldAction()
+            XCTAssertEqual(hud.presentation?.event, current.event)
+            XCTAssertTrue(dismissed.isEmpty, "An old Shut up button cannot stop the replacement notification")
+            hud.dismissAction(for: current)()
+            XCTAssertEqual(dismissed, [current.event])
+            XCTAssertNil(hud.presentation)
+            XCTAssertTrue(hud.panels.isEmpty)
+            hud.dismissAction(for: current)()
+            XCTAssertEqual(dismissed, [current.event], "Repeated button callbacks stay once-only")
+        }
+    }
     func testDefaultAndMissingHandlerDoNotOfferNavigation() throws {
         let plain = P(event: UUID(), phase: .delivered, reason: "", spokenText: reference)
         XCTAssertFalse(plain.canOpenChat)

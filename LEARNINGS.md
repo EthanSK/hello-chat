@@ -1023,6 +1023,8 @@ Decisions needs the recognizer's original word times, not the command matcher's 
 
 A keyboard draft does not depend on continuous room-speech recognition. Bound the existing typed-mode dismissal context to the longest control phrase plus one context word while preserving native indices and pending revisions. Long ordinary speech must not cancel the draft. Malformed timing or a changed stable room word retires uncertain control proof and refuses its old words; it preserves typed text and permits a genuinely fresh confirmed Stop. Real owner, desktop, Voice and source guards still cancel as before. Test both long-context and invalid-recognition regressions at the actual coordinator as well as the pure Core.
 
+An explicit panel Dismiss must stop that event's negotiated, currently announcing speaker as well as hide its UI. Keep this native stop request separate from accepted spoken controls, so a click creates neither a phrase cue nor a Reply. Preserve the request through native cleanup, but keep completed audio, generic cancellation and an already-claimed send separate; never cancel an in-flight delivery before its authoritative receipt. Found and fixed by GPT-6.1 Sol.
+
 
 ## 9 December 2026 — Zoom occurrence ownership and local-update readback
 

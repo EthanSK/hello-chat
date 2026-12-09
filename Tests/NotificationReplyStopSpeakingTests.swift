@@ -28,6 +28,22 @@ import Foundation
         check(core.reason != "user-stop-speaking" && !core.canDispatch, name)
     }
     static func main() {
+        var dismissed = announcing()
+        dismissed.dismiss()
+        check(dismissed.reason == "user-stop-speaking" && dismissed.phase == .cancelled, "Panel dismissal stops its negotiated current announcement")
+        check(dismissed.acceptedControls.isEmpty && !dismissed.canDispatch, "A click manufactures neither a spoken cue nor a reply")
+        dismissed.cancel("client-cancelled", unavailable: true)
+        dismissed.audioEnded(at: 12, completed: false, now: 12)
+        dismissed.dismiss()
+        check(dismissed.reason == "user-stop-speaking", "Cleanup and repeated dismissal retain the exact native stop request")
+        for ended in [false, true] {
+            var value = announcing(ended)
+            if ended { value.audioEnded(at: 10.5, completed: true, now: 10.5) }
+            value.dismiss()
+            check(value.reason == "user-dismissed" && value.acceptedControls.isEmpty, "Legacy or completed audio never fabricates a stopped child")
+        }
+        var typed = typing(); typed.dismiss()
+        check(typed.reason == "user-dismissed" && typed.draftText.isEmpty && !typed.canDispatch, "A panel click discards its unsent typed draft")
         navigationChecks()
         let command = recognition("Shut up", [11, 11.2])
         var core = announcing(); core.observe(command, now: 11.4)

@@ -163,6 +163,9 @@ struct NotificationReplyCore {
     // Only genuinely accepted controls enter this finite set. Guard/API cancellation and
     // partial recognition must not manufacture a command cue. — GPT-6.1 Sol
     private(set) var acceptedControls: Set<NotificationReplyControl> = []
+    // A panel dismissal can stop its own speaker without inventing a spoken control/cue.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    private var hasRequestedSpeechStop = false
     private(set) var openChatDeadlines: [Double] = []
     var openChatRequests: Int { openChatDeadlines.count }
     private var openedChatThrough = -Double.infinity
@@ -403,10 +406,17 @@ struct NotificationReplyCore {
         // its native owner consumes it. Generic client/owner cleanup must not erase
         // this exact stop request; ordinary cancellation behavior stays unchanged.
         // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-        guard !(phase == .cancelled && reason == "user-stop-speaking" && acceptedControls.contains(.stop)) else { return }
+        guard !(phase == .cancelled && reason == "user-stop-speaking" && hasRequestedSpeechStop) else { return }
         guard phase != .queued && phase != .delivered else { return }
         phase = unavailable ? .unavailable : .cancelled
         reason = value; body = nil; retireRecognition()
+    }
+    mutating func dismiss() {
+        guard interceptsSpeech else { return }
+        // Ethan's Dismiss click stops only this negotiated, currently speaking notification.
+        // Completed/legacy audio keeps ordinary unsent cancellation, never a stopped-child claim. — GPT-6.1 Sol
+        hasRequestedSpeechStop = phase == .announcing && stopSpeaking
+        cancel(hasRequestedSpeechStop ? "user-stop-speaking" : "user-dismissed")
     }
     mutating func queued() {
         guard canDispatch else { return }
@@ -682,7 +692,7 @@ struct NotificationReplyCore {
     }
     private mutating func stopSpeakingCommand() {
         acceptedControls.insert(.stop)
-        cancel(phase == .announcing ? "user-stop-speaking" : "user-dismissed")
+        dismiss()
     }
     private mutating func finishReply(at end: Position) {
         let text = renderBody(endingAt: end)
