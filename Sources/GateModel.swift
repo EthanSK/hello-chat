@@ -1733,6 +1733,9 @@ extension GateModel {
     private var showTranscriptionDetector = StandaloneWake()
     private var notificationChatDetector = StandaloneWake()
     private var notificationChatPatterns: [PhrasePattern] {
+        notificationReplies.presentedChatEvent == nil ? [] : configuredNotificationChatPatterns
+    }
+    private var configuredNotificationChatPatterns: [PhrasePattern] {
         guard notificationReplies.settings.enabled else { return [] }
         return notificationReplies.commandForms().openChatForms.filter { words in
             !customLiteralPhrases.contains { PhraseMatcher.words($0) == words }
@@ -4066,7 +4069,7 @@ extension GateModel {
             patterns(for: slot).map { ($0, slot.takesSpokenArgument, false, [.switchAppPhrase, .openAppPhrase, .showChatPhrase].contains(slot),
                                       ValueArgumentContinuation.predicate(for: slot)) }
         } + (activeSpeakerCommands + activeSwitchInputCommands).map { ($0.pattern, false, true, false, nil as ((ArraySlice<String>) -> Bool)?) }
-        continuationForms = notificationChatPatterns.map { .init(words: PhraseMatcher.words($0.text), takesArgument: false, owner: $0.ownerKey) } + commands.flatMap { pattern, takesArgument, preservesDevicePause, ownsArgument, argument in
+        continuationForms = configuredNotificationChatPatterns.map { .init(words: PhraseMatcher.words($0.text), takesArgument: false, owner: $0.ownerKey) } + commands.flatMap { pattern, takesArgument, preservesDevicePause, ownsArgument, argument in
             let spellings = PhraseMatcher.knownSpellings(for: pattern.text, similar: pattern.similar, ending: pattern.ending,
                 dictionaries: pattern.dictionaries)
             let saved = pattern.similar ? pattern.dictionaries[PhraseList.key(pattern.text)] ?? [] : []

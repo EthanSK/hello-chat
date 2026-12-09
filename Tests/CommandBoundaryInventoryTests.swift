@@ -51,10 +51,29 @@ import Foundation
         precondition(missing == 0, "Missing \(missing) of \(checked) configured fixed-prefix witnesses")
         print("Common recognition context preserved all \(checked) split fixed-prefix witnesses.")
         checkNaturalPauses()
+        checkNativeVerificationProvenance()
         #endif
     }
 
     #if !ORIGINAL_SOURCE
+    static func checkNativeVerificationProvenance() {
+        var context = CommandRecognitionContext()
+        let left: [CommandRecognitionContext.Span] = [("pause", 0.125, 0.25)]
+        let right: [CommandRecognitionContext.Span] = [("video", 0.01, 0.15)]
+        _ = context.update("Pause", timings: left, capturedAt: 100, inputTime: 0.5, nativeTimings: left)
+        precondition(context.nativeWordTimings[0]?.span.start == 0.125)
+        let clock = context.nativeWordTimings[0]?.clock
+        precondition(context.boundary(rollover: true, quiet: nil, forms: [.init(words: ["pause", "video"], takesArgument: false)]))
+        _ = context.update("video", timings: right, capturedAt: 100.4, inputTime: 0.2, nativeTimings: right)
+        precondition(context.nativeWordTimings.count == 2 && context.nativeWordTimings[0]?.span.start == 0.125)
+        precondition(context.nativeWordTimings[1]?.span.start == 0.01 && context.nativeWordTimings[1]?.clock != clock)
+        precondition(context.spans[1].start != 0.01, "Matcher rebasing must not replace the provider's original time")
+        var estimated = CommandRecognitionContext()
+        _ = estimated.update("Pause video", timings: left + right, capturedAt: 100, inputTime: 0.5)
+        precondition(estimated.nativeWordTimings.count == 2 && estimated.nativeWordTimings.allSatisfy { $0 == nil })
+        print("Exact native verification provenance: rollover clocks preserved; tracker estimates stay unavailable.")
+    }
+
     static func checkNaturalPauses() {
         var checked = 0
         for slot in PhraseSlot.allCases where !slot.isRetiredWindowPreset {
