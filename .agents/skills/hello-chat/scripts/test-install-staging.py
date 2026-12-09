@@ -174,6 +174,73 @@ class InstallTransactionTests(unittest.TestCase):
         self.staging.mkdir()
         return self.staging
 
+    def verify_running(self, verify=lambda app: None):
+        installer.verify_running_transaction(self.installed, verify, transaction_record=self.record,
+                                             applications_roots=(self.root / "Applications",))
+
+    def test_late_verification_keeps_placed_candidate_and_journal_inode(self):
+        self.interrupt("placed")
+        identity = self.record.stat().st_ino
+        def verify(app):
+            self.assertEqual((app / "version").read_text(), "new")
+            self.assertTrue((self.work / "outgoing.app").is_dir())
+            self.events.append("verified")
+        self.verify_running(verify)
+        self.assertEqual(self.events, ["verified"])
+        self.assertEqual(self.record.stat().st_ino, identity)
+        self.assertEqual(json.loads(self.record.read_text()), {})
+        self.assertFalse(self.staging.exists())
+        self.assertEqual((self.installed / "version").read_text(), "new")
+
+    def test_late_verification_failure_preserves_recovery(self):
+        self.interrupt("placed")
+        raw = self.record.read_bytes()
+        def refuse(app):
+            raise RuntimeError("settings changed")
+        with self.assertRaisesRegex(RuntimeError, "settings changed"):
+            self.verify_running(refuse)
+        self.assertEqual(self.record.read_bytes(), raw)
+        self.assertEqual((self.work / "outgoing.app/version").read_text(), "old")
+
+    def test_late_verification_refuses_unplaced_or_verified_record(self):
+        for phase in ("staged", "verified"):
+            with self.subTest(phase=phase):
+                self.interrupt(phase)
+                raw = self.record.read_bytes()
+                with self.assertRaises(RuntimeError):
+                    self.verify_running(lambda app: self.fail("must refuse before callback"))
+                self.assertEqual(self.record.read_bytes(), raw)
+                shutil.rmtree(self.staging)
+                self.record.unlink()
+                if phase == "staged":
+                    shutil.rmtree(self.installed)
+                    self.installed.mkdir()
+                    (self.installed / "version").write_text("old")
+
+    def test_late_verification_rechecks_identity_after_callback(self):
+        self.interrupt("placed")
+        raw = self.record.read_bytes()
+        def change(app):
+            app.rename(self.root / "moved.app")
+            app.mkdir()
+        with self.assertRaisesRegex(RuntimeError, "changed externally"):
+            self.verify_running(change)
+        self.assertEqual(self.record.read_bytes(), raw)
+        self.assertTrue((self.work / "outgoing.app").is_dir())
+
+    def test_late_verification_refuses_foreign_staged_copy(self):
+        self.interrupt("placed")
+        (self.work / self.installed.name).mkdir()
+        with self.assertRaises(RuntimeError):
+            self.verify_running(lambda app: self.fail("must refuse before callback"))
+
+    def test_late_verification_retains_exclusive_journal_lock(self):
+        self.interrupt("placed")
+        with self.record.open() as journal:
+            installer.fcntl.flock(journal, installer.fcntl.LOCK_EX | installer.fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                self.verify_running(lambda app: self.fail("must not verify concurrently"))
+
     def test_success_discards_outgoing_bundle_and_entire_staging_root(self):
         def verify(app):
             self.assertEqual((app / "version").read_text(), "new")

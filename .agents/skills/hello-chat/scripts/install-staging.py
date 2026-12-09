@@ -127,6 +127,60 @@ def install_transaction(
         save({})
 
 
+def verify_running_transaction(
+    installed: Path, verify_running: Callable[[Path], None], *, transaction_record: Path,
+    applications_roots: tuple[Path, ...] | None = None,
+) -> None:
+    """Finish a placed candidate after a caller verification error, without another app action."""
+    roots = applications_roots or (Path("/Applications"), Path.home() / "Applications")
+    parent = transaction_record.parent.lstat()
+    if transaction_record.parent.is_symlink() or parent.st_uid != os.getuid() or parent.st_mode & 0o077:
+        raise RuntimeError("Installer record parent must be private and owned")
+    # Open only the existing journal. Never invent an adoption record or unlock by replacing it.
+    descriptor = os.open(transaction_record, os.O_RDWR | os.O_NOFOLLOW)
+    with os.fdopen(descriptor, "r+") as journal:
+        metadata = os.fstat(journal.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
+            raise RuntimeError("Installer record must be a private owned regular file")
+        fcntl.flock(journal, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state = json.load(journal)
+        if (state.get("version") != 1 or state.get("installed") != str(installed.resolve())
+                or state.get("verified") is not False or state.get("incoming") is None
+                or state["incoming"] == state.get("before")):
+            raise RuntimeError("No placed unverified candidate owned by this transaction")
+
+        def require_placed() -> None:
+            current = transaction_record.lstat()
+            if (current.st_dev, current.st_ino) != (metadata.st_dev, metadata.st_ino):
+                raise RuntimeError("Installer journal changed externally")
+            root = Path(state["root"])
+            validate_staging_directory(root, installed, roots)
+            require_identity(root, state["root_identity"])
+            work = root / "HChat.noindex"
+            require_identity(work, state["work_identity"])
+            require_identity(installed, state["incoming"])
+            require_identity(work / installed.name, None)
+            require_identity(work / "outgoing.app", state["before"])
+
+        require_placed()
+        # The sole installer must rerun its complete already-running runtime/signature/settings/
+        # call/readiness verifier from the original baseline. A receipt or PID alone is not enough.
+        verify_running(installed)
+        require_placed()
+        state["verified"] = True
+        journal.seek(0)
+        json.dump(state, journal)
+        journal.truncate()
+        journal.flush()
+        os.fsync(journal.fileno())
+        clean_transaction(state, installed)
+        journal.seek(0)
+        json.dump({}, journal)
+        journal.truncate()
+        journal.flush()
+        os.fsync(journal.fileno())
+
+
 def reconcile_transaction(
     state: TransactionState, installed: Path, applications_roots: tuple[Path, ...],
     prepare_replacement: Callable[[], None], stop_failed_candidate: Callable[[], None],
