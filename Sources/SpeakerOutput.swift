@@ -183,6 +183,9 @@ enum BoundedCommand {
 // — Claude Opus 5.5
 enum SpeakerModeProvider: String, CaseIterable, Codable {
     case scarlettRelayV1
+    var bundleID: String {
+        switch self { case .scarlettRelayV1: return "com.ethansk.ScarlettEPOSRelay" }
+    }
     // User-facing product name of the relay app; it appears in results and the setting.
     var title: String {
         switch self { case .scarlettRelayV1: return "Scarlett to Headset Relay" }

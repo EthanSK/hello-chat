@@ -9,6 +9,17 @@ struct SystemOutputVolume {
         let id: AudioObjectID
         let uid: String
         let name: String
+        var relay: RelayRoute? = nil
+    }
+    // Freeze the real relay incarnation and source with the destination. Rechecking only the
+    // EPOS UID would miss a stopped/replaced Headset route. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    struct RelayRoute: Equatable {
+        let process: AudioObjectID
+        let pid: pid_t
+        let launchedAt: Double
+        let sourceID: AudioObjectID
+        let sourceUID: String
+        let sourceName: String
     }
     struct Control: Equatable {
         let selector: AudioObjectPropertySelector
@@ -26,8 +37,10 @@ struct SystemOutputVolume {
         var wrote = false
         var adjustable: Bool { percent != nil }
     }
+    // Unavailable relay proof is distinct from a changed device so feedback cannot invent a
+    // route change. Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
     enum Failure: Error {
-        case invalidValue, noOutput, outputChanged, unsupported(String), invalidRead, read(OSStatus), write(OSStatus), unconfirmed
+        case invalidValue, noOutput, outputChanged, relayUnavailable, unsupported(String), invalidRead, read(OSStatus), write(OSStatus), unconfirmed
     }
     struct OperationFailure: Error {
         let underlying: Error
@@ -118,7 +131,7 @@ extension SystemOutputVolume.Hardware {
         let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id)
         guard status == noErr else { throw SystemOutputVolume.Failure.read(status) }
         guard id != kAudioObjectUnknown else { throw SystemOutputVolume.Failure.noOutput }
-        return try .init(id: id, uid: string(id, kAudioDevicePropertyDeviceUID), name: string(id, kAudioObjectPropertyName))
+        return try device(id)
     }, controls: { device in
         // Prefer the native main control. Some stereo devices expose only their preferred
         // channels; unsupported interfaces never receive simulated keypresses or route changes. — GPT-6.1 Sol
@@ -147,11 +160,17 @@ extension SystemOutputVolume.Hardware {
         var value = UInt32(0), size = UInt32(MemoryLayout<UInt32>.size)
         return AudioObjectGetPropertyData(device.id, &address, 0, nil, &size, &value) == noErr ? value != 0 : nil
     }, write: { device, control, requested in
+        guard try string(device.id, kAudioDevicePropertyDeviceUID) == device.uid else { throw SystemOutputVolume.Failure.outputChanged }
         var address = AudioObjectPropertyAddress(mSelector: control.selector, mScope: kAudioObjectPropertyScopeOutput, mElement: control.element)
         var value = requested
         let status = AudioObjectSetPropertyData(device.id, &address, 0, nil, UInt32(MemoryLayout<Float>.size), &value)
         guard status == noErr else { throw SystemOutputVolume.Failure.write(status) }
     })
+
+    static func device(_ id: AudioObjectID) throws -> SystemOutputVolume.Device {
+        guard id != kAudioObjectUnknown else { throw SystemOutputVolume.Failure.noOutput }
+        return try .init(id: id, uid: string(id, kAudioDevicePropertyDeviceUID), name: string(id, kAudioObjectPropertyName))
+    }
 
     private static func string(_ device: AudioObjectID, _ selector: AudioObjectPropertySelector) throws -> String {
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)

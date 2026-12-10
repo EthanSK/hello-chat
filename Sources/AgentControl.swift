@@ -299,17 +299,22 @@ import Foundation
             .init(.confirmed, try await model.spotifyVolume.setVolume(to: request.integer("value"), beforeWrite: request.checkExpiry))
         }
         add("output.volume.read") { _ in
-            let state = try await Task.detached { try SystemOutputVolume().read() }.value
+            let state = try await Task.detached { try CurrentOutputVolume.control().read() }.value
             return .init(.confirmed, ["output": state.device.name, "uid": state.device.uid,
                 "adjustable": state.adjustable, "percent": state.percent as Any? ?? NSNull(),
+                "viaRelay": state.device.relay != nil, "sourceOutput": state.device.relay?.sourceName ?? state.device.name,
                 "muted": state.muted as Any? ?? NSNull()])
         }
         add("output.volume", "action", ["value": .integer(0...100), "uid": .text]) { [model] request in
-            let device = try await Task.detached { try SystemOutputVolume().read().device }.value
+            let device = try await Task.detached { try CurrentOutputVolume.control().read().device }.value
             guard device.uid == request.string("uid") else { throw HControlFailure.unavailable("Output changed. Read the current output first.") }
             do {
-                let state = try await model.outputVolumeCommands.set(request.integer("value"), on: device, beforeWrite: request.checkExpiry)
-                return .init(.confirmed, ["output": device.name, "uid": device.uid, "percent": state.percent as Any? ?? NSNull()])
+                // The same request deadline still applies after native route reads, at the
+                // first needed write. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+                let state = try await model.outputVolumeCommands.set(request.integer("value"), on: device,
+                    beforeWrite: request.checkExpiry, beforeFirstWrite: { try request.checkExpiry() })
+                return .init(.confirmed, ["output": device.name, "uid": device.uid, "percent": state.percent as Any? ?? NSNull(),
+                    "viaRelay": device.relay != nil, "sourceOutput": device.relay?.sourceName ?? device.name])
             } catch let failure as SystemOutputVolume.OperationFailure {
                 if case SystemOutputVolume.Failure.unsupported(let name) = failure.underlying {
                     return .init(.unavailable, message: "\(name) has no adjustable software volume. Use its volume control.")

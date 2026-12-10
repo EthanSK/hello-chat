@@ -78,6 +78,8 @@ swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources
 "$build_dir/SystemOutputVolumeTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/SystemOutputVolume.swift Tests/SystemOutputVolumeDrainTests.swift -o "$build_dir/SystemOutputVolumeDrainTests" -framework CoreAudio -framework AudioToolbox
 "$build_dir/SystemOutputVolumeDrainTests"
+swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/SystemOutputVolume.swift Sources/PlaybackOutputVolume.swift Tests/PlaybackOutputVolumeTests.swift -o "$build_dir/PlaybackOutputVolumeTests" -framework CoreAudio -framework AudioToolbox -framework AppKit
+"$build_dir/PlaybackOutputVolumeTests"
 swiftc -swift-version 5 -parse-as-library Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/StandaloneWake.swift Sources/CommandEnding.swift Sources/CommandPlaybackEvidence.swift Sources/CommandTimingSettings.swift Sources/VolumeCommandGrammar.swift Sources/SpotifyVolumePhrase.swift Sources/SpotifyVolumeSession.swift Tests/VolumeCommandTests.swift -o "$build_dir/VolumeCommandTests"
 "$build_dir/VolumeCommandTests"
 # R9 typed value ownership and full-owner sign grammar (inert values only). — Claude Opus 5.5

@@ -588,7 +588,7 @@ extension GateModel {
         }
     }
     // The output heard at admission. Only an armed regression fixture replaces this read.
-    private var readOutputVolumeDevice: () throws -> SystemOutputVolume.Device = { try SystemOutputVolume().read().device }
+    private var readOutputVolumeDevice: () throws -> SystemOutputVolume.Device = { try CurrentOutputVolume.control().read().device }
     private var outputVolumeRequests: [UUID: SpokenOutputVolume] = [:]
     private final class SpokenYouTubeVolume {
         var value: VolumeAdjustment
@@ -600,7 +600,7 @@ extension GateModel {
     // `private(set) var` only so a constructor-armed device-value fixture can install its
     // fake-hardware writer before any command runs. Production keeps the native writer.
     // — Claude Opus 5.5
-    private(set) var outputVolumeCommands = SystemOutputVolumeCommands()
+    private(set) var outputVolumeCommands = SystemOutputVolumeCommands(control: CurrentOutputVolume.control())
     // The Mac-input selector's hardware. Native in the app; the same fixture injects fakes.
     // — Claude Opus 5.5
     private var inputSwitchHardware = SystemInputSwitch.Hardware.native
