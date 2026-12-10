@@ -39,6 +39,12 @@ enum SpeechModel: String, CaseIterable, Identifiable, Sendable {
     // capability. — GPT-6.1 Sol
     var supportsWordHints: Bool { self == .nemotron35Latin560 }
     var usesTimedCommandGrouping: Bool { self == .nemotron560 || self == .nemotron35Latin560 }
+    // NeuralSpeech.currentAudioTime reports these models' progress only through whole decoded
+    // chunks, on the same clock as their token times, so that progress can measure a command's
+    // trailing speech gap (CommandEnding.hasDecodedProgress). Apple's progress is audio fed to an
+    // asynchronous analyzer; Parakeet's overlapping-window timing was not verified for this.
+    // Both keep the measured-quiet requirement. — Claude Opus 5.5
+    var hasDecodedSpeechProgress: Bool { self == .nemotron560 || self == .nemotron35Latin560 }
     var detail: String {
         self == .appleLocal ? "On-device Apple speech. Neural Engine placement isn't exposed by Apple." : "Local Core ML · Neural Engine + CPU · GPU off"
     }

@@ -691,6 +691,10 @@ struct StandaloneWake {
         let previouslyPending = pendingSiblings
         var evaluatedFreshOccurrence = false
         var rejection = "rejected_owned"
+        // The first held occurrence's concrete gate, word-free and from a fixed vocabulary, so a
+        // later real refusal shows which rule held it. Formerly every hold logged one collapsed
+        // "waiting_for_pause". An argument or required-pause wait keeps that name. — Claude Opus 5.5
+        var waitReason: String?
         for (index, match) in candidates.enumerated() {
             let range = match.start..<match.end
             let pattern = patternByRange[range].map { patterns[$0.index] }
@@ -766,6 +770,7 @@ struct StandaloneWake {
                 if pendingEntry.longerSince == nil, measured, let audioTime, audioTime.isFinite {
                     pendingEntry.longerSince = audioTime
                 }
+                waitReason = waitReason ?? "waiting_for_longer_phrase"
                 waitingForPause = true; pending.append(pendingEntry); continue
             }
             if let rewind = pattern?.rewindArgument(in: context, range: range) {
@@ -802,7 +807,9 @@ struct StandaloneWake {
                 }
             }
             let externallyAllowed = allows?(range) != false
-            if !externallyAllowed || (pattern.map { $0.separatesDirectCommands && !endingAllows($0.endKey, range: range, valueCountWords: nil) } ?? false) {
+            let ending = pattern.flatMap { $0.separatesDirectCommands ? endingDecision($0.endKey, range: range, valueCountWords: nil) : nil }
+            if !externallyAllowed || ending?.allows == false {
+                waitReason = waitReason ?? (externallyAllowed ? ending.map(Self.waitReason) : "waiting_for_owner")
                 waitingForPause = true; pending.append(pendingEntry); continue
             }
             if requiredPause > 0, match.end < context.count {
@@ -866,7 +873,7 @@ struct StandaloneWake {
             pendingSiblings = pending
         }
         if evaluatedFreshOccurrence, let onDecision {
-            let decision = directAddress ? (requiredPause > 0 ? "accepted_after_pause" : "accepted_without_pause") : (waitingForPause ? "waiting_for_pause" : rejection)
+            let decision = directAddress ? (requiredPause > 0 ? "accepted_after_pause" : "accepted_without_pause") : (waitingForPause ? waitReason ?? "waiting_for_pause" : rejection)
             // A pending value can be polled on every audio frame. Keep changed
             // decisions, without repeating the same diagnostic hundreds of times.
             // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
@@ -947,8 +954,20 @@ struct StandaloneWake {
     }
 
     func endingAllows(_ key: String, range: Range<Int>, valueCountWords: Int?) -> Bool {
+        endingDecision(key, range: range, valueCountWords: valueCountWords).allows
+    }
+    func endingDecision(_ key: String, range: Range<Int>, valueCountWords: Int?) -> CommandEnding.Decision {
         commandSequence.ending.decision(key, range: range, valueCountWords: valueCountWords,
-            clock: occurrenceClock, logical: wordTimings, progress: audioTime, quiet: quiet).allows
+            clock: occurrenceClock, logical: wordTimings, progress: audioTime, quiet: quiet)
+    }
+    // Diagnostic vocabulary for a held sentence-timing decision. No words, ranges or IDs.
+    static func waitReason(_ decision: CommandEnding.Decision) -> String {
+        switch decision {
+        case .precedingSpeech: return "waiting_for_leading_gap"
+        case .continued: return "waiting_for_trailing_gap"
+        case .rejectionWord: return "held_by_rejection_word"
+        case .pending, .literal, .nextCommand, .chainedTail, .measuredGap, .quietTail: return "waiting_for_ending"
+        }
     }
     private mutating func rememberConsumed(_ range: ClosedRange<Double>?) {
         guard let range else { return }

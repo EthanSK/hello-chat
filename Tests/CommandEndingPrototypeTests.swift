@@ -420,7 +420,62 @@ import Foundation
         check(untimedRefusal.reject(oldRange, key: backKey), "a refusal can retain missing-clock negative evidence")
         _ = untimedRefusal.update("go back", timings: [("go",0,0),("back",0,0)], capturedAt: 10, inputTime: 2)
         check(untimedRefusal.rejected(0..<2, key: backKey), "cropping many untimed prefix words cannot fabricate permission")
+        decodedProgressChecks()
         print("checks",tests,"failures",failures)
         if failures != 0 { exit(1) }
+    }
+
+    // The 10 December 22:41 shape with synthetic clocks only: a lone complete final command,
+    // then a room whose level never falls below 0.02. The decoder's own progress measures the
+    // trailing speech gap; the leading gap, continued speech and Apple-style progress keep
+    // their existing refusals, and each held gate reports its own reason. — Claude Opus 5.5
+    static func decodedProgressChecks() {
+        func decoded(_ sequence: DirectCommandSequence, _ on: Bool) -> DirectCommandSequence {
+            var copy = sequence, ending = copy.ending
+            ending.hasDecodedProgress = on
+            copy.setEnding(ending)
+            return copy
+        }
+        func run(_ text: String, decodedOn: Bool, past: Double, roomLevel: Double = 0.05) -> (admitted: [Range<Int>], reasons: [String]) {
+            let clock = spans(text), end = clock.last!.end
+            var owner = StandaloneWake(), admitted: [Range<Int>] = [], reasons: [String] = []
+            owner.audio(level: 0.2, seconds: 0.1, at: end)
+            owner.update(text, at: 10, timings: clock,
+                         commandSequence: decoded(sequence(text, clock, leading: true, start: 0), decodedOn))
+            _ = owner.poll(at: 10, phrase: pause.text, similar: false, patterns: [pause], collectOccurrences: true,
+                           onDecision: { reason, _, _ in reasons.append(reason) })
+            admitted += owner.occurrences.map(\.words)
+            // Later frames: decoded progress advances with no new word while the room stays at roomLevel.
+            owner.audio(level: roomLevel, seconds: 0.4, at: end + past)
+            _ = owner.poll(at: 10.4, phrase: pause.text, similar: false, patterns: [pause], collectOccurrences: true,
+                           onDecision: { reason, _, _ in reasons.append(reason) })
+            admitted += owner.occurrences.map(\.words)
+            return (admitted, reasons)
+        }
+        let noisy = run("Pause music", decodedOn: true, past: 0.31)
+        check(noisy.admitted == [0..<2], "decoded progress closes a final command's trailing gap in continuing room noise")
+        check(noisy.reasons == ["waiting_for_ending", "accepted_without_pause"], "the held ending reports its own gate, then admission")
+        check(run("Pause music", decodedOn: false, past: 0.31).admitted.isEmpty,
+              "progress merely fed to an asynchronous recognizer still needs measured quiet")
+        check(run("Pause music", decodedOn: false, past: 0.31, roomLevel: 0).admitted == [0..<2],
+              "measured quiet still closes the ending without a decoder clock")
+        check(run("Pause music", decodedOn: true, past: 0.29).admitted.isEmpty, "290 ms of decoded progress is not the 300 ms boundary")
+        let leading = run("conversation Pause music", decodedOn: true, past: 0.5)
+        check(leading.admitted.isEmpty, "decoded progress never supplies the missing leading gap")
+        check(leading.reasons.first == "waiting_for_leading_gap", "a missing leading gap is named, not collapsed into a pause wait")
+        let trailing = run("Pause music conversation", decodedOn: true, past: 0.5)
+        check(trailing.admitted.isEmpty, "a measured following word with no gap still continues the sentence")
+        check(trailing.reasons.first == "waiting_for_trailing_gap", "continued speech is named")
+        check(StandaloneWake.waitReason(.rejectionWord) == "held_by_rejection_word", "a rejection hold is named")
+        var after = CommandEnding(words: ["pause", "music"],
+                                  rejectionWords: .init(overrides: [pause.endKey: .init(before: [], after: ["example"])]))
+        let afterClock = SpeechOccurrenceTimings(spans: spans("Pause music"))
+        check(after.decision(pause.endKey, range: 0..<2, valueCountWords: nil, clock: afterClock, logical: afterClock.spans,
+                             progress: 1.51, quiet: 0) == .pending, "an After list keeps needing measured quiet without a decoder clock")
+        after.hasDecodedProgress = true
+        check(after.decision(pause.endKey, range: 0..<2, valueCountWords: nil, clock: afterClock, logical: afterClock.spans,
+                             progress: 1.51, quiet: 0).allows, "decoded progress shows no following rejection word arrived")
+        check(after.decision(pause.endKey, range: 0..<2, valueCountWords: nil, clock: afterClock, logical: afterClock.spans,
+                             progress: 1.49, quiet: 0) == .pending, "an After list still waits for 300 ms of decoded progress")
     }
 }

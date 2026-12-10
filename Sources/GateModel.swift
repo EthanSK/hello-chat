@@ -768,14 +768,29 @@ extension GateModel {
                 marks.append(refusal.withSkipped(true))
             }
         }
+        let progress = commandContext.commandTime(latestAudioTime)
+        // A held occurrence is past every admission once its last word is older than the live
+        // frame horizon plus the largest finalization allowance; no later evidence can run it.
+        // A streaming recognizer that never finalizes (Nemotron while the room is never
+        // silent) can otherwise leave a refused command looking heard/pending indefinitely.
+        // The exact leading gap of the live22:41 music occurrence was not retained.
+        // Presentation only. — Claude Opus 5.5; GPT-6.1 Sol
+        let horizon = listener.liveFrameDeadline.flatMap { deadline in listener.resultCapturedAt.map { deadline - $0 } }
+        func lapsed(_ range: Range<Int>) -> Bool {
+            guard let horizon, horizon.isFinite, progress.isFinite, range.upperBound >= 1, range.upperBound <= spans.count,
+                  spans[range.upperBound - 1].end.isFinite else { return false }
+            return progress - spans[range.upperBound - 1].end > horizon + SpeechOnset.pauseSeconds
+        }
         func refused(_ key: String, range: Range<Int>) -> Bool {
             // A still-streaming hypothesis can reveal the next complete command or
-            // complete a longer prefix. Only mark a timing refusal on a final.
-            guard ending.finalized, !commandContext.claimedByBuiltIn(in: range),
+            // complete a longer prefix. Only mark a timing refusal on a final, or once the
+            // occurrence's original admission horizon has passed.
+            let expired = lapsed(range)
+            guard ending.finalized || expired, !commandContext.claimedByBuiltIn(in: range),
                   !commandContext.claimedByCustom(in: range) else { return false }
             let decision = ending.decision(key, range: range, valueCountWords: nil, clock: clock, logical: spans,
-                progress: commandContext.commandTime(latestAudioTime), quiet: standaloneWake.quietSeconds)
-            if decision == .continued { return true }
+                progress: progress, quiet: standaloneWake.quietSeconds)
+            if decision == .continued || (expired && decision == .pending) { return true }
             // A lost/missing leading clock is unavailable evidence, not a proved short gap.
             return decision == .precedingSpeech && range.lowerBound > 0
                 && clock.hasMeasuredWords(in: (range.lowerBound - 1)..<(range.lowerBound + 1))
@@ -5698,6 +5713,9 @@ extension GateModel {
         var ending = commandSequence.ending
         ending.utteranceStarts = commandContext.sentenceBeginnings
         ending.finalized = commandContext.finalized
+        // The running recognizer's own decoded progress can measure a final command's
+        // trailing speech gap; room noise no longer holds it past its deadline. — Claude Opus 5.5
+        ending.hasDecodedProgress = runningSpeechModel.hasDecodedSpeechProgress
         // Ambient detectors see only words before the protected title. Boundary proof can
         // still see a finalized whole title, but none of its data can become a command in
         // the chain. The actual title detector keeps its existing final requirement. — GPT-6.2 Sol
@@ -5875,8 +5893,10 @@ extension GateModel {
             } else if proof != nil { remaining.append(item) }
         }
         pendingTimedCustoms = remaining
-        // A real frame can run an already complete chain without manufacturing a
-        // recognizer final. Nothing is retained here beyond the existing occurrence claims.
+        // A real frame can close a complete chain or a qualified decoder-measured ending
+        // without manufacturing a recognizer final. The normal boundary still checks the
+        // actual gap and owner; origin stays partial, so no final allowance is borrowed.
+        // Nothing is retained beyond existing occurrence claims. — GPT-6.1 Sol
         if acceptsChainedCustoms, listener.resultCapturedAt != nil, listener.liveFrameDeadline != nil,
            let ending = commandContext.sequence?.ending {
             let clock = commandContext.occurrenceTimings
@@ -5884,7 +5904,7 @@ extension GateModel {
             for candidate in ending.completed where candidate.key.hasPrefix("custom:") && ending.enabled.contains(candidate.key) {
                 let range = candidate.range
                 guard range.lowerBound >= 0, range.upperBound <= words.count,
-                      ending.chainBoundary(candidate, clock: clock) != nil,
+                      ending.chainBoundary(candidate, clock: clock) != nil || ending.hasDecodedProgress,
                       commandBoundaryAllows(candidate.key, range: range) else { continue }
                 let utterance = CustomCommandUtterance(words[range].joined(separator: " "), wordRange: range)
                 if !customDeliveries.contains(where: { $0.utterance == utterance }) {

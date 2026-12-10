@@ -25,6 +25,16 @@ struct CommandEnding {
     var playback: CommandPlaybackEvidence?
     var rejectionWords: CommandRejectionWords?
     var finalized = false
+    // Ethan's 0.3 s boundary is a SPEECH boundary, not whole-room silence. The streaming
+    // decoder reports `progress` only through audio it has fully decoded, and a later
+    // word can only carry a later token time. Decoded progress 0.3 s past the last
+    // measured word, with no newer word, therefore measures the same gap a following
+    // word's start would. An asynchronous recognizer whose progress is merely audio fed
+    // to it (Apple) can still return words for that audio, so it keeps the measured-quiet
+    // requirement. Synthetic noisy-room cases reproduce a hold with the same delayed-then-expired
+    // pattern as the live reports; those reports did not retain exact word frames or RMS values.
+    // No timer, poll or wider deadline. — Claude Opus 5.5; GPT-6.1 Sol
+    var hasDecodedProgress = false
     var rejected: [String: [Range<Int>]] = [:]
     enum Decision: Equatable {
         case literal, nextCommand, chainedTail, measuredGap, quietTail, pending, continued, precedingSpeech, rejectionWord
@@ -56,10 +66,7 @@ struct CommandEnding {
         // network classification, timer or action is created here. — GPT-6.1 Sol
         if rejectionMatch(key, range: range, valueCountWords: valueCountWords) != nil { return .rejectionWord }
         if rejectionWords?.needsFollowingContext(key, words: words, end: end, starts: utteranceStarts) == true, !finalized {
-            guard let logical, logical.map(\.word) == words, let progress,
-                  progress.isFinite, quiet.isFinite, logical[end - 1].end.isFinite,
-                  progress - logical[end - 1].end + 1e-9 >= Self.threshold,
-                  quiet + 1e-9 >= Self.threshold else { return .pending }
+            guard trailingSpeechGap(after: end, logical: logical, progress: progress, quiet: quiet) else { return .pending }
         }
         guard enabled.contains(key) else { return .literal }
         let clock = fullClock ?? clock
@@ -73,10 +80,18 @@ struct CommandEnding {
             let pause = clock.spans[end].start - clock.spans[end - 1].end
             return pause + 1e-9 >= Self.threshold ? .measuredGap : .continued
         }
-        guard let logical, logical.map(\.word) == words, let progress, progress.isFinite, quiet.isFinite,
-              logical[end - 1].end.isFinite, progress - logical[end - 1].end + 1e-9 >= Self.threshold,
-              quiet + 1e-9 >= Self.threshold else { return .pending }
+        guard trailingSpeechGap(after: end, logical: logical, progress: progress, quiet: quiet) else { return .pending }
         return .quietTail
+    }
+
+    // The final word's trailing boundary: progress on the same command clock as its word
+    // span, plus measured quiet unless that progress is the decoder's own (see hasDecodedProgress).
+    private func trailingSpeechGap(after end: Int, logical: [SpeechOccurrenceTimings.Span]?,
+                                   progress: Double?, quiet: Double) -> Bool {
+        guard end > 0, end <= words.count, let logical, logical.map(\.word) == words, let progress,
+              progress.isFinite, logical[end - 1].end.isFinite,
+              progress - logical[end - 1].end + 1e-9 >= Self.threshold else { return false }
+        return hasDecodedProgress || (quiet.isFinite && quiet + 1e-9 >= Self.threshold)
     }
 
     func rejectionMatch(_ key: String, range: Range<Int>, valueCountWords: Int? = nil) -> CommandRejectionWords.Match? {

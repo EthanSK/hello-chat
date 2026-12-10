@@ -204,6 +204,162 @@ import XCTest
         XCTAssertFalse(timingRuns(model).contains(where: \.skipped), "A dispatched occurrence cannot become an orange skip")
         await model.notificationReplies.shutdown()
     }
+    // 22:41 shared hold (synthetic spans and levels, not a natural replay): a lone complete
+    // command's trailing 0.3 s is a SPEECH gap. Nemotron's decoded progress measures it while
+    // room noise keeps every frame above the quiet level, so the command runs at 300 ms instead of
+    // waiting for later speech and expiring. Apple keeps its measured-quiet requirement. Two owner
+    // families share the one ending. — Claude Opus 5.5
+    func testSentenceTimingDecodedProgressClosesLoneCommandThroughRoomNoise() async throws {
+        let rows: [(text: String, action: String)] = [("Pause music", "pauseMusicPhrase"), ("Play video", "playVideoPhrase")]
+        for running in [SpeechModel.nemotron560, .appleLocal] {
+            for row in rows {
+                let effects = Effects(), model = try model(effects, timing: true)
+                var runs: [String] = []
+                XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+                _ = try XCTUnwrap(model.armCommandFixtureIsolation())
+                model.soundEffects = false
+                model.commandFixtureRunningModel(running)
+                let grouping = running.usesTimedCommandGrouping, label = "\(running.rawValue): \(row.text)"
+                let now = Diagnostics.now
+                let spans = PhraseMatcher.words(row.text).enumerated().map { (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1) }
+                XCTAssertTrue(model.commandFixtureFrame(row.text, reset: true, timings: spans, capturedAt: now,
+                    inputAudioTime: 1.2, liveDeadline: now + 3, nativeCustomGrouping: grouping, nativeSegments: !grouping))
+                XCTAssertTrue(runs.isEmpty, "No trailing gap yet. \(label)")
+                // Room noise: level 0.05 is above StandaloneWake's 0.02 quiet level on every frame.
+                model.commandFixtureQuiet(seconds: 0.299, capturedAt: now, inputTime: 1.499, deadline: now + 3,
+                    nativeCustomGrouping: grouping, level: 0.05)
+                XCTAssertTrue(runs.isEmpty, "299 ms of progress is not the ending. \(label)")
+                model.commandFixtureQuiet(seconds: 0.001, capturedAt: now, inputTime: 1.5, deadline: now + 3,
+                    nativeCustomGrouping: grouping, level: 0.05)
+                XCTAssertEqual(runs, running.hasDecodedSpeechProgress ? [row.action] : [],
+                    "Decoded progress measures the speech gap through room noise; Apple still needs measured quiet. \(label)")
+                model.commandFixtureQuiet(seconds: 0.3, capturedAt: now, inputTime: 1.8, deadline: now + 3,
+                    nativeCustomGrouping: grouping)
+                XCTAssertEqual(runs, [row.action], "Measured quiet closes it inside the original deadline, exactly once. \(label)")
+                XCTAssertFalse(timingRuns(model).contains(where: \.skipped), label)
+                XCTAssertEqual(model.commandFixtureListenerStarts, 0)
+                XCTAssertEqual(effects.mediaPairs, 0)
+                _ = await model.commandFixtureTeardown()
+            }
+        }
+    }
+    // The decoded-progress ending cannot outrun its own words: one frame that advances progress
+    // past 300 ms also carries the following word (audio is applied before text, as in
+    // SpeechListener), so the sentence continues. Synthetic shape. — Claude Opus 5.5
+    func testSentenceTimingDecodedProgressStillSeesSameFrameFollowingWord() async throws {
+        let effects = Effects(), model = try model(effects, timing: true)
+        var runs: [String] = []
+        XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+        _ = try XCTUnwrap(model.armCommandFixtureIsolation())
+        model.soundEffects = false
+        model.commandFixtureRunningModel(.nemotron560)
+        let now = Diagnostics.now
+        let spans: [SpeechOccurrenceTimings.Span] = [("pause",1,1.1),("music",1.1,1.2)]
+        XCTAssertTrue(model.commandFixtureFrame("Pause music", reset: true, timings: spans, capturedAt: now,
+            inputAudioTime: 1.2, liveDeadline: now + 3))
+        model.commandFixtureQuiet(seconds: 0.2, capturedAt: now, inputTime: 1.4, deadline: now + 3, level: 0.05)
+        XCTAssertTrue(runs.isEmpty)
+        let continued = spans + [("ordinary", 1.3, 1.65)]
+        XCTAssertTrue(model.commandFixtureFrame("Pause music ordinary", timings: continued, capturedAt: now,
+            inputAudioTime: 1.65, liveDeadline: now + 3))
+        XCTAssertTrue(runs.isEmpty, "A word decoded with that progress continues the sentence")
+        model.commandFixtureQuiet(seconds: 0.4, capturedAt: now, inputTime: 2.05, deadline: now + 3, level: 0.05)
+        XCTAssertTrue(runs.isEmpty, "Later progress cannot release a continued command")
+        XCTAssertEqual(model.commandFixtureListenerStarts, 0)
+        _ = await model.commandFixtureTeardown()
+    }
+    // A synthetic leading-gap refusal can remain pending without a recognizer final.
+    // A streaming leading-gap refusal stays unmarked while it could still change, then turns
+    // orange once its original admission horizon (frame horizon + 2 s) has passed. It never runs.
+    // Synthetic shape. — Claude Opus 5.5
+    func testSentenceTimingLapsedLeadingGapRefusalShowsWithoutAFinal() async throws {
+        let effects = Effects(), model = try model(effects, timing: true)
+        var runs: [String] = []
+        XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+        _ = try XCTUnwrap(model.armCommandFixtureIsolation())
+        model.soundEffects = false
+        model.commandFixtureRunningModel(.nemotron560)
+        let now = Diagnostics.now
+        let spans: [SpeechOccurrenceTimings.Span] = [("ordinary",1,1.1),("play",1.1,1.2),("music",1.2,1.3)]
+        XCTAssertTrue(model.commandFixtureFrame("ordinary play music", reset: true, timings: spans, capturedAt: now,
+            inputAudioTime: 1.3, liveDeadline: now + 3))
+        model.commandFixtureQuiet(seconds: 0.5, capturedAt: now, inputTime: 1.8, deadline: now + 3)
+        XCTAssertTrue(runs.isEmpty, "No genuine leading boundary")
+        XCTAssertFalse(timingRuns(model).contains(where: \.skipped), "A streaming refusal inside its horizon is not marked")
+        let later = spans + [("later", 7.0, 7.1)] // 5.8 s after “music”: past 3 s + 2 s.
+        XCTAssertTrue(model.commandFixtureFrame("ordinary play music later", timings: later, capturedAt: now,
+            inputAudioTime: 7.1, liveDeadline: now + 3))
+        XCTAssertTrue(runs.isEmpty, "A measured trailing gap cannot override the missing leading gap")
+        XCTAssertEqual(timingRuns(model).filter(\.skipped).map(\.text).joined(), "play music")
+        XCTAssertEqual(model.commandFixtureListenerStarts, 0)
+        _ = await model.commandFixtureTeardown()
+    }
+    // A complete unique saved phrase uses the same decoder-measured ending as built-ins;
+    // a genuine later final cannot replay it or grant old partial words final-only credit.
+    // All script effects stay behind the armed fixture sink. — GPT-6.1 Sol
+    func testSentenceTimingStandaloneCustomClosesWithoutRecognizerFinal() async throws {
+        struct Row {
+            let text: String
+            let runs: Int
+            var longer = false
+            var lag = 0.0
+        }
+        let rows: [Row] = [
+            .init(text: "Fixture width standard", runs: 1),
+            .init(text: "ordinary Fixture width standard", runs: 0),
+            .init(text: "Fixture width standard ordinary", runs: 0),
+            .init(text: "Fixture width standard", runs: 0, longer: true),
+            .init(text: "Fixture width standard", runs: 0, lag: 3)
+        ]
+        let file = CustomScriptPhrases.file, saved = try? Data(contentsOf: file)
+        defer {
+            if let saved { try? saved.write(to: file) }
+            else { try? FileManager.default.removeItem(at: file) }
+        }
+        let command = CustomScriptPhrases.Command(name: "Fixture standard", phrases: ["Fixture width standard"],
+            executable: "/fixture/never-run", arguments: [], workingDirectory: nil)
+        let longer = CustomScriptPhrases.Command(name: "Fixture longer", phrases: ["Fixture width standard extra"],
+            executable: "/fixture/never-run", arguments: [], workingDirectory: nil)
+        for row in rows {
+            let effects = Effects(), model = try model(effects, timing: true)
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            let boundary = try XCTUnwrap(model.armCommandFixtureIsolation())
+            model.soundEffects = false
+            model.commandFixtureRunningModel(.nemotron560)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(row.longer ? [command, longer] : [command]).write(to: file)
+            model.loadCustomScriptPhrases()
+            let spans = PhraseMatcher.words(row.text).enumerated().map {
+                (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1)
+            }
+            let end = try XCTUnwrap(spans.last).end, now = Diagnostics.now
+            XCTAssertTrue(model.commandFixtureFrame(row.text, reset: true, timings: spans, capturedAt: now,
+                inputAudioTime: end + row.lag, liveDeadline: now + 2.05, nativeCustomGrouping: true))
+            XCTAssertTrue(runs.isEmpty, "No ending yet, or stale words. \(row.text)")
+            model.commandFixtureQuiet(seconds: 0.299, capturedAt: now, inputTime: end + row.lag + 0.299,
+                deadline: now + 2.05, nativeCustomGrouping: true, level: 0.05)
+            XCTAssertTrue(runs.isEmpty, "A custom also needs the complete 300ms ending. \(row.text)")
+            model.commandFixtureQuiet(seconds: 0.001, capturedAt: now, inputTime: end + row.lag + 0.3,
+                deadline: now + 2.05, nativeCustomGrouping: true, level: 0.05)
+            XCTAssertEqual(runs, Array(repeating: "customScript", count: row.runs),
+                "A complete standalone custom uses the real ending without a model final. \(row.text)")
+            if row.runs == 1 {
+                XCTAssertTrue(model.commandFixtureFrame(row.text, timings: spans, finalized: true, capturedAt: now,
+                    inputAudioTime: end + 0.4, liveDeadline: now + 2.05,
+                    completedCustom: [.init(row.text, wordRange: 0..<spans.count)],
+                    nativeCustomGrouping: true, genuineFinalCount: 1))
+                XCTAssertEqual(runs, ["customScript"], "A later real final cannot replay the early occurrence")
+            }
+            if row.lag > 0 {
+                XCTAssertTrue(boundary.expiredAdmissions.contains(where: { $0.action == "customScript" }),
+                    "An early custom cannot borrow model-final freshness credit")
+            }
+            XCTAssertEqual(model.commandFixtureListenerStarts, 0)
+            XCTAssertEqual(effects.mediaPairs, 0)
+            _ = await model.commandFixtureTeardown()
+        }
+    }
     private func timingRuns(_ model: GateModel) -> [PhraseHighlights.Run] {
         PhraseHighlights.runs(in: model.transcript, phrase: "", similar: true, patterns: model.phrasePatterns,
             accepted: model.customTranscriptHighlights + model.commandOutcomeHighlights,
