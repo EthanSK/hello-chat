@@ -83,9 +83,13 @@ import Foundation
         check(distantTail.feed(audioChain,farClock,sequence(audioChain,farClock,patterns:[speaker,music],
                  keys:[speaker.endKey,music.endKey],leading:true,start:0)).isEmpty, "a command ten seconds later is not part of the chain")
         let proseTail = audioChain + " trivia", proseClock = spans(proseTail)
-        var incompleteTail = Fixed(music)
-        check(incompleteTail.feed(proseTail,proseClock,sequence(proseTail,proseClock,patterns:[speaker,music],
-                 keys:[speaker.endKey,music.endKey],leading:true,start:0)).isEmpty, "continuing prose cannot receive the chain-tail exception")
+        var completeTail = Fixed(music)
+        check(completeTail.feed(proseTail,proseClock,sequence(proseTail,proseClock,patterns:[speaker,music],
+                 keys:[speaker.endKey,music.endKey],leading:true,start:0)) == [3..<5], "later prose cannot undo an already-complete chain")
+        let soloWithProse = "Play music trivia", soloClock = spans(soloWithProse)
+        var solo = Fixed(music)
+        check(solo.feed(soloWithProse,soloClock,sequence(soloWithProse,soloClock,patterns:[music],
+                 keys:[music.endKey],leading:true,start:0)).isEmpty, "standalone speech still needs its own ending")
         let embeddedChain = "discuss " + audioChain, embeddedClock = spans(embeddedChain)
         var embeddedTail = Fixed(music)
         check(embeddedTail.feed(embeddedChain,embeddedClock,sequence(embeddedChain,embeddedClock,patterns:[speaker,music],

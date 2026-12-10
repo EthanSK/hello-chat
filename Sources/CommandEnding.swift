@@ -66,14 +66,7 @@ struct CommandEnding {
         if playback?.permits(key, range: range, words: words, clock: clock, now: checkedAt) == true { return .literal }
         if requiresBeginning && !hasBeginning(before: range.lowerBound, clock: clock) { return .precedingSpeech }
         let candidate = CommandTimingCandidate(key: key, range: range)
-        if clock.spans.map(\.word) == words, completed.contains(candidate) {
-            if completed.contains(where: { connected(candidate, to: $0, clock: clock) }) { return .nextCommand }
-            if attachedEnd(candidate, before: words.count, clock: clock) == words.count,
-               completed.contains(where: { prior in
-                   connected(prior, to: candidate, clock: clock)
-                       && (!requiresBeginning || hasBeginning(before: prior.range.lowerBound, clock: clock))
-               }) { return .chainedTail }
-        }
+        if let chain = adjoiningChain(candidate, clock: clock) { return chain }
         guard clock.spans.map(\.word) == words, clock.hasMeasuredWords(in: (end - 1)..<end) else { return .pending }
         if end < words.count {
             guard clock.hasMeasuredWords(in: end..<(end + 1)) else { return .pending }
@@ -98,6 +91,27 @@ struct CommandEnding {
         return rejectionWords?.match(key, words: words, range: range.lowerBound..<end, starts: beginnings)
     }
 
+    // Owners with an existing finalization path may start early only when real
+    // adjacent commands prove the chain. Normal admission and deadlines still apply.
+    func chainBoundary(_ candidate: CommandTimingCandidate, clock: SpeechOccurrenceTimings) -> Decision? {
+        let clock = fullClock ?? clock
+        guard !requiresBeginning || hasBeginning(before: candidate.range.lowerBound, clock: clock) else { return nil }
+        return adjoiningChain(candidate, clock: clock)
+    }
+
+    private func adjoiningChain(_ candidate: CommandTimingCandidate, clock: SpeechOccurrenceTimings) -> Decision? {
+        guard clock.spans.map(\.word) == words, completed.contains(candidate),
+              rejected[candidate.key]?.contains(candidate.range) != true else { return nil }
+        if completed.contains(where: { connected(candidate, to: $0, clock: clock) }) { return .nextCommand }
+        // Adjacency already validates the tail's entire attached argument or count.
+        // Later ordinary words do not undo the complete chain in the same ASR frame.
+        if completed.contains(where: { prior in
+            connected(prior, to: candidate, clock: clock)
+                && (!requiresBeginning || hasBeginning(before: prior.range.lowerBound, clock: clock))
+        }) { return .chainedTail }
+        return nil
+    }
+
     // Ethan's complete command chain shares a genuine beginning and can run its tail
     // without silence. Real nearby words and the existing count owner establish adjacency.
     // Standalone commands still need both boundaries outside video playback. — GPT-6.1 Sol; GPT-6.2 Sol
@@ -117,7 +131,7 @@ struct CommandEnding {
         return false
     }
 
-    private func connected(_ prior: CommandTimingCandidate, to next: CommandTimingCandidate, clock: SpeechOccurrenceTimings) -> Bool {
+    func connected(_ prior: CommandTimingCandidate, to next: CommandTimingCandidate, clock: SpeechOccurrenceTimings) -> Bool {
         guard !prior.range.isEmpty, !next.range.isEmpty, prior.range.lowerBound >= 0,
               prior.range.upperBound <= next.range.lowerBound, next.range.upperBound <= words.count,
               clock.hasMeasuredWords(in: prior.range.lowerBound..<next.range.upperBound) else { return false }

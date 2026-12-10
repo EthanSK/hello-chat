@@ -215,6 +215,9 @@ import XCTest
             let spans = PhraseMatcher.words(text).enumerated().map { (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1) }
             XCTAssertTrue(model.commandFixtureFrame(text, reset: true, timings: spans, capturedAt: now, inputAudioTime: 1.3, liveDeadline: now + 3))
             effects.playback.reply(false)
+            XCTAssertFalse(timingRuns(model).contains(where: \.skipped), "A partial can still change")
+            XCTAssertTrue(model.commandFixtureFrame(text, timings: spans, finalized: true, capturedAt: now,
+                inputAudioTime: 1.3, liveDeadline: now + 3))
             model.commandFixtureQuiet(seconds: 0.5, capturedAt: now, inputTime: 1.8, deadline: now + 3)
             XCTAssertEqual(effects.mediaPairs, 0, text)
             XCTAssertEqual(timingRuns(model).filter(\.skipped).map(\.text).joined(), "Pause music", text)
@@ -258,6 +261,9 @@ import XCTest
         let continued = spans + [("ordinary",1.3,1.4)]
         XCTAssertTrue(model.commandFixtureFrame("Fixture width standard ordinary", timings: continued,
             capturedAt: now, inputAudioTime: 1.4, liveDeadline: now + 3))
+        XCTAssertFalse(timingRuns(model).contains(where: \.skipped))
+        XCTAssertTrue(model.commandFixtureFrame("Fixture width standard ordinary", timings: continued, finalized: true,
+            capturedAt: now, inputAudioTime: 1.4, liveDeadline: now + 3))
         XCTAssertEqual(timingRuns(model).filter(\.skipped).map(\.text).joined(), "Fixture width standard")
         XCTAssertTrue(runs.isEmpty)
         XCTAssertTrue(model.commandFixtureFrame("Fixture width altered ordinary", timings: [("fixture",1,1.1),("width",1.1,1.2),("altered",1.2,1.3),("ordinary",1.3,1.4)],
@@ -284,6 +290,9 @@ import XCTest
         XCTAssertTrue(model.commandFixtureFrame(text, reset: true, timings: spans, capturedAt: now,
             inputAudioTime: 1.6, liveDeadline: now + 3))
         effects.playback.reply(false)
+        XCTAssertFalse(timingRuns(model).contains(where: \.skipped))
+        XCTAssertTrue(model.commandFixtureFrame(text, timings: spans, finalized: true, capturedAt: now,
+            inputAudioTime: 1.6, liveDeadline: now + 3))
         let rendered = timingRuns(model)
         XCTAssertEqual(rendered.filter(\.skipped).map(\.text).joined(), "set volume")
         XCTAssertEqual(rendered.filter(\.argument).map(\.text).joined(), "fifty percent")
@@ -354,13 +363,141 @@ import XCTest
         let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
         let text = "Pause music play music"
         let spans = PhraseMatcher.words(text).enumerated().map { (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1) }
-        XCTAssertTrue(model.commandFixtureFrame(text, reset: true, timings: spans, capturedAt: now,
-            inputAudioTime: 1.4, liveDeadline: now + 3))
-        XCTAssertEqual(effects.mediaPairs, 2, "Both complete adjacent commands dispatch without silence")
+        let partial = Array(spans.prefix(3))
+        XCTAssertTrue(model.commandFixtureFrame("Pause music play", reset: true, timings: partial, capturedAt: now,
+            inputAudioTime: 1.3, liveDeadline: now + 3))
+        XCTAssertEqual(effects.mediaPairs, 0)
+        XCTAssertFalse(timingRuns(model).contains(where: \.skipped), "An unfinished next command is pending")
+        XCTAssertTrue(model.commandFixtureFrame(text + " thanks", timings: spans + [("thanks", 1.4, 1.5)], capturedAt: now,
+            inputAudioTime: 1.5, liveDeadline: now + 3))
+        XCTAssertEqual(effects.mediaPairs, 2, "Both commands dispatch without silence even with later speech in this frame")
         effects.playback.reply(false)
         model.commandFixtureQuiet(seconds: 0.3, capturedAt: now, inputTime: 1.7, deadline: now + 3)
         XCTAssertEqual(effects.mediaPairs, 2, "An eventual gap does not repeat the chain")
         await model.notificationReplies.shutdown()
+    }
+    func testSentenceTimingMixedOwnerChainsStartWithoutFinalOrTailGap() async throws {
+        struct Case {
+            var text: String
+            var actions: [String]
+            var rewindTargets: [String] = []
+            var leadingGap: Double = 0
+            var frameAge: Double = 0
+            var timing = true
+            var closesAtFinal = false
+            var inputLag: Double = 0
+            var actualFinal = false
+            var longerConfigured = false
+        }
+        let cases: [Case] = [
+            .init(text: "Play music fixture lamp", actions: ["playMusicPhrase", "customScript"]),
+            .init(text: "Fixture lamp play video", actions: ["customScript", "playVideoPhrase"]),
+            .init(text: "Background fixture lamp play video", actions: ["customScript", "playVideoPhrase"],
+                  leadingGap: 0.34), // 0.35 s measured before the chain; the internal gap is 0.01 s.
+            .init(text: "Background fixture lamp play video", actions: []),
+            .init(text: "Play music fixture shade", actions: []),
+            .init(text: "Play music fixture lamp", actions: [], longerConfigured: true),
+            .init(text: "Play music fixture lamp bright", actions: [], longerConfigured: true),
+            .init(text: "Play music fixture lamp bright on", actions: ["playMusicPhrase", "customScript"], longerConfigured: true),
+            .init(text: "Fixture lamp fixture shade closed", actions: ["customScript", "customScript"]),
+            .init(text: "Fixture lamp fixture lamp", actions: ["customScript", "customScript"]),
+            .init(text: "Fixture lamp play video thanks", actions: ["customScript", "playVideoPhrase"]),
+            .init(text: "Play music fixture lamp", actions: [], frameAge: 4),
+            .init(text: "Fixture lamp play video", actions: [], inputLag: 2.2),
+            .init(text: "Fixture lamp play video", actions: ["customScript"], inputLag: 2.2, actualFinal: true),
+            .init(text: "Play music fixture lamp", actions: ["playMusicPhrase"], timing: false),
+            .init(text: "Pause music Show chat fixture lamp notes", actions: []),
+            .init(text: "Rewind video play video", actions: ["rewindVideoPhrase", "playVideoPhrase"],
+                  rewindTargets: ["27"]),
+            .init(text: "Rewind video now play video", actions: ["rewindVideoPhrase", "playVideoPhrase"],
+                  rewindTargets: ["27"]),
+            .init(text: "Rewind video seventeen seconds play video", actions: ["rewindVideoPhrase", "playVideoPhrase"],
+                  rewindTargets: ["17"]),
+            .init(text: "Rewind video fixture lamp", actions: ["rewindVideoPhrase", "customScript"],
+                  rewindTargets: ["27"]),
+            .init(text: "Fixture lamp rewind video", actions: []),
+            .init(text: "Pause video rewind video", actions: ["pauseVideoPhrase", "rewindVideoPhrase"],
+                  rewindTargets: ["27"], closesAtFinal: true),
+            .init(text: "Rewind video by zero play video", actions: [])
+        ]
+        let file = CustomScriptPhrases.file, oldFile = try? Data(contentsOf: file)
+        let rewindKey = VideoCommand.rewindSecondsPreference
+        let oldSeconds = UserDefaults.standard.object(forKey: rewindKey)
+        defer {
+            if let oldFile { try? oldFile.write(to: file) }
+            else { try? FileManager.default.removeItem(at: file) }
+            UserDefaults.standard.set(oldSeconds, forKey: rewindKey)
+        }
+        let command = CustomScriptPhrases.Command(name: "Fixture lamp", phrases: ["Fixture lamp"],
+            executable: "/fixture/never-run", arguments: [], workingDirectory: nil)
+        let longer = CustomScriptPhrases.Command(name: "Fixture lamp brightness", phrases: ["Fixture lamp bright on"],
+            executable: "/fixture/never-run", arguments: [], workingDirectory: nil)
+        let shade = CustomScriptPhrases.Command(name: "Fixture shade", phrases: ["Fixture shade closed"],
+            executable: "/fixture/never-run", arguments: [], workingDirectory: nil)
+        for timedGrouping in [true, false] {
+            for row in cases where !row.actualFinal || timedGrouping {
+                let effects = Effects(), model = try model(effects, timing: row.timing)
+                var actions: [String] = [], rewinds: [String] = [], roots: [UUID] = []
+                XCTAssertTrue(model.recordCommandFixtureDispatch { action, target, id in
+                    actions.append(action)
+                    roots.append(id)
+                    if action == "rewindVideoPhrase" { rewinds.append(target) }
+                })
+                let boundary = try XCTUnwrap(model.armCommandFixtureIsolation())
+                model.soundEffects = false
+                model.commandFixtureRunningModel(timedGrouping ? .nemotron560 : .appleLocal)
+                model.rewindVideoSeconds = 27
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let commands = row.longerConfigured ? [command, longer, shade] : [command, shade]
+                try JSONEncoder().encode(commands).write(to: file)
+                model.loadCustomScriptPhrases()
+
+                let now = Diagnostics.now - row.frameAge
+                let spans = PhraseMatcher.words(row.text).enumerated().map { offset, word in
+                    let start = 1 + Double(offset) * 0.1 + (offset == 0 ? 0 : row.leadingGap)
+                    return (word: word, start: start, end: start + 0.09)
+                }
+                let end = try XCTUnwrap(spans.last).end
+                let label = "timed=\(timedGrouping), leading=\(row.leadingGap), input=\(row.text)"
+                let completed = row.actualFinal ? [CustomCommandUtterance(row.text, wordRange: 0..<spans.count)] : []
+                let deadline = now + (row.inputLag > 0 ? 2.05 : 3)
+                XCTAssertTrue(model.commandFixtureFrame(row.text, reset: true, timings: spans, finalized: row.actualFinal,
+                    capturedAt: now, inputAudioTime: end + row.inputLag, liveDeadline: deadline,
+                    completedCustom: completed, nativeCustomGrouping: timedGrouping, genuineFinalCount: completed.count,
+                    nativeSegments: !timedGrouping))
+                if row.closesAtFinal {
+                    XCTAssertTrue(actions.isEmpty, "A partial bare rewind can still acquire a duration. \(label)")
+                    XCTAssertTrue(model.commandFixtureFrame(row.text, timings: spans, finalized: true,
+                        capturedAt: now, inputAudioTime: end, liveDeadline: now + 3,
+                        completedCustom: [], nativeCustomGrouping: timedGrouping, genuineFinalCount: 1,
+                        nativeSegments: !timedGrouping))
+                }
+                XCTAssertEqual(actions, row.actions, label)
+                XCTAssertEqual(rewinds, row.rewindTargets, label)
+                XCTAssertEqual(Set(roots).count, roots.count, label)
+                if row.inputLag > 0 && !row.actualFinal {
+                    XCTAssertTrue(boundary.expiredAdmissions.contains(where: { $0.action == "customScript" }),
+                        "A complete partial command was considered and could not borrow finalization credit. \(label)")
+                }
+
+                let firstDeliveries = roots
+                XCTAssertTrue(model.commandFixtureFrame(row.text, timings: spans, finalized: false,
+                    capturedAt: now, inputAudioTime: end + row.inputLag, liveDeadline: deadline,
+                    completedCustom: [], nativeCustomGrouping: timedGrouping, genuineFinalCount: 0,
+                    nativeSegments: !timedGrouping))
+                XCTAssertEqual(roots, firstDeliveries, "The same physical word ranges cannot replay. \(label)")
+                if row.actions == ["playMusicPhrase", "customScript"] {
+                    XCTAssertTrue(model.commandFixtureFrame(row.text, timings: spans, finalized: true,
+                        capturedAt: now, inputAudioTime: end, liveDeadline: deadline,
+                        completedCustom: [.init(row.text, wordRange: 0..<spans.count)],
+                        nativeCustomGrouping: timedGrouping, genuineFinalCount: 1, nativeSegments: !timedGrouping))
+                    XCTAssertEqual(roots, firstDeliveries, "A later genuine final cannot replay a fast-path occurrence. \(label)")
+                }
+                XCTAssertEqual(model.commandFixtureListenerStarts, 0)
+                XCTAssertEqual(effects.mediaPairs, 0)
+                _ = await model.commandFixtureTeardown()
+            }
+        }
     }
     func testSentenceTimingSpeakerChainKeepsOriginalWordDeadline() async throws {
         for age in [0.0, 10.0] {

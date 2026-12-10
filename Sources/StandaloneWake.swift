@@ -38,6 +38,7 @@ struct DirectCommandSequence {
     private(set) var repeatBoundaries = Set<Int>()
     private(set) var ending = CommandEnding()
     private(set) var timingCandidates: [CommandTimingCandidate] = []
+    private(set) var savedRewindCandidates: [CommandTimingCandidate] = []
     private let completedRanges: Set<Range<Int>>
     private let starts: [Int]
     private let resolved: [Candidate]
@@ -67,6 +68,7 @@ struct DirectCommandSequence {
             matches[range.lowerBound] = max(matches[range.lowerBound] ?? 0, range.upperBound)
         }
         var followingCommandCandidates: [Range<Int>: Set<String>] = [:]
+        var savedRewinds: [Range<Int>: Set<String>] = [:]
         let gaps = Set(DesktopSpeechBoundaries.indices(words: words, timings: timings, gap: DesktopSpeechBoundaries.commandGapSeconds))
         for pattern in patterns where pattern.separatesDirectCommands {
             if pattern.isWidthPreset {
@@ -91,10 +93,22 @@ struct DirectCommandSequence {
                 }
             }
             for match in pattern.matches(in: words, timings: timings) {
-                // A spoken duration is complete with its unit or a genuine measured word
-                // gap. Bare rewind keeps its final-frame/argument policy. — GPT-6.1 Sol
-                if let argument = pattern.rewindArgument(in: words, range: match.start..<match.end) {
-                    guard case .seconds(_, let end, let unit) = argument, unit || gaps.contains(end) else { continue }
+                // A spoken duration is complete with its unit or a genuine measured word gap.
+                // A saved-distance rewind can also be closed by the full snapshot's next owner.
+                // Retain it separately until that owner and adjacency are known. — GPT-6.2 Sol
+                let range = match.start..<match.end
+                if let argument = pattern.rewindArgument(in: words, range: range) {
+                    switch argument {
+                    case .seconds(_, let end, let unit) where unit || gaps.contains(end): break
+                    case .bare where timing.contains(pattern.endKey)
+                        && !pattern.awaitsCustomRewindContinuation(words, range: range)
+                        && !RewindDuration.invalidPunctuation(text, words: words, range: range,
+                            amountStart: pattern.rewindAmountStart(in: words, range: range)):
+                        savedRewinds[range, default: []].insert(pattern.ownerKey)
+                        rememberTimingOwner(pattern, range: range)
+                        continue
+                    default: continue
+                    }
                 }
                 matches[match.start] = max(matches[match.start] ?? 0, match.end)
                 if (!timing.isEmpty || rejectionWords != nil), pattern.registeredSlot != .switchInputPhrase,
@@ -183,6 +197,12 @@ struct DirectCommandSequence {
                 guard let key = timingOwners[candidate.range]?[candidate.owner]?.key
                     ?? patterns.first(where: { $0.ownerKey == candidate.owner })?.endKey else { return nil }
                 return CommandTimingCandidate(key: key, range: candidate.range)
+            }
+            savedRewindCandidates = candidates.compactMap { candidate in
+                guard case .won = candidate.state, !unfinishedLongerRanges.contains(candidate.range),
+                      savedRewinds[candidate.range]?.contains(candidate.owner) == true,
+                      let owner = timingOwners[candidate.range]?[candidate.owner] else { return nil }
+                return CommandTimingCandidate(key: owner.key, range: candidate.range)
             }
             let full = timingCandidates + additional.filter(valid).map { CommandTimingCandidate(key: "", range: $0) }
             let repetitionText = CommandRepetition.tokens(text)
@@ -655,7 +675,7 @@ struct StandaloneWake {
             let range = match.start..<match.end
             guard let pattern = patternByRange[range].map({ patterns[$0.index] }),
                   pattern.rewindArgument(in: context, range: range) == .bare,
-                  !closesBareRewind(after: match.end, rewindStarts: rewindStarts) else { continue }
+                  !closesBareRewind(range, key: pattern.endKey, rewindStarts: rewindStarts) else { continue }
             guard let next = candidates[(index + 1)...].first(where: { candidate in
                 candidate.start >= match.end
                     && patternByRange[candidate.start..<candidate.end].map({ patterns[$0.index].isRewindCommand }) == true
@@ -773,7 +793,8 @@ struct StandaloneWake {
                     ready = hasUnit || desktopBoundaries.contains(end) || commandSequence.contains(range)
                         || closedByProgress(after: end)
                 case .bare:
-                    ready = closesBareRewind(after: range.upperBound, rewindStarts: rewindStarts) || closedByProgress(after: range.upperBound)
+                    ready = pattern.map { closesBareRewind(range, key: $0.endKey, rewindStarts: rewindStarts) } == true
+                        || closedByProgress(after: range.upperBound)
                 case .invalid: ready = false
                 }
                 if !utteranceEnded && (!ready || pattern?.awaitsCustomRewindContinuation(context, range: range) == true) {
@@ -899,7 +920,11 @@ struct StandaloneWake {
     // phrase. The second keeps its own open argument, finality, count grammar and malformed-number
     // refusal; no timer or sentence rule is added. Without “now”, the uncommitted-restart rule is
     // unchanged. Owning tests: RewindCommandTests RW-NOW2. UNRUN. — Claude Opus 5.5
-    private func closesBareRewind(after end: Int, rewindStarts: Set<Int> = []) -> Bool {
+    private func closesBareRewind(_ range: Range<Int>, key: String, rewindStarts: Set<Int>) -> Bool {
+        let ending = commandSequence.ending
+        if ending.enabled.contains(key),
+           ending.chainBoundary(.init(key: key, range: range), clock: occurrenceClock) == .nextCommand { return true }
+        let end = range.upperBound
         if Array(context.dropFirst(end)) == ["now"] { return true }
         if end + 1 < context.count, context[end] == "now",
            commandSequence.after(end + 1) == end + 1 || rewindStarts.contains(end + 1) { return true }

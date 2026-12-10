@@ -338,7 +338,7 @@ import Foundation
         check(core.reason == "finalized-recognition-changed", "The original non-typed stable-word guard remains")
     }
     static func navigationChecks() {
-        for phrase in ["Show notification chat", "Go to notification chat"] {
+        for phrase in ["Show notification chat", "Show the notification chat", "Go to notification chat", "Go to the notification chat"] {
             var core = announcing()
             var approved = false, attempts = 0
             core.approveSpokenControl = { candidate in
@@ -355,6 +355,22 @@ import Foundation
             check(core.openChatRequests == 1 && attempts >= 2, "The same occurrence is not replayed after verification")
             core = typing(); core.observe(update, now: 12)
             check(core.openChatRequests == 1 && core.draftText == "Keep this typed draft" && core.phase == .composing, "Navigation leaves typed Reply open and unchanged")
+        }
+        let primary = NotificationReplyCore.Commands.openChatPhrase
+        let spellings = ["Show the notification chat", "Go to notification chat", "Go to the notification chat"]
+        let modes: [(NotificationReplyCore.Commands, [String])] = [
+            (.init(alternateSpellings: false), [primary]),
+            (.init(openChatSpellings: []), [primary]),
+            (.init(openChatSpellings: ["Visit notice chat"]), [primary, "Visit notice chat"])
+        ]
+        for (commands, accepted) in modes {
+            for phrase in [primary, "Visit notice chat"] + spellings {
+                var core = announcing(commands: commands)
+                let times = phrase.split(separator: " ").indices.map { 11 + Double($0) * 0.15 }
+                core.observe(recognition(phrase, times), now: 12)
+                check(core.openChatRequests == (accepted.contains(phrase) ? 1 : 0) && !core.canDispatch,
+                      "Notification spelling honors the saved or exact-only choice: " + phrase)
+            }
         }
         var core = announcing(); core.audioEnded(at: 10.5, completed: true, now: 10.5)
         core.observe(recognition("Reply Hello, WORLD! Show notification chat", [11,11.1,11.2,11.3,11.4,11.5]), now: 11.8)

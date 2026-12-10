@@ -322,7 +322,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
                                "Unsilent speaker": ["Unsilent the speaker"], "Unsilence speakers": ["Unsilence the speakers", "Unsilenced speakers", "Unsilenced the speakers"],
                                "Unsilence speaker": ["Unsilence the speaker", "Unsilenced speaker", "Unsilenced the speaker"]],
             .pauseVideoPhrase: ["Pause video": ["Pause vid", "Paws vid"]],
-            .playVideoPhrase: ["Play video": ["Play vid", "Play a video", "Resume the video", "Resume this video"]],
+            .playVideoPhrase: ["Play video": ["Play vid", "Play a video", "Resume the video", "Resume this video", "Resume video"]],
             .rewindVideoPhrase: ["Rewind video": ["Rewind the video", "Rewind this video", "Rewind vid"]],
             // Ethan's requested “pose music” spelling joins this spelling owner only; an explicit
             // saved dictionary, custom primary or disabled row keeps precedence. Fixtures PM-01/PM-N*

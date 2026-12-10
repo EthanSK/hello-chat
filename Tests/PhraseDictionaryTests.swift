@@ -83,6 +83,7 @@ import Foundation
             (.unsilencePhrase, "Unsilence Voice", "Unsilence the Voice"),
             (.pauseVideoPhrase, "Pause video", "Pause the video"),
             (.playVideoPhrase, "Play video", "Play the video"),
+            (.playVideoPhrase, "Resume video", "Resume the video"),
             (.rewindVideoPhrase, "Rewind video", "Rewind the video"),
             (.pauseMusicPhrase, "Pause music", "Pause the music"),
             (.playMusicPhrase, "Play music", "Play the music"),
@@ -103,6 +104,33 @@ import Foundation
                 check(patterns.contains { $0.kind(for: text) != nil }, "Both article forms belong to the same configured owner: " + text)
             }
         }
+        let video = PhraseSlot.playVideoPhrase
+        func videoPattern(_ dictionaries: PhraseDictionaries, similar: Bool = true, phrase: String = "Play video") -> PhrasePattern {
+            PhrasePattern(slot: video, text: phrase, similar: similar, dictionaries: dictionaries)
+        }
+        let play = videoPattern(configured)
+        for phrase in ["Resume video", "Resume the video", "Resume this video"] {
+            let words = PhraseMatcher.words(phrase)
+            check(play.matches(in: words).map { $0.start..<$0.end } == [0..<words.count],
+                  "Resume spelling is one complete Play video occurrence: " + phrase)
+            let highlights = PhraseHighlights.runs(in: phrase, phrase: "", similar: true, patterns: [play])
+            check(highlights.filter { $0.kind != nil }.map(\.text).joined() == phrase,
+                  "Resume spelling highlights its complete command words: " + phrase)
+            check(videoPattern(configured, similar: false).kind(for: phrase) == nil,
+                  "Resume spelling remains optional with similar phrases off: " + phrase)
+        }
+        let emptyVideoSpellings = PhraseDictionaries(savedByTrigger: [video.rawValue: []], active: active)
+        let savedVideoSpellings = PhraseDictionaries(savedByTrigger: [video.rawValue: ["Start my film"]], active: active)
+        let scriptOwnsResume = PhraseDictionaries(savedByTrigger: [:], active: active, literalPhrases: ["Resume video"])
+        check(videoPattern(emptyVideoSpellings).kind(for: "Resume video") == nil, "Saved empty video spellings stay empty")
+        check(videoPattern(savedVideoSpellings).kind(for: "Resume video") == nil
+              && videoPattern(savedVideoSpellings).kind(for: "Start my film") == .dictionary, "Saved video spellings replace factory variants")
+        check(videoPattern(scriptOwnsResume).kind(for: "Resume video") == nil
+              && videoPattern(scriptOwnsResume).kind(for: "Resume the video") == .dictionary, "An exact custom phrase outranks its new stock spelling")
+        let customVideoRows = PhraseConfiguration(rows: [video: ["Start my film"]])
+        let customVideoSpellings = PhraseDictionaries(savedByTrigger: [:], active: customVideoRows)
+        check(videoPattern(customVideoSpellings, phrase: "Start my film").kind(for: "Resume video") == nil
+              && !customVideoRows.phrases(for: video).contains(video.defaultText), "A replaced stock video row is not restored")
         let life = "Show life transcription", transcription = PhraseSlot.showTranscriptionPhrase
         let savedLife = PhraseDictionaries(savedByTrigger: [:], active: active, literalPhrases: [life])
         check(PhrasePattern(slot: transcription, text: transcription.defaultText, similar: true, dictionaries: savedLife)

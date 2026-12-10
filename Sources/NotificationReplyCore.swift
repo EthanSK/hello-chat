@@ -52,7 +52,8 @@ struct NotificationReplyCore {
         static let defaultStopSpeakingSpellings = ["Go away"]
         static let openChatPhrase = "Show notification chat"
         static let openChatSpellingKey = "notificationOpenChat"
-        static let defaultOpenChatSpellings = ["Go to notification chat"]
+        // Ethan's optional “the” applies to these stock command words only.
+        static let defaultOpenChatSpellings = ["Go to notification chat", "Show the notification chat", "Go to the notification chat"]
         static let finishHint = "Say \(endReplyPhrase) to send · \(cancelReplyPhrase) to discard."
         static let defaultReplySpellings: [String] = []
         static let defaultEndReplySpellings = ["And reply"]

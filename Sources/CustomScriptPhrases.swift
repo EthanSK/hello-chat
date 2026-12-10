@@ -79,6 +79,20 @@ struct CustomScriptPhrases {
         }
         return found
     }
+    // A still-viable longer saved command can own the current partial tail.
+    // The existing complete scan already prefers its longest exact match.
+    func awaitsLongerOccurrence(_ occurrence: Occurrence, in words: [String], fits: (Range<Int>) -> Bool) -> Bool {
+        let tail = occurrence.range.lowerBound..<words.count
+        var compact = ""
+        for word in words[tail] {
+            compact += word
+            if compact.count >= longestKey { return false }
+        }
+        return fits(tail) && commands.contains { key, owner in
+            owner != occurrence.command && key.count > compact.count && key.hasPrefix(compact)
+        }
+    }
+
     // A delivered utterance with no word clock (a recording check, a provider without spans): the
     // same scan as text, which is the shared text-only convention (PhraseMatcher.closeInTime with
     // no timings). An utterance that is itself one exact saved phrase is returned unchanged.
