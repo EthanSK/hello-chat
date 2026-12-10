@@ -634,12 +634,14 @@ extension GateModel {
         case admissionExpired
         /// RepeatedCommands.begin reported the supplied repeat count as invalid (outside 1–100).
         case invalidRepeatCount
+        case rejectionWord
         case voiceUnknown, callChanged, tooNew, userInput, desktopUnavailable, controlsUnavailable
         case noTarget, searchBusy, chatUnresolved, commandBusy, unsupportedZoom, invalidZoom, zoomContextUnavailable, unsupportedVolume, outputChanged, previousVoiceMissing, targetChanged
         var clause: String {
             switch self {
             case .admissionExpired: return "it came too late"
             case .invalidRepeatCount: return "the repeat count wasn’t 1 to 100"
+            case .rejectionWord: return "an adjacent rejection word is configured for this command"
             case .voiceUnknown: return "H Chat couldn’t identify the Voice call"
             case .callChanged: return "the Voice call changed"
             case .tooNew: return "the Voice call started after you spoke"
@@ -745,7 +747,7 @@ extension GateModel {
     // A typed, certain refusal of a complete occurrence: orange mark plus, if this is the newest
     // displayed event, “Heard [command], but didn’t run because [reason].” in Last Command at once.
     // This does not create a cue, retry or receipt. Keep the owner’s existing history result.
-    private func publishCommandSkip(_ root: UUID, reason: CommandSkipReason) {
+    private func publishCommandSkip(_ root: UUID, reason: CommandSkipReason, clause: String? = nil) {
         guard let occurrence = commandOccurrences[root], !occurrence.protectedResult,
               !occurrence.skipped else { return }
         commandOccurrences[root]?.skipped = true
@@ -756,7 +758,7 @@ extension GateModel {
         displayedSkipRoot = root
         let title = occurrence.displayName ?? customCommandNames[root]
             ?? PhraseSlot(rawValue: occurrence.owner)?.settingsTitle ?? commandTitle(occurrence.action)
-        lastCommandMessage = "Heard \(title), but didn’t run because \(reason.clause)."
+        lastCommandMessage = "Heard \(title), but didn’t run because \(clause ?? reason.clause)."
         lastCommandDetail = nil
         spotifyPermissionReceiptID = nil
     }
@@ -1071,6 +1073,15 @@ extension GateModel {
                         guard let accepted else { return false }
                         return self?.audioPhraseDetectors[voice]?.permitsFixedRepeat(in: range, original: accepted) == true
                     }
+                }
+                let originalCheck = check
+                check = { [weak self] range in
+                    guard let self else { return false }
+                    // Keep the accepted detector's original ownership check. Rejection words
+                    // add a condition; they never replace the scheduler's fallback. Opus F1.
+                    // — GPT-6.1 Sol
+                    guard originalCheck?(range) ?? self.permitsCommandRevision(action, range) else { return false }
+                    return self.rejectionAllows(command, range: range)
                 }
                 // Set only by the scheduler's own invalid-count guard, never inferred from a nil step.
                 var invalidRepeatCount = false
@@ -1685,6 +1696,7 @@ extension GateModel {
         }
     }
     @Published private(set) var commandTiming = CommandTimingSettings(defaults: .standard)
+    @Published private(set) var commandRejectionWords = CommandRejectionWords(defaults: .standard)
     private var timingConfigurationGeneration: UInt64 = 0
     private var commandPlayback = CommandPlaybackEvidence()
     private struct PendingTimedCustom {
@@ -1730,8 +1742,9 @@ extension GateModel {
         return keys.filter { commandTiming.usesTiming($0, enabled: commandTimingEnabled) }
     }
     private func commandBoundaryAllows(_ key: String, range: Range<Int>) -> Bool {
-        guard timedCommandKeys.contains(key) else { return true }
+        guard timedCommandKeys.contains(key) || !commandRejectionWords.entry(for: key).isEmpty else { return true }
         guard let ending = commandContext.sequence?.ending else { return false }
+        guard rejectionAllows(key, range: range) else { return false }
         return ending.decision(key, range: range, valueCountWords: nil, clock: commandContext.occurrenceTimings,
             logical: commandContext.spans, progress: commandContext.commandTime(latestAudioTime), quiet: standaloneWake.quietSeconds).allows
     }
@@ -1741,8 +1754,9 @@ extension GateModel {
     }
     private func finalTimingAllows(_ key: String, range: Range<Int>, owner: FinalEndingProof.Owner,
                                    proof: inout FinalEndingProof?) -> Bool {
-        guard timedCommandKeys.contains(key) else { return true }
+        guard timedCommandKeys.contains(key) || !commandRejectionWords.entry(for: key).isEmpty else { return true }
         guard let ending = commandContext.sequence?.ending else { return false }
+        guard rejectionAllows(key, range: range) else { return false }
         let clock = commandContext.occurrenceTimings
         let scope = finalTimingScope(owner)
         if let previous = proof {
@@ -1774,6 +1788,37 @@ extension GateModel {
     }
     var commandTimingKeys: [String] {
         HomeCommand.all.map(\.id) + (customCommands ?? []).compactMap(customTimingKey)
+    }
+    var commandRejectionKeys: [String] {
+        commandTimingKeys + NotificationReplyControl.allCases.map(\.spellingKey)
+    }
+    func setCommandRejectionWords(_ entry: CommandRejectionWords.Entry, key: String) {
+        guard commandRejectionKeys.contains(key), commandRejectionWords.entry(for: key) != entry,
+              commandRejectionWords.set(entry, for: key) else { return }
+        commandRejectionWords.save(to: .standard)
+        // These lists change admission, not phrase matching. Do not cancel unrelated
+        // navigation/recording or erase retained physical refusals. Opus F4. — GPT-6.1 Sol
+        if var sequence = commandContext.sequence {
+            var ending = sequence.ending
+            ending.rejectionWords = commandRejectionWords
+            sequence.setEnding(ending)
+            commandContext.sequence = sequence
+        }
+    }
+    private func rejectionAllows(_ key: String, range: Range<Int>) -> Bool {
+        if commandContext.rejected(range, key: key) { return false }
+        guard let ending = commandContext.sequence?.ending,
+              let match = ending.rejectionMatch(key, range: range) else { return true }
+        let claimed = commandContext.claimedByBuiltIn(in: range) || commandContext.claimedByCustom(in: range)
+        if commandContext.reject(range, key: key), !claimed {
+            let id = UUID()
+            let title = HomeCommand.all.first(where: { $0.id == key })?.title
+                ?? customCommands?.first(where: { customTimingKey($0) == key })?.name
+            registerCommandOccurrence(id, action: key, logical: range, displayName: title)
+            publishCommandSkip(id, reason: .rejectionWord,
+                clause: "“\(match.word)” is a rejection word \(match.side.rawValue) this command")
+        }
+        return false
     }
     func customTimingKey(_ command: CustomScriptPhrases.Command) -> String? {
         (try? command.soundIdentity.key()).map { "custom:" + $0 }
@@ -2933,6 +2978,10 @@ extension GateModel {
             // R12 F3-ORDER: this frame's saved-phrase completions, after the bookkeeping above, join
             // the frame's one word-ordered start queue. — Claude Opus 5.5
             let customs = self.listener.takeFrameCustomCompletions()
+            // The native final arrives after its text. Refresh the same owners so
+            // optional After words and a shorter completed phrase see that final,
+            // without inventing silence or extending the original deadline. — GPT-6.1 Sol
+            if utteranceEnded { self.updateCommandOwners() }
             self.checkStandaloneWake(utteranceEnded: utteranceEnded || self.commandContext.quietCompleted,
                                      genuineFinals: finals, customs: customs)
         }
@@ -2963,6 +3012,8 @@ extension GateModel {
         }
         listener.onText = { [weak self] text, timings in self?.heard(text, timings: timings) }
         notificationReplies.currentReadiness = { [weak self] in self?.notificationReplyReadiness(requiresListening: true) ?? .desktopUnavailable }
+        notificationReplies.commandRejectionWords = { [weak self] in self?.commandRejectionWords ?? .init() }
+        notificationReplies.commandQuietSeconds = { [weak self] in self?.standaloneWake.quietSeconds ?? 0 }
         notificationReplies.refreshAdmissionReadiness = { [weak self] in
             await self?.voiceCalls.refreshForAdmission()
         }
@@ -4377,7 +4428,10 @@ extension GateModel {
         // Found and fixed by GPT-6.1 Sol; detector repair by Claude Opus 5.5. — GPT-6.1 Sol
         let step = reserveSpeech("customScript", target: target, range: utterance.wordRange,
             finalizedArgument: true, revealHome: false, serialGroup: "customScripts", repeatCounts: false,
-            cue: .custom(command.soundIdentity), startsAtOwner: true, displayName: command.name,
+            revisionCheck: { [weak self] range in
+                guard let self, let key = self.customTimingKey(command) else { return false }
+                return self.rejectionAllows(key, range: range)
+            }, cue: .custom(command.soundIdentity), startsAtOwner: true, displayName: command.name,
             onReserved: { [weak self] id in self?.customCommandNames[id] = command.name },
             repeatAction: { [weak self] step in self?.executeCustomScript(command, utterance: utterance, receipt: step) })
         if let step { executeCustomScript(command, utterance: utterance, receipt: step) }
@@ -5490,8 +5544,9 @@ extension GateModel {
         // configuration-time conflict checks in this slice. — Claude Opus 5.5
         var commandSequence = DirectCommandSequence(text: text, timings: timings,
             patterns: registered, arguments: completeArguments, refusing: commandContext.contestedVolumeArguments(completeArguments),
-            timing: timedCommandKeys, counts: Set(timedCommandKeys.filter { CommandRepetition.enabled($0) }),
-            requiresBeginning: true, utteranceStart: commandContext.sentenceBeginning)
+            timing: timedCommandKeys, counts: Set(commandTimingKeys.filter { CommandRepetition.enabled($0) }),
+            requiresBeginning: true, utteranceStart: commandContext.sentenceBeginning, rejectionWords: commandRejectionWords,
+            utteranceEnded: commandContext.finalized)
         commandContext.sequence = commandSequence
         let fullClock = commandContext.occurrenceTimings
         showChatDetector.update(text, at: Diagnostics.now, patterns: showChatPrefixes, timings: timings) { range in
@@ -5533,6 +5588,7 @@ extension GateModel {
         candidates.append(contentsOf: bareInputRanges)
         var ending = commandSequence.ending
         ending.utteranceStarts = commandContext.sentenceBeginnings
+        ending.finalized = commandContext.finalized
         ending.completed = candidates.map(\.range)
         ending.starts = Set(candidates.map { $0.range.lowerBound })
         let playbackScope = CommandPlaybackEvidence.Scope(capture: listener.commandCaptureGeneration,
@@ -5540,6 +5596,18 @@ extension GateModel {
         let reads = commandPlayback.observe(candidates.filter { timedCommandKeys.contains($0.key) }, scope: playbackScope,
             words: PhraseMatcher.words(text), clock: fullClock, now: Int(Date().timeIntervalSince1970 * 1000))
         ending.playback = commandPlayback
+        commandSequence.setEnding(ending)
+        commandContext.sequence = commandSequence
+        // Judge only completed owners, never a title/body mention or an unknown app.
+        // Save the refusal on the same physical occurrence before detectors consume it.
+        let protectedTitleStart = showChatDetector.protectedPrefix?.lowerBound
+        for candidate in candidates where protectedTitleStart.map({ candidate.range.lowerBound < $0 || candidate.key == PhraseSlot.showChatPhrase.rawValue }) ?? true {
+            if !rejectionAllows(candidate.key, range: candidate.range) {
+                ending.rejected[candidate.key, default: []].append(candidate.range)
+            }
+        }
+        ending.completed = candidates.filter { ending.rejected[$0.key]?.contains($0.range) != true }.map(\.range)
+        ending.starts = Set(ending.completed.map(\.lowerBound))
         commandSequence.setEnding(ending)
         commandContext.sequence = commandSequence
         for read in reads {
@@ -5592,39 +5660,44 @@ extension GateModel {
         repetitions.update(repetitionText.words, timings: fullClock.spans,
                            boundaries: repetitionText.boundaries.union(commandSequence.repeatBoundaries),
                            nativePoints: commandContext.nativePointWords, invalidCounts: repetitionText.invalidCounts) { key, range in
-            // The same detector owns the original direct command and any revised
-            // count. Never admit a quoted revision as an independent new action.
-            if key == HomeCommand.speakerOutput.id { return speakerOutputDetector.permitsFixedRepeat(in: range) }
-            guard let slot = PhraseSlot(rawValue: key) else { return false }
-            switch slot {
-            case .wakePhrase: return standaloneWake.permitsFixedRepeat(in: range)
-            case .sleepPhrase: return endPhrase.permitsFixedRepeat(in: range)
-            case .zoomInPhrase: return zoomPhraseDetectors.permitsRepeat(.zoomIn, in: range)
-            case .zoomOutPhrase: return zoomPhraseDetectors.permitsRepeat(.zoomOut, in: range)
-            case .backPhrase: return historyDetectors.permitsRepeat(.back, in: range)
-            case .forwardPhrase: return historyDetectors.permitsRepeat(.forward, in: range)
-            case .nextTrackPhrase: return nextTrackDetector.permitsFixedRepeat(in: range)
-            case .playMusicPhrase, .pauseMusicPhrase: return musicPhraseDetector.permitsFixedRepeat(in: range)
-            case .playVideoPhrase, .pauseVideoPhrase, .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase:
-                guard let video = VideoCommand.allCases.first(where: { $0.slot == slot }) else { return false }
-                return videoPhraseDetectors.permitsRepeat(video, in: range)
-            case .showVoicePhrase: return showVoiceDetector.permitsFixedRepeat(in: range)
-            case .showTranscriptionPhrase: return showTranscriptionDetector.permitsFixedRepeat(in: range)
-            case .agentFlowPhrase: return agentFlowDetector.permitsFixedRepeat(in: range)
-            case .callDotPhrase: return dotPhraseDetectors.permitsRepeat(.start, in: range)
-            case .hangUpDotPhrase: return dotPhraseDetectors.permitsRepeat(.hangUp, in: range)
-            case .switchInputPhrase: return switchInputNamedDetector.permitsFixedRepeat(in: range)
-            // Voice audio and app requests carry their own admission checks.
-            // Values have a separate revision owner. Bare input and chat titles
-            // are sealed when finalized. Retired commands have no live owner.
-            case .mutePhrase, .unmutePhrase, .silentPhrase, .silencePhrase, .unsilencePhrase,
-                 .muteChatPhrase, .unmuteChatPhrase,
-                 .switchAppPhrase, .openAppPhrase, .showChatPhrase, .spotifyVolumePhrase,
-                 .outputVolumePhrase, .youtubeVolumePhrase, .setSpeedPhrase, .setZoomPhrase, .codexWidePhrase,
-                 .codexWidthHalfPhrase: return false
-            }
+            self.permitsCommandRevision(key, range)
         }
         retireReplacedMarks(fullClock)
+    }
+    // MOVED FROM updateCommandOwners' scheduler callback. The reservation wrapper and
+    // scheduler share the SAME existing detector ownership rule. Opus F1. — GPT-6.1 Sol
+    private func permitsCommandRevision(_ key: String, _ range: Range<Int>) -> Bool {
+        // The same detector owns the original direct command and any revised
+        // count. Words owned by another command cannot add extra repeats.
+        if key == HomeCommand.speakerOutput.id { return speakerOutputDetector.permitsFixedRepeat(in: range) }
+        guard let slot = PhraseSlot(rawValue: key) else { return false }
+        switch slot {
+        case .wakePhrase: return standaloneWake.permitsFixedRepeat(in: range)
+        case .sleepPhrase: return endPhrase.permitsFixedRepeat(in: range)
+        case .zoomInPhrase: return zoomPhraseDetectors.permitsRepeat(.zoomIn, in: range)
+        case .zoomOutPhrase: return zoomPhraseDetectors.permitsRepeat(.zoomOut, in: range)
+        case .backPhrase: return historyDetectors.permitsRepeat(.back, in: range)
+        case .forwardPhrase: return historyDetectors.permitsRepeat(.forward, in: range)
+        case .nextTrackPhrase: return nextTrackDetector.permitsFixedRepeat(in: range)
+        case .playMusicPhrase, .pauseMusicPhrase: return musicPhraseDetector.permitsFixedRepeat(in: range)
+        case .playVideoPhrase, .pauseVideoPhrase, .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase:
+            guard let video = VideoCommand.allCases.first(where: { $0.slot == slot }) else { return false }
+            return videoPhraseDetectors.permitsRepeat(video, in: range)
+        case .showVoicePhrase: return showVoiceDetector.permitsFixedRepeat(in: range)
+        case .showTranscriptionPhrase: return showTranscriptionDetector.permitsFixedRepeat(in: range)
+        case .agentFlowPhrase: return agentFlowDetector.permitsFixedRepeat(in: range)
+        case .callDotPhrase: return dotPhraseDetectors.permitsRepeat(.start, in: range)
+        case .hangUpDotPhrase: return dotPhraseDetectors.permitsRepeat(.hangUp, in: range)
+        case .switchInputPhrase: return switchInputNamedDetector.permitsFixedRepeat(in: range)
+        // Voice audio and app requests carry their own admission checks.
+        // Values have a separate revision owner. Bare input and chat titles
+        // are sealed when finalized. Retired commands have no live owner.
+        case .mutePhrase, .unmutePhrase, .silentPhrase, .silencePhrase, .unsilencePhrase,
+             .muteChatPhrase, .unmuteChatPhrase,
+             .switchAppPhrase, .openAppPhrase, .showChatPhrase, .spotifyVolumePhrase,
+             .outputVolumePhrase, .youtubeVolumePhrase, .setSpeedPhrase, .setZoomPhrase, .codexWidePhrase,
+             .codexWidthHalfPhrase: return false
+        }
     }
     private func checkStandaloneWake(utteranceEnded: Bool = false, genuineFinals: [CustomCommandUtterance] = [],
                                      customs: [CustomCommandUtterance] = []) {

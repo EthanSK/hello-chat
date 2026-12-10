@@ -20,7 +20,7 @@ struct NotificationReplySpeech {
         anchored = false; previousWords = []; previousRevision = nil
     }
     mutating func observe(text newText: String?, timings: [(word: String, start: Double, end: Double)]?,
-                          inputTime: Double?, capturedAt: Double, finalWords: Int?, ended: Bool, revision: UInt64? = nil) -> NotificationReplyCore.Recognition? {
+                          inputTime: Double?, capturedAt: Double, finalWords: Int?, ended: Bool, revision: UInt64? = nil, commandFinal: Bool = false) -> NotificationReplyCore.Recognition? {
         guard let inputTime, inputTime.isFinite, capturedAt.isFinite else { return nil }
         // The full fed-sample clock includes priming and undecoded samples. Decoded chunk progress cannot anchor word time. — GPT-6.1 Sol
         if !anchored { clockOffset = capturedAt - inputTime; anchored = true }
@@ -41,7 +41,7 @@ struct NotificationReplySpeech {
             $0.text == $1.text && abs($0.start - $1.start) < 0.05
         }.count : 0
         previousWords = mapped; previousRevision = revision
-        return .init(batch: batch, text: text, words: mapped, stableWords: min(stableWords, supplied.count), confirmedStartWords: confirmed)
+        return .init(batch: batch, text: text, words: mapped, stableWords: min(stableWords, supplied.count), confirmedStartWords: confirmed, utteranceEnded: ended && !commandFinal)
     }
     func modelTime(for hostTime: Double) -> Double? {
         guard hostTime.isFinite, hostTime <= capturedThrough else { return nil }

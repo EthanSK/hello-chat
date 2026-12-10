@@ -20,22 +20,24 @@ struct CommandEnding {
     var utteranceStart: Int?
     var utteranceStarts: Set<Int> = []
     var playback: CommandPlaybackEvidence?
+    var rejectionWords: CommandRejectionWords?
+    var finalized = false
+    var rejected: [String: [Range<Int>]] = [:]
     enum Decision: Equatable {
-        case literal, nextCommand, measuredGap, quietTail, pending, continued, precedingSpeech
+        case literal, nextCommand, measuredGap, quietTail, pending, continued, precedingSpeech, rejectionWord
         var allows: Bool {
             switch self {
             case .literal, .nextCommand, .measuredGap, .quietTail: return true
-            case .pending, .continued, .precedingSpeech: return false
+            case .pending, .continued, .precedingSpeech, .rejectionWord: return false
             }
         }
     }
     func decision(_ key: String, range: Range<Int>, valueCountWords: Int?,
                   clock: SpeechOccurrenceTimings, logical: [SpeechOccurrenceTimings.Span]?,
                   progress: Double?, quiet: Double, checkedAt: Int = Int(Date().timeIntervalSince1970 * 1000)) -> Decision {
-        guard enabled.contains(key) else { return .literal }
+        if rejected[key]?.contains(range) == true { return .rejectionWord }
+        guard enabled.contains(key) || rejectionWords != nil else { return .literal }
         guard range.lowerBound >= 0, !range.isEmpty, range.upperBound <= words.count else { return .pending }
-        if playback?.permits(key, range: range, words: words, clock: clock, now: checkedAt) == true { return .literal }
-        if requiresBeginning && !hasBeginning(before: range.lowerBound, clock: clock) { return .precedingSpeech }
         var end = range.upperBound
         if counts.contains(key) {
             if let count = valueCountWords {
@@ -46,6 +48,19 @@ struct CommandEnding {
             }
         }
         guard end <= words.count else { return .pending }
+        // Explicit rejection words apply even while video bypasses sentence timing.
+        // Suffix words need the next real word or an observed speech ending; no
+        // network classification, timer or action is created here. — GPT-6.1 Sol
+        if rejectionMatch(key, range: range, valueCountWords: valueCountWords) != nil { return .rejectionWord }
+        if rejectionWords?.needsFollowingContext(key, words: words, end: end, starts: utteranceStarts) == true, !finalized {
+            guard let logical, logical.map(\.word) == words, let progress,
+                  progress.isFinite, quiet.isFinite, logical[end - 1].end.isFinite,
+                  progress - logical[end - 1].end + 1e-9 >= Self.threshold,
+                  quiet + 1e-9 >= Self.threshold else { return .pending }
+        }
+        guard enabled.contains(key) else { return .literal }
+        if playback?.permits(key, range: range, words: words, clock: clock, now: checkedAt) == true { return .literal }
+        if requiresBeginning && !hasBeginning(before: range.lowerBound, clock: clock) { return .precedingSpeech }
         var next = end
         while next < words.count && DirectCommandSequence.argumentJoiners.contains(words[next]) { next += 1 }
         if starts.contains(next) { return .nextCommand }
@@ -59,6 +74,18 @@ struct CommandEnding {
               logical[end - 1].end.isFinite, progress - logical[end - 1].end + 1e-9 >= Self.threshold,
               quiet + 1e-9 >= Self.threshold else { return .pending }
         return .quietTail
+    }
+
+    func rejectionMatch(_ key: String, range: Range<Int>, valueCountWords: Int? = nil) -> CommandRejectionWords.Match? {
+        guard range.lowerBound >= 0, !range.isEmpty, range.upperBound <= words.count else { return nil }
+        var end = range.upperBound
+        if counts.contains(key) {
+            if let count = valueCountWords, count >= 0, count <= words.count - end { end += count }
+            else if case .value(_, let used) = CommandRepetition.count(in: words, after: end, followedByCommand: starts.contains) { end += used }
+        }
+        var beginnings = utteranceStarts
+        if let utteranceStart { beginnings.insert(utteranceStart) }
+        return rejectionWords?.match(key, words: words, range: range.lowerBound..<end, starts: beginnings)
     }
 
     // Ethan's 9 December policy requires both ends outside video playback. A complete
@@ -119,7 +146,7 @@ struct FinalEndingProof {
               zip(clock.spans[proof.range], proof.measured).allSatisfy({ $0 == $1 })
         else { return nil }
         switch decision {
-        case .pending, .continued, .precedingSpeech: slot = proof; return nil
+        case .pending, .continued, .precedingSpeech, .rejectionWord: slot = proof; return nil
         case .literal, .nextCommand, .measuredGap, .quietTail: return proof.range
         }
     }

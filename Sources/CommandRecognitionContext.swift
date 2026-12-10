@@ -80,7 +80,13 @@ struct CommandRecognitionContext {
     private var boundaryQuiet = 0.0
     private var eligibleForms: [Form]?
     private var restartForms: [Form] = []
-    private struct Claim { let words: Range<Int>; let audio: ClosedRange<Double>?; let action: String? }
+    private struct Claim {
+        let words: Range<Int>
+        let audio: ClosedRange<Double>?
+        let action: String?
+        var rejectionKey: String? = nil
+        var rejectedWords: [String]? = nil
+    }
     private var claims: [Claim] = []
     // Refusal evidence only: an unreliable registered media head cannot turn its
     // adjacent tail into a different volume target. These words are never joined
@@ -133,7 +139,7 @@ struct CommandRecognitionContext {
         }
         if continuous {
             empty.claims = Array(claims.filter { $0.audio != nil }.suffix(empty.retainedClaimLimit))
-                .map { .init(words: 0..<0, audio: $0.audio, action: $0.action) }
+                .map { .init(words: 0..<0, audio: $0.audio, action: $0.action, rejectionKey: $0.rejectionKey, rejectedWords: $0.rejectedWords) }
         }
         return empty
     }
@@ -343,6 +349,33 @@ struct CommandRecognitionContext {
         // veto a genuinely new Output request after that completed media command.
         if let action { contestedOwners.removeAll { $0.partial.form.slot?.rawValue == action } }
     }
+    // Reuse the physical occurrence claims for an intentional rejection. A revised
+    // prefix must not turn the same recording into permission; another command or
+    // a genuinely later recording remains independent. — GPT-6.1 Sol
+    func rejected(_ range: Range<Int>, key: String) -> Bool {
+        let audio = audioRange(range)
+        let words = PhraseMatcher.words(text)
+        return claims.contains { claim in
+            guard claim.rejectionKey == key else { return false }
+            if let old = claim.audio, let audio { return SpeechOccurrenceTimings.overlaps(old, audio) }
+            if claim.words.overlaps(range) { return true }
+            // Without a measured clock, a cropped old prefix cannot establish a
+            // different recording. An appended second occurrence still keeps the
+            // original rejected words at their old position and stays independent.
+            guard let literal = claim.rejectedWords, range.lowerBound >= 0, range.upperBound <= words.count,
+                  Array(words[range]) == literal else { return false }
+            return claim.words.upperBound > words.count || claim.words.lowerBound < 0 || Array(words[claim.words]) != literal
+        }
+    }
+    @discardableResult mutating func reject(_ range: Range<Int>, key: String) -> Bool {
+        guard !rejected(range, key: key) else { return false }
+        let words = PhraseMatcher.words(text)
+        guard range.lowerBound >= 0, !range.isEmpty, range.upperBound <= words.count else { return false }
+        claims.append(.init(words: range, audio: audioRange(range), action: nil, rejectionKey: key, rejectedWords: Array(words[range])))
+        if claims.filter({ $0.rejectionKey != nil }).count > retainedClaimLimit,
+           let first = claims.firstIndex(where: { $0.rejectionKey != nil }) { claims.remove(at: first) }
+        return true
+    }
     private func audioRange(_ range: Range<Int>) -> ClosedRange<Double>? {
         guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= spans.count,
               range.allSatisfy(hasMeasuredTiming), let firstEnd = hostWordEnds[range.lowerBound],
@@ -356,6 +389,7 @@ struct CommandRecognitionContext {
     private func claimed(_ range: Range<Int>, builtInsOnly: Bool = false) -> Bool {
         let audio = audioRange(range)
         return claims.contains { claim in
+            guard claim.rejectionKey == nil else { return false }
             if builtInsOnly && claim.action == "customScript" { return false }
             if let old = claim.audio, let audio { return SpeechOccurrenceTimings.overlaps(old, audio) }
             return claim.words.overlaps(range)
@@ -632,11 +666,11 @@ struct CommandRecognitionContext {
                     audioRange(index..<(index + 1)).map { SpeechOccurrenceTimings.overlaps(old, $0) } == true
                 }
                 let words = covered.first.map { ($0 - trim)..<((covered.last ?? $0) + 1 - trim) } ?? 0..<0
-                return .init(words: words, audio: old, action: claim.action)
+                return .init(words: words, audio: old, action: claim.action, rejectionKey: claim.rejectionKey, rejectedWords: claim.rejectedWords)
             }
             guard claim.words.overlaps(retainedWords) else { return nil }
             return .init(words: (max(trim, claim.words.lowerBound) - trim)..<(min(retainedEnd, claim.words.upperBound) - trim),
-                         audio: claim.audio, action: claim.action)
+                         audio: claim.audio, action: claim.action, rejectionKey: claim.rejectionKey, rejectedWords: claim.rejectedWords)
         }
         frozenNativeWords = stableNativeWords.flatMap { proven in
             let retained = proven.clamped(to: retainedWords)
@@ -712,8 +746,12 @@ struct CommandRecognitionContext {
                 let originalBeginning = genuineStartAudio
                 let completedBeginnings = completedSentenceBeginnings
                 let refused = contestedOwners, oldGroup = customGroup, droppedPrefix = prefixCount, ownerKeys = enabledVolumeOwners, limit = retainedClaimLimit
-                let recorded = Array(claims.filter { $0.audio != nil }.suffix(limit))
-                    .map { Claim(words: 0..<0, audio: $0.audio, action: $0.action) }
+                let recorded = Array(claims.compactMap { claim -> Claim? in
+                    if let audio = claim.audio { return Claim(words: 0..<0, audio: audio, action: claim.action, rejectionKey: claim.rejectionKey, rejectedWords: claim.rejectedWords) }
+                    guard claim.rejectionKey != nil, claim.words.lowerBound >= droppedPrefix else { return nil }
+                    return Claim(words: (claim.words.lowerBound - droppedPrefix)..<(claim.words.upperBound - droppedPrefix),
+                                 audio: nil, action: nil, rejectionKey: claim.rejectionKey, rejectedWords: claim.rejectedWords)
+                }.suffix(limit))
                 self = Self()
                 // The provider is revising the SAME fresh hypothesis. Keep its refusal
                 // identity when this internal reset drops unjoinable old words; only a
@@ -766,7 +804,7 @@ struct CommandRecognitionContext {
     func permitsNewOccurrence(in range: Range<Int>, allowsFreshCount: Bool = false) -> Bool {
         // Empty lexical ranges are detached measured claims from a completed
         // continuous context. They suppress replay for the same owner too.
-        if let audio = audioRange(range), claims.contains(where: { $0.words.isEmpty && $0.audio.map { SpeechOccurrenceTimings.overlaps($0, audio) } == true }) { return false }
+        if let audio = audioRange(range), claims.contains(where: { $0.rejectionKey == nil && $0.words.isEmpty && $0.audio.map { SpeechOccurrenceTimings.overlaps($0, audio) } == true }) { return false }
         if needsFreshWords {
             return canCompleteFrozen && range.upperBound <= prefixCount && audioRange(range) != nil && !claimed(range)
         }

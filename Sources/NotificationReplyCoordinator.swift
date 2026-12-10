@@ -79,6 +79,8 @@ import Foundation
     // This port cannot authorize reply capture, submission, or Voice control. — GPT-6.1 Sol
     var currentDismissalReadiness: (() -> Readiness)?
     var commandForms: () -> NotificationReplyCore.Commands = { .init() }
+    var commandRejectionWords: () -> CommandRejectionWords = { .init() }
+    var commandQuietSeconds: () -> Double = { 0 }
     var resetRecognition: (() -> Void)?
     enum WakeMatch { case contains, whole, prefix }
     var matchesWake: ((_ text: String, _ match: WakeMatch) -> Bool)?
@@ -157,6 +159,20 @@ import Foundation
         sessions[event]?.controlAttempts.last { $0.control == control }
     }
     var presentedChatEvent: UUID? { presentedOriginEvent.flatMap { sessions[$0]?.presentationDismissed == false ? $0 : nil } }
+    var presentedControlState: [String: Any] {
+        guard let event = presentedChatEvent, let session = sessions[event] else { return ["event": "", "canDismiss": false, "speechStopRequested": false] }
+        return ["event": event.uuidString.lowercased(), "phase": session.core.phase.rawValue,
+                "canDismiss": true, "speechStopRequested": session.core.hasRequestedSpeechStop]
+    }
+    // The agent action uses the panel's exact existing dismissal owner. It cannot
+    // retract a claimed send or claim that native playback cleanup has finished. — GPT-6.1 Sol
+    func dismissPresented(event: UUID) throws -> [String: Any] {
+        guard presentedChatEvent == event, let session = sessions[event] else { throw Failure.unavailable }
+        let sendMayStillComplete = deliveryTasks[event] != nil || session.relay?.sendClaimed == true
+        dismiss(event: event)
+        return ["sendMayStillComplete": sendMayStillComplete, "dismissed": session.presentationDismissed, "speechStopRequested": session.core.hasRequestedSpeechStop,
+                "phase": session.core.phase.rawValue, "replySentByDismissal": false]
+    }
     // Ethan permits Reply while Agent Flow records. Speech suppression belongs to the speaker;
     // this existing shared listener still respects Voice, desktop, settings and frame-loss guards. — GPT-6.1 Sol
     var readiness: Readiness { !settings.enabled ? .disabled : currentReadiness() }
@@ -206,7 +222,7 @@ import Foundation
         let admitted: Readiness = typedOnly || dismissalOnly ? .ready : speech
         let session = Session(event: event, thread: thread, turn: turn, question: question, spokenText: spokenText, at: now, limits: settings.limits, commands: commandForms(), manualFinish: manualFinish, stopSpeaking: stopSpeaking, spokenInputAvailable: !typedOnly, replyEnabled: !dismissalOnly)
         session.core.approveSpokenControl = { [weak self, weak session] candidate in
-            guard let self, let session else { return false }
+            guard let self, let session else { return .reject }
             return self.approveSpokenControl(candidate, in: session)
         }
         if admitted == .ready, let desktop = currentDesktop(),
@@ -501,9 +517,38 @@ import Foundation
     }
     // The same local control matcher owns admission; opening the notification chat retains
     // its physical-input snapshot. No external classifier gates Reply, Stop or navigation. — Codex
-    private func approveSpokenControl(_ candidate: NotificationReplyCore.ControlCandidate, in session: Session) -> Bool {
+    private func approveSpokenControl(_ candidate: NotificationReplyCore.ControlCandidate, in session: Session) -> NotificationReplyCore.ControlDecision {
+        let settings = commandRejectionWords(), key = candidate.control.spellingKey
+        let words = candidate.words.map(\.text), range = candidate.range
+        guard range.lowerBound >= 0, !range.isEmpty, range.upperBound <= words.count else { return .reject }
+        let span = Array(candidate.words[range])
+        let nativeClock = span.first?.nativeClock
+        let measured = nativeClock != nil && span.allSatisfy {
+            $0.nativeClock == nativeClock && $0.nativeStart?.isFinite == true && $0.nativeEnd?.isFinite == true
+                && $0.nativeStart! <= $0.nativeEnd!
+        } && span.first!.nativeStart! <= span.last!.nativeEnd!
+        let clock = measured ? nativeClock! : candidate.context
+        let audio = measured ? span.first!.nativeStart!...span.last!.nativeEnd! : span[0].start...span[span.count - 1].end
+        guard !session.rejectedControls.contains(where: {
+            $0.control == candidate.control && $0.clock == clock && SpeechOccurrenceTimings.overlaps($0.audio, audio)
+        }) else { return .reject }
+        if settings.match(key, words: words, range: range, starts: candidate.utteranceStarts) != nil {
+            session.rejectedControls.append(.init(control: candidate.control, clock: clock, audio: audio))
+            if session.rejectedControls.count > 64 { session.rejectedControls.removeFirst() }
+            return .reject
+        }
+        if !settings.entry(for: key).after.isEmpty,
+           now > span[span.count - 1].end + candidate.commandSeconds { return .reject }
+        if settings.needsFollowingContext(key, words: words, end: range.upperBound, starts: candidate.utteranceStarts), !candidate.finalized {
+            // Native command flushing proves stable words, not silence. Reuse actual
+            // decoded progress and the existing PCM quiet counter; no new listener/timer.
+            let quiet = commandQuietSeconds()
+            guard let progress = candidate.processedThrough, progress.isFinite, quiet.isFinite,
+                  progress - span[span.count - 1].end + 1e-9 >= CommandEnding.threshold,
+                  quiet + 1e-9 >= CommandEnding.threshold else { return .pending }
+        }
         if candidate.control == .openChat { session.navigationInput = physicalInputCounters() }
-        return true
+        return .allow
     }
     func processed(through time: Double) {
         guard let id = active, let session = sessions[id] else { return }
@@ -588,6 +633,11 @@ import Foundation
         publish(session)
     }
 
+    private struct RejectedControl {
+        let control: NotificationReplyControl
+        let clock: UUID
+        let audio: ClosedRange<Double>
+    }
     private final class Session {
         struct Fallback { let uptime: Double; let wall: Double; let reason: String }
         let event: UUID, thread: UUID, turn: UUID?
@@ -609,6 +659,7 @@ import Foundation
         var handledChatRequests = 0
         var navigationTask: Task<Void, Never>?
         var navigationInput: [UInt32]?
+        var rejectedControls: [RejectedControl] = []
         var queuedAt: Double?
         var releaseRequestedAt: Double?
         var replyIdentity: NotificationReplyOrigin.ReplyIdentity?

@@ -7,6 +7,15 @@ import Foundation
         checks += 1; if !condition() { fatalError(name) }
     }
     static func main() {
+        var finality = NotificationReplySpeech()
+        let controlWords: [(word: String, start: Double, end: Double)] = [("go", 1, 1.1), ("away", 1.1, 1.2)]
+        let forced = finality.observe(text: "go away", timings: controlWords, inputTime: 1.4, capturedAt: 101.4,
+            finalWords: 2, ended: true, commandFinal: true)
+        check(forced?.stableWords == 2, "an explicit command flush still supplies actual native stable words")
+        check(forced?.utteranceEnded == false, "an explicit command flush cannot manufacture a speech ending")
+        let natural = finality.observe(text: "go away", timings: controlWords, inputTime: 1.5, capturedAt: 101.5,
+            finalWords: 2, ended: true)
+        check(natural?.utteranceEnded == true, "a genuine aggregate ending remains distinct")
         var adapter = NotificationReplySpeech()
         _ = adapter.observe(text: nil, timings: nil, inputTime: 1, capturedAt: 99, finalWords: nil, ended: false)
         var core = NotificationReplyCore(at: 90)

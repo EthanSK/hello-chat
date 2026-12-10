@@ -702,7 +702,8 @@ import CoreAudio
                     let handlingReply = self.needsReplyRecognition?() == true
                     if handlingReply {
                         let recognition = self.replySpeech.observe(text: result.text, timings: result.wordTimings,
-                            inputTime: result.inputAudioTime, capturedAt: signalCapturedAt, finalWords: result.finalizedWordCount, ended: result.utteranceEnded, revision: result.recognitionRevision)
+                            inputTime: result.inputAudioTime, capturedAt: signalCapturedAt, finalWords: result.finalizedWordCount, ended: result.utteranceEnded, revision: result.recognitionRevision,
+                            commandFinal: selectedModel == .appleLocal && self.replyFinalizedThrough.isFinite)
                         if let through = self.replySpeech.hostTime(forDecodedTime: result.audioTime) { self.onReplyProgress?(through) }
                         if let recognition { self.onReplyRecognition?(recognition) }
                         self.flushReplyFinalization()
@@ -731,7 +732,7 @@ import CoreAudio
                                     }
                                     if let recognition = self.replySpeech.observe(text: final.text, timings: final.wordTimings,
                                         inputTime: final.inputAudioTime, capturedAt: signalCapturedAt,
-                                        finalWords: final.finalizedWordCount, ended: final.utteranceEnded) {
+                                        finalWords: final.finalizedWordCount, ended: final.utteranceEnded, commandFinal: true) {
                                         self.onReplyRecognition?(recognition)
                                     }
                                     self.diagnostics?.record("notification.reply.native_finalized", numbers: ["words": Double(final.finalizedWordCount ?? 0)])

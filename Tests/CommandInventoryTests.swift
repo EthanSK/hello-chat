@@ -31,6 +31,8 @@ import Foundation
         row.sentenceTiming = "literal"
         row.sentenceTimingEnabled = false
         row.sentenceTimingKey = marker + "_timing_key"
+        row.rejectionWords = .init(before: [marker + "_before"], after: [marker + "_after"])
+        row.rejectionWordsKey = marker + "_rejection_key"
         let model = make([row])
         let local = try model.result(profile: .local, view: .json, cursor: nil)
         let later = try make([row], when: 2).result(profile: .local, view: .json, cursor: nil)
@@ -46,6 +48,7 @@ import Foundation
         check(value["sentenceTiming"] as? String == "literal" && value["sentenceTimingEnabled"] as? Bool == false,
               "Voice receives the actual command's configured boundary choice")
         check((value["say"] as! [[String]])[0][0] == phrase, "Private data did not round-trip")
+        check((value["rejectionWords"] as? [String: [String]])?["before"] == [marker + "_before"], "Voice receives the real private rejection words")
         check((value["conditional"] as? [[String: String]])?.first?["text"] == marker + "_conditional", "Missing conditional spelling")
         check(!(value["say"] as! [[String]]).joined().contains(marker + "_conditional"), "Conditional spelling advertised without its guard")
         let shared = try model.result(profile: .shareable, view: .json, cursor: nil)

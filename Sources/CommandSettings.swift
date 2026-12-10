@@ -31,6 +31,9 @@ struct CommandSettingsHost: ViewModifier {
                         timingEnabled: model.commandTimingEnabled,
                         timingValid: model.commandTiming.loadValid,
                         saveTiming: { model.setCommandTimingMode($0, key: HomeCommand.speakerOutput.id) },
+                        initialRejection: model.commandRejectionWords.entry(for: HomeCommand.speakerOutput.id),
+                        rejectionLoadValid: model.commandRejectionWords.loadValid,
+                        saveRejection: { model.setCommandRejectionWords($0, key: HomeCommand.speakerOutput.id) },
                         preview: model.previewSound, save: model.saveSpeakerOutputSettings)
                 } else {
                     CommandPhrasesView(model: model, slots: request.command.slots)
@@ -66,6 +69,59 @@ struct CommandTimingPicker: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+}
+
+// The parent decides whether this is an immediate setting or part of its existing
+// command draft. There is no second preference store. — GPT-6.1 Sol
+struct CommandRejectionWordsEditor: View {
+    @Binding private var entry: CommandRejectionWords.Entry
+    let isValid: Bool
+    let validation: ((Bool) -> Void)?
+    @State private var beforeText: String
+    @State private var afterText: String
+    @State private var lastCommitted: CommandRejectionWords.Entry
+    @State private var problem: String?
+    @FocusState private var focused: Bool
+    init(entry: Binding<CommandRejectionWords.Entry>, isValid: Bool = true, validation: ((Bool) -> Void)? = nil) {
+        _entry = entry; self.isValid = isValid; self.validation = validation
+        _beforeText = State(initialValue: entry.wrappedValue.before.joined(separator: ", "))
+        _afterText = State(initialValue: entry.wrappedValue.after.joined(separator: ", "))
+        _lastCommitted = State(initialValue: entry.wrappedValue)
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text("Rejection words")
+                CommandInfoButton(title: "Rejection words", detail: "H Chat skips this command when one of these words comes right before or after it. For example, with “to” in Back’s Before list, “I want to go back” is skipped, but “go back” still works.\n\nWith After words, the command waits for your next word or for you to stop speaking. These words still apply while a video is playing.")
+            }
+            TextField("Before", text: $beforeText, prompt: Text("Words separated by commas"))
+                .accessibilityIdentifier("commandRejectionBefore").help("Skip this command when one of these words comes right before it.").focused($focused)
+                .disabled(!isValid)
+            TextField("After", text: $afterText, prompt: Text("Words separated by commas"))
+                .accessibilityIdentifier("commandRejectionAfter").help("Skip this command when one of these words comes right after the whole command.").focused($focused)
+                .disabled(!isValid)
+            if let problem { Text("Not saved. " + problem).font(.caption).foregroundStyle(.red) }
+            if !isValid { Text("Rejection words couldn’t be read. Saved words have been kept.").font(.caption).foregroundStyle(.secondary) }
+        }
+        .onChange(of: beforeText) { _ in commit(write: validation != nil) }
+        .onChange(of: afterText) { _ in commit(write: validation != nil) }
+        .onSubmit { commit() }
+        .onChange(of: focused) { value in if !value { commit() } }
+        .onDisappear { commit() }
+        .onChange(of: entry) { value in
+            guard value != lastCommitted else { return }
+            lastCommitted = value; beforeText = value.before.joined(separator: ", "); afterText = value.after.joined(separator: ", ")
+        }
+    }
+    private func commit(write: Bool = true) {
+        guard isValid else { return }
+        do {
+            let next = try CommandRejectionWords.Entry(before: CommandRejectionWords.parse(beforeText), after: CommandRejectionWords.parse(afterText))
+            problem = nil; validation?(true)
+            guard write, next != lastCommitted else { return }
+            lastCommitted = next; entry = next
+        } catch { problem = error.localizedDescription; validation?(false) }
     }
 }
 

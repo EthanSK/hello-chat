@@ -36,6 +36,8 @@ import Foundation
         if let group {
             row.sentenceTiming = commandTiming.mode(for: group.id).rawValue
             row.sentenceTimingKey = group.id
+            let rejection = commandRejectionWords.entry(for: group.id)
+            row.rejectionWords = .init(before: rejection.before, after: rejection.after); row.rejectionWordsKey = group.id
             row.sentenceTimingEnabled = commandTiming.usesTiming(group.id, enabled: commandTimingEnabled)
             row.repeats = .init(enabled: CommandRepetition.enabled(group.id), maximum: CommandRepetition.maximum,
                                 requiresTimes: slot.repeatCountRequiresTimes)
@@ -111,6 +113,8 @@ import Foundation
             var row = CommandInventory.Row(kind: .custom, id: "\(control.utf8.count):\(control):\(index)", title: command.name)
             if let key = customTimingKey(command) {
                 row.sentenceTimingKey = key
+                let rejection = commandRejectionWords.entry(for: key)
+                row.rejectionWords = .init(before: rejection.before, after: rejection.after); row.rejectionWordsKey = key
                 row.sentenceTiming = commandTiming.mode(for: key).rawValue
                 row.sentenceTimingEnabled = commandTiming.usesTiming(key, enabled: commandTimingEnabled)
             }
@@ -133,9 +137,12 @@ import Foundation
             let form = CommandInventory.Form(role: "primary", text: title, issue: state == "active" ? nil : state,
                 spellingSource: saved == nil ? "default" : "saved", configuredSpellings: saved ?? stock,
                 effectiveSpellings: state == "active" ? values.dropFirst().map { $0.joined(separator: " ") } : [])
-            return .init(kind: .independent, id: key, title: title,
+            var row = CommandInventory.Row(kind: .independent, id: key, title: title,
                 scope: [Commands.stopSpeakingSpellingKey, Commands.openChatSpellingKey].contains(key) ? "currentNotification" : "nextNotificationReply",
                 configuredEnabled: enabled, recognition: state, phrases: [form])
+            let rejection = commandRejectionWords.entry(for: key)
+            row.rejectionWords = .init(before: rejection.before, after: rejection.after); row.rejectionWordsKey = key
+            return row
         }
         return [command(Commands.replySpellingKey, Commands.replyPhrase, Commands.defaultReplySpellings, forms.replyForms),
                 command(Commands.endReplySpellingKey, Commands.endReplyPhrase, Commands.defaultEndReplySpellings, forms.endReplyForms),
@@ -154,6 +161,9 @@ import Foundation
                 maximum: CommandRepetition.maximum, requiresTimes: false), pluralsEnabled: commandPlurals.isEnabled(.speakerOutput))
         row.sentenceTiming = commandTiming.mode(for: HomeCommand.speakerOutput.id).rawValue
         row.sentenceTimingKey = HomeCommand.speakerOutput.id
+        let rejection = commandRejectionWords.entry(for: HomeCommand.speakerOutput.id)
+        row.rejectionWords = .init(before: rejection.before, after: rejection.after)
+        row.rejectionWordsKey = HomeCommand.speakerOutput.id
         row.sentenceTimingEnabled = commandTiming.usesTiming(HomeCommand.speakerOutput.id, enabled: commandTimingEnabled)
         if !enabled { row.recognition = "disabled" }
         else if settings.hasUnresolvedModeProvider { row.recognition = "unsupported" }
@@ -251,6 +261,8 @@ private extension PhraseSlot {
         case .sleepPhrase: return ["shortcut.end"]
         case .mutePhrase: return ["shortcut.muteMicrophone"]
         case .unmutePhrase: return ["shortcut.unmuteMicrophone"]
+        case .muteChatPhrase: return ["shortcut.muteChat"]
+        case .unmuteChatPhrase: return ["shortcut.unmuteChat"]
         case .silentPhrase, .silencePhrase: return ["shortcut.silenceSpeakers"]
         case .unsilencePhrase: return ["shortcut.unsilenceSpeakers"]
         case .showVoicePhrase: return ["voice.show"]

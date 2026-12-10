@@ -47,7 +47,7 @@ struct DirectCommandSequence {
     // parser's real owner. GateModel supplies only typed arguments. — Claude Opus 5.5
     init(text: String, timings: [(word: String, start: Double, end: Double)]? = nil, patterns: [PhrasePattern],
          completeArguments: [Range<Int>] = [], arguments: [Argument] = [], refusing: [Argument] = [], timing: Set<String> = [], additional: [Range<Int>] = [], counts: Set<String> = [],
-         requiresBeginning: Bool = false, utteranceStart: Int? = nil) {
+         requiresBeginning: Bool = false, utteranceStart: Int? = nil, rejectionWords: CommandRejectionWords? = nil, utteranceEnded: Bool = false) {
         let words = StandaloneWake.tokenize(text).0
         var delimiters: [Range<Int>: Set<String>] = [:]
         var matches: [Int: Int] = [:]
@@ -82,7 +82,7 @@ struct DirectCommandSequence {
                     guard case .seconds(_, let end, let unit) = argument, unit || gaps.contains(end) else { continue }
                 }
                 matches[match.start] = max(matches[match.start] ?? 0, match.end)
-                if !timing.isEmpty, pattern.registeredSlot != .switchInputPhrase,
+                if (!timing.isEmpty || rejectionWords != nil), pattern.registeredSlot != .switchInputPhrase,
                    !pattern.isBareSpeakerRestore(words[match.start..<match.end]),
                    !(pattern.isRewindCommand && RewindDuration.invalidPunctuation(text, words: words,
                         range: match.start..<match.end, amountStart: pattern.rewindAmountStart(in: words, range: match.start..<match.end))) {
@@ -129,7 +129,7 @@ struct DirectCommandSequence {
             }
         }
         unfinishedLongerRanges = Set(candidates.compactMap { candidate in
-            guard case .won = candidate.state,
+            guard !utteranceEnded, case .won = candidate.state,
                   PhraseMatcher.closeInTime(start: candidate.range.lowerBound, end: words.count, tokens: words, timings: timings) else { return nil }
             // An alternative spelling of this same action is already the same occurrence;
             // only a competing action can require the shorter command to wait.
@@ -138,7 +138,9 @@ struct DirectCommandSequence {
             guard literal else { return nil }
             return candidate.range
         })
-        if !timing.isEmpty {
+        ending = CommandEnding(enabled: timing, counts: counts, words: words, requiresBeginning: requiresBeginning,
+                               utteranceStart: utteranceStart, rejectionWords: rejectionWords)
+        if !timing.isEmpty || rejectionWords != nil {
             for item in typedArguments { delimiters[item.range, default: []].insert(item.owner) }
             let completed = candidates.compactMap { candidate -> Range<Int>? in
                 guard case .won = candidate.state,
@@ -156,7 +158,7 @@ struct DirectCommandSequence {
             let full = completed + additional.filter(valid)
             ending = CommandEnding(enabled: timing, counts: counts, words: words,
                 starts: Set(full.map(\.lowerBound)), completed: full,
-                requiresBeginning: requiresBeginning, utteranceStart: utteranceStart)
+                requiresBeginning: requiresBeginning, utteranceStart: utteranceStart, rejectionWords: rejectionWords)
         }
     }
     func awaitsLongerPhrase(over range: Range<Int>) -> Bool { unfinishedLongerRanges.contains(range) }

@@ -1102,6 +1102,11 @@ struct SpeakerOutputEditor: View {
     // Plurals is saved by Done too, like Repeat count. — Claude Opus 5.5
     @State private var pluralsDraft: Bool
     @State private var timingDraft: CommandTimingSettings.Mode
+    @State private var rejectionDraft: CommandRejectionWords.Entry
+    @State private var rejectionValid = true
+    private let initialRejection: CommandRejectionWords.Entry
+    private let rejectionLoadValid: Bool
+    private let saveRejection: (CommandRejectionWords.Entry) -> Void
     private let initialTiming: CommandTimingSettings.Mode
     private let timingEnabled: Bool
     private let timingValid: Bool
@@ -1135,12 +1140,16 @@ struct SpeakerOutputEditor: View {
          initialTiming: CommandTimingSettings.Mode = .inherited, timingEnabled: Bool = CommandTimingSettings.defaultEnabled,
          timingValid: Bool = true,
          saveTiming: @escaping (CommandTimingSettings.Mode) -> Void = { _ in },
+         initialRejection: CommandRejectionWords.Entry = .init(), rejectionLoadValid: Bool = true,
+         saveRejection: @escaping (CommandRejectionWords.Entry) -> Void = { _ in },
          preview: ((FeedbackSounds.Cue) -> Void)? = nil, save: @escaping (SpeakerOutputSettings) -> Bool) {
         _draft = State(initialValue: initial); self.otherPatterns = otherPatterns; self.literalPhrases = literalPhrases; self.preview = preview; self.save = save
         self.initial = initial; self.saveEnabled = saveEnabled; self.savePlurals = savePlurals
         self.initialTiming = initialTiming; self.timingEnabled = timingEnabled; self.saveTiming = saveTiming
         self.timingValid = timingValid
         _timingDraft = State(initialValue: initialTiming)
+        _rejectionDraft = State(initialValue: initialRejection)
+        self.initialRejection = initialRejection; self.rejectionLoadValid = rejectionLoadValid; self.saveRejection = saveRejection
         initialRepeat = CommandRepetition.enabled(RepeatCountToggle.speakerOutput)
         initialSound = UserDefaults.standard.string(forKey: FeedbackSounds.preferenceKey("speakerOutput")) ?? "default"
         self.initialPlurals = initialPlurals
@@ -1182,7 +1191,7 @@ struct SpeakerOutputEditor: View {
     }
     // Turning off an invalid saved command must not require repairing its phrases first. — GPT-6.1 Sol
     private var onlyDisabling: Bool {
-        !enabledDraft && draft == initial && repeatDraft == initialRepeat && soundDraft == initialSound && pluralsDraft == initialPlurals && timingDraft == initialTiming
+        !enabledDraft && draft == initial && repeatDraft == initialRepeat && soundDraft == initialSound && pluralsDraft == initialPlurals && timingDraft == initialTiming && rejectionDraft == initialRejection && rejectionValid
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1192,13 +1201,14 @@ struct SpeakerOutputEditor: View {
                     Spacer()
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                     Button("Done") { finish() }
-                        .disabled(problem != nil && !onlyDisabling)
+                        .disabled(!rejectionValid || problem != nil && !onlyDisabling)
                         .keyboardShortcut(.defaultAction).accessibilityIdentifier("speakerOutputSave")
                 }
                 Text("Say a phrase, then a speaker name, such as “Switch audio to Kitchen”.")
                     .foregroundStyle(.secondary)
                 CommandEnabledToggle(command: .speakerOutput, isOn: $enabledDraft)
                 CommandTimingPicker(mode: $timingDraft, homeEnabled: timingEnabled, isValid: timingValid)
+                CommandRejectionWordsEditor(entry: $rejectionDraft, isValid: rejectionLoadValid, validation: { rejectionValid = $0 })
                 RepeatCountToggle(command: RepeatCountToggle.speakerOutput, example: "Switch audio to Kitchen", draft: $repeatDraft)
                 CommandPluralsToggle(command: .speakerOutput, isOn: $pluralsDraft,
                                      example: alternateSpellings ? validation.pluralExample : nil, hasAlternateSpellings: alternateSpellings)
@@ -1325,6 +1335,7 @@ struct SpeakerOutputEditor: View {
             }
             if pluralsDraft != initialPlurals { savePlurals(pluralsDraft) }
             if timingDraft != initialTiming { saveTiming(timingDraft) }
+            if rejectionDraft != initialRejection { saveRejection(rejectionDraft) }
             saveEnabled(enabledDraft)
             dismiss()
         } else {
@@ -1769,6 +1780,9 @@ struct CommandPhrasesView: View {
                     get: { model.commandTiming.mode(for: command.id) },
                     set: { model.setCommandTimingMode($0, key: command.id) }), homeEnabled: model.commandTimingEnabled,
                     isValid: model.commandTiming.loadValid)
+                CommandRejectionWordsEditor(entry: Binding(
+                    get: { model.commandRejectionWords.entry(for: command.id) },
+                    set: { model.setCommandRejectionWords($0, key: command.id) }), isValid: model.commandRejectionWords.loadValid)
             }
             HStack {
                 if let first = slots.first {
@@ -2418,7 +2432,10 @@ struct SettingsView: View {
                 similar: model.similarPhrases, readiness: { model.notificationReplies.readiness }, preview: model.previewSound,
                 typingReadiness: { model.notificationReplies.typingReadiness },
                 openChatSpellings: Binding(get: { model.phraseDictionaries[NotificationReplyCore.Commands.openChatSpellingKey] },
-                    set: { model.phraseDictionaries[NotificationReplyCore.Commands.openChatSpellingKey] = $0 }))
+                    set: { model.phraseDictionaries[NotificationReplyCore.Commands.openChatSpellingKey] = $0 }),
+                rejectionWords: { control in Binding(get: { model.commandRejectionWords.entry(for: control.spellingKey) },
+                    set: { model.setCommandRejectionWords($0, key: control.spellingKey) }) },
+                rejectionLoadValid: model.commandRejectionWords.loadValid)
             // Custom commands, including their file and recovery controls, are edited only on Home.
             Section("Automatic Listening") {
                 Toggle("Listen automatically when docked", isOn: $model.automaticListening)

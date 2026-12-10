@@ -126,6 +126,23 @@ import Foundation
                 }
             }
         }
+        for (name, channels) in [("muteChat", [HChatShortcutAction.muteMicrophone, .silenceSpeakers]),
+                                 ("unmuteChat", [HChatShortcutAction.unsilenceSpeakers, .unmuteMicrophone])] {
+            add("shortcut." + name, "action", ["call": .text]) { [model] request in
+                let call = try HControlCall(request)
+                var sent = 0
+                do {
+                    for channel in channels {
+                        _ = try await model.performShortcut(channel, remoteGuard: call, beforeRemoteDispatch: request.checkExpiry)
+                        sent += 1
+                    }
+                } catch {
+                    if sent == 0 { throw error }
+                    return .init(.unknown, ["shortcutsSent": sent], message: "One Chat shortcut is confirmed sent. The other shortcut and audio state are unconfirmed.")
+                }
+                return .init(.sent, ["shortcutsSent": sent], message: "Microphone and sound shortcuts sent. Audio state is unconfirmed.")
+            }
+        }
         add("voice.refresh", "action") { [model] _ in
             guard !model.busy else { throw HControlFailure.unavailable("H Chat is busy.") }
             model.refreshVoice(); return .init(.accepted, message: "H Chat is refreshing its Voice status.")
@@ -251,12 +268,15 @@ import Foundation
             try request.checkExpiry()
             return .init(model.sendHistory(direction, expectedPID: pid, valid: { (try? request.checkExpiry()) != nil }) ? .sent : .unavailable)
         }
-        add("video.control", "action", ["command": .oneOf(VideoCommand.allCases.map(\.rawValue))]) { [model] request in
+        operations["video.control"] = Operation(kind: "action", fields: ["command": .oneOf(VideoCommand.allCases.map(\.rawValue))],
+            optionalFields: ["seconds": .integer(VideoCommand.durationRange)]) { [model] request in
             guard let command = VideoCommand(rawValue: request.string("command")) else { throw HControlFailure.invalid("Unknown video command.") }
+            let seconds = request.arguments["seconds"].map { _ in request.integer("seconds") }
+            guard seconds == nil || command == .rewind else { throw HControlFailure.invalid("Seconds applies to Rewind video only.") }
             let result = await withCheckedContinuation { continuation in
                 // The same command owner as Home and speech, including its saved
                 // previous-music choice and action-time request guard. — GPT-6.1 Sol
-                model.requestVideo(command, shouldSend: { request.current(at: Date().timeIntervalSince1970) },
+                model.requestVideo(command, seconds: seconds, shouldSend: { request.current(at: Date().timeIntervalSince1970) },
                     completion: { continuation.resume(returning: $0) })
             }
             return .init(result.confirms(command) ? .confirmed : (result == .unconfirmed ? .unknown : .unavailable), message: result.summary(for: command))

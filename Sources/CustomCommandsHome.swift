@@ -89,6 +89,11 @@ struct CustomCommandsSection: View {
                 saveTiming: { command, mode in
                     if let key = model.customTimingKey(command) { model.setCommandTimingMode(mode, key: key) }
                 },
+                rejection: draft.command.flatMap(model.customTimingKey).map { model.commandRejectionWords.entry(for: $0) } ?? .init(),
+                rejectionLoadValid: model.commandRejectionWords.loadValid,
+                saveRejection: { command, entry in
+                    if let key = model.customTimingKey(command) { model.setCommandRejectionWords(entry, key: key) }
+                },
                 save: { try model.saveCustomCommand($0, at: draft.index, replacing: draft.commands) },
                 saveWithSound: { try model.saveCustomCommand($0, at: draft.index, replacing: draft.commands, sound: $1) },
                 delete: remove)
@@ -152,6 +157,10 @@ struct CustomCommandEditor: View {
     @State private var soundDraft: FeedbackSounds.CustomSoundDraft
     @State private var soundPreview: Task<Void, Never>?
     @State private var timingDraft: CommandTimingSettings.Mode
+    @State private var rejectionDraft: CommandRejectionWords.Entry
+    @State private var rejectionValid = true
+    private let rejectionLoadValid: Bool
+    private let saveRejection: ((CustomScriptPhrases.Command, CommandRejectionWords.Entry) -> Void)?
     private let timingEnabled: Bool
     private let timingValid: Bool
     private let saveTiming: ((CustomScriptPhrases.Command, CommandTimingSettings.Mode) -> Void)?
@@ -174,6 +183,8 @@ struct CustomCommandEditor: View {
          timing: CommandTimingSettings.Mode = .inherited, timingEnabled: Bool = CommandTimingSettings.defaultEnabled,
          timingValid: Bool = true,
          saveTiming: ((CustomScriptPhrases.Command, CommandTimingSettings.Mode) -> Void)? = nil,
+         rejection: CommandRejectionWords.Entry = .init(), rejectionLoadValid: Bool = true,
+         saveRejection: ((CustomScriptPhrases.Command, CommandRejectionWords.Entry) -> Void)? = nil,
          save: @escaping (CustomScriptPhrases.Command) throws -> Void,
          saveWithSound: ((CustomScriptPhrases.Command, FeedbackSounds.CustomSoundEdit?) throws -> Void)? = nil,
          delete: (() throws -> Void)? = nil) {
@@ -181,6 +192,8 @@ struct CustomCommandEditor: View {
         let initial = CustomCommandDraft(command)
         _draft = State(initialValue: initial)
         _timingDraft = State(initialValue: timing)
+        _rejectionDraft = State(initialValue: rejection)
+        self.rejectionLoadValid = rejectionLoadValid; self.saveRejection = saveRejection
         self.timingEnabled = timingEnabled; self.saveTiming = saveTiming
         self.timingValid = timingValid
         _soundDraft = State(initialValue: FeedbackSounds.CustomSoundDraft(identity: initial.command.soundIdentity, defaults: soundDefaults))
@@ -212,7 +225,7 @@ struct CustomCommandEditor: View {
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("customCommandCancel")
                     Button("Done", action: finish).keyboardShortcut(.defaultAction)
-                        .disabled(blocked).accessibilityIdentifier("customCommandSave")
+                        .disabled(blocked || !rejectionValid).accessibilityIdentifier("customCommandSave")
                         .help("Save this command.")
                 }
                 if let error {
@@ -244,6 +257,9 @@ struct CustomCommandEditor: View {
                 scriptSection
                 if saveTiming != nil {
                     Section { CommandTimingPicker(mode: $timingDraft, homeEnabled: timingEnabled, isValid: timingValid) }
+                }
+                if saveRejection != nil {
+                    Section { CommandRejectionWordsEditor(entry: $rejectionDraft, isValid: rejectionLoadValid, validation: { rejectionValid = $0 }) }
                 }
                 argumentSection
                 Section {
@@ -418,6 +434,7 @@ struct CustomCommandEditor: View {
     }
 
     private func finish() {
+        guard rejectionValid else { return }
         do {
             let command = draft.command
             if let saveWithSound {
@@ -426,6 +443,7 @@ struct CustomCommandEditor: View {
                 try soundDraft.save(command: command, defaults: soundDefaults, using: save)
             }
             saveTiming?(command, timingDraft)
+            saveRejection?(command, rejectionDraft)
             dismiss()
         } catch {
             self.error = error.localizedDescription

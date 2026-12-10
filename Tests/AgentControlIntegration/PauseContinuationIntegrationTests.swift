@@ -9,6 +9,53 @@ import FluidAudio
 
 #if DEBUG
 @MainActor final class PauseContinuationIntegrationTests: XCTestCase {
+    func testRejectionCheckPreservesOriginalRepeatRevisionOwnership() async throws {
+        try await withModel { model in
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            let now = Diagnostics.now
+            _ = model.commandFixtureFrame("go forward", reset: true,
+                timings: [("go", 0.1, 0.2), ("forward", 0.2, 0.3)], finalized: false,
+                capturedAt: now, inputAudioTime: 0.3, liveDeadline: now + 5, audioTime: 0.3)
+            XCTAssertEqual(runs, [PhraseSlot.forwardPhrase.rawValue])
+            _ = model.commandFixtureFrame("show chat go forward three times", reset: false,
+                timings: [("show", 0, 0.05), ("chat", 0.05, 0.1), ("go", 0.1, 0.2), ("forward", 0.2, 0.3), ("three", 0.3, 0.4), ("times", 0.4, 0.5)], finalized: false,
+                capturedAt: now, inputAudioTime: 0.5, liveDeadline: now + 5, audioTime: 0.5)
+            for _ in 0..<10 { await Task.yield() }
+            XCTAssertEqual(runs.filter { $0 == PhraseSlot.forwardPhrase.rawValue }, [PhraseSlot.forwardPhrase.rawValue], "Words now owned by a title cannot add Forward repeats")
+        }
+    }
+    func testRejectionWordsExcludeOnlyTheirCompletedPhysicalOwnerAndExplainTheSkip() async throws {
+        try await withModel { model in
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            let key = PhraseSlot.backPhrase.rawValue
+            model.setCommandRejectionWords(.init(before: ["to"], after: ["example"]), key: key)
+            @MainActor func frame(_ text: String, reset: Bool, base: Double = 0.1) {
+                let words = PhraseMatcher.words(text).enumerated().map { ($0.element, base + Double($0.offset) * 0.1, base + Double($0.offset + 1) * 0.1) }
+                let now = Diagnostics.now
+                _ = model.commandFixtureFrame(text, reset: reset, timings: words, finalized: true,
+                    capturedAt: now, inputAudioTime: words.last?.2, liveDeadline: now + 5, audioTime: words.last?.2)
+            }
+            frame("to go back", reset: true)
+            frame("to go back", reset: false)
+            XCTAssertTrue(runs.isEmpty, "A complete excluded Back reaches no dispatch")
+            XCTAssertTrue(model.lastCommandMessage?.contains("“to”") == true)
+            XCTAssertTrue(model.lastCommandMessage?.contains("didn’t run") == true)
+            XCTAssertFalse(model.commandOutcomeHighlights.isEmpty, "The exact intentional skip has a transcript mark")
+            frame("go back", reset: true)
+            XCTAssertEqual(runs, [key], "Standalone Back remains enabled")
+            runs.removeAll()
+            frame("go back example", reset: true)
+            XCTAssertTrue(runs.isEmpty, "The configured following word also excludes it")
+            frame("to pause video", reset: true)
+            XCTAssertEqual(runs, [PhraseSlot.pauseVideoPhrase.rawValue], "A Back-only word never filters another command")
+            model.setCommandRejectionWords(.init(), key: key)
+            runs.removeAll()
+            frame("to go back", reset: true)
+            XCTAssertEqual(runs, [key], "An explicit empty override restores literal Back matching")
+        }
+    }
     // Ethan wants one or two seconds between required parts of a phrase. Exercise
     // actual quiet callbacks as well as aligned words; a coalesced text-only test
     // would hide early completion or an incorrectly joined second occurrence.
@@ -2200,7 +2247,7 @@ import FluidAudio
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
               FileManager.default.fileExists(atPath: home + "/control-fixture-owner") else { throw XCTSkip("Needs the owned isolated app profile") }
         let defaults = UserDefaults.standard
-        let keys = [CommandTimingSettings.enabledPreferenceKey, CommandTimingSettings.preferenceKey, SpeakerOutputSettings.defaultsKey, SwitchInputNamedMicrophones.defaultsKey,
+        let keys = [CommandRejectionWords.preferenceKey, CommandTimingSettings.enabledPreferenceKey, CommandTimingSettings.preferenceKey, SpeakerOutputSettings.defaultsKey, SwitchInputNamedMicrophones.defaultsKey,
                     CommandAvailability.preferenceKey, "soundEffects", "bringHomeForward", "similarPhrases"]
         let saved = keys.map { defaults.object(forKey: $0) }
         defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }

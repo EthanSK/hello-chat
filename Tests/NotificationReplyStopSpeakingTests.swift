@@ -28,6 +28,19 @@ import Foundation
         check(core.reason != "user-stop-speaking" && !core.canDispatch, name)
     }
     static func main() {
+        // A genuinely rejected pending Reply must retire its own confirmation timer,
+        // preserving the remaining opportunity and a later independent Reply. Sol/Opus F3.
+        var rejectedReply = announcing()
+        rejectedReply.audioEnded(at: 10.5, completed: true, now: 10.5)
+        let excludedBatch = UUID()
+        rejectedReply.approveSpokenControl = { $0.control == .reply && $0.words[$0.range].first?.start == 11.1 ? .reject : .allow }
+        rejectedReply.observe(recognition("okay reply", [11, 11.1], stable: 0, batch: excludedBatch), now: 11.2)
+        check(rejectedReply.confirmingReply, "the first Reply is initially pending")
+        rejectedReply.observe(recognition("okay reply", [11, 11.1], stable: 2, batch: excludedBatch), now: 11.3)
+        rejectedReply.tick(now: 13)
+        check(rejectedReply.phase == .waiting && !rejectedReply.confirmingReply, "rejection retires only its own pending Reply deadline")
+        rejectedReply.observe(recognition("reply", [13.2]), now: 13.4)
+        check(rejectedReply.phase == .composing, "a later genuine Reply still owns the original opportunity")
         var dismissed = announcing()
         dismissed.dismiss()
         check(dismissed.reason == "user-stop-speaking" && dismissed.phase == .cancelled, "Panel dismissal stops its negotiated current announcement")
@@ -329,8 +342,8 @@ import Foundation
             var core = announcing()
             var approved = false, attempts = 0
             core.approveSpokenControl = { candidate in
-                if candidate.control == .openChat { attempts += 1; return approved }
-                return true
+                if candidate.control == .openChat { attempts += 1; return approved ? .allow : .pending }
+                return .allow
             }
             let words = phrase.split(separator: " ")
             let update = recognition(phrase, words.indices.map { 11 + Double($0) * 0.15 })

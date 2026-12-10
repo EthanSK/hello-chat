@@ -54,7 +54,13 @@ extension HAgentControl {
             guard !candidate.hasConflictingFinishes else { throw HControlFailure.conflict("Notification command spellings overlap.") }
             model.phraseDictionaries[control.spellingKey] = entries
         }
-        add("notification.read") { [model] _ in .init(.confirmed, ["event": model.notificationReplies.presentedChatEvent?.uuidString.lowercased() ?? ""]) }
+        add("notification.read") { [model] _ in .init(.confirmed, model.notificationReplies.presentedControlState) }
+        add("notification.dismiss", "action", ["event": .uuid]) { [model] request in
+            guard let event = UUID(uuidString: request.string("event")), model.notificationReplies.presentedChatEvent == event else {
+                throw HControlFailure.unavailable("That notification is no longer shown.")
+            }
+            return .init(.confirmed, try model.notificationReplies.dismissPresented(event: event), message: "Notification dismissed.")
+        }
         add("notification.openChat", "action", ["event": .text]) { [model] request in
             guard let event = UUID(uuidString: request.string("event")), model.notificationReplies.presentedChatEvent == event else {
                 throw HControlFailure.unavailable("That notification is no longer shown.")
@@ -120,6 +126,16 @@ extension HAgentControl {
         }
         let slots = HControlField.oneOf(PhraseSlot.allCases.map(\.rawValue))
         let repeats = repeatKeys
+        write("settings.commandRejectionWords", ["command": .text, "before": .text, "after": .text]) { [model] request in
+            let key = request.string("command")
+            guard model.commandRejectionKeys.contains(key) else { throw HControlFailure.invalid("Unknown command.") }
+            guard model.commandRejectionWords.loadValid else { throw HControlFailure.conflict("Rejection words couldn’t be read. Saved words have been kept.") }
+            do {
+                let entry = try CommandRejectionWords.Entry(before: CommandRejectionWords.parse(request.string("before")),
+                    after: CommandRejectionWords.parse(request.string("after")))
+                model.setCommandRejectionWords(entry, key: key)
+            } catch { throw HControlFailure.invalid(error.localizedDescription) }
+        }
         write("settings.commandTiming", ["command": .text, "mode": .oneOf(CommandTimingSettings.Mode.allCases.map(\.rawValue))]) { [model] request in
             let key = request.string("command")
             guard model.commandTimingKeys.contains(key), let mode = CommandTimingSettings.Mode(rawValue: request.string("mode")) else {
@@ -301,6 +317,10 @@ extension HAgentControl {
             "commands": Dictionary(uniqueKeysWithValues: HomeCommand.all.map { ($0.id, model.commandAvailability.isEnabled($0)) }),
             "commandTimingEnabled": model.commandTimingEnabled,
             "commandTimingModes": Dictionary(uniqueKeysWithValues: model.commandTimingKeys.map { ($0, model.commandTiming.mode(for: $0).rawValue) }),
+            "commandRejectionWords": Dictionary(uniqueKeysWithValues: model.commandRejectionKeys.map {
+                let entry = model.commandRejectionWords.entry(for: $0)
+                return ($0, ["before": entry.before, "after": entry.after])
+            }),
             "plurals": Dictionary(uniqueKeysWithValues: CommandPlurals.eligible.map { ($0.id, model.commandPlurals.isEnabled($0)) }),
             "notificationRepliesEnabled": model.notificationReplies.settings.enabled,
             "notificationReplyIdleSeconds": model.notificationReplies.settings.idleSeconds,

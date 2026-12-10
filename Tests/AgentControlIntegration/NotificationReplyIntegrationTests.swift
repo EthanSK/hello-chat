@@ -8,6 +8,127 @@ import SwiftUI
 @testable import HelloChat
 
 @MainActor final class NotificationReplyIntegrationTests: XCTestCase {
+    func testAfterWordsUseActualQuietAndDecodedProgressNotForcedCommandFinals() async throws {
+        for stale in [false, true] {
+            let f = try fixture(), m = f.coordinator, event = UUID()
+            m.commandRejectionWords = { .init(overrides: [NotificationReplyControl.stop.spellingKey: .init(after: ["example"])]) }
+            var quiet = 0.0
+            m.commandQuietSeconds = { quiet }
+            _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "Notification fixture.", manualFinish: true, stopSpeaking: true)
+            f.clock.time = 100.1
+            _ = try m.audioStarted(event: event, instance: m.instance, uptime: 100.1, wall: f.clock.wallBase + 100.1)
+            var adapter = NotificationReplySpeech()
+            let recognition = try XCTUnwrap(adapter.observe(text: "go away", timings: [("go", 1, 1.1), ("away", 1.1, 1.2)],
+                inputTime: 1.4, capturedAt: 101.4, finalWords: 2, ended: true, commandFinal: true))
+            f.clock.time = 101.4
+            m.processed(through: 101.4); m.recognized(recognition)
+            XCTAssertEqual(try m.status(event: event, instance: m.instance)["phase"] as? String, "announcing", "An owned native flush is not silence")
+            quiet = 0.3; m.checkBounds()
+            XCTAssertEqual(try m.status(event: event, instance: m.instance)["phase"] as? String, "announcing", "Quiet without enough decoded progress cannot admit it")
+            f.clock.time = stale ? 107 : 101.5
+            m.processed(through: stale ? 107 : 101.5); m.checkBounds()
+            let result = try m.status(event: event, instance: m.instance)
+            XCTAssertEqual(result["phase"] as? String, stale ? "announcing" : "cancelled")
+            if !stale { XCTAssertEqual(result["reason"] as? String, "user-stop-speaking") }
+            m.cancelAll("fixture-complete")
+        }
+    }
+    func testNotificationRejectionRetainsOverlappingNativeOccurrenceAcrossRevisedTiming() async throws {
+        let f = try fixture(), m = f.coordinator, event = UUID(), nativeClock = UUID()
+        m.commandRejectionWords = { .init(overrides: [NotificationReplyControl.stop.spellingKey: .init(before: ["dont"])]) }
+        _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+            spokenText: "Notification fixture.", manualFinish: true, stopSpeaking: true)
+        f.clock.time = 100.1
+        _ = try m.audioStarted(event: event, instance: m.instance, uptime: 100.1, wall: f.clock.wallBase + 100.1)
+        f.clock.time = 101.5
+        m.recognized(.init(batch: UUID(), text: "dont go away", words: [
+            .init(text: "dont", start: 101, end: 101.1, nativeStart: 1, nativeEnd: 1.1, nativeClock: nativeClock),
+            .init(text: "go", start: 101.1, end: 101.2, nativeStart: 1.1, nativeEnd: 1.2, nativeClock: nativeClock),
+            .init(text: "away", start: 101.2, end: 101.3, nativeStart: 1.2, nativeEnd: 1.3, nativeClock: nativeClock)], stableWords: 3))
+        m.recognized(.init(batch: UUID(), text: "go away", words: [
+            .init(text: "go", start: 101.11, end: 101.21, nativeStart: 1.11, nativeEnd: 1.21, nativeClock: nativeClock),
+            .init(text: "away", start: 101.21, end: 101.31, nativeStart: 1.21, nativeEnd: 1.31, nativeClock: nativeClock)], stableWords: 2))
+        XCTAssertEqual(try m.status(event: event, instance: m.instance)["phase"] as? String, "announcing", "Cropping a rejection word and revising measured timing cannot make the same recording a fresh Stop")
+        f.clock.time = 102.3
+        m.recognized(.init(batch: UUID(), text: "go away", words: [
+            .init(text: "go", start: 102, end: 102.1, nativeStart: 2, nativeEnd: 2.1, nativeClock: nativeClock),
+            .init(text: "away", start: 102.1, end: 102.2, nativeStart: 2.1, nativeEnd: 2.2, nativeClock: nativeClock)], stableWords: 2))
+        XCTAssertEqual(try m.status(event: event, instance: m.instance)["phase"] as? String, "cancelled", "A genuinely later nonoverlapping Stop remains independent")
+        m.cancelAll("fixture-complete")
+    }
+    func testConfiguredRejectionWordsKeepNotificationControlOwnershipAndTypedDraft() async throws {
+        for phase in ["announcing", "typed"] {
+            let f = try fixture(), m = f.coordinator, event = UUID()
+            let key = NotificationReplyControl.stop.spellingKey
+            m.commandRejectionWords = { .init(overrides: [key: .init(before: ["dont"], after: ["example"])]) }
+            _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "Notification fixture.", manualFinish: true, stopSpeaking: true)
+            f.clock.time = 100.1
+            _ = try m.audioStarted(event: event, instance: m.instance, uptime: 100.1, wall: f.clock.wallBase + 100.1)
+            if phase == "typed" {
+                f.clock.time = 100.5
+                _ = try m.audioEnded(event: event, instance: m.instance, uptime: 100.5, wall: f.clock.wallBase + 100.5, completed: true)
+                m.beginTyping(event: event)
+                m.updateTypedText(event: event, text: "Keep my draft")
+            }
+            @MainActor func recognize(_ text: String, batch: UUID, base: Double, ended: Bool) {
+                let words = text.split(separator: " ").enumerated().map { NotificationReplyCore.Word(text: String($0.element), start: base + Double($0.offset) * 0.1, end: base + Double($0.offset + 1) * 0.1) }
+                f.clock.time = base + Double(words.count) * 0.1 + 0.1
+                m.recognized(.init(batch: batch, text: text, words: words, stableWords: words.count, utteranceEnded: ended))
+            }
+            recognize("dont go away", batch: UUID(), base: 101, ended: true)
+            XCTAssertNotEqual(try m.status(event: event, instance: m.instance)["phase"] as? String, "cancelled")
+            recognize("go away example", batch: UUID(), base: 102, ended: true)
+            XCTAssertNotEqual(try m.status(event: event, instance: m.instance)["phase"] as? String, "cancelled")
+            let tail = UUID()
+            recognize("go away", batch: tail, base: 103, ended: false)
+            XCTAssertNotEqual(try m.status(event: event, instance: m.instance)["phase"] as? String, "cancelled", "After words need their next word or a real final")
+            recognize("go away", batch: tail, base: 103, ended: true)
+            let final = try m.status(event: event, instance: m.instance)
+            XCTAssertEqual(final["phase"] as? String, "cancelled")
+            XCTAssertEqual(final["reason"] as? String, phase == "announcing" ? "user-stop-speaking" : "user-dismissed")
+            XCTAssertEqual(f.calls.count, 0, "Dismissal never submits a reply")
+            await m.shutdown()
+        }
+    }
+    func testMCPDismissUsesTheExactPresentedNotificationAndReportsOnlyAStopRequest() async throws {
+        guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
+              home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
+              FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
+              FileManager.default.fileExists(atPath: home + "/control-fixture-owner") else { throw XCTSkip("Needs the owned isolated profile") }
+        let oldSound = UserDefaults.standard.object(forKey: "soundEffects")
+        defer { UserDefaults.standard.set(oldSound, forKey: "soundEffects") }
+        UserDefaults.standard.set(false, forKey: "soundEffects")
+        let model = GateModel(enableSpotifyControl: false)
+        let f = try fixture(coordinator: model.notificationReplies), m = f.coordinator, event = UUID()
+        let api = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
+        func request(_ name: String, _ args: [String: Any] = [:]) throws -> HControlRequest {
+            try HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
+                "expiresAt": Date().timeIntervalSince1970 + 20, "operation": name, "arguments": args]))
+        }
+        _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+            spokenText: "Private original fixture.", manualFinish: true, stopSpeaking: true)
+        f.clock.time = 100.1
+        _ = try m.audioStarted(event: event, instance: m.instance, uptime: 100.1, wall: f.clock.wallBase + 100.1)
+        let read = try await api.handle(request("notification.read"))
+        let state = try XCTUnwrap(read.result as? [String: Any])
+        XCTAssertEqual(state["event"] as? String, event.uuidString.lowercased())
+        XCTAssertNil(state["spokenText"])
+        do { _ = try await api.handle(request("notification.dismiss", ["event": UUID().uuidString])); XCTFail("A stale event dismissed the current notification") }
+        catch HControlFailure.unavailable {}
+        XCTAssertEqual(try m.status(event: event, instance: m.instance)["phase"] as? String, "announcing")
+        let dismissed = try await api.handle(request("notification.dismiss", ["event": event.uuidString]))
+        let result = try XCTUnwrap(dismissed.result as? [String: Any])
+        XCTAssertEqual(dismissed.state, .confirmed)
+        XCTAssertEqual(result["dismissed"] as? Bool, true)
+        XCTAssertEqual(result["speechStopRequested"] as? Bool, true)
+        XCTAssertNil(result["speechStopped"], "A request is not child-cleanup proof")
+        XCTAssertEqual(result["replySentByDismissal"] as? Bool, false)
+        XCTAssertEqual(result["sendMayStillComplete"] as? Bool, false)
+        XCTAssertEqual(f.calls.count, 0)
+        await m.shutdown()
+    }
     func testPanelDismissStopsOnlyItsNotificationWithoutSpokenCueOrReply() async throws {
         for activeVoice in [false, true] {
             let f = try fixture(), m = f.coordinator, event = UUID()
@@ -1257,6 +1378,11 @@ import SwiftUI
                 XCTAssertEqual(other.optionalFields.keys.sorted(), ["localUpdateTransaction"])
                 XCTAssertEqual(other.optionalFields["localUpdateTransaction"]?.schema["format"] as? String, "uuid")
                 XCTAssertTrue(other.fields.isEmpty)
+            } else if name == "video.control" {
+                XCTAssertEqual(other.optionalFields.keys.sorted(), ["seconds"])
+                XCTAssertEqual(other.optionalFields["seconds"]?.schema["minimum"] as? Int, 1)
+                XCTAssertEqual(other.optionalFields["seconds"]?.schema["maximum"] as? Int, 3600)
+                XCTAssertEqual(other.fields.keys.sorted(), ["command"])
             } else {
                 XCTAssertTrue(other.optionalFields.isEmpty, "Existing strict schema changed: \(name)")
             }

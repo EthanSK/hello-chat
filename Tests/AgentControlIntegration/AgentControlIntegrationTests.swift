@@ -5,6 +5,44 @@ import XCTest
 @testable import HelloChat
 
 final class AgentControlIntegrationTests: XCTestCase {
+    @MainActor func testRejectionWordsUseOneRevisionGuardedStoreAndPrivateInventory() async throws {
+        try requireIsolatedHome()
+        let old = UserDefaults.standard.object(forKey: CommandRejectionWords.preferenceKey)
+        defer { UserDefaults.standard.set(old, forKey: CommandRejectionWords.preferenceKey) }
+        UserDefaults.standard.removeObject(forKey: CommandRejectionWords.preferenceKey)
+        let model = GateModel(enableSpotifyControl: false)
+        let controller = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
+        func perform(_ operation: String, _ arguments: [String: Any] = [:]) async throws -> HControlOutcome {
+            try await controller.handle(HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
+                "expiresAt": Date().timeIntervalSince1970 + 20, "operation": operation, "arguments": arguments])))
+        }
+        let before = try await perform("settings.read")
+        let revision = try XCTUnwrap((before.result as? [String: Any])?["revision"] as? String)
+        let key = PhraseSlot.backPhrase.rawValue
+        XCTAssertEqual(model.commandRejectionWords.entry(for: key).before, ["to"])
+        let saved = try await perform("settings.commandRejectionWords", ["command": key, "before": "TO, not", "after": "example", "revision": revision])
+        XCTAssertEqual(saved.state, .confirmed)
+        XCTAssertEqual(model.commandRejectionWords.entry(for: key), .init(before: ["to", "not"], after: ["example"]))
+        do { _ = try await perform("settings.commandRejectionWords", ["command": key, "before": "", "after": "", "revision": revision]); XCTFail("Stale words overwrote the current choice") }
+        catch HControlFailure.conflict {}
+        let next = try XCTUnwrap((saved.result as? [String: Any])?["revision"] as? String)
+        for bad in ["go back", String(repeating: "a", count: 65)] {
+            do { _ = try await perform("settings.commandRejectionWords", ["command": key, "before": bad, "after": "", "revision": next]); XCTFail("Malformed list accepted") }
+            catch HControlFailure.invalid {}
+        }
+        let loaded = CommandRejectionWords(defaults: .standard)
+        XCTAssertEqual(loaded.entry(for: key), model.commandRejectionWords.entry(for: key))
+        let inventory = model.commandInventory(settingsRevision: next)
+        let row = try XCTUnwrap(inventory.rows.first { $0.id == key })
+        XCTAssertEqual(row.rejectionWords?.before, ["to", "not"])
+        let shareable = try inventory.result(profile: .shareable, view: .json, cursor: nil)
+        let publicRows = try XCTUnwrap(shareable["commands"] as? [[String: Any]])
+        XCTAssertTrue(publicRows.allSatisfy { $0["rejectionWords"] == nil && $0["rejectionWordsKey"] == nil })
+        let clear = try await perform("settings.commandRejectionWords", ["command": key, "before": "", "after": "", "revision": next])
+        XCTAssertEqual(clear.state, .confirmed)
+        XCTAssertTrue(CommandRejectionWords(defaults: .standard).entry(for: key).isEmpty)
+        await model.notificationReplies.shutdown()
+    }
     @MainActor func testSentenceTimingUsesOneRevisionGuardedSettingsOwner() async throws {
         try requireIsolatedHome()
         UserDefaults.standard.removeObject(forKey: CommandTimingSettings.enabledPreferenceKey)
@@ -47,7 +85,10 @@ final class AgentControlIntegrationTests: XCTestCase {
         }
         for (name, arguments) in [("output.volume", ["value": -1, "uid": "fixture"] as [String: Any]),
             ("output.volume", ["value": 30]), ("spotify.volume.preset", ["preset": "maximum"]),
-            ("desktop.navigate", ["direction": "previous-track"]), ("video.volume", ["value": -1]), ("video.volume", ["value": 101]), ("video.volume", ["value": true]), ("video.volume", ["value": 2.5])] {
+            ("desktop.navigate", ["direction": "previous-track"]), ("video.volume", ["value": -1]), ("video.volume", ["value": 101]), ("video.volume", ["value": true]), ("video.volume", ["value": 2.5]),
+            ("video.control", ["command": "rewind", "seconds": true]), ("video.control", ["command": "rewind", "seconds": 0]),
+            ("video.control", ["command": "rewind", "seconds": 3601]), ("video.control", ["command": "pause", "seconds": 20]),
+            ("shortcut.muteChat", [:]), ("shortcut.unmuteChat", [:])] {
             let request = try HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
                 "expiresAt": Date().timeIntervalSince1970 + 20, "operation": name, "arguments": arguments]))
             do { _ = try await control.handle(request); XCTFail("Invalid input reached an effect") }
@@ -502,10 +543,14 @@ extension AgentControlIntegrationTests {
         let catalog = try await read([:], "capabilities")
         let operations = try XCTUnwrap(catalog["operations"] as? [String: Object])
         XCTAssertEqual(operations["commands.list"]?["kind"] as? String, "read")
-        XCTAssertEqual(operations.count, 116) // Includes read-only playback plus the two sentence-timing settings operations.
+        XCTAssertEqual(operations.count, 120) // Adds rejection words, combined Chat shortcuts and exact-panel dismissal.
         XCTAssertEqual(operations["video.playback"]?["kind"] as? String, "read")
         XCTAssertEqual(operations["settings.commandTiming"]?["kind"] as? String, "settings")
         XCTAssertEqual(operations["settings.commandTimingEnabled"]?["kind"] as? String, "settings")
+        XCTAssertEqual(operations["settings.commandRejectionWords"]?["kind"] as? String, "settings")
+        XCTAssertEqual(operations["shortcut.muteChat"]?["kind"] as? String, "action")
+        XCTAssertEqual(operations["shortcut.unmuteChat"]?["kind"] as? String, "action")
+        XCTAssertEqual(operations["notification.dismiss"]?["kind"] as? String, "action")
         for retired in ["verification.read", "verification.test", "settings.commandVerificationEnabled", "settings.commandVerificationKeyFromClipboard"] {
             XCTAssertNil(operations[retired])
         }
