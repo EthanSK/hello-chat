@@ -466,7 +466,7 @@ import XCTest
         await model.notificationReplies.shutdown()
     }
     func testSentenceTimingFinalCustomRetainsOnlyItsOriginalProof() async throws {
-        for mode in ["quiet", "playing", "expired"] {
+        for mode in ["quiet", "playing", "expired", "expired-revised"] {
             let effects = Effects(), model = try model(effects, timing: true)
             model.soundEffects = false
             _ = model.armCommandFixtureIsolation()
@@ -480,20 +480,26 @@ import XCTest
             // The original deadline starts at this real fixture frame, not at
             // model/file setup; retain the actual 250ms versus 300ms expiry. — GPT-6.1 Sol
             let now = Diagnostics.now
+            let hasExpiredFinal = mode.hasPrefix("expired")
             let spans: [SpeechOccurrenceTimings.Span] = [("fixture",1,1.1),("lamp",1.1,1.2)]
             XCTAssertTrue(model.commandFixtureFrame("Fixture lamp", reset: true, timings: spans, finalized: true,
-                capturedAt: now, inputAudioTime: 1.2, liveDeadline: now + (mode == "expired" ? 0.25 : 3),
+                capturedAt: now, inputAudioTime: 1.2, liveDeadline: now + (hasExpiredFinal ? 0.25 : 3),
                 completedCustom: [.init("Fixture lamp", wordRange: 0..<2)], genuineFinalCount: 1))
             XCTAssertTrue(runs.isEmpty)
             effects.playback.reply(mode == "playing")
             XCTAssertTrue(runs.isEmpty, "A browser read alone never runs a saved script")
-            if mode == "expired" { try await Task.sleep(for: .milliseconds(300)) }
+            if hasExpiredFinal { try await Task.sleep(for: .milliseconds(300)) }
+            if mode == "expired-revised" {
+                let revised = spans.map { (word: $0.word, start: $0.start + 0.01, end: $0.end + 0.01) }
+                XCTAssertTrue(model.commandFixtureFrame("Fixture lamp", timings: revised, capturedAt: now,
+                    inputAudioTime: 1.5, liveDeadline: now + 3))
+            }
             model.commandFixtureQuiet(seconds: 0.3, capturedAt: now, inputTime: 1.5, deadline: now + 3)
-            let expected = mode == "expired" ? [] : ["customScript"]
+            let expected = hasExpiredFinal ? [] : ["customScript"]
             XCTAssertEqual(runs, expected, "A later quiet frame cannot renew an expired original final")
             model.commandFixtureQuiet(seconds: 0.3, capturedAt: now, inputTime: 1.8, deadline: now + 3)
             XCTAssertEqual(runs, expected, "The original completion is consumed once")
-            if mode == "expired" {
+            if hasExpiredFinal {
                 XCTAssertTrue(model.commandFixtureFrame("Fixture lamp", timings: spans, capturedAt: now,
                     inputAudioTime: 1.8, liveDeadline: now + 3))
                 model.commandFixtureQuiet(seconds: 0.3, capturedAt: now, inputTime: 2.1, deadline: now + 3)

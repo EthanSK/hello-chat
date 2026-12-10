@@ -5889,7 +5889,8 @@ extension GateModel {
             // an early scan could reconsider those words against a newer frame's deadline.
             // This is the existing occurrence claim, never a script effect. — GPT-6.1 Sol
             if now > item.proof.deadline, item.proof.scope == scope,
-               let original = item.proof.audioIdentity, clock.audioRange(in: item.utterance.wordRange) == original,
+               let original = item.proof.audioIdentity, let current = clock.audioRange(in: item.utterance.wordRange),
+               SpeechOccurrenceTimings.overlaps(original, current),
                customScriptAdmissible(item.utterance, command: command) {
                 commandContext.claim(item.utterance.wordRange, action: "customScript")
                 continue
