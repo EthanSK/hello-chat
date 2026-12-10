@@ -338,10 +338,10 @@ import XCTest
                 inputAudioTime: end + row.lag, liveDeadline: now + 2.05, nativeCustomGrouping: true))
             XCTAssertTrue(runs.isEmpty, "No ending yet, or stale words. \(row.text)")
             model.commandFixtureQuiet(seconds: 0.299, capturedAt: now, inputTime: end + row.lag + 0.299,
-                deadline: now + 2.05, nativeCustomGrouping: true, level: 0.05)
+                deadline: now + 2.05, nativeCustomGrouping: true, level: 0.05, audioTime: end + 0.299)
             XCTAssertTrue(runs.isEmpty, "A custom also needs the complete 300ms ending. \(row.text)")
             model.commandFixtureQuiet(seconds: 0.001, capturedAt: now, inputTime: end + row.lag + 0.3,
-                deadline: now + 2.05, nativeCustomGrouping: true, level: 0.05)
+                deadline: now + 2.05, nativeCustomGrouping: true, level: 0.05, audioTime: end + 0.3)
             XCTAssertEqual(runs, Array(repeating: "customScript", count: row.runs),
                 "A complete standalone custom uses the real ending without a model final. \(row.text)")
             if row.runs == 1 {
@@ -493,6 +493,17 @@ import XCTest
             XCTAssertEqual(runs, expected, "A later quiet frame cannot renew an expired original final")
             model.commandFixtureQuiet(seconds: 0.3, capturedAt: now, inputTime: 1.8, deadline: now + 3)
             XCTAssertEqual(runs, expected, "The original completion is consumed once")
+            if mode == "expired" {
+                XCTAssertTrue(model.commandFixtureFrame("Fixture lamp", timings: spans, capturedAt: now,
+                    inputAudioTime: 1.8, liveDeadline: now + 3))
+                model.commandFixtureQuiet(seconds: 0.3, capturedAt: now, inputTime: 2.1, deadline: now + 3)
+                XCTAssertTrue(runs.isEmpty, "Republication of the same physical words cannot renew the expired final")
+                let repeated = spans + [(word: "fixture", start: 4.0, end: 4.1), (word: "lamp", start: 4.1, end: 4.2)]
+                XCTAssertTrue(model.commandFixtureFrame("Fixture lamp fixture lamp", timings: repeated, capturedAt: now,
+                    inputAudioTime: 4.2, liveDeadline: now + 3))
+                model.commandFixtureQuiet(seconds: 0.3, capturedAt: now, inputTime: 4.5, deadline: now + 3)
+                XCTAssertEqual(runs, ["customScript"], "A genuinely later occurrence still runs once")
+            }
             await model.notificationReplies.shutdown()
             try FileManager.default.removeItem(at: CustomScriptPhrases.file)
         }

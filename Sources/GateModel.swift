@@ -5882,12 +5882,24 @@ extension GateModel {
         for item in pendingTimedCustoms {
             guard let command = customScriptPhrases?.command(for: item.utterance.text), let key = customTimingKey(command),
                   let ending = commandContext.sequence?.ending else { continue }
+            let clock = commandContext.occurrenceTimings
+            let scope = finalTimingScope(.custom(customGeneration)), now = Diagnostics.now
+            // The first real final owns its original deadline. Retire only the same capture,
+            // settings and measured audio occurrence before dropping an expired proof; otherwise
+            // an early scan could reconsider those words against a newer frame's deadline.
+            // This is the existing occurrence claim, never a script effect. — GPT-6.1 Sol
+            if now > item.proof.deadline, item.proof.scope == scope,
+               let original = item.proof.audioIdentity, clock.audioRange(in: item.utterance.wordRange) == original,
+               customScriptAdmissible(item.utterance, command: command) {
+                commandContext.claim(item.utterance.wordRange, action: "customScript")
+                continue
+            }
             var proof: FinalEndingProof? = item.proof
             let decision = ending.decision(key, range: item.utterance.wordRange, valueCountWords: nil,
                 clock: commandContext.occurrenceTimings, logical: commandContext.spans,
                 progress: commandContext.commandTime(latestAudioTime), quiet: standaloneWake.quietSeconds)
-            if FinalEndingProof.consume(&proof, scope: finalTimingScope(.custom(customGeneration)), clock: commandContext.occurrenceTimings,
-                now: Diagnostics.now, owns: customScriptAdmissible(item.utterance, command: command), decision: decision) != nil {
+            if FinalEndingProof.consume(&proof, scope: scope, clock: clock,
+                now: now, owns: customScriptAdmissible(item.utterance, command: command), decision: decision) != nil {
                 retainSettledTimingFinal(item.proof)
                 customDeliveries.append((item.utterance, true))
             } else if proof != nil { remaining.append(item) }
@@ -6981,11 +6993,15 @@ extension GateModel {
         guard hasCommandFixtureHome else { return }
         speechSelection = SpeechModelSelection(saved: model, canRun: { _ in true })
     }
-    func commandFixtureQuiet(seconds: Double, capturedAt: Double, inputTime: Double, deadline: Double, nativeCustomGrouping: Bool = true, level: Double = 0) {
+    func commandFixtureQuiet(seconds: Double, capturedAt: Double, inputTime: Double, deadline: Double, nativeCustomGrouping: Bool = true, level: Double = 0, audioTime: Double? = nil) {
         guard hasCommandFixtureHome else { return }
         listener.commandFixtureClock(capturedAt: capturedAt, deadline: deadline, inputAudioTime: inputTime) {
-            listener.onAudioActivity?(level, seconds, inputTime)
-            let result = SpeechUpdate(text: nil, audioTime: inputTime, inputAudioTime: inputTime)
+            // Production keeps decoded progress separate from newer captured input; a backlog
+            // cannot impersonate a two-second modeled final. Existing rows keep equal clocks.
+            // — GPT-6.1 Sol
+            let decoded = audioTime ?? inputTime
+            listener.onAudioActivity?(level, seconds, decoded)
+            let result = SpeechUpdate(text: nil, audioTime: decoded, inputAudioTime: inputTime)
             // R12: the listener's one frame delivery, custom completions included. — Claude Opus 5.5
             listener.deliverCommandFrame(result, customGrouping: nativeCustomGrouping,
                                          deliverable: listener.commandFixtureDeliverable())
