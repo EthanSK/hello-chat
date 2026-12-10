@@ -672,6 +672,11 @@ extension GateModel {
     /// must not overwrite the reason with a generic “Couldn’t run”.
     private var displayedSkipRoot: UUID?
     @Published private(set) var commandOutcomeHighlights: [PhraseHighlights.Accepted] = []
+    // Ethan, 10 December: show a heard custom command immediately; orange means
+    // this occurrence was refused by the existing timing decision, never “pending”.
+    // These current-frame marks grant no admission, cue, receipt or replay.
+    private var timingPresentationHighlights: [PhraseHighlights.Accepted] = []
+    private var customHighlightCache: (text: String, generation: UInt64, spans: [SpeechOccurrenceTimings.Span], matches: [CustomScriptPhrases.Occurrence])?
 
     private func registerCommandOccurrence(_ root: UUID, action: String, logical: Range<Int>,
                                            cue: CommandStartCue? = nil, displayName: String? = nil, finalEnd: Bool = false) {
@@ -728,11 +733,66 @@ extension GateModel {
             guard let record = commandOccurrences[root], record.skipped || record.finalEnd else { return nil }
             return record.mark?.withSkipped(record.skipped)
         }
-        if marks != commandOutcomeHighlights { commandOutcomeHighlights = marks }
+        let combined = timingPresentationHighlights + marks
+        if combined != commandOutcomeHighlights { commandOutcomeHighlights = combined }
     }
     private func clearCommandOutcomeMarks() {
+        timingPresentationHighlights.removeAll()
         for root in commandOccurrenceOrder { commandOccurrences[root]?.mark = nil }
         publishCommandOutcomes()
+    }
+    private func updateTimingPresentation(_ candidates: [CommandTimingCandidate], ending: CommandEnding,
+                                          patterns: [PhrasePattern]) {
+        let text = commandContext.text, words = PhraseMatcher.words(text), clock = commandContext.occurrenceTimings
+        let spans = commandContext.spans
+        if customHighlightCache?.text != text || customHighlightCache?.generation != customGeneration
+            || customHighlightCache?.spans.count != spans.count
+            || zip(customHighlightCache?.spans ?? [], spans).contains(where: { $0 != $1 }) {
+            customHighlightCache = (text, customGeneration, spans, customScriptPhrases?.occurrences(in: words,
+                fits: { PhraseMatcher.closeInTime(start: $0.lowerBound, end: $0.upperBound, tokens: words, timings: spans) }) ?? [])
+        }
+        var marks: [PhraseHighlights.Accepted] = []
+        func mark(_ range: Range<Int>, action: String, skipped: Bool, custom: Bool = false) {
+            guard range.lowerBound >= 0, !range.isEmpty, range.upperBound <= words.count else { return }
+            let visible = commandContext.currentRange(range), phrase = Array(words[range])
+            let leading = Array(phrase.dropLast(visible.count)), heard = phrase.suffix(visible.count).joined(separator: " ")
+            if custom, let literal = PhraseHighlights.Accepted(phrase: heard, range: visible, in: transcript, leadingWords: leading) {
+                marks.append(literal)
+            }
+            if skipped, let refusal = PhraseHighlights.Accepted(occurrence: heard, range: visible, in: transcript,
+                action: action, leadingWords: leading, commandPrefix: transcriptCommandPrefix) {
+                marks.append(refusal.withSkipped(true))
+            }
+        }
+        func refused(_ key: String, range: Range<Int>) -> Bool {
+            guard !commandContext.claimedByBuiltIn(in: range), !commandContext.claimedByCustom(in: range) else { return false }
+            let decision = ending.decision(key, range: range, valueCountWords: nil, clock: clock, logical: spans,
+                progress: commandContext.commandTime(latestAudioTime), quiet: standaloneWake.quietSeconds)
+            if decision == .continued { return true }
+            // A lost/missing leading clock is unavailable evidence, not a proved short gap.
+            return decision == .precedingSpeech && range.lowerBound > 0
+                && clock.hasMeasuredWords(in: (range.lowerBound - 1)..<(range.lowerBound + 1))
+                && clock.spans[range.lowerBound].start - clock.spans[range.lowerBound - 1].end + 1e-9 < CommandEnding.threshold
+        }
+        let titleStart = showChatDetector.protectedPrefix?.lowerBound
+        for candidate in candidates where titleStart.map({ candidate.range.lowerBound < $0 || candidate.key == PhraseSlot.showChatPhrase.rawValue }) ?? true {
+            guard refused(candidate.key, range: candidate.range) else { continue }
+            let owner = patterns.filter { $0.endKey == candidate.key }.compactMap { pattern -> (String, Int)? in
+                guard let match = pattern.matches(in: words).filter({ $0.start == candidate.range.lowerBound && $0.end <= candidate.range.upperBound }).max(by: { $0.end < $1.end }) else { return nil }
+                return (pattern.registeredSlot?.rawValue ?? candidate.key, match.end)
+            }.max(by: { $0.1 < $1.1 })?.0 ?? candidate.key
+            mark(candidate.range, action: owner, skipped: true)
+        }
+        for occurrence in customHighlightCache?.matches ?? [] {
+            let utterance = CustomCommandUtterance(words[occurrence.range].joined(separator: " "), wordRange: occurrence.range)
+            guard customScriptAdmissible(utterance, command: occurrence.command),
+                  let key = customTimingKey(occurrence.command) else { continue }
+            mark(occurrence.range, action: "customScript", skipped: refused(key, range: occurrence.range), custom: true)
+        }
+        if marks != timingPresentationHighlights {
+            timingPresentationHighlights = marks
+            publishCommandOutcomes()
+        }
     }
     /// Any Last Command takeover that is not a skip (a spoken start, a Notification Reply control).
     private func noteLastCommandTakeover(_ root: UUID?) {
@@ -5622,6 +5682,7 @@ extension GateModel {
         ending.starts = Set(ending.completed.map(\.lowerBound))
         commandSequence.setEnding(ending)
         commandContext.sequence = commandSequence
+        updateTimingPresentation(candidates, ending: ending, patterns: registered)
         for read in reads {
             videoBridge.readPlayback { [weak self] playing in
                 guard let self, !self.quitting, self.enabled, self.detectionRunning,

@@ -190,6 +190,7 @@ import XCTest
         XCTAssertTrue(model.commandFixtureFrame("Pause music", reset: true, timings: spans, capturedAt: now,
             inputAudioTime: 1.2, liveDeadline: now + 3))
         XCTAssertEqual(effects.mediaPairs, 0); XCTAssertEqual(effects.playback.reads.count, 1)
+        XCTAssertFalse(timingRuns(model).contains(where: \.skipped), "Waiting for an ending is not a discard")
         effects.playback.reply(false)
         model.commandFixtureQuiet(seconds: 0.299, capturedAt: now, inputTime: 1.499, deadline: now + 3)
         XCTAssertEqual(effects.mediaPairs, 0, "299ms is not the ending")
@@ -197,7 +198,16 @@ import XCTest
         XCTAssertEqual(effects.mediaPairs, 1, "The real quiet/input clock reaches 300ms")
         model.commandFixtureQuiet(seconds: 0.5, capturedAt: now, inputTime: 2, deadline: now + 3)
         XCTAssertEqual(effects.mediaPairs, 1)
+        let continued = spans + [("ordinary", 1.51, 1.61)]
+        XCTAssertTrue(model.commandFixtureFrame("Pause music ordinary", timings: continued, capturedAt: now,
+            inputAudioTime: 1.61, liveDeadline: now + 3))
+        XCTAssertFalse(timingRuns(model).contains(where: \.skipped), "A dispatched occurrence cannot become an orange skip")
         await model.notificationReplies.shutdown()
+    }
+    private func timingRuns(_ model: GateModel) -> [PhraseHighlights.Run] {
+        PhraseHighlights.runs(in: model.transcript, phrase: "", similar: true, patterns: model.phrasePatterns,
+            accepted: model.customTranscriptHighlights + model.commandOutcomeHighlights,
+            commandPrefix: model.transcriptCommandPrefix)
     }
     func testSentenceTimingRejectsContinuingSpeechOnEitherSide() async throws {
         for text in ["ordinary Pause music", "Pause music ordinary"] {
@@ -207,6 +217,8 @@ import XCTest
             effects.playback.reply(false)
             model.commandFixtureQuiet(seconds: 0.5, capturedAt: now, inputTime: 1.8, deadline: now + 3)
             XCTAssertEqual(effects.mediaPairs, 0, text)
+            XCTAssertEqual(timingRuns(model).filter(\.skipped).map(\.text).joined(), "Pause music", text)
+            XCTAssertTrue(effects.cues.isEmpty, "A presentation mark is not an admitted command")
             await model.notificationReplies.shutdown()
         }
     }
@@ -219,7 +231,63 @@ import XCTest
         XCTAssertEqual(effects.mediaPairs, 0, "A browser reply cannot manufacture a speech frame")
         XCTAssertTrue(model.commandFixtureFrame(text, timings: spans, capturedAt: now, inputAudioTime: 1.4, liveDeadline: now + 3))
         XCTAssertEqual(effects.mediaPairs, 1)
+        XCTAssertFalse(timingRuns(model).contains(where: \.skipped), "Fresh playing-video evidence removes a timing refusal")
         XCTAssertEqual(effects.playback.reads.count, 1, "Unchanged ASR frames do not poll")
+        await model.notificationReplies.shutdown()
+    }
+    func testCustomTimingHighlightPrecedesFinalAndTracksRefusalRevisionAndReload() async throws {
+        let effects = Effects(), model = try model(effects, timing: true)
+        model.soundEffects = false
+        _ = model.armCommandFixtureIsolation()
+        var runs: [String] = []
+        XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+        let command = CustomScriptPhrases.Command(name: "Fixture standard", phrases: ["Fixture width standard"],
+            executable: "/fixture/never-run", arguments: [], workingDirectory: nil)
+        try FileManager.default.createDirectory(at: CustomScriptPhrases.file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode([command]).write(to: CustomScriptPhrases.file)
+        defer { try? FileManager.default.removeItem(at: CustomScriptPhrases.file) }
+        model.loadCustomScriptPhrases()
+        let now = Diagnostics.now
+        let spans: [SpeechOccurrenceTimings.Span] = [("fixture",1,1.1),("width",1.1,1.2),("standard",1.2,1.3)]
+        XCTAssertTrue(model.commandFixtureFrame("Fixture width standard", reset: true, timings: spans,
+            capturedAt: now, inputAudioTime: 1.3, liveDeadline: now + 3))
+        XCTAssertEqual(timingRuns(model).filter { $0.kind != nil }.map(\.text).joined(), "Fixture width standard",
+            "A complete configured custom phrase is heard before any final/completion or script")
+        XCTAssertFalse(timingRuns(model).contains(where: \.skipped))
+        XCTAssertTrue(runs.isEmpty)
+        let continued = spans + [("ordinary",1.3,1.4)]
+        XCTAssertTrue(model.commandFixtureFrame("Fixture width standard ordinary", timings: continued,
+            capturedAt: now, inputAudioTime: 1.4, liveDeadline: now + 3))
+        XCTAssertEqual(timingRuns(model).filter(\.skipped).map(\.text).joined(), "Fixture width standard")
+        XCTAssertTrue(runs.isEmpty)
+        XCTAssertTrue(model.commandFixtureFrame("Fixture width altered ordinary", timings: [("fixture",1,1.1),("width",1.1,1.2),("altered",1.2,1.3),("ordinary",1.3,1.4)],
+            capturedAt: now, inputAudioTime: 1.4, liveDeadline: now + 3))
+        XCTAssertFalse(timingRuns(model).contains { $0.skipped || $0.kind != nil }, "ASR replacement retires the old phrase mark")
+        XCTAssertTrue(model.commandFixtureFrame("Fixture width standard ordinary", timings: continued,
+            capturedAt: now, inputAudioTime: 1.4, liveDeadline: now + 3))
+        try JSONEncoder().encode([CustomScriptPhrases.Command]()).write(to: CustomScriptPhrases.file)
+        model.loadCustomScriptPhrases()
+        XCTAssertTrue(model.commandFixtureFrame("Fixture width standard ordinary", timings: continued,
+            capturedAt: now, inputAudioTime: 1.4, liveDeadline: now + 3))
+        XCTAssertFalse(timingRuns(model).contains { $0.skipped || $0.kind != nil }, "Same-text settings reload invalidates derived custom matches")
+        XCTAssertTrue(runs.isEmpty)
+        await model.notificationReplies.shutdown()
+    }
+    func testTimingRefusedValueKeepsItsArgumentBlue() async throws {
+        let effects = Effects(), model = try model(effects, timing: true)
+        model.soundEffects = false
+        _ = model.armCommandFixtureIsolation()
+        var runs: [String] = []
+        XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+        let text = "ordinary set volume fifty percent continuing", now = Diagnostics.now
+        let spans = PhraseMatcher.words(text).enumerated().map { (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1) }
+        XCTAssertTrue(model.commandFixtureFrame(text, reset: true, timings: spans, capturedAt: now,
+            inputAudioTime: 1.6, liveDeadline: now + 3))
+        effects.playback.reply(false)
+        let rendered = timingRuns(model)
+        XCTAssertEqual(rendered.filter(\.skipped).map(\.text).joined(), "set volume")
+        XCTAssertEqual(rendered.filter(\.argument).map(\.text).joined(), "fifty percent")
+        XCTAssertTrue(runs.isEmpty)
         await model.notificationReplies.shutdown()
     }
     func testIncompletePlaybackContractDoesNotBypassSentenceTiming() async throws {

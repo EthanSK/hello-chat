@@ -1059,3 +1059,8 @@ A playback relay can leave the default output on its loopback source while rende
 ## Notification command reuse — 10 December 2026
 
 Keep the immutable Unicode token regex shared. Derive notification forms and ambient open-chat patterns in GateModel’s existing phrase-update path, with the same dictionary, alternate-spelling, enabled and custom-literal owners. Attempts retain their frozen command value. Test repeated reads without recompilation and immediate settings/custom reloads, including invalid files. The isolated constructor benchmark measures this work only; it does not establish total app CPU savings. — GPT-6.1 Sol
+
+
+## 10 December 2026 — timing feedback belongs before admission
+
+A complete saved custom phrase can be heard while its real ending is still pending. Rendering it only from `runCustomOccurrence` after timing admission hides that interval and every timing refusal. Derive current-frame marks from the existing compiled custom registry and actual `CommandEnding` decision, without adding those presentation matches to execution boundaries. Pending stays heard; measured continuing/preceding speech may show the existing orange refusal. A missing leading clock is not proof of a short gap. Once an occurrence is claimed, later speech cannot turn its dispatch into a skip. Retain exact occurrence/revision checks and the argument renderer; never let display work create a cue, receipt or replay. The affected native admission fixtures cover early custom text, both timing refusals, ASR/settings replacement, playing-video evidence and already-dispatched ownership.
