@@ -33,8 +33,11 @@ import XCTest
             XCTAssertEqual(model.meter.publication?.sequence, publication.sequence)
             XCTAssertEqual(model.meter.display, display)
         }
-        // + settings.commandPlurals and settings.namedMicrophones (plurals and agent control, 4 December 2026). — Claude Opus 5.5
-        XCTAssertEqual(control.operations.count, 113, "Direct dispatch removes four verifier operations; Agent Flow adds two controls")
+        // These existing reads own the passive meter fields. Global operation
+        // inventory is checked by testLoadedCommandsInventoryAndPrivacy, so an
+        // unrelated new command must not invalidate a meter-read witness. — GPT-6.1 Sol
+        XCTAssertEqual(control.operations["status"]?.kind, "read")
+        XCTAssertEqual(control.operations["diagnostics"]?.kind, "read")
         XCTAssertEqual(control.operations["commands.list"]?.kind, "read")
         XCTAssertNil(control.operations["settings.inputNoiseReductionEnabled"])
         await model.notificationReplies.shutdown()
