@@ -356,10 +356,46 @@ import XCTest
         let spans = PhraseMatcher.words(text).enumerated().map { (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1) }
         XCTAssertTrue(model.commandFixtureFrame(text, reset: true, timings: spans, capturedAt: now,
             inputAudioTime: 1.4, liveDeadline: now + 3))
-        XCTAssertEqual(effects.mediaPairs, 1, "The next complete command settles its predecessor without silence")
+        XCTAssertEqual(effects.mediaPairs, 2, "Both complete adjacent commands dispatch without silence")
         effects.playback.reply(false)
         model.commandFixtureQuiet(seconds: 0.3, capturedAt: now, inputTime: 1.7, deadline: now + 3)
-        XCTAssertEqual(effects.mediaPairs, 2, "Only the chain tail needs an ending gap")
+        XCTAssertEqual(effects.mediaPairs, 2, "An eventual gap does not repeat the chain")
+        await model.notificationReplies.shutdown()
+    }
+    func testSentenceTimingSpeakerChainKeepsOriginalWordDeadline() async throws {
+        for age in [0.0, 10.0] {
+            let effects = Effects(), model = try model(effects, timing: true)
+            _ = model.armCommandFixtureIsolation()
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            var settings = SpeakerOutputSettings()
+            settings.destinations = [.init(names: "Fixture", output: "Absent fixture output")]
+            XCTAssertTrue(model.saveSpeakerOutputSettings(settings))
+            let now = Diagnostics.now
+            let text = "Switch audio fixture play music"
+            let spans = PhraseMatcher.words(text).enumerated().map { (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1) }
+            XCTAssertTrue(model.commandFixtureFrame(text, reset: true, timings: spans, capturedAt: now,
+                inputAudioTime: 1.5 + age, liveDeadline: now + 2))
+            XCTAssertEqual(runs, age == 0 ? ["speakerOutput", "playMusicPhrase"] : [],
+                "A measured chain starts in word order, and a delayed first hypothesis stays expired")
+            await model.notificationReplies.shutdown()
+        }
+    }
+    func testSentenceTimingChainPreservesFinalChatTitleOwnership() async throws {
+        let effects = Effects(), model = try model(effects, timing: true)
+        _ = model.armCommandFixtureIsolation()
+        var runs: [String] = []
+        XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+        let now = Diagnostics.now
+        let text = "Pause music show chat play music notes"
+        let spans = PhraseMatcher.words(text).enumerated().map { (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1) }
+        XCTAssertTrue(model.commandFixtureFrame(text, reset: true, timings: spans, capturedAt: now,
+            inputAudioTime: 1.7, liveDeadline: now + 2))
+        XCTAssertTrue(runs.isEmpty, "An unfinished title cannot close the preceding command")
+        XCTAssertTrue(model.commandFixtureFrame(text, timings: spans, finalized: true, capturedAt: now,
+            inputAudioTime: 1.7, liveDeadline: now + 2))
+        XCTAssertEqual(runs, ["pauseMusicPhrase", "showChatPhrase"],
+            "A complete title closes the predecessor without exposing command words inside the title")
         await model.notificationReplies.shutdown()
     }
     func testSentenceTimingPerCommandOverrideRetainsLiteralChoice() async throws {

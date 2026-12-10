@@ -51,6 +51,12 @@ struct DirectCommandSequence {
         let words = StandaloneWake.tokenize(text).0
         var delimiters: [Range<Int>: Set<String>] = [:]
         var matches: [Int: Int] = [:]
+        var timingOwners: [Range<Int>: [String: (key: String, exact: Bool)]] = [:]
+        func rememberTimingOwner(_ pattern: PhrasePattern, range: Range<Int>) {
+            let exact = words[range].elementsEqual(PhraseMatcher.words(pattern.text))
+            if let previous = timingOwners[range]?[pattern.ownerKey], previous.exact || !exact { return }
+            timingOwners[range, default: [:]][pattern.ownerKey] = (pattern.endKey, exact)
+        }
         func valid(_ range: Range<Int>) -> Bool { range.lowerBound >= 0 && range.upperBound <= words.count && !range.isEmpty }
         let typedArguments = arguments.filter { valid($0.range) && valid($0.trigger) && $0.range.lowerBound == $0.trigger.lowerBound
             && $0.trigger.upperBound <= $0.range.upperBound && !$0.owner.isEmpty }
@@ -60,19 +66,28 @@ struct DirectCommandSequence {
         for range in validArguments {
             matches[range.lowerBound] = max(matches[range.lowerBound] ?? 0, range.upperBound)
         }
-        var widthCandidates = Set<Range<Int>>()
+        var followingCommandCandidates: [Range<Int>: Set<String>] = [:]
         let gaps = Set(DesktopSpeechBoundaries.indices(words: words, timings: timings, gap: DesktopSpeechBoundaries.commandGapSeconds))
         for pattern in patterns where pattern.separatesDirectCommands {
             if pattern.isWidthPreset {
-                widthCandidates.formUnion(pattern.matches(in: words, timings: timings, commandContinuation: { _ in true }).map { $0.start..<$0.end })
+                for match in pattern.matches(in: words, timings: timings, commandContinuation: { _ in true }) {
+                    let range = match.start..<match.end
+                    followingCommandCandidates[range, default: []].insert(pattern.ownerKey)
+                    rememberTimingOwner(pattern, range: range)
+                }
             }
             if pattern.isRewindArgumentOwner {
                 // REGRESSION RW-02/RW-03: a unitless amount closed only by the validated next
                 // command joins the chain, resolved backwards like width presets. A bare
                 // rewind is never closed this way. — Claude Opus 5.5
                 for match in pattern.matches(in: words, timings: timings, commandContinuation: { _ in true }) {
-                    if case .seconds(_, let end, false) = pattern.rewindArgument(in: words, range: match.start..<match.end),
-                       end < words.count { widthCandidates.insert(match.start..<match.end) }
+                    let range = match.start..<match.end
+                    if case .seconds(_, let end, false) = pattern.rewindArgument(in: words, range: range),
+                       end < words.count, !RewindDuration.invalidPunctuation(text, words: words, range: range,
+                        amountStart: pattern.rewindAmountStart(in: words, range: range)) {
+                        followingCommandCandidates[range, default: []].insert(pattern.ownerKey)
+                        rememberTimingOwner(pattern, range: range)
+                    }
                 }
             }
             for match in pattern.matches(in: words, timings: timings) {
@@ -87,16 +102,21 @@ struct DirectCommandSequence {
                    !(pattern.isRewindCommand && RewindDuration.invalidPunctuation(text, words: words,
                         range: match.start..<match.end, amountStart: pattern.rewindAmountStart(in: words, range: match.start..<match.end))) {
                     delimiters[match.start..<match.end, default: []].insert(pattern.ownerKey)
+                    rememberTimingOwner(pattern, range: match.start..<match.end)
                 }
             }
         }
         // A complete next command ends a unitless argument; resolve backwards so two
         // adjacent presets work without treating “half baked” as a command. — GPT-6.1 Sol
-        for candidate in widthCandidates.sorted(by: { $0.lowerBound > $1.lowerBound }) {
+        var followingCommandStarts: [Range<Int>: Int] = [:]
+        for candidate in followingCommandCandidates.keys.sorted(by: { $0.lowerBound > $1.lowerBound }) {
             var next = candidate.upperBound
             if case .value(_, let used) = CommandRepetition.count(in: words, after: next) { next += used }
             while next < words.count && Self.argumentJoiners.contains(words[next]) { next += 1 }
-            if matches[next] != nil { matches[candidate.lowerBound] = max(matches[candidate.lowerBound] ?? 0, candidate.upperBound) }
+            if matches[next] != nil {
+                matches[candidate.lowerBound] = max(matches[candidate.lowerBound] ?? 0, candidate.upperBound)
+                followingCommandStarts[candidate] = next
+            }
         }
         // Every complete match is a completed range wherever it occurs; no sentence root,
         // opener or governor decides it. A bare count after a command is that command's
@@ -142,22 +162,33 @@ struct DirectCommandSequence {
                                utteranceStart: utteranceStart, rejectionWords: rejectionWords)
         if !timing.isEmpty || rejectionWords != nil {
             for item in typedArguments { delimiters[item.range, default: []].insert(item.owner) }
-            let completed = candidates.compactMap { candidate -> Range<Int>? in
+            var completeStarts = Set<Int>()
+            var completedOwners: [Range<Int>: Set<String>] = [:]
+            for candidate in candidates.sorted(by: { $0.range.lowerBound > $1.range.lowerBound }) {
                 guard case .won = candidate.state,
-                      delimiters[candidate.range]?.contains(candidate.owner) == true,
                       !unfinishedLongerRanges.contains(candidate.range),
                       !refusedArguments.contains(where: { $0.owner == candidate.owner && $0.range == candidate.range })
-                else { return nil }
-                return candidate.range
+                else { continue }
+                let closesOnNext = followingCommandCandidates[candidate.range]?.contains(candidate.owner) == true
+                    && followingCommandStarts[candidate.range].map(completeStarts.contains) == true
+                guard delimiters[candidate.range]?.contains(candidate.owner) == true || closesOnNext else { continue }
+                completeStarts.insert(candidate.range.lowerBound)
+                completedOwners[candidate.range, default: []].insert(candidate.owner)
             }
             timingCandidates = candidates.compactMap { candidate in
-                guard completed.contains(candidate.range), case .won = candidate.state,
-                      let pattern = patterns.first(where: { $0.ownerKey == candidate.owner }) else { return nil }
-                return CommandTimingCandidate(key: pattern.endKey, range: candidate.range)
+                guard completedOwners[candidate.range]?.contains(candidate.owner) == true else { return nil }
+                // Play and Pause music can share an effect owner while keeping their own
+                // settings and phrases. Match the same slot as the detector for these words.
+                // Found and fixed by GPT-6.2 Sol.
+                guard let key = timingOwners[candidate.range]?[candidate.owner]?.key
+                    ?? patterns.first(where: { $0.ownerKey == candidate.owner })?.endKey else { return nil }
+                return CommandTimingCandidate(key: key, range: candidate.range)
             }
-            let full = completed + additional.filter(valid)
-            ending = CommandEnding(enabled: timing, counts: counts, words: words,
-                starts: Set(full.map(\.lowerBound)), completed: full,
+            let full = timingCandidates + additional.filter(valid).map { CommandTimingCandidate(key: "", range: $0) }
+            let repetitionText = CommandRepetition.tokens(text)
+            ending = CommandEnding(enabled: timing, counts: counts, words: repetitionText.words,
+                starts: Set(full.map { $0.range.lowerBound }), completed: full,
+                repeatBoundaries: repetitionText.boundaries.union(repeatBoundaries), invalidCounts: repetitionText.invalidCounts,
                 requiresBeginning: requiresBeginning, utteranceStart: utteranceStart, rejectionWords: rejectionWords)
         }
     }

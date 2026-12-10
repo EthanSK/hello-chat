@@ -19,7 +19,7 @@ Say **Agent Flow** to start voice recording in the installed Agent Flow app. An 
 
 ## How It Works
 
-Sentence timing is on by default. Outside browser-video playback, a complete command and its argument need short speech gaps before and after. Commands can chain without gaps between them; only the last needs an ending. A fresh read of a playing video removes both gap requirements. If playback cannot be read, normal timing stays in effect. Home has the switch and explanation; each command’s gear can use Home’s choice or override it. Notification Reply and speech dismissal keep their own current-notification rules.
+Sentence timing is on by default. Outside browser-video playback, a standalone command and its argument need short speech gaps before and after. When you chain complete commands, only the first needs a gap before it. A fresh read of a playing video removes both gap requirements. If playback cannot be read, normal timing stays in effect. Home has the switch and explanation; each command’s gear can use Home’s choice or override it. Notification Reply and speech dismissal keep their own current-notification rules.
 
 | Say | What happens |
 | --- | --- |
@@ -340,8 +340,6 @@ After updating from a version that bundled every model, a saved Parakeet choice 
 All four Core ML choices run with `cpuAndNeuralEngine`, so GPU is excluded. Before listening, Hello Chat requires a Neural Engine and checks that Core ML's compute plan puts most of the encoder there. That's a compiler estimate, not measured utilisation: the CPU still handles audio, decoding and part of the model, and there's no Neural Engine-only mode. Apple doesn't expose where Apple Speech runs, so its Neural Engine use is unverified, and its work happens in a system service outside Hello Chat's own CPU and memory figures.
 
 ## Privacy and Data
-
-- **Optional command verification**: when on with a configured key, sends a matched command, genuine nearby transcript and exact recognizer timestamps to OpenAI Decisions. It sends no audio. The key stays in macOS Keychain; turn verification off on Home to keep the existing local literal command behavior. Network requests add latency and use separately billed API input tokens.
 
 - **Audio** is never saved. Command recognition uses the microphone you choose. Voice Clarity, when explicitly made available, processes the verified Codex helper’s output locally and plays it through the same device. Its default music condition can also measure other playback on that output without replaying or saving it.
 - **Transcripts** are saved locally by default in `~/Library/Application Support/HelloChat/Transcripts/YYYY-MM-DD/`, one JSON file per recognition context with the latest text, model, microphone name and rough phrase timestamps. Files are `0600` and folders `0700`. Turn off **Save transcripts** to stop; existing files stay.

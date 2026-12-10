@@ -15,7 +15,10 @@ struct CommandEnding {
     var counts = Set<String>()
     var words = [String]()
     var starts = Set<Int>()
-    var completed: [Range<Int>] = []
+    var completed: [CommandTimingCandidate] = []
+    var repeatBoundaries = Set<Int>()
+    var invalidCounts = Set<Int>()
+    var fullClock: SpeechOccurrenceTimings?
     var requiresBeginning = false
     var utteranceStart: Int?
     var utteranceStarts: Set<Int> = []
@@ -24,10 +27,10 @@ struct CommandEnding {
     var finalized = false
     var rejected: [String: [Range<Int>]] = [:]
     enum Decision: Equatable {
-        case literal, nextCommand, measuredGap, quietTail, pending, continued, precedingSpeech, rejectionWord
+        case literal, nextCommand, chainedTail, measuredGap, quietTail, pending, continued, precedingSpeech, rejectionWord
         var allows: Bool {
             switch self {
-            case .literal, .nextCommand, .measuredGap, .quietTail: return true
+            case .literal, .nextCommand, .chainedTail, .measuredGap, .quietTail: return true
             case .pending, .continued, .precedingSpeech, .rejectionWord: return false
             }
         }
@@ -59,11 +62,18 @@ struct CommandEnding {
                   quiet + 1e-9 >= Self.threshold else { return .pending }
         }
         guard enabled.contains(key) else { return .literal }
+        let clock = fullClock ?? clock
         if playback?.permits(key, range: range, words: words, clock: clock, now: checkedAt) == true { return .literal }
         if requiresBeginning && !hasBeginning(before: range.lowerBound, clock: clock) { return .precedingSpeech }
-        var next = end
-        while next < words.count && DirectCommandSequence.argumentJoiners.contains(words[next]) { next += 1 }
-        if starts.contains(next) { return .nextCommand }
+        let candidate = CommandTimingCandidate(key: key, range: range)
+        if clock.spans.map(\.word) == words, completed.contains(candidate) {
+            if completed.contains(where: { connected(candidate, to: $0, clock: clock) }) { return .nextCommand }
+            if attachedEnd(candidate, before: words.count, clock: clock) == words.count,
+               completed.contains(where: { prior in
+                   connected(prior, to: candidate, clock: clock)
+                       && (!requiresBeginning || hasBeginning(before: prior.range.lowerBound, clock: clock))
+               }) { return .chainedTail }
+        }
         guard clock.spans.map(\.word) == words, clock.hasMeasuredWords(in: (end - 1)..<end) else { return .pending }
         if end < words.count {
             guard clock.hasMeasuredWords(in: end..<(end + 1)) else { return .pending }
@@ -88,9 +98,9 @@ struct CommandEnding {
         return rejectionWords?.match(key, words: words, range: range.lowerBound..<end, starts: beginnings)
     }
 
-    // Ethan's 9 December policy requires both ends outside video playback. A complete
-    // command chain shares its first real beginning; joiners only connect known complete
-    // commands and never classify ordinary sentence intent. — GPT-6.1 Sol
+    // Ethan's complete command chain shares a genuine beginning and can run its tail
+    // without silence. Real nearby words and the existing count owner establish adjacency.
+    // Standalone commands still need both boundaries outside video playback. — GPT-6.1 Sol; GPT-6.2 Sol
     private func hasBeginning(before first: Int, clock: SpeechOccurrenceTimings) -> Bool {
         guard clock.spans.map(\.word) == words else { return false }
         var start = first
@@ -99,14 +109,51 @@ struct CommandEnding {
             if utteranceStart == start || utteranceStarts.contains(start) { return true }
             if start > 0, clock.hasMeasuredWords(in: (start - 1)..<start),
                clock.spans[start].start - clock.spans[start - 1].end + 1e-9 >= Self.threshold { return true }
-            guard let prior = completed.filter({ candidate in
-                candidate.lowerBound >= 0 && candidate.lowerBound < start && candidate.upperBound <= start
-                    && clock.hasMeasuredWords(in: candidate)
-                    && words[candidate.upperBound..<start].allSatisfy(DirectCommandSequence.argumentJoiners.contains)
-            }).max(by: { $0.upperBound < $1.upperBound }) else { return false }
-            start = prior.lowerBound
+            guard let current = completed.first(where: { $0.range.lowerBound == start }),
+                  let prior = completed.filter({ connected($0, to: current, clock: clock) })
+                    .max(by: { $0.range.upperBound < $1.range.upperBound }) else { return false }
+            start = prior.range.lowerBound
         }
         return false
+    }
+
+    private func connected(_ prior: CommandTimingCandidate, to next: CommandTimingCandidate, clock: SpeechOccurrenceTimings) -> Bool {
+        guard !prior.range.isEmpty, !next.range.isEmpty, prior.range.lowerBound >= 0,
+              prior.range.upperBound <= next.range.lowerBound, next.range.upperBound <= words.count,
+              clock.hasMeasuredWords(in: prior.range.lowerBound..<next.range.upperBound) else { return false }
+        let afterNext = starts.filter { $0 >= next.range.upperBound }.min() ?? words.count
+        guard attachedEnd(next, before: afterNext, clock: clock) != nil,
+              let end = attachedEnd(prior, before: next.range.lowerBound, clock: clock),
+              words[end..<next.range.lowerBound].allSatisfy(DirectCommandSequence.argumentJoiners.contains) else { return false }
+        let spans = clock.spans[prior.range.lowerBound..<next.range.upperBound]
+        guard zip(spans, spans.dropFirst()).allSatisfy({ $0.start <= $1.start && $0.end <= $1.end }) else { return false }
+        let junction = clock.spans[next.range.lowerBound].start - clock.spans[end - 1].end
+        return junction >= -0.05 && CommandPhraseTiming.acceptsContinuationGap(junction)
+    }
+
+    private func attachedEnd(_ candidate: CommandTimingCandidate, before next: Int, clock: SpeechOccurrenceTimings) -> Int? {
+        let end = candidate.range.upperBound
+        let slot = PhraseSlot(rawValue: candidate.key)
+        let takesPercentage = slot?.bareNumberIsArgument == true
+        guard end < next, takesPercentage || counts.contains(candidate.key) else { return end }
+        var limit = repeatBoundaries.filter { end <= $0 && $0 <= next }.min() ?? next
+        for index in end..<limit where clock.hasMeasuredWords(in: (index - 1)..<(index + 1)) {
+            if clock.spans[index].start - clock.spans[index - 1].end + 1e-9 >= DesktopSpeechBoundaries.commandGapSeconds {
+                limit = index
+                break
+            }
+        }
+        if takesPercentage, let amount = ZoomPercent.argument(in: words, after: end, limit: limit, invalidCounts: invalidCounts),
+           clock.hasMeasuredWords(in: end..<(end + amount.words)) { return end + amount.words }
+        if takesPercentage, ZoomPercent.spoken(in: words, after: end, limit: limit, invalidCounts: invalidCounts) == .invalid { return nil }
+        guard counts.contains(candidate.key) else { return end }
+        switch CommandRepetition.scheduledCount(in: words, after: end, limit: limit,
+            invalidCounts: invalidCounts, requiresTimes: slot?.repeatCountRequiresTimes == true,
+            bareNumberIsArgument: takesPercentage) {
+        case .absent: return end
+        case .invalid: return nil
+        case .value(_, let used): return clock.hasMeasuredWords(in: end..<(end + used)) ? end + used : nil
+        }
     }
 }
 
@@ -147,7 +194,7 @@ struct FinalEndingProof {
         else { return nil }
         switch decision {
         case .pending, .continued, .precedingSpeech, .rejectionWord: slot = proof; return nil
-        case .literal, .nextCommand, .measuredGap, .quietTail: return proof.range
+        case .literal, .nextCommand, .chainedTail, .measuredGap, .quietTail: return proof.range
         }
     }
 }

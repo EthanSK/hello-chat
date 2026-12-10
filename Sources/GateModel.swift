@@ -5661,8 +5661,18 @@ extension GateModel {
         var ending = commandSequence.ending
         ending.utteranceStarts = commandContext.sentenceBeginnings
         ending.finalized = commandContext.finalized
-        ending.completed = candidates.map(\.range)
-        ending.starts = Set(candidates.map { $0.range.lowerBound })
+        // Ambient detectors see only words before the protected title. Boundary proof can
+        // still see a finalized whole title, but none of its data can become a command in
+        // the chain. The actual title detector keeps its existing final requirement. — GPT-6.2 Sol
+        let protectedTitleStart = showChatDetector.protectedPrefix?.lowerBound
+        let chainCandidates = candidates.filter { candidate in
+            guard let protectedTitleStart else { return true }
+            if candidate.range.upperBound <= protectedTitleStart { return true }
+            return commandContext.finalized && titleRanges.contains(candidate)
+        }
+        ending.fullClock = protectedTitleStart == nil ? nil : fullClock
+        ending.completed = chainCandidates
+        ending.starts = Set(chainCandidates.map { $0.range.lowerBound })
         let playbackScope = CommandPlaybackEvidence.Scope(capture: listener.commandCaptureGeneration,
             group: commandContext.customGroup, settings: timingConfigurationGeneration)
         let reads = commandPlayback.observe(candidates.filter { timedCommandKeys.contains($0.key) }, scope: playbackScope,
@@ -5672,14 +5682,13 @@ extension GateModel {
         commandContext.sequence = commandSequence
         // Judge only completed owners, never a title/body mention or an unknown app.
         // Save the refusal on the same physical occurrence before detectors consume it.
-        let protectedTitleStart = showChatDetector.protectedPrefix?.lowerBound
         for candidate in candidates where protectedTitleStart.map({ candidate.range.lowerBound < $0 || candidate.key == PhraseSlot.showChatPhrase.rawValue }) ?? true {
             if !rejectionAllows(candidate.key, range: candidate.range) {
                 ending.rejected[candidate.key, default: []].append(candidate.range)
             }
         }
-        ending.completed = candidates.filter { ending.rejected[$0.key]?.contains($0.range) != true }.map(\.range)
-        ending.starts = Set(ending.completed.map(\.lowerBound))
+        ending.completed = chainCandidates.filter { ending.rejected[$0.key]?.contains($0.range) != true }
+        ending.starts = Set(ending.completed.map { $0.range.lowerBound })
         commandSequence.setEnding(ending)
         commandContext.sequence = commandSequence
         updateTimingPresentation(candidates, ending: ending, patterns: registered)
@@ -5729,10 +5738,8 @@ extension GateModel {
         speakerOutputDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         appCommandDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, occurrenceTimings: occurrenceTimings)
         endPhrase.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
-        let repetitionText = CommandRepetition.tokens(text)
-        repetitions.update(repetitionText.words, timings: fullClock.spans,
-                           boundaries: repetitionText.boundaries.union(commandSequence.repeatBoundaries),
-                           nativePoints: commandContext.nativePointWords, invalidCounts: repetitionText.invalidCounts) { key, range in
+        repetitions.update(ending.words, timings: fullClock.spans, boundaries: ending.repeatBoundaries,
+                           nativePoints: commandContext.nativePointWords, invalidCounts: ending.invalidCounts) { key, range in
             self.permitsCommandRevision(key, range)
         }
         retireReplacedMarks(fullClock)
@@ -5868,7 +5875,10 @@ extension GateModel {
                 endPatterns.append(spelling)
             }
         }
-        if let endPattern = endPatterns.first, endPhrase.poll(at: Diagnostics.now, phrase: endPattern.text, similar: endPattern.similar, rejectNegated: true, ending: true, patterns: endPatterns, utteranceEnded: utteranceEnded),
+        if let endPattern = endPatterns.first, endPhrase.poll(at: Diagnostics.now, phrase: endPattern.text, similar: endPattern.similar, rejectNegated: true, ending: true, patterns: endPatterns, utteranceEnded: utteranceEnded,
+            onDecision: { decision, quiet, stable in
+                Diagnostics.shared.record("phrase.end.evaluated", numbers: ["quiet_s": quiet, "stable_s": stable], info: ["decision": decision])
+            }),
            let endRange = endPhrase.acceptedRange, commandContext.permitsNewOccurrence(in: endRange) {
             defer { for delivered in customs { runCustomScript(for: delivered) } }
             // Unchanged End priority: a Show Chat request heard in this frame is still requested

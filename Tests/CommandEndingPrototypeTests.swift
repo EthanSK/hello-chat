@@ -27,10 +27,10 @@ import Foundation
     static let registry = [pause,zoom,volume,named,speaker,open,chat]
     static func sequence(_ text: String, _ clock: [Span], extra: [Range<Int>] = [], patterns: [PhrasePattern] = registry,
                          keys: Set<String> = Set(registry.map(\.endKey)), deny: Bool = false,
-                         leading: Bool = false, start: Int? = nil) -> DirectCommandSequence {
+                         leading: Bool = false, start: Int? = nil, counts: Set<String> = [zoom.endKey]) -> DirectCommandSequence {
         let args = ValueArgumentEvidence.arguments(in: text, timings: clock, patterns: patterns)
         return .init(text: text, timings: clock, patterns: patterns, arguments: args,
-                     refusing: deny ? args : [], timing: keys, additional: extra, counts: [zoom.endKey],
+                     refusing: deny ? args : [], timing: keys, additional: extra, counts: counts,
                      requiresBeginning: leading, utteranceStart: start)
     }
     struct Fixed {
@@ -67,10 +67,57 @@ import Foundation
         var firstInChain = Fixed(), lastInChain = Fixed(zoom)
         check(firstInChain.feed(chainWithJoiner,chainClock,chainSequence) == [0..<2],
               "a complete next command ends its predecessor without an intervening pause")
-        check(lastInChain.feed(chainWithJoiner,chainClock,chainSequence).isEmpty,
-              "only the end of the complete chain needs an ending boundary")
-        check(lastInChain.feed(chainWithJoiner,chainClock,chainSequence,q:0.31,first:false) == [3..<5],
-              "chain tail shares the first command's genuine beginning")
+        check(lastInChain.feed(chainWithJoiner,chainClock,chainSequence) == [3..<5],
+              "a complete adjacent chain tail does not wait for quiet")
+        check(lastInChain.feed(chainWithJoiner,chainClock,chainSequence,q:0.31,first:false).isEmpty,
+              "a complete dispatched chain tail does not replay on quiet")
+        let music = form(.playMusicPhrase, "Play music")
+        let audioChain = "Switch audio fixture play music", audioClock = spans(audioChain)
+        let audioSequence = sequence(audioChain,audioClock,patterns:[speaker,music],
+                                     keys:[speaker.endKey,music.endKey],leading:true,start:0)
+        var audioRoute = Fixed(speaker), audioTail = Fixed(music)
+        check(audioRoute.feed(audioChain,audioClock,audioSequence) == [0..<3], "complete Play music closes Switch audio")
+        check(audioTail.feed(audioChain,audioClock,audioSequence) == [3..<5], "adjacent Play music runs immediately without quiet")
+        let farClock = spans(audioChain,gapAt:3,gap:10)
+        var distantTail = Fixed(music)
+        check(distantTail.feed(audioChain,farClock,sequence(audioChain,farClock,patterns:[speaker,music],
+                 keys:[speaker.endKey,music.endKey],leading:true,start:0)).isEmpty, "a command ten seconds later is not part of the chain")
+        let proseTail = audioChain + " trivia", proseClock = spans(proseTail)
+        var incompleteTail = Fixed(music)
+        check(incompleteTail.feed(proseTail,proseClock,sequence(proseTail,proseClock,patterns:[speaker,music],
+                 keys:[speaker.endKey,music.endKey],leading:true,start:0)).isEmpty, "continuing prose cannot receive the chain-tail exception")
+        let embeddedChain = "discuss " + audioChain, embeddedClock = spans(embeddedChain)
+        var embeddedTail = Fixed(music)
+        check(embeddedTail.feed(embeddedChain,embeddedClock,sequence(embeddedChain,embeddedClock,patterns:[speaker,music],
+                 keys:[speaker.endKey,music.endKey],leading:true,start:0)).isEmpty, "the genuine chain beginning still matters")
+        let falseChainClock = spans(embeddedChain,gapAt:4,gap:0.4)
+        var standaloneAfterMention = Fixed(music)
+        check(standaloneAfterMention.feed(embeddedChain,falseChainClock,sequence(embeddedChain,falseChainClock,
+                 patterns:[speaker,music],keys:[speaker.endKey,music.endKey],leading:true,start:0)).isEmpty,
+              "an embedded predecessor cannot waive the ending of a nearby standalone command")
+        let countedChain = "Zoom in three times Pause music", countedClock = spans(countedChain)
+        let countedSequence = sequence(countedChain,countedClock,leading:true,start:0)
+        var countedTail = Fixed()
+        check(countedTail.feed(countedChain,countedClock,countedSequence) == [4..<6], "valid enabled repeat words belong to the adjacent predecessor")
+        let signedCount = "Zoom in -three times Pause music", signedClock = spans(signedCount)
+        var unrelatedTail = Fixed()
+        check(unrelatedTail.feed(signedCount,signedClock,sequence(signedCount,signedClock,leading:true,start:0)).isEmpty,
+              "a signed invalid repeat cannot establish chain ownership")
+        var repeatDisabled = Fixed()
+        check(repeatDisabled.feed(countedChain,countedClock,sequence(countedChain,countedClock,leading:true,start:0,counts:[])).isEmpty,
+              "disabled repetitions cannot supply a link through count words")
+        let invalidNext = "Pause music Play music zero times", invalidNextClock = spans(invalidNext)
+        var refusedNext = Fixed()
+        check(refusedNext.feed(invalidNext,invalidNextClock,sequence(invalidNext,invalidNextClock,patterns:[pause,music],
+                 keys:[pause.endKey,music.endKey],leading:true,start:0,counts:[music.endKey])).isEmpty,
+              "a next command refused by the repeat owner cannot end the predecessor")
+        let rewind = form(.rewindVideoPhrase, "Rewind video"), playVideo = form(.playVideoPhrase, "Play video")
+        let rewindChain = "Rewind video twenty Play video", rewindClock = spans(rewindChain)
+        let rewindSequence = sequence(rewindChain,rewindClock,patterns:[rewind,playVideo],
+                                      keys:[rewind.endKey,playVideo.endKey],leading:true,start:0)
+        var rewindHead = Fixed(rewind), rewindTail = Fixed(playVideo)
+        check(rewindHead.feed(rewindChain,rewindClock,rewindSequence) == [0..<3], "known Play video closes the unitless twenty-second rewind")
+        check(rewindTail.feed(rewindChain,rewindClock,rewindSequence) == [3..<5], "completed rewind can establish its adjacent chain tail")
         var unknownBeginning = Fixed()
         check(unknownBeginning.feed("Pause music",spans("Pause music"),
               sequence("Pause music",spans("Pause music"),leading:true),q:0.31).isEmpty,
@@ -100,8 +147,8 @@ import Foundation
         v.audio(level:0.2,seconds:0.1,at:c.last!.end)
         v.update(chain,at:30,timings:c,commandSequence:seq)
         check(v.poll(at:30,prefixes:[volume]).map(\.range) == [2..<6],"fixed closes full typed amount")
-        check(z.feed(chain,c,seq).isEmpty, "chain tail waits")
-        check(z.feed(chain,c,seq,q:0.31,first:false) == [6..<8],"chain tail executes once")
+        check(z.feed(chain,c,seq) == [6..<8], "complete fixed tail runs immediately after the complete typed argument")
+        check(z.feed(chain,c,seq,q:0.31,first:false).isEmpty,"typed-chain tail executes once")
         check(f.feed(chain,c,seq,q:0.31,first:false).isEmpty && v.poll(at:31,prefixes:[volume]).isEmpty, "chain predecessor dedup")
         for text in ["Pause music Spotify volume plus", "Pause music Spotify volume 999", "Pause music Open app", "Pause music Show chat", "Pause music you know Zoom in"] {
             var f = Fixed(); let c = spans(text)
@@ -115,18 +162,19 @@ import Foundation
         check(conflict.feed(tie,spans(tie),sequence(tie,spans(tie),patterns:tied)).isEmpty,"conflicted tie not delimiter")
         var repeated = Fixed()
         let twice = "Pause music Pause music", twiceClock = spans(twice), twiceSeq = sequence(twice,twiceClock)
-        check(repeated.feed(twice,twiceClock,twiceSeq) == [0..<2],"adjacent equal owners")
-        let later = repeated.feed(twice,twiceClock,twiceSeq,q:0.31,first:false)
-        print("actual second poll",later,"physical clocks",twiceClock)
-        check(later == [2..<4],"exact later occurrence")
+        check(repeated.feed(twice,twiceClock,twiceSeq) == [0..<2, 2..<4],"adjacent equal owners stay distinct")
+        check(repeated.feed(twice,twiceClock,twiceSeq,q:0.31,first:false).isEmpty,"either same-owner occurrence cannot replay")
         var counted = Fixed(zoom); let count = "Zoom in three Pause music"
-        check(counted.feed(count,spans(count),sequence(count,spans(count))) == [0..<2],"count belongs to scheduler")
+        check(counted.feed(count,spans(count),sequence(count,spans(count))) == [0..<2],"percentage stays with its zoom owner")
+        var percentTail = Fixed()
+        check(percentTail.feed(count,spans(count),sequence(count,spans(count),leading:true,start:0)) == [3..<5],
+              "the following command connects across a valid percentage without treating it as a repeat")
         for command in [named, speaker] {
             let speech = "Pause music " + command.text, spans = spans(speech), seq = sequence(speech,spans)
             var prev = Fixed(), dest = Fixed(command)
             check(prev.feed(speech,spans,seq) == [0..<2], "complete destination delimits")
-            check(dest.feed(speech,spans,seq).isEmpty, "destination waits")
-            check(dest.feed(speech,spans,seq,q:0.31,first:false) == [2..<5], "destination releases")
+            check(dest.feed(speech,spans,seq) == [2..<5], "complete chain destination runs immediately")
+            check(dest.feed(speech,spans,seq,q:0.31,first:false).isEmpty, "destination does not replay")
         }
         var revised = SpotifyCommandVolumePhrase()
         let plus = "Spotify volume plus ten", minus = "Spotify volume minus twenty"
