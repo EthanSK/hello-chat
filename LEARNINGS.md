@@ -1054,3 +1054,8 @@ An explicit panel Dismiss must stop that event's negotiated, currently announcin
 ## Relay playback volume targets
 
 A playback relay can leave the default output on its loopback source while rendering to another device. Resolve an explicitly configured known provider's actual CoreAudio process input/output route for the existing volume writer; do not infer a route from its command name, a cached mode or process presence. Filter inactive and unrelated sources before requiring active-route identity. Freeze the process object/PID/lifetime and source/destination identity, and recheck them before property writes and readback. Keep the original first-write expiry and honest post-write uncertainty; native metadata is not atomic compare-and-set. Scoped injected native-reader cases and real-writer cases must stay distinct from a real active relay or audible effect. — GPT-6.1 Sol
+
+
+## Notification command reuse — 10 December 2026
+
+Keep the immutable Unicode token regex shared. Derive notification forms and ambient open-chat patterns in GateModel’s existing phrase-update path, with the same dictionary, alternate-spelling, enabled and custom-literal owners. Attempts retain their frozen command value. Test repeated reads without recompilation and immediate settings/custom reloads, including invalid files. The isolated constructor benchmark measures this work only; it does not establish total app CPU savings. — GPT-6.1 Sol

@@ -899,9 +899,11 @@ struct NotificationReplyCore {
         }
         return parts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    // The token grammar is immutable; reuse it without changing word ranges or matching.
+    // Found by Claude Opus 5.5 and GPT-6.1 Sol. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    private static let tokenExpression = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+")
     private static func tokens(_ value: String) -> [(word: String, range: Range<String.Index>)] {
-        let expression = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+")
-        return expression.matches(in: value, range: NSRange(value.startIndex..., in: value)).compactMap {
+        return tokenExpression.matches(in: value, range: NSRange(value.startIndex..., in: value)).compactMap {
             guard let range = Range($0.range, in: value) else { return nil }
             return (String(value[range]).lowercased(), range)
         }

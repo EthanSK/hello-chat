@@ -1849,13 +1849,30 @@ extension GateModel {
     private var notificationChatPatterns: [PhrasePattern] {
         notificationReplies.presentedChatEvent == nil ? [] : configuredNotificationChatPatterns
     }
-    private var configuredNotificationChatPatterns: [PhrasePattern] {
-        guard notificationReplies.settings.enabled else { return [] }
-        return notificationReplies.commandForms().openChatForms.filter { words in
-            !customLiteralPhrases.contains { PhraseMatcher.words($0) == words }
-        }.map {
+    private var configuredNotificationCommandForms = NotificationReplyCore.Commands()
+    private var configuredNotificationChatPatterns: [PhrasePattern] = []
+#if DEBUG
+    private(set) var notificationCommandBuildCount = 0
+#endif
+    // Notification forms follow the same settings/custom-file rebuild as other commands.
+    // Attempts still freeze their own value; speech frames only read the compiled snapshot.
+    // Found by Claude Opus 5.5 and GPT-6.1 Sol. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    private func rebuildNotificationCommands(literalPhrases: [String]) {
+        configuredNotificationCommandForms = .init(
+            replySpellings: phraseDictionaries[NotificationReplyCore.Commands.replySpellingKey],
+            endReplySpellings: phraseDictionaries[NotificationReplyCore.Commands.endReplySpellingKey],
+            cancelReplySpellings: phraseDictionaries[NotificationReplyCore.Commands.cancelReplySpellingKey],
+            stopSpeakingSpellings: phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey],
+            alternateSpellings: similarPhrases,
+            openChatSpellings: phraseDictionaries[NotificationReplyCore.Commands.openChatSpellingKey])
+        let customWords = Set(literalPhrases.map(PhraseMatcher.words))
+        configuredNotificationChatPatterns = notificationReplies.settings.enabled
+            ? configuredNotificationCommandForms.openChatForms.filter { !customWords.contains($0) }.map {
             PhrasePattern(text: $0.joined(separator: " "), similar: false, targetOwner: "notificationOpenChat")
-        }
+        } : []
+#if DEBUG
+        notificationCommandBuildCount += 1
+#endif
     }
     private var switchInputDetector = StandaloneWake()
     @Published var switchInputPhrase = PhraseSlot.switchInputPhrase.savedValue() {
@@ -3022,13 +3039,7 @@ extension GateModel {
         // Notification controls share the existing spelling store without becoming
         // ambient commands. Each admitted attempt freezes these exact forms. — GPT-6.1 Sol
         notificationReplies.commandForms = { [weak self] in
-            guard let self else { return .init() }
-            return .init(replySpellings: self.phraseDictionaries[NotificationReplyCore.Commands.replySpellingKey],
-                         endReplySpellings: self.phraseDictionaries[NotificationReplyCore.Commands.endReplySpellingKey],
-                         cancelReplySpellings: self.phraseDictionaries[NotificationReplyCore.Commands.cancelReplySpellingKey],
-                         stopSpeakingSpellings: self.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey],
-                         alternateSpellings: self.similarPhrases,
-                         openChatSpellings: self.phraseDictionaries[NotificationReplyCore.Commands.openChatSpellingKey])
+            self?.configuredNotificationCommandForms ?? .init()
         }
         var notificationCommandsEnabled = notificationReplies.settings.enabled
         let notificationSettingsChanged = notificationReplies.settings.changed
@@ -4551,6 +4562,7 @@ extension GateModel {
         rebuildPhraseConfiguration()
         let literals = customLiteralPhrases
         pluralLiteralPhrases = literals
+        rebuildNotificationCommands(literalPhrases: literals)
         // Generated plurals also stay clear of every saved Switch audio phrase, so a plural can
         // never put an existing speaker command into conflict. — Claude Opus 5.5
         let speakerPhrases = speakerOutputSettings.commands(alternateSpellings: true).map(\.pattern.text)

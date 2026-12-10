@@ -1955,6 +1955,14 @@ import SwiftUI
         let f = try fixture(coordinator: model.notificationReplies), first = UUID(), second = UUID()
         model.similarPhrases = true
         _ = try await prepare(f, event: first)
+        XCTAssertNotNil(model.notificationReplies.presentedChatEvent)
+        let cachedForms = model.notificationReplies.commandForms()
+        let builds = model.notificationCommandBuildCount
+        for _ in 0..<256 {
+            XCTAssertEqual(model.notificationReplies.commandForms(), cachedForms)
+            XCTAssertTrue(model.phrasePatterns.contains { $0.ownerKey == "notificationOpenChat" })
+        }
+        XCTAssertEqual(model.notificationCommandBuildCount, builds, "Speech/display reads must not rebuild configured notification forms or patterns")
         model.phraseDictionaries["unrelated-fixture-key"] = ["fixture spelling"]
         XCTAssertEqual(try f.coordinator.status(event: first, instance: f.coordinator.instance)["phase"] as? String, "preparing")
         model.phraseDictionaries[NotificationReplyCore.Commands.endReplySpellingKey] = ["Finish response"]
@@ -1965,6 +1973,55 @@ import SwiftUI
         XCTAssertEqual(try f.coordinator.status(event: second, instance: f.coordinator.instance)["reason"] as? String, "settings-changed")
         XCTAssertEqual(f.calls.count, 0)
         _ = try await f.coordinator.mediaReleased(event: second, instance: f.coordinator.instance, released: true)
+        model.similarPhrases = true
+        let spellings: [(NotificationReplyControl, String)] = [
+            (.reply, "Answer notice"), (.end, "Finish response"), (.cancel, "Discard response"),
+            (.stop, "Quiet notification"), (.openChat, "Visit notification fixture")]
+        for (control, spelling) in spellings {
+            let before = model.notificationCommandBuildCount
+            model.phraseDictionaries[control.spellingKey] = [spelling]
+            XCTAssertGreaterThan(model.notificationCommandBuildCount, before)
+            let actual = model.notificationReplies.commandForms()
+            let forms: [[String]]
+            switch control {
+            case .reply: forms = actual.replyForms
+            case .end: forms = actual.endReplyForms
+            case .cancel: forms = actual.cancelReplyForms
+            case .stop: forms = actual.stopSpeakingForms
+            case .openChat: forms = actual.openChatForms
+            }
+            XCTAssertTrue(forms.contains(PhraseMatcher.words(spelling)), "The edited spelling is available synchronously")
+        }
+        model.similarPhrases = false
+        XCTAssertEqual(model.notificationReplies.commandForms(), .init(alternateSpellings: false))
+        model.similarPhrases = true
+        let alias = "Visit notification fixture"
+        @MainActor func hasAlias() -> Bool {
+            model.phrasePatterns.contains { $0.ownerKey == "notificationOpenChat" && $0.kind(for: alias) != nil }
+        }
+        XCTAssertTrue(hasAlias())
+        let file = CustomScriptPhrases.file, savedFile = try? Data(contentsOf: CustomScriptPhrases.file)
+        defer {
+            if let savedFile { try? savedFile.write(to: file) }
+            else { try? FileManager.default.removeItem(at: file) }
+        }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let custom = CustomScriptPhrases.Command(name: "Cached notice fixture", phrases: [alias],
+            executable: "/usr/bin/true", arguments: [], workingDirectory: nil)
+        try JSONEncoder().encode([custom]).write(to: file)
+        model.loadCustomScriptPhrases()
+        XCTAssertFalse(hasAlias(), "A reloaded custom literal immediately keeps its existing priority")
+        let customBuilds = model.notificationCommandBuildCount
+        model.loadCustomScriptPhrases()
+        XCTAssertEqual(model.notificationCommandBuildCount, customBuilds, "An unchanged custom file does not rebuild notification patterns")
+        try Data("[".utf8).write(to: file)
+        model.loadCustomScriptPhrases()
+        XCTAssertTrue(hasAlias(), "Removing invalid custom ownership restores the configured notification pattern immediately")
+        model.notificationReplies.settings.enabled = false
+        XCTAssertFalse(hasAlias())
+        model.notificationReplies.settings.enabled = true
+        XCTAssertTrue(hasAlias(), "Enabling replies restores the current cached forms in the same turn")
+        XCTAssertEqual(f.calls.count, 0, "Configuration checks never submit a reply")
         await f.coordinator.shutdown()
     }
     func testIntentionalCaptureCutKeepsReplyHUDUntilGenuinePostCutLoss() async throws {
