@@ -223,6 +223,21 @@ enum VoicePeerControl {
         return .init(status: absent ? .inactive : .unknown, role: role, schedule: schedule)
     }
 
+    // Ethan, 10 December 2026: configured shortcuts must not wait for AX controls.
+    // This is the existing saved native call ledger, read before/after in the same
+    // process lifetime. Unknown/multiple/changing metadata never selects a call. — GPT-6.1 Sol
+    static func shortcutStatus(environment e: LocalStatusEnvironment = .init()) -> VoicePeerReceipt {
+        guard let app = e.application() else { return .init(status: e.isRunning() ? .unknown : .inactive) }
+        guard let before = e.sessions(app.launch), let after = e.sessions(app.launch), before == after,
+              let current = e.application(), current.pid == app.pid, current.launch == app.launch else {
+            return .init(status: .unknown)
+        }
+        if before.isEmpty { return .init(status: .inactive) }
+        guard before.count == 1, let (id, started) = before.first,
+              let call = VoicePeerCall(token: id + ":\(app.pid)") else { return .init(status: .unknown) }
+        return .init(status: .active, call: call, startedAtMilliseconds: started)
+    }
+
     // Explicit Show Voice can report why its existing identity checks refused. The
     // old stale-element log described only the AX scan, not the separate ledger/PID
     // checks. Reuse these exact reads; ordinary observers add no logging or polling.

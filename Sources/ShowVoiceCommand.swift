@@ -103,10 +103,11 @@ enum ShowVoiceCommand {
         var processAndInputUnchanged: (Target) -> @Sendable () -> Bool
         // The existing selected-pane reader (CodexChatSpeed.confirmsShownChat).
         var confirm: (Target, App, String) async -> Bool
+        var confirmsSelection = true
 
         @MainActor static var live: Ports {
             .init(
-                resolve: { await Task.detached { VoicePeerControl.localStatus(environment: .showVoice) }.value },
+                resolve: { await Task.detached { VoicePeerControl.shortcutStatus() }.value },
                 recent: { await Task.detached { VoiceTimeline.mostRecentChat(database: VoiceTimeline.databaseURL()) }.value },
                 application: {
                     guard let app = VoiceBridge.currentApplication(), let launch = app.launchDate else { return nil }
@@ -132,7 +133,7 @@ enum ShowVoiceCommand {
                     await Task.detached {
                         CodexChatSpeed.confirmsShownChat(thread: target.thread, title: title, pid: app.pid, launched: app.launch, input: target.input)
                     }.value
-                })
+                }, confirmsSelection: false)
         }
 
         // Reuses the existing guarded session read; no extra AX scan. — Claude Opus 5.5
@@ -190,7 +191,7 @@ enum ShowVoiceCommand {
         }
         // A counted repeat may act only on the exact target (and baseline) its first step bound.
         if let binding, !binding.admit(target.bindingIdentity) { return .refused(.changed, previous: target.previous) }
-        let title = await ports.title(target.thread)
+        let title = ports.confirmsSelection ? await ports.title(target.thread) : nil
         guard await ports.revalidate(target) else { return .refused(.changed, previous: target.previous) }
         guard valid(), !Task.isCancelled,
               let link = URL(string: "codex://threads/" + target.thread.uuidString.lowercased()) else {

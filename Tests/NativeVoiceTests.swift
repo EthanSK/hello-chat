@@ -8,6 +8,144 @@ import Foundation
             VoiceSnapshot(pid: 123, inputRunning: input || mic != nil, recorderRunning: false,
                           microphone: mic, accessibilityAllowed: allowed)
         }
+        do {
+        // Actual direct-dispatch ports: any AX reader/activation is a test failure.
+        // Native metadata owns the call, each explicit occurrence posts once and
+        // delivery never pretends a toggle proves directional audio state.
+        let directThread = UUID(), directSession = UUID()
+        let directCall = VoicePeerCall(token: "\(directThread):\(directSession):123")!
+        let directID = (directThread.uuidString + ":" + directSession.uuidString).lowercased()
+        for channels in [Set([VoiceCallAudioChannel.microphone]), Set([.speakers]), Set(VoiceCallAudioChannel.allCases)] {
+            for muted in [true, false] {
+                var posts: [String] = [], input: [UInt32] = [1, 2, 3, 4]
+                var status = VoicePeerReceipt(status: .active, call: directCall, startedAtMilliseconds: 1_000)
+                let native = NativeVoice(transport: .init(snapshot: { fatalError("Direct shortcuts must not scan AX") },
+                    send: { _, _ in fatalError("Must use guarded post") }, activate: { _ in fatalError("No focus") },
+                    now: { 0 }, guardedShortcut: { command, pid, check in precondition(pid == 123); try check(); posts.append(command) },
+                    savedCallStatus: { status }, physicalInput: { input },
+                    readCallAudio: { _ in fatalError("No audio control discovery") },
+                    recheckCallAudio: { _ in fatalError("No audio readback") }))
+                let intent = native.chatAudioIntent(targetMuted: muted, call: nil, spokenAt: 2, channels: channels)
+                precondition(intent.call == directID)
+                let permit = SpokenDispatchPermission(expires: 10, clock: { 0 })
+                let result = await native.setChatAudio(intent, permission: permit)
+                precondition(result.phase == .sent && result.posts.count == channels.count && posts.count == channels.count)
+                precondition(result.channels.values.allSatisfy { $0 == .unconfirmed })
+                precondition(result.detail?.contains("effect is unverified") == true)
+                let expected = (muted ? [VoiceCallAudioChannel.microphone, .speakers] : [.speakers, .microphone]).filter(channels.contains).map(\.command)
+                precondition(posts == expected)
+                status = .init(status: .inactive)
+                let refused = await native.setChatAudio(intent, permission: permit)
+                precondition(refused.phase == .notRun && posts == expected)
+                status = .init(status: .active, call: directCall, startedAtMilliseconds: 1_000)
+                input[0] += 1
+                let changed = await native.setChatAudio(intent, permission: permit)
+                precondition(changed.phase == .notRun && posts == expected)
+            }
+        }
+        for scenario in ["expired-first", "expired-second", "call-first", "call-second", "input", "unknown", "new-call", "throw-before", "throw-after"] {
+            var clock: Double = 0, posted = 0, nativeInput: [UInt32] = [1, 2, 3, 4]
+            var nativeStatus = VoicePeerReceipt(status: .active, call: directCall, startedAtMilliseconds: scenario == "new-call" ? 3_000 : 1_000)
+            if scenario == "unknown" { nativeStatus = .init(status: .unknown) }
+            let voice = NativeVoice(transport: .init(snapshot: { fatalError("No AX refusal discovery") },
+                send: { _, _ in fatalError("No unguarded fallback") }, activate: { _ in fatalError("No focus") },
+                now: { clock }, guardedShortcut: { _, _, check in
+                    if scenario == "throw-before" { throw BridgeError.message("Before key") }
+                    if scenario == "expired-first" { clock = 2 }
+                    if scenario == "call-first" { nativeStatus = .init(status: .active, call: .init(token: "\(UUID()):\(UUID()):123"), startedAtMilliseconds: 1_000) }
+                    if scenario == "input" { nativeInput[0] += 1 }
+                    try check(); posted += 1
+                    if scenario == "throw-after" { throw BridgeError.message("Unknown delivery") }
+                    if scenario == "expired-second" { clock = 2 }
+                    if scenario == "call-second" { nativeStatus = .init(status: .inactive) }
+                }, savedCallStatus: { nativeStatus }, physicalInput: { nativeInput }))
+            let intent = VoiceChatAudioIntent(targetMuted: true, call: directID, input: nativeInput, admittedAt: Date(timeIntervalSince1970: 2))
+            let result = await voice.setChatAudio(intent, permission: .init(expires: 1, clock: { clock }))
+            let partial = ["expired-second", "call-second", "throw-after"].contains(scenario)
+            precondition(posted == (partial ? 1 : 0) && result.posts.count == posted)
+            precondition(result.phase == (partial ? .unconfirmed : .notRun))
+            if scenario.hasPrefix("expired") { precondition(result.reason == .expired) }
+        }
+        // Start and explicit End use the same metadata lane; no AX, activation,
+        // second key, confirmation poll or automatic End retry is possible.
+        var directActive = false, directPosts: [String] = [], directInput: [UInt32] = [0, 0, 0, 0]
+        func directReceipt() -> VoicePeerReceipt { .init(status: directActive ? .active : .inactive,
+            call: directActive ? directCall : nil, startedAtMilliseconds: directActive ? 1_000 : nil) }
+        let directShortcutVoice = NativeVoice(transport: .init(snapshot: { fatalError("No AX Start/End") },
+            send: { _, _ in fatalError("Use the guarded configured shortcut") }, activate: { _ in fatalError("No activation") },
+            requestEnd: { directPosts.append(VoiceBridge.endCommand); return 123 },
+            guardedShortcut: { command, _, check in try check(); directPosts.append(command); directActive = true; directInput[0] += 1 },
+            audioTargetPID: { 123 }, currentCall: { directReceipt() }, savedCallStatus: { directReceipt() },
+            shortcutSnapshot: {
+                var s = state(); s.savedVoiceActive = directActive; s.savedCallConfirmed = directActive
+                s.controlsComplete = false; return s
+            }, physicalInput: { directInput }))
+        _ = try await directShortcutVoice.start()
+        precondition(directShortcutVoice.connected && directPosts == [VoiceBridge.startCommand])
+        _ = try await directShortcutVoice.start()
+        precondition(directPosts == [VoiceBridge.startCommand], "Wake an existing call without toggling it")
+        let directEnded = try await directShortcutVoice.endIfPresent()
+        precondition(directEnded)
+        precondition(directShortcutVoice.endSentUnverified && directPosts == [VoiceBridge.startCommand, VoiceBridge.endCommand])
+        // A suspended preparation behaves like the real detached sender. The
+        // owning cancellation must invalidate its exact edge guard before release.
+        for action in ["audio", "start"] {
+            var ready = false, release: CheckedContinuation<Void, Never>?, posts = 0
+            let native = NativeVoice(transport: .init(snapshot: { fatalError("No AX cancelled preparation") },
+                send: { _, _ in fatalError("No raw fallback") }, activate: { _ in fatalError("No activation") },
+                now: { 0 }, guardedShortcut: { _, _, check in
+                    ready = true
+                    await withCheckedContinuation { release = $0 }
+                    try check(); posts += 1
+                }, audioTargetPID: { 123 },
+                savedCallStatus: { .init(status: action == "audio" ? .active : .inactive, call: action == "audio" ? directCall : nil, startedAtMilliseconds: 1_000) },
+                shortcutSnapshot: { var s=state();s.savedVoiceActive=false;return s }, physicalInput: { [1,2,3,4] }))
+            let permission = SpokenDispatchPermission(expires: 10, clock: { 0 })
+            let task = Task { @MainActor in
+                if action == "audio" {
+                    let intent = native.chatAudioIntent(targetMuted: true, call: nil, spokenAt: 2, channels: [.microphone])
+                    _ = await native.setChatAudio(intent, permission: permission)
+                } else { _ = try? await native.start() }
+            }
+            while !ready { await Task.yield() }
+            task.cancel(); release?.resume(); await task.value
+            precondition(posts == 0, "Cancelled \(action) never posts its detached prepared key")
+        }
+        // End while our global Start is pending: one metadata-owned End, and the
+        // cancelled opening's recovery cannot re-enter an AX or second-End path.
+        for initiallyVisible in [false, true] {
+            var startPosted = false, active = false, readWaits = 0, ends = 0
+            let opening = VoiceStartContext()
+            var transport = NativeVoice.Transport(snapshot: { fatalError("No AX pending End") },
+                send: { _, _ in fatalError("No fallback") }, activate: { _ in fatalError("No focus") })
+            transport.physicalInput = { [1,2,3,4] }
+            transport.audioTargetPID = { 123 }
+            transport.savedCallStatus = { .init(status: active ? .active : .inactive, call: active ? directCall : nil,
+                startedAtMilliseconds: active ? Int64(Date().timeIntervalSince1970*1000) : nil) }
+            transport.shortcutSnapshot = { var s=state();s.savedVoiceActive=active;s.savedCallConfirmed=active;return s }
+            // Make a native receipt stable across the final key-edge read.
+            let started = Int64(Date().timeIntervalSince1970*1000)+1_000
+            transport.savedCallStatus = { .init(status: active ? .active : .inactive, call: active ? directCall : nil, startedAtMilliseconds: active ? started : nil) }
+            transport.guardedShortcut = { command, _, check in
+                try check()
+                if command == VoiceBridge.startCommand { startPosted = true; active = initiallyVisible }
+                else { precondition(command == VoiceBridge.endCommand); ends += 1; active = false }
+            }
+            transport.wait = { _ in readWaits += 1; if readWaits > 2 { active = true }; await Task.yield() }
+            let native = NativeVoice(transport: transport)
+            let task = Task { @MainActor in
+                do { _ = try await native.start(context: opening) }
+                catch { await native.recoverFromStartFailure(error, context: opening) }
+            }
+            while !startPosted { await Task.yield() }
+            native.retainOpeningForExplicitEnd(); task.cancel()
+            let ended = try await native.endIfPresent()
+            await task.value
+            precondition(ended && ends == 1 && native.endSentUnverified)
+        }
+        print("Direct shortcut policy: metadata-owned Start/End and six audio channel/direction cases, zero AX reads, no retry, truthful Sent passed")
+
+        }
         let request = UUID(), generation = UUID()
         let ownedOpening = VoiceStartContext(remoteOwner: (request, generation))
         precondition(ownedOpening.matches(request: request, generation: generation))

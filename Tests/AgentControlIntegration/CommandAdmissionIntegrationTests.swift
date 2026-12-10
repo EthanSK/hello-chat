@@ -164,6 +164,26 @@ import XCTest
         }
         return model
     }
+    func testSentenceTimingPlaybackReceiptKeepsUnknownDistinctFromConfirmed() async throws {
+        let effects = Effects(), model = try model(effects, timing: true)
+        let controller = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
+        for playing: Bool? in [nil, false, true] {
+            let count = effects.playback.reads.count
+            let request = try HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
+                "expiresAt": Date().timeIntervalSince1970 + 20, "operation": "video.playback", "arguments": [:]]))
+            let task = Task { try await controller.handle(request) }
+            for _ in 0..<100 where effects.playback.reads.count == count { await Task.yield() }
+            XCTAssertEqual(effects.playback.reads.count, count + 1)
+            effects.playback.reply(playing)
+            let outcome = try await task.value
+            XCTAssertEqual(outcome.state, playing == nil ? .unknown : .confirmed)
+            let result = try XCTUnwrap(outcome.result as? [String: Any])
+            XCTAssertEqual(result["confirmed"] as? Bool, playing != nil)
+            if let playing { XCTAssertEqual(result["playing"] as? Bool, playing) }
+            else { XCTAssertTrue(result["playing"] is NSNull) }
+        }
+        await model.notificationReplies.shutdown()
+    }
     func testSentenceTimingWaitsForBothGapsAndRunsOneOccurrence() async throws {
         let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
         let spans: [SpeechOccurrenceTimings.Span] = [("pause",1,1.1),("music",1.1,1.2)]
@@ -214,7 +234,7 @@ import XCTest
     }
     func testSentenceTimingFinalCustomRetainsOnlyItsOriginalProof() async throws {
         for mode in ["quiet", "playing", "expired"] {
-            let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
+            let effects = Effects(), model = try model(effects, timing: true)
             model.soundEffects = false
             _ = model.armCommandFixtureIsolation()
             var runs: [String] = []
@@ -224,6 +244,9 @@ import XCTest
             try FileManager.default.createDirectory(at: CustomScriptPhrases.file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode([command]).write(to: CustomScriptPhrases.file)
             model.loadCustomScriptPhrases()
+            // The original deadline starts at this real fixture frame, not at
+            // model/file setup; retain the actual 250ms versus 300ms expiry. — GPT-6.1 Sol
+            let now = Diagnostics.now
             let spans: [SpeechOccurrenceTimings.Span] = [("fixture",1,1.1),("lamp",1.1,1.2)]
             XCTAssertTrue(model.commandFixtureFrame("Fixture lamp", reset: true, timings: spans, finalized: true,
                 capturedAt: now, inputAudioTime: 1.2, liveDeadline: now + (mode == "expired" ? 0.25 : 3),

@@ -31,7 +31,7 @@ enum ShowChatCommand {
         let message: String
     }
     static func snapshot(pinnedOnly: Bool, expectedInput: [UInt32]? = nil, expires: TimeInterval? = nil) -> Snapshot? {
-        guard AXIsProcessTrusted(), let app = VoiceBridge.currentApplication(), let launched = app.launchDate,
+        guard let app = VoiceBridge.currentApplication(), let launched = app.launchDate,
               DesktopSessionState.current == .interactive else { return nil }
         let pid = app.processIdentifier, input = expectedInput ?? CodexChatSpeed.physicalInputCounters()
         guard CodexChatSpeed.physicalInputCounters() == input else { return nil }
@@ -56,7 +56,7 @@ enum ShowChatCommand {
                         accessibilityTrusted: Bool = AXIsProcessTrusted()) -> Preparation {
         guard let snapshot else {
             return .init(target: nil, range: request.range,
-                         message: !accessibilityTrusted ? "Allow H Chat in System Settings → Privacy & Security → Accessibility, then try Show chat again." :
+                         message: pinnedOnly && !accessibilityTrusted ? "Allow H Chat in System Settings → Privacy & Security → Accessibility, then try Show chat again." :
                             pinnedOnly ? "Couldn’t read pinned chats. Open the Codex sidebar, then try again." : "Couldn’t read Codex chats. Open Codex, then try again.")
         }
         func resolve(_ query: String) -> ChatTitleSearch.Result<UUID> {
@@ -106,10 +106,9 @@ enum ShowChatCommand {
     @MainActor static func perform(_ target: Target,
         validate: (Target) async -> Bool = { target in await Task.detached { revalidate(target) }.value },
         open: (Int32?, URL) async -> Bool = VoiceBridge.openChat,
-        confirm: (Target) async -> Bool = { target in await Task.detached {
-            CodexChatSpeed.confirmsShownChat(thread: target.id, title: target.title, pid: target.pid,
-                launched: target.launched, input: target.input)
-        }.value }, valid: () -> Bool = { true }) async -> Outcome {
+        // Navigation is reported as sent; AX selection readback is not part of
+        // the live shortcut/navigation policy. Injected fixtures may test it. — GPT-6.1 Sol
+        confirm: (Target) async -> Bool = { _ in false }, valid: () -> Bool = { true }) async -> Outcome {
         guard valid(), !Task.isCancelled, await validate(target), valid(), !Task.isCancelled,
               let link = URL(string: "codex://threads/" + target.id.uuidString.lowercased()) else {
             return .init(dispatched: false, confirmed: false, message: "Chat selection changed. Try Show chat again.")

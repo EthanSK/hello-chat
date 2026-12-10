@@ -41,7 +41,7 @@ import Foundation
     // AX or foreground wait runs for a request that was cancelled or changed. Default: unchanged.
     static func request(pid: Int32, bundleID: String, url: URL, requireFrontmost: Bool = false,
                         stillValid: @escaping () -> Bool = { true },
-                        accessibilityValid: (@Sendable () -> Bool)? = nil) async -> Bool {
+                        accessibilityValid: (@Sendable () -> Bool)? = nil, allowAccessibility: Bool = true) async -> Bool {
         func current() -> NSRunningApplication? {
             guard let running = NSRunningApplication(processIdentifier: pid),
                   !running.isTerminated, running.activationPolicy == .regular,
@@ -56,6 +56,7 @@ import Foundation
                 info: ["method": "appkit", "accepted": String(accepted)])
             return accepted
         }, accessibility: {
+            guard allowAccessibility else { return false }
             let result = await Task.detached(priority: .userInitiated) { () -> AXError? in
                 guard AXIsProcessTrusted() else { return nil }
                 let target = AXUIElementCreateApplication(pid)

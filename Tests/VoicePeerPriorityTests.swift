@@ -201,6 +201,12 @@ private func call(pid: Int32) -> VoicePeerCall { VoicePeerCall(token: "\(UUID())
             if status == .active { precondition(result.call?.pid == pid && result.call?.matches(key) == true) }
         }
         verify(.active, .active)
+        // The direct shortcut identity does not invoke snapshot at all.
+        var shortcutEnvironment = environment
+        shortcutEnvironment.snapshot = { fatalError("Shortcut identity must not read AX") }
+        reads = 0
+        let shortcutActive = VoicePeerControl.shortcutStatus(environment: shortcutEnvironment)
+        precondition(shortcutActive.status == .active && shortcutActive.call?.matches(key) == true)
         native.endControlAvailable = false; native.microphone = .muted; native.controlsComplete = false
         verify(.active, .active)
         native.microphone = nil; native.controlsComplete = true

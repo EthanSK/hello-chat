@@ -2149,6 +2149,8 @@ struct VoiceSnapshot: Codable {
     var accessibilityAllowed: Bool
     var endControlAvailable = false
     var savedVoiceActive: Bool? = nil
+    // Positive saved native session identity; never an inferred AX control.
+    var savedCallConfirmed: Bool? = nil
     var controlsComplete = true
     var scanNodes = 0
     var scanTimeouts = 0
@@ -2170,6 +2172,7 @@ struct VoiceSnapshot: Codable {
     // from audio input or a saved live session in the same Codex process.
     var voiceConnectionEvidence: String? {
         guard pid != nil, accessibilityAllowed else { return nil }
+        if savedCallConfirmed == true { return "saved_native_session" }
         if microphone != nil { return "microphone_control" }
         guard endControlAvailable else { return nil }
         if savedVoiceActive == true { return "end_control_and_saved_session" }

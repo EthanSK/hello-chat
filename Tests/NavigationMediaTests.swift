@@ -34,6 +34,17 @@ import Foundation
             check(!action.perform(direction, expectedPID: 43) && posts == [hid], "A focus change cannot retarget a repeat")
             action.trusted = { false }; check(!action.perform(direction, expectedPID: 42), "No Accessibility grant means no input")
         }
+        var nativeHistoryPosts = 0
+        var codexHistory = HistoryNavigation(session: { .interactive }, trusted: { true }, frontmost: { 42 },
+            makeEvents: { _ in fatalError("Codex history has a shortcut, no pointer pair") },
+            prepareTarget: { _ in fatalError("Codex shortcut needs no Home/AX exposure") },
+            post: { _, _ in fatalError("No mouse fallback") }, codexShortcut: { _, pid, valid in
+                precondition(pid == 42 && valid()); nativeHistoryPosts += 1; return true
+            })
+        check(codexHistory.perform(.back, expectedPID: 42) && nativeHistoryPosts == 1, "One direct Codex history shortcut")
+        codexHistory.codexShortcut = { _, _, _ in false }
+        check(!codexHistory.perform(.forward, expectedPID: 42) && nativeHistoryPosts == 1, "A refused native binding does not fall back to pointer input")
+        check(!codexHistory.perform(.back, expectedPID: 42, valid: { false }) && nativeHistoryPosts == 1, "Expired history occurrence posts nothing")
         // Home must yield before the pointer-based Mouse event. A rejected reveal or
         // changed foreground cannot send a pair, and cannot activate another app. — GPT-6.1 Sol
         var homeCoversPointer = true, targetPrepares = 0, historyPosts = 0, focusedPID: Int32 = 42

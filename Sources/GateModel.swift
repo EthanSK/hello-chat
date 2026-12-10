@@ -3724,6 +3724,18 @@ extension GateModel {
     lazy var historyNavigation: HistoryNavigation = {
         HistoryNavigation(prepareTarget: { [weak self] pid in
             self?.desktopCommands.revealActiveApp(expectedPID: pid) ?? false
+        }, codexShortcut: { direction, pid, valid in
+            guard let app = VoiceBridge.currentApplication(), app.processIdentifier == pid else { return nil }
+            let launched = app.launchDate
+            return withoutActuallyEscaping(valid) { currentPermission in
+                do {
+                    try VoiceBridge.post(command: direction == .back ? "previousThread" : "nextThread", pid: pid, beforePost: {
+                        guard currentPermission(), let current = VoiceBridge.currentApplication(), current.processIdentifier == pid,
+                              current.launchDate == launched, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { throw CancellationError() }
+                    })
+                    return true
+                } catch { return false }
+            }
         })
     }()
     func sendHistory(_ direction: HistoryNavigation.Direction, expectedPID: pid_t, valid: () -> Bool = { true }) -> Bool {
@@ -4928,7 +4940,7 @@ extension GateModel {
         // Keep actual configured wake/end phrases out of Siri's spoken result.
         switch action {
         case .start: return "Chat is on."
-        case .end: return "Chat is off."
+        case .end: return voice.endSentUnverified ? "End shortcut sent. Its effect is unverified." : "Chat is off."
         case .muteMicrophone, .unmuteMicrophone: return VoiceAudioAction.muteMicrophone.shortcutSentMessage
         case .silenceSpeakers, .unsilenceSpeakers: return VoiceAudioAction.silenceSpeakers.shortcutSentMessage
         case .ultrafast: return "Ultrafast selected for the next turn."
@@ -4944,20 +4956,27 @@ extension GateModel {
             // first step (that opening is a different call), so it cancels nothing. The first
             // step keeps its existing cancel-the-opening behaviour and binds its occurrence as
             // “unidentified”, so no later count acts either. — Claude Opus 5.5
-            if let receipt, let binding = repetitions.callBinding(for: receipt), !binding.admit(nil) {
+            if !voice.usesDirectShortcutDispatch, let receipt, let binding = repetitions.callBinding(for: receipt), !binding.admit(nil) {
                 finishCommand(receipt, .failedBeforeDispatch, hasDispatched: false); return
             }
             let previous = voiceTask
+            voice.retainOpeningForExplicitEnd()
             previous?.cancel()
             let token = UUID(); generation = token
             busy = true; endingVoice = true
             voiceTask = Task {
                 defer { finishCommand(receipt, .unknown); endingVoice = false; if generation == token { busy = false; voiceTask = nil } }
-                do { _ = try await voice.endIfPresent() }
+                do {
+                    let ended = try await voice.endIfPresent(request: voice.usesDirectShortcutDispatch ? receipt.flatMap(repetitions.spokenEndRequest(for:)) : nil)
+                    if voice.usesDirectShortcutDispatch {
+                        finishCommand(receipt, voice.endSentUnverified ? .submitted : .confirmed, hasDispatched: ended)
+                    }
+                }
                 catch { if generation == token { self.error = error.localizedDescription } }
                 await previous?.value
                 guard generation == token, enabled || force else { return }
-                showListening(); lastEvent = "Voice connection cancelled"
+                showListening()
+                lastEvent = voice.endSentUnverified ? "End shortcut sent. Its effect is unverified." : "Voice connection cancelled"
             }
         } else if busy {
             let previous = voiceTask
@@ -5306,8 +5325,9 @@ extension GateModel {
             // without dispatch, so a late count of the same phrase can't end a newer call.
             // — Claude Opus 5.5
             let ended = try await voice.endIfPresent(request: receipt.flatMap(repetitions.spokenEndRequest(for:)))
-            finishCommand(receipt, .confirmed, hasDispatched: ended)
+            finishCommand(receipt, voice.endSentUnverified ? .submitted : .confirmed, hasDispatched: ended)
             guard generation == token else { return }
+            if voice.endSentUnverified { showListening(); lastEvent = "End shortcut sent. Its effect is unverified."; return }
             voiceStatusRefresh.confirmedLocalState(active: false, at: ProcessInfo.processInfo.systemUptime)
             showListening(); lastEvent = ended ? event : "Heard \(spokenEndPhrase) · Codex Voice is already off"
             if ended, !feedbackAlreadyPlayed, endFeedback.claimConfirmedEnd(for: feedbackEpoch) { feedback.play(PhraseSlot.sleepPhrase.cue) }
@@ -6391,6 +6411,7 @@ extension GateModel {
         // the actual post evidence here only; other phases and owners keep the shared default.
         // Found by GPT-6.2 Astra. Fixed by Claude Opus 5.5. — Claude Opus 5.5
         case .confirmed: finishCommand(id, .confirmed, detail: outcome.detail, hasDispatched: !outcome.posts.isEmpty)
+        case .sent: finishCommand(id, .submitted, detail: outcome.detail)
         case .unconfirmed: finishCommand(id, .unknown, detail: outcome.detail)
         case .notRun:
             let reason: CommandSkipReason?
@@ -6412,13 +6433,19 @@ extension GateModel {
         // and then only the state actually read back (confirmed means the requested state was
         // read). Never on unconfirmed or not-run: a requested state is not an effect. Chat keeps its
         // earlier behaviour and lets the native observer report. — Claude Opus 5.5
+        if outcome.phase == .sent, intent.channels == [.microphone] {
+            // Match the existing manual shortcut's Spotify intent hook; this is
+            // a requested direction, never microphone-state confirmation.
+            // Found by Claude Opus 5.5; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+            spotifyVolume.microphonePhraseSent(intent.targetMuted, in: spotifyCall)
+        }
         if outcome.phase == .confirmed, intent.channels == [.microphone] {
 #if DEBUG
             commandFixtureIsolation?.spotifyMicrophoneReports.append(intent.targetMuted)
 #endif
             spotifyVolume.confirmMicrophoneMute(intent.targetMuted, in: spotifyCall)
         }
-        lastEvent = slot.settingsTitle + (outcome.phase == .confirmed ? " confirmed." : outcome.phase == .unconfirmed ? " result unconfirmed." : " couldn’t run.")
+        lastEvent = slot.settingsTitle + (outcome.phase == .confirmed ? " confirmed." : outcome.phase == .sent ? " shortcut sent." : outcome.phase == .unconfirmed ? " result unconfirmed." : " couldn’t run.")
     }
     // The former inline Voice audio task, unchanged except that it reads the batch. Only called
     // with at least one real reserved step (G1 above). — Claude Opus 5.5

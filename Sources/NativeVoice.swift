@@ -1,5 +1,6 @@
 // Coordinate one native Voice request, with fresh call checks and bounded readiness.
 import AppKit
+import ApplicationServices
 import Foundation
 
 // Cancellation is owned by the specific opening task, so a later wake cannot
@@ -93,6 +94,10 @@ import Foundation
         // navigation (the first native effect) has happened. See prepareVoiceReuse. — Claude Opus 5.5
         var prepareReuse: ((Int32, VoiceStartContext) async throws -> ReuseTarget?)? = nil
         var currentCall: (() async -> VoicePeerReceipt)? = nil
+        // Explicit direct-shortcut policy: these injected native metadata reads
+        // replace AX admission only, never claim microphone/output state. — GPT-6.1 Sol
+        var savedCallStatus: (() -> VoicePeerReceipt)? = nil
+        var shortcutSnapshot: (() async -> VoiceSnapshot?)? = nil
         var physicalInput: () -> [UInt32] = CodexChatSpeed.physicalInputCounters
         // OI-187 passive reads of both Voice audio channels; nil refuses Mute Chat / Unmute Chat.
         // The async read is the bounded discovery and readback. The sync recheck runs inside
@@ -115,16 +120,9 @@ import Foundation
                  },
                  send: { command, pid in
                     try await Task.detached(priority: .userInitiated) {
-                        if command == VoiceBridge.endCommand {
-                            try VoiceBridge.endCall(pid: pid, record: { event, numbers, info in
-                                Diagnostics.shared.record(event, numbers: numbers, info: info)
-                            })
-                        }
-                        else {
-                            try VoiceBridge.post(command: command, pid: pid, record: { event, numbers, info in
-                                Diagnostics.shared.record(event, numbers: numbers, info: info)
-                            })
-                        }
+                        try VoiceBridge.post(command: command, pid: pid, record: { event, numbers, info in
+                            Diagnostics.shared.record(event, numbers: numbers, info: info)
+                        })
                     }.value
                  },
                  activate: { pid in
@@ -132,31 +130,6 @@ import Foundation
                         throw BridgeError.message("Open Codex, then try again.")
                     }
                     app.activate(options: [])
-                 }, requestEnd: {
-                    try await Task.detached(priority: .userInitiated) {
-                        try VoiceBridge.requestActiveEnd(verifyCall: VoiceCallMembership.validator(), record: { event, numbers, info in
-                            Diagnostics.shared.record(event, numbers: numbers, info: info)
-                        })
-                    }.value
-                 }, requestBoundEnd: { request in
-                    try await Task.detached(priority: .userInitiated) {
-                        try VoiceBridge.requestActiveEnd(verifyCall: VoiceCallMembership.validator(), request: request,
-                                                         identity: VoiceCallMembership.identity, record: { event, numbers, info in
-                            Diagnostics.shared.record(event, numbers: numbers, info: info)
-                        })
-                    }.value
-                 }, retryEnd: { pid in
-                    try await Task.detached(priority: .userInitiated) {
-                        try VoiceBridge.pressEnd(pid: pid)
-                    }.value
-                 }, retryBoundEnd: { pid, request in
-                    // The same End-ledger identity source the original End was bound with
-                    // (requestBoundEnd above), never the differently formatted VoicePeerCall token.
-                    try await Task.detached(priority: .userInitiated) {
-                        try VoiceBridge.pressEnd(pid: pid, beforePress: {
-                            try VoiceBridge.admitEndRetry(request, identity: VoiceCallMembership.identity)
-                        })
-                    }.value
                  }, launch: { try await VoiceBridge.launchCodex() }, unmute: { pid in
                     try await Task.detached(priority: .userInitiated) {
                         try VoiceBridge.pressUnmute(pid: pid, record: { event, numbers, info in
@@ -166,7 +139,14 @@ import Foundation
                  }, startSession: { .current },
                  guardedShortcut: { command, pid, check in
                     try await Task.detached(priority: .userInitiated) {
-                        try VoiceBridge.post(command: command, pid: pid, beforePost: check, record: { event, numbers, info in
+                        let baseline = VoiceBridge.currentApplication()?.launchDate
+                        try VoiceBridge.post(command: command, pid: pid, beforePost: {
+                            try check()
+                            if command == VoiceBridge.startCommand {
+                                guard let app = VoiceBridge.currentApplication(), app.processIdentifier == pid,
+                                      app.launchDate == baseline, VoicePeerControl.shortcutStatus().status == .inactive else { throw SpokenCallReplaced() }
+                            }
+                        }, record: { event, numbers, info in
                             Diagnostics.shared.record(event, numbers: numbers, info: info)
                         })
                     }.value
@@ -180,7 +160,13 @@ import Foundation
                             }
                         })
                  },
-                 currentCall: { await Task.detached { VoicePeerControl.localStatus() }.value },
+                 currentCall: { await Task.detached { VoicePeerControl.shortcutStatus() }.value },
+                 savedCallStatus: { VoicePeerControl.shortcutStatus() },
+                 shortcutSnapshot: {
+                    // Call identity is metadata-only even when reuse is enabled;
+                    // an eligible reuse target owns its separate button lookup. — GPT-6.1 Sol
+                    return await Task.detached { shortcutState() }.value
+                 },
                  readCallAudio: { budget in
                     await Task.detached(priority: .userInitiated) { VoiceCallAudioReading.live(budget: budget) }.value
                  },
@@ -203,8 +189,13 @@ import Foundation
     var onNewCall: ((VoiceStartContext) -> Void)?
     private var pendingUntil: Date?
     private var pendingOpeningID: UUID?
+    private var pendingOpeningSentAt: Date?
+    private var pendingOpeningSend: ChatAudioPostAttempt?
+    private var explicitOpeningEndPending = false
     private var lastVoicePID: Int32?
     private var ending: Task<Bool, Error>?
+    private(set) var endSentUnverified = false
+    var usesDirectShortcutDispatch: Bool { transport.savedCallStatus != nil }
     private var detachedForQuit = false
 
     init(transport: Transport = .live, diagnostics: Diagnostics? = nil, confirmationTimeout: TimeInterval = 15, launchTimeout: TimeInterval = 10, endConfirmationTimeout: TimeInterval = 8, minimumLaunchWait: TimeInterval = 5) {
@@ -237,10 +228,15 @@ import Foundation
         // Do it before the potentially slow native-control scan, exactly once.
         onRequestAccepted()
         lastError = nil
-        // A wake must establish ownership from fresh controls. In particular,
+        // A wake establishes native saved-call ownership under the direct policy;
+        // opted-in button reuse retains its separate control path. — GPT-6.1 Sol
+        // A legacy fixture establishes ownership from fresh controls. In particular,
         // an End-only presentation doesn't tell us whether its mic is muted.
         connected = false
-        var state = await snapshot()
+        var state = await dispatchSnapshot()
+        if transport.savedCallStatus != nil, !state.applicationAbsent, state.savedVoiceActive == nil {
+            throw BridgeError.message("Couldn’t identify the current Voice call.")
+        }
         try checkStartAllowed()
         // Retry a missing process, but don't spend the spoken Start's deadline
         // repeatedly scanning an already identified app. The fresh pre-dispatch
@@ -252,7 +248,7 @@ import Foundation
             && state.pid == nil {
             try await Task.sleep(nanoseconds: 120_000_000)
             try checkStartAllowed()
-            state = await snapshot()
+            state = await dispatchSnapshot()
             try checkStartAllowed()
         }
         guard state.accessibilityAllowed else {
@@ -294,7 +290,7 @@ import Foundation
             opening.didDispatchEffect()
             opening.didLaunchApplication?()
             try checkStartAllowed()
-            state = await snapshot()
+            state = await dispatchSnapshot()
             if let pid = state.pid { lastObservedPID = pid }
         }
         // Ethan confirmed that a visible launch shell accepted Start too early.
@@ -327,11 +323,11 @@ import Foundation
                 opening.didDispatchEffect()
                 opening.didLaunchApplication?()
                 try checkStartAllowed()
-                state = await snapshot()
+                state = await dispatchSnapshot()
                 continue
             }
             try await transport.wait(0.3)
-            state = await snapshot()
+            state = await dispatchSnapshot()
             if let pid = state.pid { lastObservedPID = pid }
         }
         try checkStartAllowed()
@@ -368,9 +364,10 @@ import Foundation
             // A repeated Wake never prepares a new call's speed: it can't start one. — Claude Opus 5.5
             if !prepareBeforeLaunch, opening.mayCreateCall { try await transport.prepareNewVoiceSpeed?(pid, opening) }
             try checkStartAllowed()
-            let activated = await snapshot()
+            let activated = await dispatchSnapshot()
             try checkStartAllowed()
             guard activated.pid == pid else { throw BridgeError.message("Codex closed while opening Voice.") }
+            if transport.savedCallStatus != nil, activated.savedVoiceActive == nil { throw SpokenCallReplaced() }
             guard activated.accessibilityAllowed else {
                 throw BridgeError.message("Allow Accessibility for Hello Chat in System Settings.")
             }
@@ -383,7 +380,7 @@ import Foundation
             // negative scan before retrying a known call on the same process.
             if activated.endControlAvailable || activated.savedVoiceActive == true {
                 lastVoicePID = pid
-            } else if activated.controlsComplete || lastVoicePID != pid {
+            } else if activated.savedVoiceActive == false || activated.controlsComplete || lastVoicePID != pid {
                 // Finding 8: chat navigation, a reuse press and Start all create or select a call.
                 try requireNewCallAllowed(opening)
                 pendingUntil = Date().addingTimeInterval(confirmationTimeout)
@@ -396,7 +393,7 @@ import Foundation
                     // reuse target; the existing fresh scan already covers the
                     // ordinary shortcut path. Found and fixed by GPT-6.1 Sol.
                     if reuse != nil || opening.hasDispatched {
-                        let afterSelection = await snapshot()
+                        let afterSelection = await dispatchSnapshot()
                         try checkStartAllowed()
                         guard afterSelection.pid == pid, afterSelection.accessibilityAllowed else {
                             throw BridgeError.message("Codex changed while opening Voice.")
@@ -412,6 +409,8 @@ import Foundation
                     try checkStartAllowed()
                     opening.sentAt = Date()
                     opening.dispatchInput = transport.physicalInput()
+                    let openingAttempt = ChatAudioPostAttempt()
+                    pendingOpeningSend = openingAttempt; pendingOpeningSentAt = opening.sentAt
                     if let reuse {
                         let cancellation = SpokenDispatchPermission(expires: nil, clock: { ProcessInfo.processInfo.systemUptime })
                         let beforeDispatch = opening.beforeRemoteDispatch
@@ -421,6 +420,7 @@ import Foundation
                                     try cancellation.check()
                                     try beforeDispatch?()
                                     try cancellation.check()
+                                    openingAttempt.markPassed()
                                 }
                             }, onCancel: { cancellation.invalidate() })
                         } catch let failure as ReusePressAttempted {
@@ -432,13 +432,22 @@ import Foundation
                             throw failure.underlying
                         }
                         opening.preserveCallOnCancellation = true
-                    } else if let check = opening.beforeRemoteDispatch, let guarded = transport.guardedShortcut {
-                        try await guarded(VoiceBridge.startCommand, pid, check)
+                    } else if let guarded = transport.guardedShortcut {
+                        let cancellation = SpokenDispatchPermission(expires: nil, clock: transport.now)
+                        let check = opening.beforeRemoteDispatch
+                        try await withTaskCancellationHandler(operation: {
+                            try await guarded(VoiceBridge.startCommand, pid) {
+                                try cancellation.check(); try check?(); try cancellation.check()
+                                openingAttempt.markPassed()
+                            }
+                        }, onCancel: { cancellation.invalidate() })
                     } else {
                         try opening.beforeRemoteDispatch?()
+                        openingAttempt.markPassed()
                         try await transport.send(VoiceBridge.startCommand, pid)
                     }
                     opening.didDispatchEffect()
+                    try checkStartAllowed()
                     lastVoicePID = pid
                     if reuse == nil, let before = opening.dispatchInput {
                         // The global Start shortcut was posted at the HID event tap, which
@@ -451,6 +460,7 @@ import Foundation
                         opening.dispatchInput = await settleOwnShortcutInput(before)
                     }
                     opening.didRequestNewCall(pid: pid)
+                    pendingOpeningSentAt = opening.sentAt
                     // Selecting the old chat is preparation, not time spent
                     // confirming a call that has not been started yet.
                     pendingUntil = Date().addingTimeInterval(confirmationTimeout)
@@ -463,7 +473,10 @@ import Foundation
                     // observer/finite expiry owns cleanup, never a call-ending action. — GPT-6.1 Sol
                     try await transport.finishLaunchDefaults?(opening, opening.sentAt)
                 }
-                catch { clearPendingOpening(ownedBy: opening.id); throw error }
+                catch {
+                    if !explicitOpeningEndPending { clearPendingOpening(ownedBy: opening.id) }
+                    throw error
+                }
                 diagnostics?.record("voice.shortcut.sent", numbers: ["ms_since_request": (Diagnostics.now - starting) * 1000],
                                     info: ["command": VoiceBridge.startCommand, "delivery": opening.reusedThread == nil ? "global_hotkey" : "existing_chat_button"])
             }
@@ -472,7 +485,7 @@ import Foundation
         while Date() < (pendingUntil ?? confirmationDeadline) {
             try checkStartAllowed()
             try await Task.sleep(nanoseconds: 300_000_000)
-            let fresh = await snapshot()
+            let fresh = await dispatchSnapshot()
             try checkStartAllowed()
             // A transient application lookup is unknown, not proof of exit.
             // Keep waiting for this start without resending its toggle.
@@ -497,6 +510,28 @@ import Foundation
             if confirmOpening(fresh, context: opening, startedAt: starting) { return fresh.microphone }
         }
         throw BridgeError.message("Couldn't confirm Codex Voice. Check Voice in Codex.")
+    }
+
+    nonisolated private static func shortcutState() -> VoiceSnapshot {
+        let before = VoiceBridge.currentApplication()
+        var receipt = VoicePeerControl.shortcutStatus()
+        let app = VoiceBridge.currentApplication()
+        if before?.processIdentifier != app?.processIdentifier || before?.launchDate != app?.launchDate
+            || (receipt.status == .active && receipt.call?.pid != app?.processIdentifier) { receipt = .init(status: .unknown) }
+        var state = VoiceSnapshot(pid: app?.processIdentifier, inputRunning: false, recorderRunning: false,
+                                  microphone: nil, accessibilityAllowed: AXIsProcessTrusted())
+        state.controlsComplete = false
+        state.savedVoiceActive = receipt.status == .active ? true : receipt.status == .inactive ? false : nil
+        state.savedCallConfirmed = receipt.status == .active
+        state.applicationAbsent = app == nil && NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").allSatisfy(\.isTerminated)
+        state.applicationLaunching = app.map { !$0.isFinishedLaunching } ?? false
+        state.applicationReady = app?.isFinishedLaunching == true
+        state.applicationWindowStateKnown = false
+        return state
+    }
+    private func dispatchSnapshot() async -> VoiceSnapshot {
+        if let state = await transport.shortcutSnapshot?() { return state }
+        return await snapshot()
     }
 
     private func confirmOpening(_ state: VoiceSnapshot, context: VoiceStartContext, startedAt: TimeInterval) -> Bool {
@@ -552,13 +587,11 @@ import Foundation
         }
     }
 
-    // One native toggle, reported as Sent: the manual mute/unmute shortcuts, App Shortcuts,
-    // Agent Control's raw shortcut.* actions and the spoken speaker-only phrases. Dispatch does not
-    // confirm state. Spoken “Mute mic” / “Unmute mic” no longer come here: since 8 December 2026
-    // (Ethan: a repeated “Mute mic” must stay muted) they set an exact state through setChatAudio
-    // with only the microphone channel, so unknown state is never toggled. That intentionally
-    // replaces the November rule that hidden Voice controls must not block spoken mic phrases.
-    // — GPT-6.1 Sol; Claude Opus 5.5
+    // Ethan, 10 December 2026: configured audio shortcuts send directly once,
+    // without AX admission or readback. Spoken microphone and combined Chat use
+    // the same policy through sendChatAudioShortcuts. This supersedes the earlier
+    // read-first directional policy: a toggle's resulting state is unverified.
+    // — GPT-6.1 Sol
     @discardableResult
     func setAudio(_ action: VoiceAudioAction, beforeShortcut: (() throws -> Void)? = nil, onRecognized: (() -> Void)? = nil) async throws -> Bool {
         try checkStartAllowed()
@@ -568,12 +601,27 @@ import Foundation
         }
         onRecognized?()
         try checkStartAllowed()
+        let expected = transport.savedCallStatus?()
+        if transport.savedCallStatus != nil {
+            guard expected?.status == .active, expected?.call?.pid == pid else {
+                throw BridgeError.message("Couldn’t identify the current Voice call.")
+            }
+        }
+        let readSaved = transport.savedCallStatus
+        let check: () throws -> Void = {
+            try beforeShortcut?()
+            if let readSaved {
+                let fresh = readSaved()
+                guard fresh.status == .active, fresh.call == expected?.call,
+                      fresh.startedAtMilliseconds == expected?.startedAtMilliseconds else { throw SpokenCallReplaced() }
+            }
+        }
         let command = action.controlsSpeakers ? VoiceBridge.outputMuteCommand : VoiceBridge.muteCommand
         let startedAt = Diagnostics.now
         diagnostics?.record("voice.audio.shortcut_attempted", info: ["action": action.rawValue, "command": command, "pid": String(pid)])
         do {
-            if let beforeShortcut, let guarded = transport.guardedShortcut { try await guarded(command, pid, beforeShortcut) }
-            else { try beforeShortcut?(); try await transport.send(command, pid) }
+            if let guarded = transport.guardedShortcut, beforeShortcut != nil || readSaved != nil { try await guarded(command, pid, check) }
+            else { try check(); try await transport.send(command, pid) }
         }
         catch {
             diagnostics?.failure("voice.audio.shortcut_failed", error)
@@ -630,6 +678,7 @@ import Foundation
     func setChatAudio(_ intent: VoiceChatAudioIntent, permission: SpokenDispatchPermission?,
                       persistence: VoiceChatAudioPersistence? = nil, horizon: TimeInterval = 3) async -> VoiceChatAudioOutcome {
         typealias Outcome = VoiceChatAudioOutcome
+        if transport.savedCallStatus != nil { return await sendChatAudioShortcuts(intent, permission: permission) }
         let target = intent.targetMuted
         // Directional spoken mic (8 December 2026): the request names the channels it owns. Chat
         // owns both, in the established safe order; “Mute mic” / “Unmute mic” own only the
@@ -851,10 +900,76 @@ import Foundation
                    "read_speakers": String(lastRead.speakersMuted != nil && lastRead.speakerControl != nil)])
         return Outcome(targetMuted: target, phase: phase, reason: reason, channels: results, posts: posted, message: message)
     }
+    // One configured toggle per requested channel, no AX discovery/readback or
+    // retry. Ethan explicitly chose direct dispatch over directional state reads.
+    // The original occurrence, call/time/input and last key-edge permission remain. — GPT-6.1 Sol
+    private func sendChatAudioShortcuts(_ intent: VoiceChatAudioIntent, permission: SpokenDispatchPermission?) async -> VoiceChatAudioOutcome {
+        var result = VoiceChatAudioOutcome(targetMuted: intent.targetMuted, phase: .notRun, reason: nil)
+        guard let read = transport.savedCallStatus, let post = transport.guardedShortcut,
+              let permission else { result.reason = .unsupported; return result }
+        let initial = read()
+        guard initial.status == .active, let call = initial.call, let started = initial.startedAtMilliseconds else {
+            result.reason = .noCall; return result
+        }
+        let identifier = (call.thread.uuidString + ":" + call.session.uuidString).lowercased()
+        guard intent.call != nil else { result.reason = .noCall; return result }
+        guard identifier == intent.call else { result.reason = .callChanged; return result }
+        guard Double(started) <= intent.admittedAt.timeIntervalSince1970 * 1000 else { result.reason = .tooNew; return result }
+        let order: [VoiceCallAudioChannel] = (intent.targetMuted ? [.microphone, .speakers] : [.speakers, .microphone]).filter(intent.channels.contains)
+        let session = transport.startSession, input = transport.physicalInput, now = transport.now
+        let deadline = permission.deadline ?? .infinity
+        guard !order.isEmpty else { result.reason = .unsupported; return result }
+        for channel in order {
+            let attempt = ChatAudioPostAttempt()
+            do {
+                try checkStartAllowed()
+                // A detached key preparation must lose its permission when the
+                // owning audio task is cancelled. Found by Claude Opus 5.5;
+                // fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+                try await withTaskCancellationHandler(operation: {
+                try await post(channel.command, call.pid) {
+                    try permission.check()
+                    guard now() <= deadline else { throw ChatAudioRefusal.expired }
+                    guard session() == .interactive else { throw ChatAudioRefusal.desktop }
+                    guard input() == intent.input else { throw ChatAudioRefusal.input }
+                    let fresh = read()
+                    guard fresh.status == .active, fresh.call == call,
+                          fresh.startedAtMilliseconds == started else { throw ChatAudioRefusal.callChanged }
+                    guard now() <= deadline else { throw ChatAudioRefusal.expired }
+                    guard session() == .interactive else { throw ChatAudioRefusal.desktop }
+                    guard input() == intent.input else { throw ChatAudioRefusal.input }
+                    try permission.claimDispatch()
+                    attempt.markPassed()
+                }
+                }, onCancel: { permission.invalidate() })
+                result.posts.append(channel); result.channels[channel] = .unconfirmed
+            } catch {
+                if attempt.passed { result.posts.append(channel); result.channels[channel] = .unconfirmed }
+                result.phase = result.posts.isEmpty ? .notRun : .unconfirmed
+                switch error {
+                case is CancellationError: result.reason = now() > deadline ? .expired : .cancelled
+                case ChatAudioRefusal.expired: result.reason = .expired
+                case ChatAudioRefusal.input: result.reason = .input
+                case ChatAudioRefusal.desktop: result.reason = .desktopUnavailable
+                case ChatAudioRefusal.callChanged: result.reason = .callChanged
+                default: result.reason = .keyFailed
+                }
+                result.message = error.localizedDescription
+                return result
+            }
+        }
+        result.phase = .sent
+        diagnostics?.record("voice.chat_audio.finished", numbers: ["keys": Double(result.posts.count), "reads": 0],
+                            info: ["phase": "sent", "target": intent.targetMuted ? "muted" : "unmuted", "effect": "unverified", "path": "direct_shortcut"])
+        return result
+    }
+
     func chatAudioIntent(targetMuted: Bool, call: String?, spokenAt: Double,
                          channels: Set<VoiceCallAudioChannel> = Set(VoiceCallAudioChannel.allCases)) -> VoiceChatAudioIntent {
-        VoiceChatAudioIntent(targetMuted: targetMuted, call: call?.lowercased(), input: transport.physicalInput(),
-                             admittedAt: Date(timeIntervalSince1970: spokenAt), channels: channels)
+        let saved = transport.savedCallStatus?()
+        let frozen = saved?.status == .active ? saved?.call.map { ($0.thread.uuidString + ":" + $0.session.uuidString).lowercased() } : nil
+        return VoiceChatAudioIntent(targetMuted: targetMuted, call: transport.savedCallStatus == nil ? call?.lowercased() : frozen,
+                                   input: transport.physicalInput(), admittedAt: Date(timeIntervalSince1970: spokenAt), channels: channels)
     }
 
     // Normal H Chat Quit stops our control work, not the Codex conversation.
@@ -899,6 +1014,14 @@ import Foundation
     // normal Quit detaches and preserves the conversation instead.
     func recoverFromStartFailure(_ error: Error, context: VoiceStartContext) async {
         guard !detachedForQuit else { return }
+        // Direct dispatch never turns cancellation into an automatic End. An
+        // explicitly requested End retains the pending identity and owns its
+        // one late-opening send. Found by Claude Opus 5.5; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        if transport.savedCallStatus != nil {
+            if !explicitOpeningEndPending { clearPendingOpening(ownedBy: context.id) }
+            diagnostics?.record("voice.open.unconfirmed_preserved")
+            return
+        }
         if context.preserveCallOnCancellation {
             clearPendingOpening(ownedBy: context.id)
             diagnostics?.record("voice.open.environment_pause_preserved")
@@ -912,9 +1035,15 @@ import Foundation
         }
     }
 
+    // Called synchronously before the opening task is cancelled for an actual
+    // explicit End, so cleanup cannot erase its pending send identity. — GPT-6.1 Sol
+    func retainOpeningForExplicitEnd() {
+        if pendingOpeningID != nil { explicitOpeningEndPending = true }
+    }
+
     private func clearPendingOpening(ownedBy id: UUID? = nil) {
         if let id, pendingOpeningID != id { return }
-        pendingUntil = nil; pendingOpeningID = nil
+        pendingUntil = nil; pendingOpeningID = nil; pendingOpeningSentAt = nil; pendingOpeningSend = nil; explicitOpeningEndPending = false
     }
 
     // Returns the Model Bar cancellation baseline after H Chat's own global Start
@@ -980,15 +1109,17 @@ import Foundation
         return true
     }
 
-    // A spoken end command may address a call opened directly in Codex. Adopt
-    // only freshly identified Voice controls; cleanup never takes this path.
+    // A spoken End can address a call opened directly in Codex. The live path
+    // binds saved native call identity; only legacy injected ports read controls.
     //
     // Finding 7: `request` is a spoken End's occurrence ownership (nil for every manual End). The
     // returned Bool is true only when THIS call sent an End; false means it observed no call. A
     // spoken step that finds no call binds its occurrence to “no call”. — Claude Opus 5.5
     @discardableResult func endIfPresent(request: SpokenEndRequest? = nil) async throws -> Bool {
         guard !detachedForQuit else { return false }
-        if transport.requestEnd != nil, pendingUntil == nil { return try await end(explicit: true, request: request) }
+        if transport.savedCallStatus != nil || (transport.requestEnd != nil && pendingUntil == nil) {
+            return try await end(explicit: true, request: request)
+        }
         let state = await snapshot()
         guard state.accessibilityAllowed else { throw BridgeError.message("Allow Accessibility for Hello Chat in System Settings.") }
         if state.microphone != nil || state.endControlAvailable { connected = true }
@@ -1008,18 +1139,21 @@ import Foundation
         let task = Task { try await self.endOnce(explicit: explicit, initial: initial, request: request) }
         ending = task
         defer { ending = nil }
-        return try await task.value
+        if !explicit { return try await task.value }
+        return try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
     }
 
     private func endOnce(explicit: Bool, initial: VoiceSnapshot?, request: SpokenEndRequest? = nil) async throws -> Bool {
         try checkAttached()
+        endSentUnverified = false
+        if transport.savedCallStatus != nil { return try await endDirect(explicit: explicit, request: request) }
         guard explicit || connected || pendingUntil != nil else { return false }
         let starting = Diagnostics.now
         diagnostics?.record("voice.end.requested")
         // Only an explicit spoken/button End can take the direct action path.
         // Recovery cleanup must refresh stale ownership first and must
         // never use Codex's start-capable toggle to dispose of a closed call.
-        if explicit, pendingUntil == nil, let requestEnd = transport.requestEnd {
+        if explicit, pendingUntil == nil || transport.savedCallStatus != nil, let requestEnd = transport.requestEnd {
             let directEnd: () async throws -> Int32?
             if let request, let bound = transport.requestBoundEnd { directEnd = { try await bound(request) } }
             else { directEnd = requestEnd }
@@ -1030,6 +1164,10 @@ import Foundation
             }
             connected = true
             diagnostics?.record("voice.end.sent", numbers: ["ms_since_request": (Diagnostics.now - starting) * 1000], info: ["path": "direct_native_end"])
+            if transport.savedCallStatus != nil {
+                endSentUnverified = true
+                return true
+            }
             try await confirmEnd(pid: pid, starting: starting, retryIfPresent: true, request: request)
             return true
         }
@@ -1078,6 +1216,68 @@ import Foundation
         }
         diagnostics?.record("voice.end.sent", numbers: ["ms_since_request": (Diagnostics.now - starting) * 1000])
         try await confirmEnd(pid: pid, starting: starting)
+        return true
+    }
+
+    // Explicit End has one task, including an opening still awaiting its saved
+    // session. Cancellation cleanup preserves calls and cannot send End. No AX,
+    // activation or retry; the pending identity is retired by the real send.
+    // Found by Claude Opus 5.5; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    private func endDirect(explicit: Bool, request: SpokenEndRequest?) async throws -> Bool {
+        guard let read = transport.savedCallStatus, let post = transport.guardedShortcut else { return false }
+        let openingID = pendingOpeningID
+        let sentAt = pendingOpeningSend?.passed == true ? pendingOpeningSentAt : nil
+        let pendingDeadline = pendingUntil
+        guard explicit else { return false }
+        var observed = read()
+        while observed.status == .inactive, openingID != nil, sentAt != nil,
+              pendingOpeningID == openingID, let deadline = pendingDeadline, Date() < deadline {
+            try checkStartAllowed()
+            try request?.permission?.check()
+            try await transport.wait(0.1)
+            observed = read()
+        }
+        if observed.status == .inactive {
+            request?.binding.observeAbsent()
+            if let openingID { clearPendingOpening(ownedBy: openingID) }
+            connected = false; lastVoicePID = nil
+            return false
+        }
+        guard observed.status == .active, let call = observed.call,
+              let started = observed.startedAtMilliseconds else { throw BridgeError.message("Couldn’t identify the current Voice call.") }
+        if let request {
+            guard request.binding.admit(call.token) else { throw SpokenCallReplaced() }
+            guard request.permission != nil else { throw CancellationError() }
+        }
+        let cancellation = SpokenDispatchPermission(expires: nil, clock: transport.now)
+        let expectedInput = transport.physicalInput(), input = transport.physicalInput, session = transport.startSession
+        let attempt = ChatAudioPostAttempt()
+        do {
+            try await withTaskCancellationHandler(operation: {
+                try await post(VoiceBridge.endCommand, call.pid) {
+                    try cancellation.check(); try request?.permission?.check()
+                    guard session() == .interactive else { throw ChatAudioRefusal.desktop }
+                    guard input() == expectedInput else { throw ChatAudioRefusal.input }
+                    let fresh = read()
+                    guard fresh.status == .active, fresh.call == call,
+                          fresh.startedAtMilliseconds == started else { throw SpokenCallReplaced() }
+                    guard input() == expectedInput else { throw ChatAudioRefusal.input }
+                    try cancellation.check(); try request?.permission?.claimDispatch()
+                    attempt.markPassed()
+                }
+            }, onCancel: { cancellation.invalidate() })
+        } catch {
+            if attempt.passed {
+                if let openingID { clearPendingOpening(ownedBy: openingID) }
+                endSentUnverified = true
+                throw BridgeError.endUnconfirmed
+            }
+            throw error
+        }
+        if let openingID { clearPendingOpening(ownedBy: openingID) }
+        endSentUnverified = true
+        diagnostics?.record("voice.end.shortcut_sent", info: ["command": VoiceBridge.endCommand,
+            "path": "direct_saved_call", "effect": "unverified", "owned_opening": String(openingID != nil)])
         return true
     }
 
@@ -1250,7 +1450,7 @@ extension VoiceAudioPhrase {
 }
 
 struct VoiceChatAudioOutcome: Equatable {
-    enum Phase: String { case confirmed, unconfirmed, notRun }
+    enum Phase: String { case confirmed, sent, unconfirmed, notRun }
     enum Channel: String { case matched, changed, unreadable, changedExternally, unconfirmed, earlierUnconfirmed, notSent }
     enum Reason: String {
         case cancelled, desktopUnavailable, unsupported, expired, noCall, callChanged, tooNew
@@ -1289,7 +1489,8 @@ struct VoiceChatAudioOutcome: Equatable {
                     : "The \(name) was \(targetMuted ? "muted" : "on") when last checked.")
             case .unreadable: parts.append("Couldn’t read the \(name) control.")
             case .changedExternally: parts.append("The \(name) changed in Codex, so H Chat left it as it is.")
-            case .unconfirmed: parts.append("Sent the \(name) shortcut. Couldn’t confirm the change in Codex.")
+            case .unconfirmed: parts.append(phase == .sent ? "Sent the \(name) shortcut. Its effect is unverified."
+                    : "Sent the \(name) shortcut. Couldn’t confirm the change in Codex.")
             case .earlierUnconfirmed: parts.append("An earlier \(name) change is still unconfirmed, so H Chat didn’t send another.")
             case .notSent, nil: break
             }

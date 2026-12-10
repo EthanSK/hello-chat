@@ -17,10 +17,14 @@ struct HistoryNavigation {
     var makeEvents: (Direction) -> [CGEvent]? = Self.events
     var prepareTarget: @MainActor (pid_t) -> Bool = { _ in true }
     var post: ([CGEvent], CGEventTapLocation) -> Void = { events, tap in events.forEach { $0.post(tap: tap) } }
+    // Codex has configured history shortcuts; other apps retain Ethan's Mouse
+    // auxiliary-button route. A refused Codex post never falls back to a click. — GPT-6.1 Sol
+    var codexShortcut: (Direction, pid_t, () -> Bool) -> Bool? = { _, _, _ in nil }
 
     @MainActor func perform(_ direction: Direction, expectedPID: pid_t, valid: () -> Bool = { true }) -> Bool {
-        guard expectedPID > 0, valid(), session() == .interactive, trusted(), frontmost() == expectedPID,
-              prepareTarget(expectedPID), frontmost() == expectedPID,
+        guard expectedPID > 0, valid(), session() == .interactive, trusted(), frontmost() == expectedPID else { return false }
+        if let sent = codexShortcut(direction, expectedPID, valid) { return sent }
+        guard prepareTarget(expectedPID), frontmost() == expectedPID,
               let events = makeEvents(direction), events.count == 2, frontmost() == expectedPID, valid() else { return false }
         post(events, .cghidEventTap)
         return true // Submitted only: the receiving app owns its navigation behavior.

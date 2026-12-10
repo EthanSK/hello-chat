@@ -244,11 +244,13 @@ private extension PhraseSlot {
     }
 
     // Links identify related operations. Their arguments and exact effects remain in capabilities.
-    // In particular, the raw microphone shortcut is NOT a directional Mute mic operation.
+    // Audio phrases now share the direct configured-toggle policy; state is unverified. — GPT-6.1 Sol
     var inventoryOperations: [String] {
         switch self {
         case .wakePhrase: return ["shortcut.start"]
         case .sleepPhrase: return ["shortcut.end"]
+        case .mutePhrase: return ["shortcut.muteMicrophone"]
+        case .unmutePhrase: return ["shortcut.unmuteMicrophone"]
         case .silentPhrase, .silencePhrase: return ["shortcut.silenceSpeakers"]
         case .unsilencePhrase: return ["shortcut.unsilenceSpeakers"]
         case .showVoicePhrase: return ["voice.show"]

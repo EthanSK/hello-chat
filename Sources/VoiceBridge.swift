@@ -126,7 +126,7 @@ struct VoiceBridge {
             if let beforeFocus { guard await beforeFocus(), stillValid() else { return false } }
             let foreground = await AppActivation.request(pid: opened.processIdentifier,
                 bundleID: "com.openai.codex", url: url, requireFrontmost: true, stillValid: stillValid,
-                accessibilityValid: accessibilityValid)
+                accessibilityValid: accessibilityValid, allowAccessibility: false)
             Diagnostics.shared.record("voice.chat.navigation", numbers: ["target_pid": Double(opened.processIdentifier)],
                                       info: ["frontmost": String(foreground)])
             return foreground

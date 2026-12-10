@@ -264,7 +264,7 @@ enum CodexChatSpeed {
                 try check()
                 guard NativePicker.inputCounters() == input, VoiceChatReuseSettings() == settings,
                       settings.eligibility(metadata: VoiceChatReuseMetadata.live(thread: thread), pinned: settings.pinnedOnly ? (try? prepared.pinned()) : nil) == .eligible(thread),
-                      VoicePeerControl.localStatus().status == .inactive else { throw Failure.interrupted }
+                      VoicePeerControl.shortcutStatus().status == .inactive else { throw Failure.interrupted }
                 let button = try prepared.voiceStartButton()
                 try check()
                 // This is the only mutating call. Even AXError cannot prove it

@@ -84,7 +84,7 @@ import Foundation
                 "video": model.videoBridge.availability.detail, "spotify": model.spotifyVolume.message, "backup": TranscriptBackupConfiguration.message])
         }
         add("voice.identity") { _ in
-            let status = await Task.detached { VoicePeerControl.localStatus() }.value
+            let status = await Task.detached { VoicePeerControl.shortcutStatus() }.value
             return .init(status.status == .unknown ? .unknown : .confirmed, ["status": status.status.rawValue, "call": status.call?.token as Any? ?? NSNull()])
         }
         add("agentFlow.status") { [model] request in
@@ -108,7 +108,7 @@ import Foundation
                 if shortcut == .end, let guardCall {
                     // End is scoped to the requested session at the native press itself. — GPT-6.2 Astra
                     try await Task.detached {
-                        try VoiceBridge.pressEnd(pid: guardCall.call.pid, requireUniqueEnd: true, beforePress: guardCall.check)
+                        try VoiceBridge.post(command: VoiceBridge.endCommand, pid: guardCall.call.pid, beforePost: guardCall.check)
                     }.value
                     return .init(.sent, message: "End sent to the requested call.")
                 }
@@ -273,7 +273,7 @@ import Foundation
             let playing = await withCheckedContinuation { continuation in
                 model.videoBridge.readPlayback { continuation.resume(returning: $0) }
             }
-            return .init(.confirmed, ["confirmed": playing != nil, "playing": playing as Any? ?? NSNull()])
+            return .init(playing == nil ? .unknown : .confirmed, ["confirmed": playing != nil, "playing": playing as Any? ?? NSNull()])
         }
         add("spotify.volume", "action", ["value": .integer(0...100)]) { [model] request in
             .init(.confirmed, try await model.spotifyVolume.setVolume(to: request.integer("value"), beforeWrite: request.checkExpiry))
