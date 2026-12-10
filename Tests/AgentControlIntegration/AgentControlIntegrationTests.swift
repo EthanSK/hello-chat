@@ -502,7 +502,10 @@ extension AgentControlIntegrationTests {
         let catalog = try await read([:], "capabilities")
         let operations = try XCTUnwrap(catalog["operations"] as? [String: Object])
         XCTAssertEqual(operations["commands.list"]?["kind"] as? String, "read")
-        XCTAssertEqual(operations.count, 113) // Removed four verification operations; added two Agent Flow controls.
+        XCTAssertEqual(operations.count, 116) // Includes read-only playback plus the two sentence-timing settings operations.
+        XCTAssertEqual(operations["video.playback"]?["kind"] as? String, "read")
+        XCTAssertEqual(operations["settings.commandTiming"]?["kind"] as? String, "settings")
+        XCTAssertEqual(operations["settings.commandTimingEnabled"]?["kind"] as? String, "settings")
         for retired in ["verification.read", "verification.test", "settings.commandVerificationEnabled", "settings.commandVerificationKeyFromClipboard"] {
             XCTAssertNil(operations[retired])
         }
