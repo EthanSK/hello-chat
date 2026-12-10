@@ -25,6 +25,9 @@ struct CommandInventory {
         var grammar: String?
         var repeats: Repeats?
         var pluralsEnabled: Bool?
+        var sentenceTiming: String?
+        var sentenceTimingEnabled: Bool?
+        var sentenceTimingKey: String? // Private operation key; never copied into shareable rows.
         var phrases: [Form] = []
         var targets: [Target] = []
         var conditionalSpellings: [Conditional]?
@@ -162,6 +165,8 @@ private extension CommandInventory.Row {
                        groupID: custom ? nil : groupID, scope: scope, configuredEnabled: configuredEnabled,
                        recognition: recognition, actionAvailability: actionAvailability, operationRefs: operationRefs,
                        grammar: grammar, repeats: repeats, pluralsEnabled: pluralsEnabled)
+        row.sentenceTiming = sentenceTiming
+        row.sentenceTimingEnabled = sentenceTimingEnabled
         row.phrases = phrases.enumerated().map { index, form in
             .init(role: form.role, text: "phrase-\(position)-\(index)", issue: form.issue,
                   spellingSource: form.spellingSource)
@@ -182,6 +187,8 @@ private extension CommandInventory.Row {
         }]
         if kind != .custom { fields["owner"] = id }
         if let grammar { fields["argument"] = grammar }
+        if let sentenceTiming { fields["sentenceTiming"] = sentenceTiming }
+        if let sentenceTimingEnabled { fields["sentenceTimingEnabled"] = sentenceTimingEnabled }
         if let conditionalSpellings {
             fields["conditional"] = conditionalSpellings.map { ["text": $0.text, "requires": $0.requires] }
         }

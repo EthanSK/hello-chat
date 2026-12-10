@@ -137,12 +137,15 @@ import XCTest
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
               FileManager.default.fileExists(atPath: home + "/control-fixture-owner") else { throw XCTSkip("Needs the owned isolated app profile") }
         let defaults = UserDefaults.standard
-        let keys = [SpeakerOutputSettings.defaultsKey, SwitchInputNamedMicrophones.defaultsKey, CommandAvailability.preferenceKey,
+        let keys = [CommandTimingSettings.enabledPreferenceKey, CommandTimingSettings.preferenceKey, SpeakerOutputSettings.defaultsKey, SwitchInputNamedMicrophones.defaultsKey, CommandAvailability.preferenceKey,
                     CommandPlurals.preferenceKey, "soundEffects", "bringHomeForward", "similarPhrases"]
         let saved = keys.map { defaults.object(forKey: $0) }
         defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
         defaults.removeObject(forKey: CommandAvailability.preferenceKey)
         defaults.removeObject(forKey: CommandPlurals.preferenceKey)
+        // These parser/rollover witnesses explicitly select the supported literal mode.
+        defaults.set(false, forKey: CommandTimingSettings.enabledPreferenceKey)
+        defaults.removeObject(forKey: CommandTimingSettings.preferenceKey)
         defaults.set(false, forKey: "soundEffects")
         let voice = NativeVoice(transport: .init(snapshot: {
             VoiceSnapshot(pid: nil, inputRunning: false, recorderRunning: false, microphone: nil, accessibilityAllowed: true)

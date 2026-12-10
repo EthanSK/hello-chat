@@ -36,6 +36,8 @@ struct DirectCommandSequence {
     private struct Candidate { let range: Range<Int>; let owner: String; let rank: Int; var state = State.won }
 
     private(set) var repeatBoundaries = Set<Int>()
+    private(set) var ending = CommandEnding()
+    private(set) var timingCandidates: [CommandTimingCandidate] = []
     private let completedRanges: Set<Range<Int>>
     private let starts: [Int]
     private let resolved: [Candidate]
@@ -44,8 +46,10 @@ struct DirectCommandSequence {
     // `completeArguments` are untyped ranges (older callers and tests); `arguments` carry their
     // parser's real owner. GateModel supplies only typed arguments. — Claude Opus 5.5
     init(text: String, timings: [(word: String, start: Double, end: Double)]? = nil, patterns: [PhrasePattern],
-         completeArguments: [Range<Int>] = [], arguments: [Argument] = [], refusing: [Argument] = []) {
+         completeArguments: [Range<Int>] = [], arguments: [Argument] = [], refusing: [Argument] = [], timing: Set<String> = [], additional: [Range<Int>] = [], counts: Set<String> = [],
+         requiresBeginning: Bool = false, utteranceStart: Int? = nil) {
         let words = StandaloneWake.tokenize(text).0
+        var delimiters: [Range<Int>: Set<String>] = [:]
         var matches: [Int: Int] = [:]
         func valid(_ range: Range<Int>) -> Bool { range.lowerBound >= 0 && range.upperBound <= words.count && !range.isEmpty }
         let typedArguments = arguments.filter { valid($0.range) && valid($0.trigger) && $0.range.lowerBound == $0.trigger.lowerBound
@@ -78,6 +82,12 @@ struct DirectCommandSequence {
                     guard case .seconds(_, let end, let unit) = argument, unit || gaps.contains(end) else { continue }
                 }
                 matches[match.start] = max(matches[match.start] ?? 0, match.end)
+                if !timing.isEmpty, pattern.registeredSlot != .switchInputPhrase,
+                   !pattern.isBareSpeakerRestore(words[match.start..<match.end]),
+                   !(pattern.isRewindCommand && RewindDuration.invalidPunctuation(text, words: words,
+                        range: match.start..<match.end, amountStart: pattern.rewindAmountStart(in: words, range: match.start..<match.end))) {
+                    delimiters[match.start..<match.end, default: []].insert(pattern.ownerKey)
+                }
             }
         }
         // A complete next command ends a unitless argument; resolve backwards so two
@@ -128,8 +138,29 @@ struct DirectCommandSequence {
             guard literal else { return nil }
             return candidate.range
         })
+        if !timing.isEmpty {
+            for item in typedArguments { delimiters[item.range, default: []].insert(item.owner) }
+            let completed = candidates.compactMap { candidate -> Range<Int>? in
+                guard case .won = candidate.state,
+                      delimiters[candidate.range]?.contains(candidate.owner) == true,
+                      !unfinishedLongerRanges.contains(candidate.range),
+                      !refusedArguments.contains(where: { $0.owner == candidate.owner && $0.range == candidate.range })
+                else { return nil }
+                return candidate.range
+            }
+            timingCandidates = candidates.compactMap { candidate in
+                guard completed.contains(candidate.range), case .won = candidate.state,
+                      let pattern = patterns.first(where: { $0.ownerKey == candidate.owner }) else { return nil }
+                return CommandTimingCandidate(key: pattern.endKey, range: candidate.range)
+            }
+            let full = completed + additional.filter(valid)
+            ending = CommandEnding(enabled: timing, counts: counts, words: words,
+                starts: Set(full.map(\.lowerBound)), completed: full,
+                requiresBeginning: requiresBeginning, utteranceStart: utteranceStart)
+        }
     }
     func awaitsLongerPhrase(over range: Range<Int>) -> Bool { unfinishedLongerRanges.contains(range) }
+    mutating func setEnding(_ value: CommandEnding) { ending = value }
 
     // Collect every enabled candidate once, then decide ownership without depending on the
     // order of patterns or detectors. Rank: 2 exact phrase, 1 exact trigger with a parsed
@@ -520,7 +551,8 @@ struct StandaloneWake {
     // policy. They remain only for call-site compatibility; `directOnly` still builds this family's
     // own command sequence when no shared one was supplied. — Claude Opus 5.5
     mutating func poll(at time: Double, phrase: String, similar: Bool, alternatives: [String] = [], rejectNegated: Bool = false, ending: Bool = false, dictionaries: PhraseDictionaries = .init(), patterns: [PhrasePattern]? = nil, directOnly: Bool = false, embeddedCommand: Bool = false, collectOccurrences: Bool = false, utteranceEnded: Bool = false, sequencePatterns: [PhrasePattern]? = nil,
-                       onDecision: ((String, Double, Double) -> Void)? = nil) -> Bool {
+                       onDecision: ((String, Double, Double) -> Void)? = nil,
+                       allows: ((Range<Int>) -> Bool)? = nil) -> Bool {
         // Results belong only to this poll; admission cannot borrow an older occurrence's wait.
         occurrences.removeAll(keepingCapacity: true)
         let patterns = patterns ?? ([phrase] + alternatives).map { PhrasePattern(text: $0, similar: similar, ending: ending, dictionaries: dictionaries) }
@@ -618,6 +650,13 @@ struct StandaloneWake {
             let heldSibling = previouslyPending.first { sibling in
                 guard sibling.owner == pattern?.ownerKey else { return false }
                 if sibling.measured, measured, let audio = sibling.audio, let current = audioRanges[index] {
+                    // End-timed adjacent siblings can touch to sub-sample precision. Keep the
+                    // exact still-present measured sibling bound to its own words. Otherwise
+                    // a pending second copy exempts the consumed first copy too. — GPT-6.2 Astra
+                    if let pattern, commandSequence.ending.enabled.contains(pattern.endKey),
+                       sibling.words != range, let held = patternByRange[sibling.words],
+                       patterns[held.index].ownerKey == sibling.owner,
+                       occurrenceClock.audioRange(in: sibling.words) == audio { return false }
                     return SpeechOccurrenceTimings.overlaps(audio, current)
                 }
                 return sibling.index == index
@@ -707,6 +746,10 @@ struct StandaloneWake {
                 if !utteranceEnded && (!ready || pattern?.awaitsCustomRewindContinuation(context, range: range) == true) {
                     waitingForPause = true; pending.append(pendingEntry); continue
                 }
+            }
+            let externallyAllowed = allows?(range) != false
+            if !externallyAllowed || (pattern.map { $0.separatesDirectCommands && !endingAllows($0.endKey, range: range, valueCountWords: nil) } ?? false) {
+                waitingForPause = true; pending.append(pendingEntry); continue
             }
             if requiredPause > 0, match.end < context.count {
                 // A late transcript can already contain words after the pause.
@@ -845,6 +888,10 @@ struct StandaloneWake {
         return wait.isFinite && wait > CommandPhraseTiming.maximumPhraseWordGap ? wait : nil
     }
 
+    func endingAllows(_ key: String, range: Range<Int>, valueCountWords: Int?) -> Bool {
+        commandSequence.ending.decision(key, range: range, valueCountWords: valueCountWords,
+            clock: occurrenceClock, logical: wordTimings, progress: audioTime, quiet: quiet).allows
+    }
     private mutating func rememberConsumed(_ range: ClosedRange<Double>?) {
         guard let range else { return }
         // ASR can delete earlier words and renumber every later match. Audio

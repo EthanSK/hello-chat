@@ -12,6 +12,9 @@ import SwiftUI
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: expected).resolvingSymlinksInPath().path,
               FileManager.default.fileExists(atPath: expected + "/control-fixture-owner")
         else { throw XCTSkip("Run scripts/test-control-integration.sh with its isolated home.") }
+        // Preserve this fixture’s literal admission checks; timing has paired owner tests.
+        UserDefaults.standard.set(false, forKey: CommandTimingSettings.enabledPreferenceKey)
+        UserDefaults.standard.removeObject(forKey: CommandTimingSettings.preferenceKey)
     }
     // Stock names must appear in the same launch that migrates them; never touch live routes. — GPT-6.1 Sol
     func testLiveTranscriptionRequestKeepsTranscriptAndUsesOnlySingletonOpener() async throws {

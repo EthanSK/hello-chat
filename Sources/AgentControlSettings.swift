@@ -36,6 +36,7 @@ extension HAgentControl {
             }
         }
         var bools: [String: ReferenceWritableKeyPath<GateModel, Bool>] = [
+            "commandTimingEnabled": \.commandTimingEnabled,
             "soundEffects": \.soundEffects, "lowerSpotifyDuringChat": \.lowerSpotifyDuringChat, "saveTranscripts": \.saveTranscripts,
             "automaticListening": \.automaticListening, "similarPhrases": \.similarPhrases, "bringHomeForward": \.bringHomeForward,
             "showChatPinnedOnly": \.showChatPinnedOnly, "restoreVideoMusicState": \.restoreVideoMusicState,
@@ -119,6 +120,14 @@ extension HAgentControl {
         }
         let slots = HControlField.oneOf(PhraseSlot.allCases.map(\.rawValue))
         let repeats = repeatKeys
+        write("settings.commandTiming", ["command": .text, "mode": .oneOf(CommandTimingSettings.Mode.allCases.map(\.rawValue))]) { [model] request in
+            let key = request.string("command")
+            guard model.commandTimingKeys.contains(key), let mode = CommandTimingSettings.Mode(rawValue: request.string("mode")) else {
+                throw HControlFailure.invalid("Unknown command timing setting.")
+            }
+            guard model.commandTiming.loadValid else { throw HControlFailure.conflict("Command timing settings couldn’t be read.") }
+            model.setCommandTimingMode(mode, key: key)
+        }
         write("settings.commandEnabled", ["command": .oneOf(HomeCommand.all.map(\.id)), "enabled": .bool]) { [model] request in
             guard let command = HomeCommand.all.first(where: { $0.id == request.string("command") }),
                   let enabled = request.arguments["enabled"] as? Bool else { throw HControlFailure.invalid("Choose a command and whether it is enabled.") }
@@ -290,6 +299,8 @@ extension HAgentControl {
             },
             "switchInputNamedIssue": model.switchInputNamedIssue as Any? ?? NSNull(),
             "commands": Dictionary(uniqueKeysWithValues: HomeCommand.all.map { ($0.id, model.commandAvailability.isEnabled($0)) }),
+            "commandTimingEnabled": model.commandTimingEnabled,
+            "commandTimingModes": Dictionary(uniqueKeysWithValues: model.commandTimingKeys.map { ($0, model.commandTiming.mode(for: $0).rawValue) }),
             "plurals": Dictionary(uniqueKeysWithValues: CommandPlurals.eligible.map { ($0.id, model.commandPlurals.isEnabled($0)) }),
             "notificationRepliesEnabled": model.notificationReplies.settings.enabled,
             "notificationReplyIdleSeconds": model.notificationReplies.settings.idleSeconds,

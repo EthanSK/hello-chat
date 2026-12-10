@@ -1,0 +1,317 @@
+import Foundation
+
+// Inert real-owner witnesses. Timed frames are synthetic, never captured from or sent to a device. — GPT-6.2 Astra
+@main enum Probe {
+    typealias Span = SpeechOccurrenceTimings.Span
+    static var tests = 0, failures = 0
+    static func check(_ ok: Bool, _ name: String) {
+        tests += 1
+        if !ok { print("FAIL", name); failures += 1 }
+    }
+    static func form(_ slot: PhraseSlot, _ text: String) -> PhrasePattern {
+        .init(slot: slot, text: text, similar: false, dictionaries: .init())
+    }
+    static func spans(_ text: String, gapAt: Int? = nil, gap: Double = 0) -> [Span] {
+        PhraseMatcher.words(text).enumerated().map {
+            let start = 1 + Double($0.offset) * 0.1 + ($0.offset >= (gapAt ?? Int.max) ? gap : 0)
+            return ($0.element, start, start + 0.1)
+        }
+    }
+    static let pause = form(.pauseMusicPhrase, "Pause music")
+    static let zoom = form(.zoomInPhrase, "Zoom in")
+    static let volume = form(.spotifyVolumePhrase, "Spotify volume")
+    static let named = PhrasePattern(text:"Switch input fixture", similar:false, targetOwner:"input:fixture")
+    static let speaker = PhrasePattern(text:"Switch audio fixture", similar:false, targetOwner:"speaker:fixture")
+    static let open = form(.openAppPhrase, "Open app")
+    static let chat = form(.showChatPhrase, "Show chat")
+    static let registry = [pause,zoom,volume,named,speaker,open,chat]
+    static func sequence(_ text: String, _ clock: [Span], extra: [Range<Int>] = [], patterns: [PhrasePattern] = registry,
+                         keys: Set<String> = Set(registry.map(\.endKey)), deny: Bool = false,
+                         leading: Bool = false, start: Int? = nil) -> DirectCommandSequence {
+        let args = ValueArgumentEvidence.arguments(in: text, timings: clock, patterns: patterns)
+        return .init(text: text, timings: clock, patterns: patterns, arguments: args,
+                     refusing: deny ? args : [], timing: keys, additional: extra, counts: [zoom.endKey],
+                     requiresBeginning: leading, utteranceStart: start)
+    }
+    struct Fixed {
+        var owner = StandaloneWake()
+        var pattern: PhrasePattern
+        init(_ pattern: PhrasePattern = pause) { self.pattern = pattern }
+        mutating func feed(_ text: String, _ clock: [Span], _ sequence: DirectCommandSequence,
+                           q: Double = 0, progress: Double? = nil, now: Double = 10, first: Bool = true, final: Bool = false) -> [Range<Int>] {
+            if first { owner.audio(level: 0.2, seconds: 0.1, at: clock.last?.end) }
+            if q > 0 { owner.audio(level: 0, seconds: q, at: progress ?? (clock.last!.end + q)) }
+            owner.update(text, at: now, timings: clock, commandSequence: sequence)
+            _ = owner.poll(at: now, phrase: pattern.text, similar: false, patterns:[pattern],
+                           collectOccurrences:true, utteranceEnded:final)
+            return owner.occurrences.map(\.words)
+        }
+    }
+    static func main() throws {
+        let text = "conversation Pause music", a = spans(text), sequenceA = sequence(text, a)
+        var literal = Fixed()
+        check(literal.feed(text, a, sequence(text,a,keys:[])) == [1..<3], "literal default")
+        var continuedBefore = Fixed()
+        check(continuedBefore.feed(text,a,sequence(text,a,leading:true,start:0),q:0.31).isEmpty,
+              "an ending pause cannot turn continued preceding speech into a command")
+        var gappedBefore = Fixed()
+        let before = spans(text,gapAt:1,gap:0.3)
+        check(gappedBefore.feed(text,before,sequence(text,before,leading:true,start:0),q:0.31) == [1..<3],
+              "measured gaps before and after admit the complete command")
+        var justBefore = Fixed()
+        let shortBefore = spans(text,gapAt:1,gap:0.299)
+        check(justBefore.feed(text,shortBefore,sequence(text,shortBefore,leading:true,start:0),q:0.31).isEmpty,
+              "299ms preceding gap stays below threshold")
+        let chainWithJoiner = "Pause music and Zoom in", chainClock = spans(chainWithJoiner)
+        let chainSequence = sequence(chainWithJoiner,chainClock,leading:true,start:0)
+        var firstInChain = Fixed(), lastInChain = Fixed(zoom)
+        check(firstInChain.feed(chainWithJoiner,chainClock,chainSequence) == [0..<2],
+              "a complete next command ends its predecessor without an intervening pause")
+        check(lastInChain.feed(chainWithJoiner,chainClock,chainSequence).isEmpty,
+              "only the end of the complete chain needs an ending boundary")
+        check(lastInChain.feed(chainWithJoiner,chainClock,chainSequence,q:0.31,first:false) == [3..<5],
+              "chain tail shares the first command's genuine beginning")
+        var unknownBeginning = Fixed()
+        check(unknownBeginning.feed("Pause music",spans("Pause music"),
+              sequence("Pause music",spans("Pause music"),leading:true),q:0.31).isEmpty,
+              "a decoder reset with unknown utterance start cannot fabricate a leading boundary")
+        var independent = Fixed()
+        check(independent.feed(text, a, sequence(text,a,keys:[volume.endKey])) == [1..<3], "independent option")
+        var tail = Fixed()
+        check(tail.feed(text, a, sequenceA, final:true).isEmpty, "genuine final alone insufficient")
+        check(tail.feed(text, a, sequenceA, q:0.299, now:9999, first:false).isEmpty, "299ms even with wall jump")
+        check(tail.feed(text, a, sequenceA, q:0.001, now:10000, first:false).isEmpty, "quiet with regressed decoder cannot authorize")
+        check(tail.feed(text, a, sequenceA, q:0.001, progress:a.last!.end+0.300, first:false) == [1..<3], "exact three tenths")
+        check(tail.feed(text, a, sequenceA, q:0.5, first:false).isEmpty,"no duplicate")
+        for interval in [0.0, 0.15, 0.299, 0.3, 0.5] {
+            let text = "Pause music before this ends", c = spans(text,gapAt:2,gap:interval)
+            var f = Fixed()
+            check(f.feed(text,c,sequence(text,c),q:0.9).count == (interval >= 0.3 ? 1 : 0),"continued or gapped conversation \(interval)")
+        }
+        let chain = "Pause music Spotify volume plus ten Zoom in"
+        let c = spans(chain), seq = sequence(chain,c)
+        var f = Fixed(), z = Fixed(zoom)
+        for partial in ["Pause music Spotify", "Pause music Spotify volume", "Pause music Spotify volume plus"] {
+            let p = spans(partial)
+            check(f.feed(partial,p,sequence(partial,p)).isEmpty, "incomplete next \(partial)")
+        }
+        check(f.feed(chain,c,seq) == [0..<2], "full typed next closes fixed")
+        var v = SpotifyCommandVolumePhrase()
+        v.audio(level:0.2,seconds:0.1,at:c.last!.end)
+        v.update(chain,at:30,timings:c,commandSequence:seq)
+        check(v.poll(at:30,prefixes:[volume]).map(\.range) == [2..<6],"fixed closes full typed amount")
+        check(z.feed(chain,c,seq).isEmpty, "chain tail waits")
+        check(z.feed(chain,c,seq,q:0.31,first:false) == [6..<8],"chain tail executes once")
+        check(f.feed(chain,c,seq,q:0.31,first:false).isEmpty && v.poll(at:31,prefixes:[volume]).isEmpty, "chain predecessor dedup")
+        for text in ["Pause music Spotify volume plus", "Pause music Spotify volume 999", "Pause music Open app", "Pause music Show chat", "Pause music you know Zoom in"] {
+            var f = Fixed(); let c = spans(text)
+            check(f.feed(text,c,sequence(text,c),q:1).isEmpty, "unsafe delimiter \(text)")
+        }
+        let pair = "Pause music Spotify volume plus ten"
+        var blocked = Fixed()
+        check(blocked.feed(pair,spans(pair),sequence(pair,spans(pair),deny:true)).isEmpty,"contested amount not delimiter")
+        var conflict = Fixed()
+        let tie = "Pause music Zoom in", tied = registry + [form(.playVideoPhrase,"Zoom in")]
+        check(conflict.feed(tie,spans(tie),sequence(tie,spans(tie),patterns:tied)).isEmpty,"conflicted tie not delimiter")
+        var repeated = Fixed()
+        let twice = "Pause music Pause music", twiceClock = spans(twice), twiceSeq = sequence(twice,twiceClock)
+        check(repeated.feed(twice,twiceClock,twiceSeq) == [0..<2],"adjacent equal owners")
+        let later = repeated.feed(twice,twiceClock,twiceSeq,q:0.31,first:false)
+        print("actual second poll",later,"physical clocks",twiceClock)
+        check(later == [2..<4],"exact later occurrence")
+        var counted = Fixed(zoom); let count = "Zoom in three Pause music"
+        check(counted.feed(count,spans(count),sequence(count,spans(count))) == [0..<2],"count belongs to scheduler")
+        for command in [named, speaker] {
+            let speech = "Pause music " + command.text, spans = spans(speech), seq = sequence(speech,spans)
+            var prev = Fixed(), dest = Fixed(command)
+            check(prev.feed(speech,spans,seq) == [0..<2], "complete destination delimits")
+            check(dest.feed(speech,spans,seq).isEmpty, "destination waits")
+            check(dest.feed(speech,spans,seq,q:0.31,first:false) == [2..<5], "destination releases")
+        }
+        var revised = SpotifyCommandVolumePhrase()
+        let plus = "Spotify volume plus ten", minus = "Spotify volume minus twenty"
+        for revision in [plus, minus] {
+            let r = spans(revision)
+            revised.audio(level:0.1,seconds:0.1,at:r.last!.end)
+            revised.update(revision, at:11, timings:r,commandSequence:sequence(revision,r))
+            check(revised.poll(at:11,prefixes:[volume]).isEmpty,"pending no revision effect")
+        }
+        revised.endUtterance()
+        revised.audio(level:0,seconds:0.31,at:spans(minus).last!.end+0.31)
+        let typed = revised.poll(at:12,prefixes:[volume])
+        print("actual single typed result",typed.map(\.value))
+        check(typed.count == 1 && typed.first?.range == 0..<4 && !typed[0].revised, "one final corrected amount")
+        check(revised.poll(at:13,prefixes:[volume]).isEmpty,"no duplicate after unchanged quiet")
+        let app = AppCandidate(id:"probe",names:["Fixture"],url:nil,pid:12)
+        for valid in [false,true] {
+            let speech = "Pause music Open app Fixture", t = spans(speech)
+            var appOwner = AppCommandDetector()
+            appOwner.audio(level:0.2,seconds:0.1,at:t.last!.end)
+            appOwner.update(speech,at:30,timings:t)
+            let candidates = appOwner.poll(switchPrefixes:[],openPrefixes:[open],immediateSwitchNames:["Fixture"])
+            let resolved = candidates.filter { AppCommandPlanner.decideRunning($0,running:valid ? [app] : []) == .activate(app) }.compactMap(\.wordRange)
+            var prev = Fixed()
+            check(candidates.count == 1 && resolved.count == (valid ? 1 : 0),"actual app owner and resolver")
+            check(prev.feed(speech,t,sequence(speech,t,extra:resolved)).count == (valid ? 1 : 0),"only resolved app may close")
+        }
+        let saved = try CustomScriptPhrases(entries:[.init(name:"probe",phrases:["Fixture action"],executable:"/never-run",arguments:nil,workingDirectory:nil)])
+        let raw = "Pause music Fixture action", tr = spans(raw)
+        let known = saved.textOccurrences(in: .init(raw))
+        check(known.map(\.wordRange) == [2..<4],"exact saved occurrence from registry")
+        var prev = Fixed()
+        check(prev.feed(raw,tr,sequence(raw,tr,extra:known.map(\.wordRange))) == [0..<2],"supplied exact saved occurrence")
+        var custom = TimedCustomSpeech()
+        let name = "Fixture action", t = spans(name)
+        let matches: (String)->Bool = { saved.command(for:$0) != nil }
+        custom.update(name,timings:t,matches:matches,registry:saved)
+        let first = custom.completed(through:t.last!.end,quietFinals:[.init(name)],matches:matches,registry:saved)
+        let second = custom.completed(through:t.last!.end+0.31,quietFinals:[],matches:matches,registry:saved)
+        print("actual saved final deliveries before/after threshold",first.count,second.count)
+        check(first.count == 1 && second.count == 0, "one-shot custom evidence, naive after-poll hold would lose it")
+        var title = ShowChatPhrase()
+        let namedChat = "Show chat Pause music", ts = spans(namedChat)
+        title.audio(level:0.2,seconds:0.1,at:ts.last!.end); title.update(namedChat,at:30,patterns:[chat],timings:ts)
+        check(title.poll(finalized:false,at:30,words:PhraseMatcher.words(namedChat)) == nil, "title requires genuine owner")
+        let requested = title.poll(finalized:true,at:31,words:PhraseMatcher.words(namedChat))
+        check(requested?.range == 0..<4 && title.poll(finalized:false,at:32,words:PhraseMatcher.words(namedChat)) == nil, "one-shot title poll")
+        var heldTitle = ShowChatPhrase()
+        heldTitle.audio(level:0.2,seconds:0.1,at:ts.last!.end)
+        heldTitle.update(namedChat,at:30,patterns:[chat],timings:ts)
+        check(heldTitle.poll(finalized:true,at:30,words:PhraseMatcher.words(namedChat),allows:{ _ in false }) == nil,
+              "ending hold happens before title occurrence is consumed")
+        check(heldTitle.poll(finalized:true,at:30.31,words:PhraseMatcher.words(namedChat),allows:{ $0.range == 0..<4 })?.range == 0..<4,
+              "original finalized title remains eligible after its ending")
+        check(heldTitle.poll(finalized:true,at:30.32,words:PhraseMatcher.words(namedChat)) == nil,
+              "held title still has one admitted occurrence")
+        let old = "Spotify", newer = "volume plus ten", r = spans(old), s = spans(newer)
+        var view = CommandRecognitionContext()
+        _ = view.update(old,timings:r,capturedAt:100,inputTime:r.last!.end)
+        let forms: [CommandRecognitionContext.Form] = [.init(words:PhraseMatcher.words(volume.text),takesArgument:true)]
+        let kept = view.boundary(rollover:true,quiet:nil,forms:forms)
+        let joined = view.update(newer,timings:s,capturedAt:100.1 + s.last!.end - s.first!.start,inputTime:s.last!.end)
+        check(kept && joined && view.text.lowercased().contains("spotify"), "physical continuation retained")
+        let ss = sequence(view.text,view.spans)
+        var v2 = SpotifyCommandVolumePhrase()
+        let decoded = view.commandTime(s.last!.end)
+        v2.audio(level:0.2,seconds:0.1,at:decoded)
+        v2.update(view.text,at:101,timings:view.spans,commandSequence:ss,occurrenceTimings:view.occurrenceTimings)
+        check(v2.poll(at:101,prefixes:[volume],freshWordsFrom:view.prefixCount).isEmpty, "split value holds after actual amount")
+        v2.audio(level:0,seconds:0.31,at:decoded+0.31)
+        let v2r = v2.poll(at:101.31,prefixes:[volume],freshWordsFrom:view.prefixCount)
+        check(v2r.count == 1 && v2r.first?.range == 0..<4, "split value offers exactly one completed occurrence")
+        let deadline = SpeechFrameFreshness.commandDeadline(frameDeadline:101.4,modelAge:2.0,finalizationPause:v2r.first?.finalizationWait ?? 0)
+        check((deadline ?? 200) < 101.31, "no stale deadline extension from timing")
+        var reset = Fixed()
+        _ = reset.feed(text,a,sequenceA)
+        reset.owner.reset()
+        reset.owner.audio(level:0,seconds:1,at:10)
+        check(!reset.owner.poll(at:10,phrase:pause.text,similar:false,patterns:[pause]), "capture reset clears pending")
+        let point:[Span] = a.map { ($0.word,$0.end,$0.end) }
+        let barrier = sequenceA.ending
+        check(barrier.decision(pause.endKey,range:1..<3,valueCountWords:nil,clock:.init(spans:point),logical:point,progress:10,quiet:3) == .pending, "synthetic timestamps no authority")
+        check(barrier.decision(pause.endKey,range:1..<3,valueCountWords:nil,clock:.init(spans:point,nativePoints:Set(point.indices)),logical:point,progress:1.61,quiet:0.31) == .quietTail, "native SDK point measured with quiet progress")
+        check(barrier.decision(pause.endKey,range:1..<3,valueCountWords:nil,clock:.init(spans:a),logical:a,progress:.nan,quiet:0.5) == .pending, "broken decoder progress")
+        check(barrier.decision(pause.endKey,range:1..<3,valueCountWords:nil,clock:.init(spans:a),logical:a,progress:10,quiet:0) == .pending, "ongoing acoustic activity holds delayed decoder")
+        let originalScope = FinalEndingProof.Scope(capture: UUID(),document: UUID(),owner: .custom(3),settings:55)
+        let clock = SpeechOccurrenceTimings(spans:t)
+        let evidence = FinalEndingProof(scope:originalScope,range:first[0].wordRange,clock:clock,deadline:10.7,now:10)
+        let policy = CommandEnding(enabled:["probe"],words:PhraseMatcher.words(name))
+        func decision(_ elapsed:Double) -> CommandEnding.Decision {
+            policy.decision("probe", range:first[0].wordRange, valueCountWords:nil,clock:clock,logical:t,progress:t.last!.end+elapsed,quiet:elapsed)
+        }
+        var hold = evidence
+        check(FinalEndingProof.consume(&hold,scope:originalScope,clock:clock,now:10.29,owns:true,decision:decision(0.29)) == nil && hold != nil,"custom final data only pending")
+        check(FinalEndingProof.consume(&hold,scope:originalScope,clock:clock,now:10.31,owns:true,decision:decision(0.31)) == first[0].wordRange && hold == nil,"original exact final proof releases once")
+        check(FinalEndingProof.consume(&hold,scope:originalScope,clock:clock,now:10.32,owns:true,decision:decision(0.32)) == nil,"same frame cannot consume twice")
+        for issue in ["capture","document","custom","configuration","expired","reply","correction","retimed","missing","wrongOwner"] {
+            var pending = evidence, newScope = originalScope, measured = clock, current = 10.31, owns = true
+            let outcome = decision(0.31)
+            switch issue {
+            case "capture": newScope.capture = UUID()
+            case "document": newScope.document = UUID()
+            case "custom": newScope.owner = .custom(4)
+            case "configuration": newScope.settings = 56
+            case "expired": current = 10.71
+            case "reply": owns = false
+            case "correction": measured.spans[1].word = "caption"
+            case "retimed": measured.spans[1].end += 0.001
+            case "missing": measured.spans.removeAll()
+            default: newScope.owner = .title
+            }
+            check(FinalEndingProof.consume(&pending,scope:newScope,clock:measured,now:current,owns:owns,decision:outcome) == nil && pending == nil,"retired final \(issue)")
+        }
+        var playbackFinal = evidence
+        check(FinalEndingProof.consume(&playbackFinal,scope:originalScope,clock:clock,now:10.31,owns:true,decision:.literal) == first[0].wordRange,
+              "fresh original final also accepts an actual playback exception")
+        let titleScope = FinalEndingProof.Scope(capture:UUID(),document:UUID(),owner:.title,settings:42)
+        var titleEvidence = FinalEndingProof(scope:titleScope,range:requested!.range,clock:.init(spans:ts),deadline:10.7,now:10)
+        let titleDecision = CommandEnding(enabled:[chat.endKey],words:PhraseMatcher.words(namedChat)).decision(chat.endKey,range:requested!.range,valueCountWords:nil,clock:.init(spans:ts),logical:ts,progress:ts.last!.end+0.31,quiet:0.31)
+        check(FinalEndingProof.consume(&titleEvidence,scope:titleScope,clock:.init(spans:ts),now:10.31,owns:true,decision:titleDecision) == requested?.range, "one-shot title holds whole protected range")
+        var real = Fixed(); let start = ProcessInfo.processInfo.systemUptime
+        check(real.feed(text,a,sequenceA).isEmpty, "real clock initial hold")
+        Thread.sleep(forTimeInterval:0.318)
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        check(real.feed(text,a,sequenceA,now:start+elapsed,first:false).isEmpty, "wall alone cannot authorize")
+        check(real.feed(text,a,sequenceA,q:elapsed,now:start+elapsed,first:false) == [1..<3], "real sampled threshold progress")
+        print("real elapsed",elapsed,"seconds synthesized decoder/quiet progress")
+        let suite = "HChat.CommandTimingTests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName:suite)!
+        defer {defaults.removePersistentDomain(forName:suite)}
+        var settings = CommandTimingSettings(defaults:defaults)
+        check(settings.loadValid && settings.mode(for:"first") == .inherited && settings.usesTiming("first"),"missing mode inherits the requested timed default without write")
+        check(defaults.persistentDomain(forName:suite) == nil,"constructor creates no preferences")
+        check(settings.set(.timed,for:"first") && settings.save(to:defaults),"explicit per-command timing saves")
+        settings=CommandTimingSettings(defaults:defaults)
+        check(settings.usesTiming("first",enabled:false) && !settings.usesTiming("second",enabled:false),"an explicit timing override remains separate from the global setting")
+        check(settings.set(.literal,for:"first") && settings.save(to:defaults),"explicit literal choice saves")
+        check(CommandTimingSettings(defaults:defaults).mode(for:"first") == .literal,"explicit literal stays distinct from inherited")
+        check(!settings.usesTiming("first") && settings.usesTiming("second"),"an immediate override changes only its owning command")
+        check(!settings.usesTiming("second",videoPlaying:true),"actual video playback bypasses inherited timing")
+        var playback = CommandTimingSettings(); playback.set(.timed,for:"first")
+        check(!playback.usesTiming("first",videoPlaying:true),"actual video playback also bypasses explicit timing")
+        defaults.set(["first":"timed","future":"future-version-value"],forKey:CommandTimingSettings.preferenceKey)
+        settings=CommandTimingSettings(defaults:defaults);settings.set(.literal,for:"second");settings.save(to:defaults)
+        check(settings.overrides["future"] == "future-version-value" && settings.usesTiming("first"),"other and future entries preserved")
+        settings.set(.inherited,for:"first");settings.save(to:defaults)
+        check(CommandTimingSettings(defaults:defaults).mode(for:"first") == .inherited && settings.overrides["first"] == nil,"inherit removes only selected override")
+        defaults.set(["first":7],forKey:CommandTimingSettings.preferenceKey)
+        settings=CommandTimingSettings(defaults:defaults)
+        check(!settings.loadValid && !settings.set(.timed,for:"first") && !settings.save(to:defaults),"malformed preference refuses rewrite")
+        check((defaults.dictionary(forKey:CommandTimingSettings.preferenceKey)?["first"] as? Int)==7,"invalid stored bytes preserved")
+        let playbackText = "discussion Pause music continues", playbackClock = spans(playbackText)
+        let playbackCandidate = CommandTimingCandidate(key: pause.endKey, range: 1..<3)
+        let scope = CommandPlaybackEvidence.Scope(capture: UUID(), group: UUID(), settings: 1)
+        var playbackEvidence = CommandPlaybackEvidence()
+        let reads = playbackEvidence.observe([playbackCandidate], scope: scope, words: PhraseMatcher.words(playbackText), clock: .init(spans: playbackClock), now: 1000)
+        check(reads.count == 1, "one complete occurrence requests one playback read")
+        check(playbackEvidence.observe([playbackCandidate], scope: scope, words: PhraseMatcher.words(playbackText), clock: .init(spans: playbackClock), now: 1100).isEmpty, "unchanged frames do not poll playback")
+        check(playbackEvidence.complete(reads[0], playing: true, now: 1100), "real positive is scoped to this original read")
+        var playbackEnding = sequence(playbackText,playbackClock,leading:true,start:0).ending
+        playbackEnding.playback = playbackEvidence
+        check(playbackEnding.decision(pause.endKey,range:1..<3,valueCountWords:nil,clock:.init(spans:playbackClock),logical:playbackClock,progress:playbackClock.last!.end,quiet:0,checkedAt:1100) == .literal, "playing video bypasses both gaps in continuing speech")
+        check(!playbackEnding.decision(pause.endKey,range:1..<3,valueCountWords:nil,clock:.init(spans:playbackClock),logical:playbackClock,progress:playbackClock.last!.end,quiet:0,checkedAt:3501).allows, "original playback proof expires without reanchoring")
+        let changedClock = playbackClock.map { ($0.word,$0.start+1,$0.end+1) }
+        check(!playbackEvidence.permits(pause.endKey,range:1..<3,words:PhraseMatcher.words(playbackText),clock:.init(spans:changedClock),now:1100), "another physical occurrence cannot borrow playback proof")
+        var unknown = CommandPlaybackEvidence()
+        let unknownRead = unknown.observe([playbackCandidate],scope:scope,words:PhraseMatcher.words(playbackText),clock:.init(spans:playbackClock),now:1000)[0]
+        check(!unknown.complete(unknownRead,playing:nil,now:1100) && !unknown.permits(pause.endKey,range:1..<3,words:PhraseMatcher.words(playbackText),clock:.init(spans:playbackClock),now:1100), "unknown playback grants no exception")
+        _ = playbackEvidence.observe([playbackCandidate],scope:.init(capture:UUID(),group:scope.group,settings:1),words:PhraseMatcher.words(playbackText),clock:.init(spans:playbackClock),now:1200)
+        check(!playbackEvidence.complete(reads[0],playing:true,now:1200), "capture replacement discards a pending browser result")
+        var longCapture = CommandPlaybackEvidence()
+        for index in 0..<70 {
+            let current = playbackClock.map { ($0.word,$0.start+Double(index),$0.end+Double(index)) }
+            let new = longCapture.observe([playbackCandidate],scope:scope,words:PhraseMatcher.words(playbackText),clock:.init(spans:current),now:1000+index)
+            check(new.count == 1, "a later measured window still gets its own read after \(index) candidates")
+        }
+        var beginningContext = CommandRecognitionContext()
+        let completeWords = "conversation Pause music", completeClock = spans(completeWords)
+        _ = beginningContext.update(completeWords,timings:completeClock,capturedAt:10,inputTime:2)
+        check(beginningContext.sentenceBeginnings == [0], "first measured physical beginning is known")
+        _ = beginningContext.genuineFinals([.init(completeWords,wordRange:0..<3)])
+        check(beginningContext.sentenceBeginnings == [0], "finalization preserves the original physical beginning while its tail settles")
+        _ = beginningContext.update("Pause music",timings:Array(completeClock.dropFirst()),capturedAt:10,inputTime:2)
+        check(beginningContext.sentenceBeginnings.isEmpty, "ASR deleting earlier conversation cannot manufacture a new beginning")
+        print("checks",tests,"failures",failures)
+        if failures != 0 { exit(1) }
+    }
+}

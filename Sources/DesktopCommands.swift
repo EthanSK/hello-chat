@@ -166,6 +166,13 @@ struct DesktopCommandResult: Equatable {
     }
 
     // Ethan's app cue belongs to the resolved target's attempt, never to a common Open/Show prefix.
+    func hasKnownTarget(_ candidate: AppCommandCandidate, spellings: AppNameSpellings) -> Bool {
+        switch AppCommandPlanner.decide(candidate, running: environment.running(), installed: catalog?.apps ?? [], spellings: spellings) {
+        case .activate, .open: return true
+        case .ignore, .failure: return false
+        }
+    }
+
     // `willAttempt` admits that exact target after resolution and preflight; it may start the one
     // spoken root and cue. `attempted` records the real native invocation even if macOS rejects it.
     // `dispatched` still means accepted submission, before front-app confirmation. Unknown,

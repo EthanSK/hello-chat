@@ -27,12 +27,57 @@ struct CommandSettingsHost: ViewModifier {
                         saveEnabled: { model.setCommandEnabled($0, command: .speakerOutput) },
                         initialPlurals: model.commandPlurals.isEnabled(.speakerOutput),
                         savePlurals: { model.setCommandPlurals($0, command: .speakerOutput) },
+                        initialTiming: model.commandTiming.mode(for: HomeCommand.speakerOutput.id),
+                        timingEnabled: model.commandTimingEnabled,
+                        timingValid: model.commandTiming.loadValid,
+                        saveTiming: { model.setCommandTimingMode($0, key: HomeCommand.speakerOutput.id) },
                         preview: model.previewSound, save: model.saveSpeakerOutputSettings)
                 } else {
                     CommandPhrasesView(model: model, slots: request.command.slots)
                 }
             }
             .onDisappear { model.closeCommandSettings(from: origin) }
+    }
+}
+
+// Reuses the command gear's existing saved/draft binding. Recognition reads GateModel's
+// one settings owner; this view does not keep a second preference. — GPT-6.1 Sol
+struct CommandTimingPicker: View {
+    @Binding var mode: CommandTimingSettings.Mode
+    let homeEnabled: Bool
+    var isValid = true
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Picker(selection: $mode) {
+                Text("Use Home setting (\(homeEnabled ? "On" : "Off"))").tag(CommandTimingSettings.Mode.inherited)
+                Text("On").tag(CommandTimingSettings.Mode.timed)
+                Text("Off").tag(CommandTimingSettings.Mode.literal)
+            } label: {
+                HStack(spacing: 6) {
+                    Text(CommandTimingCopy.title)
+                    CommandInfoButton(title: CommandTimingCopy.title, detail: CommandTimingCopy.detail)
+                }
+            }
+            .accessibilityIdentifier("commandTimingMode")
+            .help(CommandTimingCopy.title)
+            .disabled(!isValid)
+            if !isValid {
+                Text(CommandTimingCopy.loadFailure).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+// Ethan explicitly allowed an information sign. Reuse CommandInfoButton's existing
+// About-title hover help; the explanation lives in its popover, not a new authored tooltip.
+// — GPT-6.1 Sol
+enum CommandTimingCopy {
+    static let title = "Sentence timing"
+    static let loadFailure = "Command timing settings couldn’t be read. Saved choices have been kept."
+    static var detail: String {
+        let gap = CommandEnding.threshold.formatted(.number.precision(.fractionLength(1)))
+        return "Use \(gap)-second speech gaps before and after a complete command and its volume, duration or name. Chained commands need no gap between them; only the last needs an ending gap.\n\nNeither gap is needed while Agent Flow Bridge confirms a video is playing. If playback can’t be read, keep the normal gaps. Each command’s gear can follow the Home setting or choose On or Off."
     }
 }
 

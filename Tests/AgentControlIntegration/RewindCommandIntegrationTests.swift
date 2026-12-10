@@ -24,6 +24,9 @@ import XCTest
               path == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: path).resolvingSymlinksInPath().path,
               FileManager.default.fileExists(atPath: path + "/control-fixture-owner") else { throw XCTSkip("Needs isolated app profile") }
+        // Preserve this fixture’s literal admission checks; timing has paired owner tests.
+        UserDefaults.standard.set(false, forKey: CommandTimingSettings.enabledPreferenceKey)
+        UserDefaults.standard.removeObject(forKey: CommandTimingSettings.preferenceKey)
     }
     func testSpokenAmountReachesOneActualBridgeRequestWithoutChangingSavedDefault() async throws {
         try isolated()

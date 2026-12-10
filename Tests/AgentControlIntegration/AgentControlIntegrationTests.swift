@@ -5,6 +5,39 @@ import XCTest
 @testable import HelloChat
 
 final class AgentControlIntegrationTests: XCTestCase {
+    @MainActor func testSentenceTimingUsesOneRevisionGuardedSettingsOwner() async throws {
+        try requireIsolatedHome()
+        UserDefaults.standard.removeObject(forKey: CommandTimingSettings.enabledPreferenceKey)
+        UserDefaults.standard.removeObject(forKey: CommandTimingSettings.preferenceKey)
+        let model = GateModel(enableSpotifyControl: false)
+        let controller = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
+        func perform(_ operation: String, _ arguments: [String: Any] = [:]) async throws -> HControlOutcome {
+            try await controller.handle(HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
+                "expiresAt": Date().timeIntervalSince1970 + 20, "operation": operation, "arguments": arguments])))
+        }
+        XCTAssertTrue(model.commandTimingEnabled, "An unset preference uses the requested default-on timing")
+        let before = try await perform("settings.read")
+        let revision = try XCTUnwrap((before.result as? [String: Any])?["revision"] as? String)
+        let key = PhraseSlot.pauseMusicPhrase.rawValue
+        let saved = try await perform("settings.commandTiming", ["command": key, "mode": "literal", "revision": revision])
+        XCTAssertEqual(saved.state, .confirmed)
+        XCTAssertEqual(model.commandTiming.mode(for: key), .literal)
+        XCTAssertEqual(UserDefaults.standard.dictionary(forKey: CommandTimingSettings.preferenceKey)?[key] as? String, "literal")
+        do { _ = try await perform("settings.commandTiming", ["command": key, "mode": "timed", "revision": revision]); XCTFail("Stale settings overwrote a saved command choice") }
+        catch HControlFailure.conflict {}
+        let next = try XCTUnwrap((saved.result as? [String: Any])?["revision"] as? String)
+        do { _ = try await perform("settings.commandTiming", ["command": "unknown", "mode": "timed", "revision": next]); XCTFail("Unknown command accepted") }
+        catch HControlFailure.invalid {}
+        let disabled = try await perform("settings.commandTimingEnabled", ["value": false, "revision": next])
+        XCTAssertEqual(disabled.state, .confirmed)
+        XCTAssertFalse(model.commandTimingEnabled)
+        XCTAssertEqual(model.commandTiming.mode(for: key), .literal, "The Home choice does not overwrite per-command overrides")
+        let reloaded = GateModel(enableSpotifyControl: false)
+        XCTAssertFalse(reloaded.commandTimingEnabled)
+        XCTAssertEqual(reloaded.commandTiming.mode(for: key), .literal)
+        await model.notificationReplies.shutdown()
+        await reloaded.notificationReplies.shutdown()
+    }
     @MainActor func testNewVolumeAndDesktopOperationsRefuseInvalidInputBeforeEffects() async throws {
         try requireIsolatedHome()
         let model = GateModel(enableSpotifyControl: false)

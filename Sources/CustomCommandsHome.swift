@@ -83,6 +83,12 @@ struct CustomCommandsSection: View {
             CustomCommandEditor(command: draft.command, otherOwners: draft.otherOwners,
                 previewSound: model.previewSound,
                 previewCustom: model.previewCustomSound,
+                timing: draft.command.flatMap(model.customTimingKey).map { model.commandTiming.mode(for: $0) } ?? .inherited,
+                timingEnabled: model.commandTimingEnabled,
+                timingValid: model.commandTiming.loadValid,
+                saveTiming: { command, mode in
+                    if let key = model.customTimingKey(command) { model.setCommandTimingMode(mode, key: key) }
+                },
                 save: { try model.saveCustomCommand($0, at: draft.index, replacing: draft.commands) },
                 saveWithSound: { try model.saveCustomCommand($0, at: draft.index, replacing: draft.commands, sound: $1) },
                 delete: remove)
@@ -145,6 +151,10 @@ struct CustomCommandEditor: View {
     @State private var confirmingRemove = false
     @State private var soundDraft: FeedbackSounds.CustomSoundDraft
     @State private var soundPreview: Task<Void, Never>?
+    @State private var timingDraft: CommandTimingSettings.Mode
+    private let timingEnabled: Bool
+    private let timingValid: Bool
+    private let saveTiming: ((CustomScriptPhrases.Command, CommandTimingSettings.Mode) -> Void)?
     private enum ImportTarget { case script, folder }
 
     private let title: String
@@ -161,12 +171,18 @@ struct CustomCommandEditor: View {
          searchPath: String = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin",
          soundDefaults: UserDefaults = .standard, previewSound: ((FeedbackSounds.Cue) -> Void)? = nil,
          previewCustom: ((CustomCommandSound.Identity) -> Task<Void, Never>)? = nil,
+         timing: CommandTimingSettings.Mode = .inherited, timingEnabled: Bool = CommandTimingSettings.defaultEnabled,
+         timingValid: Bool = true,
+         saveTiming: ((CustomScriptPhrases.Command, CommandTimingSettings.Mode) -> Void)? = nil,
          save: @escaping (CustomScriptPhrases.Command) throws -> Void,
          saveWithSound: ((CustomScriptPhrases.Command, FeedbackSounds.CustomSoundEdit?) throws -> Void)? = nil,
          delete: (() throws -> Void)? = nil) {
         title = command?.name ?? "Add Custom Command"
         let initial = CustomCommandDraft(command)
         _draft = State(initialValue: initial)
+        _timingDraft = State(initialValue: timing)
+        self.timingEnabled = timingEnabled; self.saveTiming = saveTiming
+        self.timingValid = timingValid
         _soundDraft = State(initialValue: FeedbackSounds.CustomSoundDraft(identity: initial.command.soundIdentity, defaults: soundDefaults))
         self.soundDefaults = soundDefaults; self.previewSound = previewSound; self.previewCustom = previewCustom
         self.saveWithSound = saveWithSound
@@ -226,6 +242,9 @@ struct CustomCommandEditor: View {
                     Text("Shown on Home. Leave empty to use the main phrase.").font(.caption).foregroundStyle(.secondary)
                 }
                 scriptSection
+                if saveTiming != nil {
+                    Section { CommandTimingPicker(mode: $timingDraft, homeEnabled: timingEnabled, isValid: timingValid) }
+                }
                 argumentSection
                 Section {
                     HStack {
@@ -406,6 +425,7 @@ struct CustomCommandEditor: View {
             } else {
                 try soundDraft.save(command: command, defaults: soundDefaults, using: save)
             }
+            saveTiming?(command, timingDraft)
             dismiss()
         } catch {
             self.error = error.localizedDescription

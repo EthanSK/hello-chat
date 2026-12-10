@@ -7,6 +7,21 @@ import XCTest
 #if DEBUG
 
 @MainActor final class CommandAdmissionIntegrationTests: XCTestCase {
+    private final class PlaybackRead: VideoBridgeTransport {
+        var onReply: (@MainActor (VideoBridgeReply) -> Void)?
+        var reads: [(String, Int)] = []
+        func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?) {
+            XCTAssertEqual(action, "playbackStatus", "No player command in a playback-state fixture")
+            XCTAssertNil(seconds); XCTAssertNil(volumePercent)
+            reads.append((requestId, issuedAt))
+        }
+        @MainActor func reply(_ playing: Bool?, capabilities: [String] = ["videoPlaybackStateV1", "hostVideoPlaybackStateV1", "relayVideoPlaybackStateV1"]) {
+            guard let read = reads.last else { return XCTFail("No playback read") }
+            onReply?(.init(requestId: read.0, action: "playbackStatus", state: "done", changed: false,
+                protocolVersion: 1, capabilities: capabilities, playing: playing, paused: playing.map(!),
+                confirmed: playing != nil, observedAt: read.1))
+        }
+    }
     private final class Player: FeedbackPlayback {
         var currentTime = 0.0
         var volume: Float = 0
@@ -70,15 +85,20 @@ import XCTest
         var switchAfterZoom = false
         var homeShows = 0
         var events: [String] = []
+        let playback = PlaybackRead()
     }
     private func model(_ effects: Effects, allowAudio: Bool = false, repetitions: RepeatedCommands? = nil,
-                       journal: SpokenCommandJournal? = nil) throws -> GateModel {
+                       journal: SpokenCommandJournal? = nil, timing: Bool = false) throws -> GateModel {
         guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
               home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
               FileManager.default.fileExists(atPath: home + "/control-fixture-owner") else { throw XCTSkip("Needs isolated app profile") }
         UserDefaults.standard.set(true, forKey: "soundEffects")
         UserDefaults.standard.set(0.4, forKey: "soundEffectsVolume")
+        // These older witnesses exercise the still-supported literal choice. The paired timing
+        // methods below explicitly enable the new default policy through the real owner.
+        UserDefaults.standard.set(timing, forKey: CommandTimingSettings.enabledPreferenceKey)
+        UserDefaults.standard.removeObject(forKey: CommandTimingSettings.preferenceKey)
         UserDefaults.standard.removeObject(forKey: "disabledCommands")
         let feedback = FeedbackSounds(locate: { URL(fileURLWithPath: "/fixture/" + $0.rawValue) },
             createPlayer: { url in Player { effects.cues.append(url.lastPathComponent) } },
@@ -132,7 +152,8 @@ import XCTest
             schedule: { _, action in effects.zoomTimers.append(action); return {} },
             frontmost: { effects.hasTarget ? effects.zoomPID : nil },
             proof: { pid in effects.chrome && pid == effects.zoomPID ? TabZoomProof(pid: pid, launchedAt: 1, counters: [0, 0, 0, 0]) : nil })
-        let model = GateModel(enableSpotifyControl: false, voice: native, feedback: feedback, repetitions: repetitions, owners: owners)
+        let video = VideoBridge(transport: effects.playback, schedule: { _, _ in {} })
+        let model = GateModel(enableSpotifyControl: false, voice: native, videoBridge: video, feedback: feedback, repetitions: repetitions, owners: owners)
         model.openHome = { effects.homeShows += 1; effects.events.append("Home") }
         model.bringHomeForward = false
         model.historyNavigation.session = { .interactive }; model.historyNavigation.trusted = { true }
@@ -142,6 +163,125 @@ import XCTest
             effects.buttons.append(button); effects.events.append(button == 3 ? "Back" : "Forward")
         }
         return model
+    }
+    func testSentenceTimingWaitsForBothGapsAndRunsOneOccurrence() async throws {
+        let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
+        let spans: [SpeechOccurrenceTimings.Span] = [("pause",1,1.1),("music",1.1,1.2)]
+        XCTAssertTrue(model.commandFixtureFrame("Pause music", reset: true, timings: spans, capturedAt: now,
+            inputAudioTime: 1.2, liveDeadline: now + 3))
+        XCTAssertEqual(effects.mediaPairs, 0); XCTAssertEqual(effects.playback.reads.count, 1)
+        effects.playback.reply(false)
+        model.commandFixtureQuiet(seconds: 0.299, capturedAt: now, inputTime: 1.499, deadline: now + 3)
+        XCTAssertEqual(effects.mediaPairs, 0, "299ms is not the ending")
+        model.commandFixtureQuiet(seconds: 0.001, capturedAt: now, inputTime: 1.5, deadline: now + 3)
+        XCTAssertEqual(effects.mediaPairs, 1, "The real quiet/input clock reaches 300ms")
+        model.commandFixtureQuiet(seconds: 0.5, capturedAt: now, inputTime: 2, deadline: now + 3)
+        XCTAssertEqual(effects.mediaPairs, 1)
+        await model.notificationReplies.shutdown()
+    }
+    func testSentenceTimingRejectsContinuingSpeechOnEitherSide() async throws {
+        for text in ["ordinary Pause music", "Pause music ordinary"] {
+            let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
+            let spans = PhraseMatcher.words(text).enumerated().map { (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1) }
+            XCTAssertTrue(model.commandFixtureFrame(text, reset: true, timings: spans, capturedAt: now, inputAudioTime: 1.3, liveDeadline: now + 3))
+            effects.playback.reply(false)
+            model.commandFixtureQuiet(seconds: 0.5, capturedAt: now, inputTime: 1.8, deadline: now + 3)
+            XCTAssertEqual(effects.mediaPairs, 0, text)
+            await model.notificationReplies.shutdown()
+        }
+    }
+    func testPlayingVideoBypassesBothGapsOnlyOnARealListenerFrame() async throws {
+        let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
+        let text = "ordinary Pause music continuing"
+        let spans = PhraseMatcher.words(text).enumerated().map { (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1) }
+        XCTAssertTrue(model.commandFixtureFrame(text, reset: true, timings: spans, capturedAt: now, inputAudioTime: 1.4, liveDeadline: now + 3))
+        effects.playback.reply(true)
+        XCTAssertEqual(effects.mediaPairs, 0, "A browser reply cannot manufacture a speech frame")
+        XCTAssertTrue(model.commandFixtureFrame(text, timings: spans, capturedAt: now, inputAudioTime: 1.4, liveDeadline: now + 3))
+        XCTAssertEqual(effects.mediaPairs, 1)
+        XCTAssertEqual(effects.playback.reads.count, 1, "Unchanged ASR frames do not poll")
+        await model.notificationReplies.shutdown()
+    }
+    func testIncompletePlaybackContractDoesNotBypassSentenceTiming() async throws {
+        let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
+        let text = "ordinary Pause music continuing"
+        let spans = PhraseMatcher.words(text).enumerated().map { (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1) }
+        XCTAssertTrue(model.commandFixtureFrame(text, reset: true, timings: spans, capturedAt: now, inputAudioTime: 1.4, liveDeadline: now + 3))
+        effects.playback.reply(true, capabilities: ["videoPlaybackStateV1", "relayVideoPlaybackStateV1"])
+        XCTAssertTrue(model.commandFixtureFrame(text, timings: spans, capturedAt: now, inputAudioTime: 1.4, liveDeadline: now + 3))
+        XCTAssertEqual(effects.mediaPairs, 0)
+        await model.notificationReplies.shutdown()
+    }
+    func testSentenceTimingFinalCustomRetainsOnlyItsOriginalProof() async throws {
+        for mode in ["quiet", "playing", "expired"] {
+            let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
+            model.soundEffects = false
+            _ = model.armCommandFixtureIsolation()
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            let command = CustomScriptPhrases.Command(name: "Fixture lamp", phrases: ["Fixture lamp"],
+                executable: "/fixture/never-run", arguments: [], workingDirectory: nil)
+            try FileManager.default.createDirectory(at: CustomScriptPhrases.file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode([command]).write(to: CustomScriptPhrases.file)
+            model.loadCustomScriptPhrases()
+            let spans: [SpeechOccurrenceTimings.Span] = [("fixture",1,1.1),("lamp",1.1,1.2)]
+            XCTAssertTrue(model.commandFixtureFrame("Fixture lamp", reset: true, timings: spans, finalized: true,
+                capturedAt: now, inputAudioTime: 1.2, liveDeadline: now + (mode == "expired" ? 0.25 : 3),
+                completedCustom: [.init("Fixture lamp", wordRange: 0..<2)], genuineFinalCount: 1))
+            XCTAssertTrue(runs.isEmpty)
+            effects.playback.reply(mode == "playing")
+            XCTAssertTrue(runs.isEmpty, "A browser read alone never runs a saved script")
+            if mode == "expired" { try await Task.sleep(for: .milliseconds(300)) }
+            model.commandFixtureQuiet(seconds: 0.3, capturedAt: now, inputTime: 1.5, deadline: now + 3)
+            let expected = mode == "expired" ? [] : ["customScript"]
+            XCTAssertEqual(runs, expected, "A later quiet frame cannot renew an expired original final")
+            model.commandFixtureQuiet(seconds: 0.3, capturedAt: now, inputTime: 1.8, deadline: now + 3)
+            XCTAssertEqual(runs, expected, "The original completion is consumed once")
+            await model.notificationReplies.shutdown()
+            try FileManager.default.removeItem(at: CustomScriptPhrases.file)
+        }
+    }
+    func testSentenceTimingProtectsWholeFinalChatTitleUntilTheBoundary() async throws {
+        let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
+        model.soundEffects = false
+        _ = model.armCommandFixtureIsolation()
+        var runs: [String] = []
+        XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+        let text = "Show chat pause music notes"
+        let spans = PhraseMatcher.words(text).enumerated().map { (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1) }
+        XCTAssertTrue(model.commandFixtureFrame(text, reset: true, timings: spans, finalized: true,
+            capturedAt: now, inputAudioTime: 1.5, liveDeadline: now + 3))
+        XCTAssertTrue(runs.isEmpty)
+        XCTAssertEqual(effects.mediaPairs, 0, "Command-shaped title words remain title data")
+        effects.playback.reply(false)
+        model.commandFixtureQuiet(seconds: 0.3, capturedAt: now, inputTime: 1.8, deadline: now + 3)
+        XCTAssertEqual(runs, [PhraseSlot.showChatPhrase.rawValue])
+        XCTAssertEqual(effects.mediaPairs, 0)
+        await model.notificationReplies.shutdown()
+    }
+    func testSentenceTimingChainedCommandsShareOneBeginning() async throws {
+        let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
+        let text = "Pause music play music"
+        let spans = PhraseMatcher.words(text).enumerated().map { (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1) }
+        XCTAssertTrue(model.commandFixtureFrame(text, reset: true, timings: spans, capturedAt: now,
+            inputAudioTime: 1.4, liveDeadline: now + 3))
+        XCTAssertEqual(effects.mediaPairs, 1, "The next complete command settles its predecessor without silence")
+        effects.playback.reply(false)
+        model.commandFixtureQuiet(seconds: 0.3, capturedAt: now, inputTime: 1.7, deadline: now + 3)
+        XCTAssertEqual(effects.mediaPairs, 2, "Only the chain tail needs an ending gap")
+        await model.notificationReplies.shutdown()
+    }
+    func testSentenceTimingPerCommandOverrideRetainsLiteralChoice() async throws {
+        let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
+        model.setCommandTimingMode(.literal, key: PhraseSlot.pauseMusicPhrase.rawValue)
+        let text = "ordinary Pause music continuing"
+        let spans = PhraseMatcher.words(text).enumerated().map { (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1) }
+        XCTAssertTrue(model.commandFixtureFrame(text, reset: true, timings: spans, capturedAt: now,
+            inputAudioTime: 1.4, liveDeadline: now + 3))
+        XCTAssertEqual(effects.mediaPairs, 1)
+        XCTAssertEqual(effects.playback.reads.count, 0)
+        XCTAssertEqual(model.commandTiming.mode(for: PhraseSlot.pauseMusicPhrase.rawValue), .literal)
+        await model.notificationReplies.shutdown()
     }
     // A partial recognizer result can append a count AND revise the same timed
     // phrase into a quotation. Exercise real admission, using only the fixture sink.

@@ -1028,8 +1028,11 @@ extension GateModel {
             && (!finalizedCustomUtterance || runningSpeechModel.usesTimedCommandGrouping || commandContext.hasNativeQuietCompletion)
         let finalizationPause = waitedForModel || waitedAfterRollover ? SpeechOnset.pauseSeconds
             : min(max(0, max(measuredFinalizationWait, acceptedFinalizationWait(action, range: range))), SpeechOnset.pauseSeconds)
-        let dispatchBefore = SpeechFrameFreshness.commandDeadline(frameDeadline: listener.liveFrameDeadline,
+        var dispatchBefore = SpeechFrameFreshness.commandDeadline(frameDeadline: listener.liveFrameDeadline,
             modelAge: age, finalizationPause: finalizationPause)
+        if let original = finalTimingDeadline(action, range: range), let current = dispatchBefore {
+            dispatchBefore = min(current, original)
+        }
         let expired = dispatchBefore.map({ Diagnostics.now <= $0 }) == false
         if expired {
             Diagnostics.shared.record("command.admission.expired", numbers: ["model_age_ms": age * 1000,
@@ -1675,6 +1678,106 @@ extension GateModel {
     // Each command's default-on Plurals choice (Ethan, 4 December 2026). The derived spellings
     // are rebuilt through the same path as a phrase edit; nothing else is saved. — Claude Opus 5.5
     @Published private(set) var commandPlurals = CommandPlurals.load()
+    @Published var commandTimingEnabled = UserDefaults.standard.object(forKey: CommandTimingSettings.enabledPreferenceKey) as? Bool ?? CommandTimingSettings.defaultEnabled {
+        didSet {
+            UserDefaults.standard.set(commandTimingEnabled, forKey: CommandTimingSettings.enabledPreferenceKey)
+            updatePhrases()
+        }
+    }
+    @Published private(set) var commandTiming = CommandTimingSettings(defaults: .standard)
+    private var timingConfigurationGeneration: UInt64 = 0
+    private var commandPlayback = CommandPlaybackEvidence()
+    private struct PendingTimedCustom {
+        let utterance: CustomCommandUtterance
+        let proof: FinalEndingProof
+    }
+    private var pendingTimedCustoms: [PendingTimedCustom] = []
+    private var titleEndingProof: FinalEndingProof?
+    private var inputEndingProof: FinalEndingProof?
+    private struct PendingTimedEnd {
+        let utterance: CustomCommandUtterance
+        let call: String
+        let proof: FinalEndingProof
+    }
+    private var pendingTimedEnds: [PendingTimedEnd] = []
+    // Settling a final keeps its first frame's deadline at the eventual reservation.
+    // This is timing evidence only; it never stores an executable action. — GPT-6.1 Sol
+    private var settledTimingFinals: [FinalEndingProof] = []
+    private func retainSettledTimingFinal(_ proof: FinalEndingProof) {
+        settledTimingFinals.removeAll { $0.deadline < Diagnostics.now || ($0.scope == proof.scope && $0.range == proof.range) }
+        settledTimingFinals.append(proof)
+        if settledTimingFinals.count > 64 { settledTimingFinals.removeFirst(settledTimingFinals.count - 64) }
+    }
+    private func finalTimingDeadline(_ action: String, range: Range<Int>) -> Double? {
+        let clock = commandContext.occurrenceTimings
+        return settledTimingFinals.filter { proof in
+            guard proof.scope.capture == listener.commandCaptureGeneration,
+                  proof.scope.document == commandContext.customGroup,
+                  proof.scope.settings == timingConfigurationGeneration, proof.range == range,
+                  let current = clock.audioRange(in: range), let original = proof.audioIdentity,
+                  SpeechOccurrenceTimings.overlaps(original, current) else { return false }
+            switch proof.scope.owner {
+            case .custom(let generation): return action == "customScript" && generation == customGeneration
+            case .title: return action == PhraseSlot.showChatPhrase.rawValue
+            case .bareInput: return action == PhraseSlot.switchInputPhrase.rawValue
+            case .finalEnd: return action == PhraseSlot.sleepPhrase.rawValue
+            }
+        }.map(\.deadline).min()
+    }
+    private var timedCommandKeys: Set<String> {
+        var keys = Set(HomeCommand.all.map(\.id))
+        for command in customCommands ?? [] { if let key = customTimingKey(command) { keys.insert(key) } }
+        return keys.filter { commandTiming.usesTiming($0, enabled: commandTimingEnabled) }
+    }
+    private func commandBoundaryAllows(_ key: String, range: Range<Int>) -> Bool {
+        guard timedCommandKeys.contains(key) else { return true }
+        guard let ending = commandContext.sequence?.ending else { return false }
+        return ending.decision(key, range: range, valueCountWords: nil, clock: commandContext.occurrenceTimings,
+            logical: commandContext.spans, progress: commandContext.commandTime(latestAudioTime), quiet: standaloneWake.quietSeconds).allows
+    }
+    private func finalTimingScope(_ owner: FinalEndingProof.Owner) -> FinalEndingProof.Scope {
+        .init(capture: listener.commandCaptureGeneration, document: commandContext.customGroup,
+              owner: owner, settings: timingConfigurationGeneration)
+    }
+    private func finalTimingAllows(_ key: String, range: Range<Int>, owner: FinalEndingProof.Owner,
+                                   proof: inout FinalEndingProof?) -> Bool {
+        guard timedCommandKeys.contains(key) else { return true }
+        guard let ending = commandContext.sequence?.ending else { return false }
+        let clock = commandContext.occurrenceTimings
+        let scope = finalTimingScope(owner)
+        if let previous = proof {
+            if previous.scope != scope { proof = nil }
+            else if commandContext.sentenceBeginnings.contains(range.lowerBound),
+                    let current = clock.audioRange(in: range), let original = previous.audioIdentity,
+                    !SpeechOccurrenceTimings.overlaps(original, current) { proof = nil }
+        }
+        let decision = ending.decision(key, range: range, valueCountWords: nil, clock: clock,
+            logical: commandContext.spans, progress: commandContext.commandTime(latestAudioTime), quiet: standaloneWake.quietSeconds)
+        if let saved = proof {
+            var check: FinalEndingProof? = saved
+            let ready = FinalEndingProof.consume(&check, scope: scope, clock: clock,
+                now: Diagnostics.now, owns: saved.range == range, decision: decision) != nil
+            if ready { retainSettledTimingFinal(saved) }
+            return ready
+        }
+        if decision.allows { return true }
+        if let deadline = listener.liveFrameDeadline {
+            proof = FinalEndingProof(scope: scope, range: range, clock: clock,
+                deadline: deadline, now: Diagnostics.now)
+        }
+        return false
+    }
+    func setCommandTimingMode(_ mode: CommandTimingSettings.Mode, key: String) {
+        guard commandTiming.mode(for: key) != mode, commandTiming.set(mode, for: key) else { return }
+        commandTiming.save(to: .standard)
+        updatePhrases()
+    }
+    var commandTimingKeys: [String] {
+        HomeCommand.all.map(\.id) + (customCommands ?? []).compactMap(customTimingKey)
+    }
+    func customTimingKey(_ command: CustomScriptPhrases.Command) -> String? {
+        (try? command.soundIdentity.key()).map { "custom:" + $0 }
+    }
     func setCommandPlurals(_ value: Bool, command: HomeCommand) {
         guard CommandPlurals.applies(to: command), commandPlurals.isEnabled(command) != value else { return }
         commandPlurals.setEnabled(value, for: command)
@@ -3656,6 +3759,7 @@ extension GateModel {
     }
     // App commands run one after another in spoken order; each heard occurrence acts once.
     private func pollAppCommands(_ detector: inout AppCommandDetector,
+                                 applyTiming: Bool = false,
                                  onDecision: ((AppCommandKind, String, AppCommandDetector.Evidence) -> Void)? = nil) -> [AppCommandCandidate] {
         detector.poll(switchPrefixes: patterns(for: .switchAppPhrase), openPrefixes: patterns(for: .openAppPhrase),
             reserved: patterns(for: .showVoicePhrase) + patterns(for: .showTranscriptionPhrase) + patterns(for: .switchInputPhrase)
@@ -3670,12 +3774,14 @@ extension GateModel {
                 let releasedChat = !hadChatPrefix && self.showChatDetector.protectsCommands
                 self.checkStandaloneWake(utteranceEnded: releasedChat && self.commandContext.finalized)
             },
-            nameLookupPending: desktopCommands.nameLookupPending, onDecision: onDecision)
+            nameLookupPending: desktopCommands.nameLookupPending, onDecision: onDecision,
+            timingControlsSettling: patterns(for: .openAppPhrase).contains(where: { timedCommandKeys.contains($0.endKey) }),
+            allows: { [self] kind, range in !applyTiming || commandBoundaryAllows(HomeCommand.containing(kind.slot)?.id ?? kind.slot.rawValue, range: range) })
     }
     // Formerly checkAppCommands, which also started them. R9: the frame queue starts each candidate
     // at its own word position (checkStandaloneWake); the quitting check moved there. — Claude Opus 5.5
     private func pollAppCommandCandidates() -> [AppCommandCandidate] {
-        return pollAppCommands(&appCommandDetector) { command, decision, evidence in
+        return pollAppCommands(&appCommandDetector, applyTiming: true) { command, decision, evidence in
             // Counts and timing only, never words: separates a missed pause from discussion.
             var numbers = ["left_words": Double(evidence.leftWords), "name_words": Double(evidence.nameWords)]
             if let gap = evidence.gapBefore { numbers["gap_before_s"] = gap }
@@ -4241,6 +4347,16 @@ extension GateModel {
               !commandContext.claimedByCustom(in: utterance.wordRange),
               customScriptAdmissible(utterance, command: command),
               let target = try? command.soundIdentity.key() else { return }
+        if let key = customTimingKey(command), !commandBoundaryAllows(key, range: utterance.wordRange) {
+            if !pendingTimedCustoms.contains(where: { $0.utterance.wordRange == utterance.wordRange && $0.utterance.text == utterance.text }),
+               pendingTimedCustoms.count < 64, let deadline = listener.liveFrameDeadline,
+               let proof = FinalEndingProof(scope: finalTimingScope(.custom(customGeneration)), range: utterance.wordRange,
+                    clock: commandContext.occurrenceTimings, deadline: deadline, now: Diagnostics.now) {
+                pendingTimedCustoms.append(.init(utterance: utterance, proof: proof))
+                updateCommandOwners()
+            }
+            return
+        }
         highlightCustomCommand(utterance)
         // Ethan's rapid Full→Tall request must not disappear behind the first script. Use
         // the existing receipt/scheduler, with one custom-process group and action-time
@@ -4358,6 +4474,12 @@ extension GateModel {
         appCommandDetector.reset()
     }
     private func updatePhrases(cancelPendingApps: Bool = true) {
+        timingConfigurationGeneration &+= 1
+        commandPlayback = CommandPlaybackEvidence()
+        pendingTimedCustoms.removeAll()
+        titleEndingProof = nil; inputEndingProof = nil
+        pendingTimedEnds.removeAll()
+        settledTimingFinals.removeAll()
         cancelShowChat()
         cancelAgentFlowRecording()
         rebuildPhraseConfiguration()
@@ -5346,8 +5468,10 @@ extension GateModel {
         // dynamic microphone and speaker names, resolves which owner each span belongs to for
         // every detector below. Saved custom scripts keep their own exact-literal owner and
         // configuration-time conflict checks in this slice. — Claude Opus 5.5
-        let commandSequence = DirectCommandSequence(text: text, timings: timings,
-            patterns: registered, arguments: completeArguments, refusing: commandContext.contestedVolumeArguments(completeArguments))
+        var commandSequence = DirectCommandSequence(text: text, timings: timings,
+            patterns: registered, arguments: completeArguments, refusing: commandContext.contestedVolumeArguments(completeArguments),
+            timing: timedCommandKeys, counts: Set(timedCommandKeys.filter { CommandRepetition.enabled($0) }),
+            requiresBeginning: true, utteranceStart: commandContext.sentenceBeginning)
         commandContext.sequence = commandSequence
         let fullClock = commandContext.occurrenceTimings
         showChatDetector.update(text, at: Diagnostics.now, patterns: showChatPrefixes, timings: timings) { range in
@@ -5361,6 +5485,55 @@ extension GateModel {
                 guard let app = candidate.wordRange else { return false }
                 return app.lowerBound < range.lowerBound && app.overlaps(range)
             } || preview.holdsPendingAppName(containing: range)
+        }
+        // Names/titles/customs supply their own complete ranges. A bare verb or an incomplete
+        // value never becomes the next-command boundary for another owner. — GPT-6.1 Sol
+        var appPreview = appCommandDetector
+        appPreview.update(text, at: Diagnostics.now, timings: timings, occurrenceTimings: fullClock)
+        let appRanges = pollAppCommands(&appPreview).filter { $0.admittedImmediately && desktopCommands.hasKnownTarget($0, spellings: appNameSpellings) }.compactMap { candidate -> CommandTimingCandidate? in
+            guard let range = candidate.wordRange else { return nil }
+            return .init(key: HomeCommand.containing(candidate.kind.slot)?.id ?? candidate.kind.slot.rawValue, range: range)
+        }
+        let titleRanges = showChatDetector.pendingRequest.map { [CommandTimingCandidate(key: HomeCommand.containing(.showChatPhrase)?.id ?? PhraseSlot.showChatPhrase.rawValue, range: $0.range)] } ?? []
+        let customRanges = pendingTimedCustoms.compactMap { item -> CommandTimingCandidate? in
+            guard let command = customScriptPhrases?.command(for: item.utterance.text), let key = customTimingKey(command) else { return nil }
+            return .init(key: key, range: item.utterance.wordRange)
+        }
+        let endRanges = pendingTimedEnds.map { CommandTimingCandidate(key: PhraseSlot.sleepPhrase.rawValue, range: $0.utterance.wordRange) }
+        let bareInputRanges: [CommandTimingCandidate] = commandContext.finalized ? registered.filter { $0.registeredSlot == .switchInputPhrase }.flatMap { pattern in
+            pattern.matches(in: PhraseMatcher.words(text), timings: timings).filter { $0.end == timings.count }.map {
+                CommandTimingCandidate(key: PhraseSlot.switchInputPhrase.rawValue, range: $0.start..<$0.end)
+            }
+        } : []
+        var candidates: [CommandTimingCandidate] = commandSequence.timingCandidates
+        candidates.append(contentsOf: appRanges)
+        candidates.append(contentsOf: titleRanges)
+        candidates.append(contentsOf: customRanges)
+        candidates.append(contentsOf: endRanges)
+        candidates.append(contentsOf: bareInputRanges)
+        var ending = commandSequence.ending
+        ending.utteranceStarts = commandContext.sentenceBeginnings
+        ending.completed = candidates.map(\.range)
+        ending.starts = Set(candidates.map { $0.range.lowerBound })
+        let playbackScope = CommandPlaybackEvidence.Scope(capture: listener.commandCaptureGeneration,
+            group: commandContext.customGroup, settings: timingConfigurationGeneration)
+        let reads = commandPlayback.observe(candidates.filter { timedCommandKeys.contains($0.key) }, scope: playbackScope,
+            words: PhraseMatcher.words(text), clock: fullClock, now: Int(Date().timeIntervalSince1970 * 1000))
+        ending.playback = commandPlayback
+        commandSequence.setEnding(ending)
+        commandContext.sequence = commandSequence
+        for read in reads {
+            videoBridge.readPlayback { [weak self] playing in
+                guard let self, !self.quitting, self.enabled, self.detectionRunning,
+                      self.listener.commandCaptureGeneration == read.scope.capture,
+                      self.commandContext.customGroup == read.scope.group,
+                      self.timingConfigurationGeneration == read.scope.settings,
+                      !self.notificationReplies.interceptsSpeech,
+                      self.commandPlayback.complete(read, playing: playing, now: Int(Date().timeIntervalSince1970 * 1000)) else { return }
+                self.updateCommandOwners()
+                // The next real listener frame reconsiders these same pending words using its
+                // normal original-word deadline. A browser reply itself is never a speech frame.
+            }
         }
         // Keep only words before Show Chat for the previous command's repeat
         // check. An empty context cancelled it, and skipping rechecks would
@@ -5435,6 +5608,40 @@ extension GateModel {
     }
     private func checkStandaloneWake(utteranceEnded: Bool = false, genuineFinals: [CustomCommandUtterance] = [],
                                      customs: [CustomCommandUtterance] = []) {
+        var genuineFinals = genuineFinals
+        var retainedEnds: [PendingTimedEnd] = []
+        for item in pendingTimedEnds {
+            guard let ending = commandContext.sequence?.ending else { continue }
+            var proof: FinalEndingProof? = item.proof
+            let decision = ending.decision(PhraseSlot.sleepPhrase.rawValue, range: item.utterance.wordRange,
+                valueCountWords: nil, clock: commandContext.occurrenceTimings, logical: commandContext.spans,
+                progress: commandContext.commandTime(latestAudioTime), quiet: standaloneWake.quietSeconds)
+            if FinalEndingProof.consume(&proof, scope: item.proof.scope, clock: commandContext.occurrenceTimings,
+                now: Diagnostics.now, owns: receiptSession == item.call && item.proof.scope.capture == listener.commandCaptureGeneration
+                    && item.proof.scope.document == commandContext.customGroup && item.proof.scope.settings == timingConfigurationGeneration,
+                decision: decision) != nil {
+                retainSettledTimingFinal(item.proof)
+                genuineFinals.append(item.utterance)
+            }
+            else if proof != nil { retainedEnds.append(item) }
+        }
+        pendingTimedEnds = retainedEnds
+        var customs = customs
+        var remaining: [PendingTimedCustom] = []
+        for item in pendingTimedCustoms {
+            guard let command = customScriptPhrases?.command(for: item.utterance.text), let key = customTimingKey(command),
+                  let ending = commandContext.sequence?.ending else { continue }
+            var proof: FinalEndingProof? = item.proof
+            let decision = ending.decision(key, range: item.utterance.wordRange, valueCountWords: nil,
+                clock: commandContext.occurrenceTimings, logical: commandContext.spans,
+                progress: commandContext.commandTime(latestAudioTime), quiet: standaloneWake.quietSeconds)
+            if FinalEndingProof.consume(&proof, scope: finalTimingScope(.custom(customGeneration)), clock: commandContext.occurrenceTimings,
+                now: Diagnostics.now, owns: customScriptAdmissible(item.utterance, command: command), decision: decision) != nil {
+                retainSettledTimingFinal(item.proof)
+                customs.append(item.utterance)
+            } else if proof != nil { remaining.append(item) }
+        }
+        pendingTimedCustoms = remaining
         // R12 F3-ORDER: a frame refused here, or ended by End below, delivers its saved-phrase
         // completions after its own handling, exactly as the listener did before; their own
         // admission still decides. — Claude Opus 5.5
@@ -5462,7 +5669,9 @@ extension GateModel {
         var showChatRequest: ShowChatPhrase.Request?
         if showChatDetector.protectsCommands {
             if customScriptPhrases?.command(for: transcript) == nil, commandAvailability.isEnabled(.showChatPhrase),
-               let request = showChatDetector.poll(finalized: utteranceEnded, at: Diagnostics.now, words: PhraseMatcher.words(transcript)) {
+               let request = showChatDetector.poll(finalized: utteranceEnded || commandContext.finalized, at: Diagnostics.now, words: PhraseMatcher.words(transcript),
+                    allows: { [self] in finalTimingAllows(HomeCommand.containing(.showChatPhrase)?.id ?? PhraseSlot.showChatPhrase.rawValue,
+                        range: $0.range, owner: .title, proof: &titleEndingProof) }) {
                 showChatRequest = request
             }
             // The title stays owned: updateCommandOwners gives every ambient owner only the
@@ -5479,6 +5688,16 @@ extension GateModel {
                 eligible: !busy && !endingVoice, alternativesEnabled: similarPhrases,
                 endPatterns: endPatterns,
                 ownedElsewhere: isFinalEndReserved(final.text)) {
+                if !commandBoundaryAllows(PhraseSlot.sleepPhrase.rawValue, range: final.wordRange) {
+                    if pendingTimedEnds.count < 8, let call = receiptSession, let deadline = listener.liveFrameDeadline,
+                       !pendingTimedEnds.contains(where: { $0.utterance.wordRange == final.wordRange }),
+                       let proof = FinalEndingProof(scope: finalTimingScope(.finalEnd(UUID())), range: final.wordRange,
+                            clock: commandContext.occurrenceTimings, deadline: deadline, now: Diagnostics.now) {
+                        pendingTimedEnds.append(.init(utterance: final, call: call, proof: proof))
+                        updateCommandOwners()
+                    }
+                    continue
+                }
                 spelling.finalizedOccurrence = final.wordRange
                 endPatterns.append(spelling)
             }
@@ -5886,10 +6105,11 @@ extension GateModel {
         // recognizer's existing utterance end, as bare Unmute does, so “Switch input to Headset”
         // doesn't switch twice. The bare prefix always uses that existing boundary, including an unconfigured or conflicting name list; otherwise a partial unknown name could switch the default microphone. No timer is added. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
         let waitsForName = true
-        if let first = inputPatterns.first, !waitsForName || utteranceEnded,
+        if let first = inputPatterns.first, !waitsForName || utteranceEnded || commandContext.finalized,
            switchInputDetector.poll(at: Diagnostics.now, phrase: first.text, similar: first.similar,
                                     patterns: inputPatterns, directOnly: true, collectOccurrences: true, utteranceEnded: utteranceEnded,
-                                    onDecision: { decision, _, _ in Diagnostics.shared.record("input.phrase.evaluated", info: ["decision": decision]) }) {
+                                    onDecision: { decision, _, _ in Diagnostics.shared.record("input.phrase.evaluated", info: ["decision": decision]) },
+                                    allows: { [self] in finalTimingAllows(PhraseSlot.switchInputPhrase.rawValue, range: $0, owner: .bareInput, proof: &inputEndingProof) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: inputPatterns)
             let spoken = waitsForName ? StandaloneWake.tokenize(transcript).0 : []
             for occurrence in switchInputDetector.occurrences {

@@ -27,6 +27,6 @@ struct FinalizedEndSpelling {
               !ownedElsewhere() else { return nil }
         // Deliberately absent from PhraseDictionaries / broad phrase search.
         // The existing End detector still checks quotes, timing and consumption.
-        return PhrasePattern(text: spelling, similar: false, ending: true)
+        return PhrasePattern(text: spelling, similar: false, ending: true, slot: .sleepPhrase)
     }
 }

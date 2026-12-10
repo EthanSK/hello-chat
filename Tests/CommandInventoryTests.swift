@@ -28,6 +28,9 @@ import Foundation
             targets: [.init(id: marker, label: marker, names: [marker], effectiveNames: [marker], derivedPlurals: [marker],
                             binding: "opaque", recognition: "active")])
         row.conditionalSpellings = [.init(text: marker + "_conditional", requires: "fixture")]
+        row.sentenceTiming = "literal"
+        row.sentenceTimingEnabled = false
+        row.sentenceTimingKey = marker + "_timing_key"
         let model = make([row])
         let local = try model.result(profile: .local, view: .json, cursor: nil)
         let later = try make([row], when: 2).result(profile: .local, view: .json, cursor: nil)
@@ -40,11 +43,15 @@ import Foundation
         let line = voice["text"] as! String
         check(!line.contains("\n") && !line.contains("<") && !line.contains("`") && !line.contains("\u{2028}") && !line.contains("\u{0085}"), "Unsafe record")
         let value = try JSONSerialization.jsonObject(with: Data(line.utf8)) as! [String: Any]
+        check(value["sentenceTiming"] as? String == "literal" && value["sentenceTimingEnabled"] as? Bool == false,
+              "Voice receives the actual command's configured boundary choice")
         check((value["say"] as! [[String]])[0][0] == phrase, "Private data did not round-trip")
         check((value["conditional"] as? [[String: String]])?.first?["text"] == marker + "_conditional", "Missing conditional spelling")
         check(!(value["say"] as! [[String]]).joined().contains(marker + "_conditional"), "Conditional spelling advertised without its guard")
         let shared = try model.result(profile: .shareable, view: .json, cursor: nil)
         let sharedData = String(decoding: try bytes(shared), as: UTF8.self)
+        check(sharedData.contains("sentenceTimingEnabled") && sharedData.contains("literal"),
+              "Shareable metadata retains timing choices without private command identities")
         check(!sharedData.contains(marker) && !sharedData.contains("secret-") && !sharedData.contains(revision), "Indirect shareable leak")
         row.title = "Different"; row.id = "Renamed"; row.phrases[0].text = "Another"
         let renamed = try make([row], generation: 3).result(profile: .shareable, view: .json, cursor: nil)

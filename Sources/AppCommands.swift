@@ -167,7 +167,9 @@ struct AppCommandDetector {
     // never an app request, whether or not that command itself was accepted, so "Show voice" can't
     // become "Show" followed by an app named Voice.
     mutating func poll(switchPrefixes: [PhrasePattern], openPrefixes: [PhrasePattern], reserved: [PhrasePattern] = [], reservedAppPrefixes: [PhrasePattern] = [], reservedSwitchPrefixes: [PhrasePattern] = [], nextCommandStart: (Int) -> Int? = { _ in nil }, immediateSwitchNames: @autoclosure () -> [String] = [], nameLookupPending: @autoclosure () -> Bool = false,
-                       onDecision: ((AppCommandKind, String, Evidence) -> Void)? = nil) -> [AppCommandCandidate] {
+                       onDecision: ((AppCommandKind, String, Evidence) -> Void)? = nil,
+                       timingControlsSettling: Bool = false,
+                       allows: (AppCommandKind, Range<Int>) -> Bool = { _, _ in true }) -> [AppCommandCandidate] {
         guard heardSpeech, checkedRevision != revision || waiting else { return [] }
         checkedRevision = revision; waiting = false; pendingName = nil
         var result: [AppCommandCandidate] = []
@@ -244,7 +246,8 @@ struct AppCommandDetector {
                     if PhraseMatcher.closeInTime(start: prefix.start, end: end, tokens: context, timings: alignedTimings) {
                         knownNameEnd = end
                         let reserved = reservedAppPrefix || reservedRanges.contains { $0.overlaps(range) } || reservedSwitchRanges.contains { $0.overlaps(prefix.start..<prefix.end) }
-                        if !prefix.bare && !reserved {
+                        if (!prefix.bare || timingControlsSettling) && !reserved {
+                            guard allows(prefix.kind, range) else { waiting = true; continue }
                             consume(index: index, start: prefix.start, end: end)
                             result.append(.init(kind: prefix.kind, name: name.joined(separator: " "), bare: false, wordRange: range, alternateName: nil, admittedImmediately: true))
                             onDecision?(prefix.kind, "accepted_known_app_without_pause", Self.evidence(prefix: prefix.start, end: end, timings: alignedTimings))
@@ -383,6 +386,7 @@ struct AppCommandDetector {
             // at the current tail is not a rejected occurrence: a later text revision can supply
             // it. Leave it unconsumed without polling unchanged text or adding another wait.
             if name.isEmpty { continue }
+            guard allows(prefix.kind, prefix.start..<requestEnd) else { waiting = true; continue }
             consume(index: index, start: prefix.start, end: prefix.end)
             guard candidate.permitsName else {
                 onDecision?(prefix.kind, "rejected_name_length", evidence); continue

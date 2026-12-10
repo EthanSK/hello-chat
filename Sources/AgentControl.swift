@@ -269,6 +269,12 @@ import Foundation
             return .init(result == .volume(percent) ? .confirmed : (result == .unconfirmed ? .unknown : .unavailable), message: YouTubeVolumeReply.summary(result))
         }
         add("video.refresh", "action") { [model] _ in model.refreshVideoBridge(); return .init(.accepted) }
+        add("video.playback", "read") { [model] _ in
+            let playing = await withCheckedContinuation { continuation in
+                model.videoBridge.readPlayback { continuation.resume(returning: $0) }
+            }
+            return .init(.confirmed, ["confirmed": playing != nil, "playing": playing as Any? ?? NSNull()])
+        }
         add("spotify.volume", "action", ["value": .integer(0...100)]) { [model] request in
             .init(.confirmed, try await model.spotifyVolume.setVolume(to: request.integer("value"), beforeWrite: request.checkExpiry))
         }

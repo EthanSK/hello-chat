@@ -143,6 +143,7 @@ struct VideoBridgeReply: Equatable {
     var previousVolumePercent: Int? = nil // Relative volume: the bound player's level read before the write.
     var musicResumeContext: VideoMusicResumeContext? = nil
     var musicBridge: VideoMusicBridgeIdentity? = nil
+    var observedAt: Int? = nil // Actual isolated video read clock, never bridge-health time. — GPT-6.1 Sol
 }
 
 // Extracted from the distributed receiver so actual property-list decoding can
@@ -160,7 +161,8 @@ extension VideoBridgeReply {
             muted: HControlNumber.boolean(info["muted"]), confirmed: HControlNumber.boolean(info["confirmed"]),
             previousVolumePercent: HControlNumber.integer(info["previousVolumePercent"]),
             musicResumeContext: (info["musicResumeContext"] as? [String: Any]).flatMap(VideoMusicResumeContext.init(fields:)),
-            musicBridge: VideoMusicBridgeIdentity(instance: info["bridgeInstanceId"], pid: info["bridgePid"]))
+            musicBridge: VideoMusicBridgeIdentity(instance: info["bridgeInstanceId"], pid: info["bridgePid"]),
+            observedAt: VideoMusicResumeContext.integer(info["observedAt"]))
     }
 }
 
@@ -282,6 +284,7 @@ private enum HControlNumber {
         let musicContext: (@MainActor (VideoMusicResumeContext, Int, VideoMusicBridgeIdentity) -> Void)?
         let musicBridge: VideoMusicBridgeIdentity?
         let musicProbe: (@MainActor (VideoMusicBridgeIdentity?) -> Void)?
+        var playbackProbe: (@MainActor (Bool?) -> Void)? = nil
         var cancelTimer: () -> Void = {}
     }
     private var pending: [String: Pending] = [:]
@@ -315,6 +318,22 @@ private enum HControlNumber {
     func refresh() {
         guard !pending.values.contains(where: { $0.action == "status" }) else { return }
         start(action: "status", completion: nil, timeout: Self.statusTimeout)
+    }
+
+    // One actual browser read for one current candidate. This never plays, pauses, retries,
+    // updates media ownership or treats a connected bridge as evidence of playback. — GPT-6.1 Sol
+    func readPlayback(_ completion: @escaping @MainActor (Bool?) -> Void) {
+        start(action: "playbackStatus", playbackProbe: completion, completion: nil, timeout: Self.statusTimeout)
+    }
+
+    static func playbackState(_ reply: VideoBridgeReply, issuedAt: Int, now: Int) -> Bool? {
+        let capabilities: Set<String> = ["videoPlaybackStateV1", "hostVideoPlaybackStateV1", "relayVideoPlaybackStateV1"]
+        guard reply.protocolVersion == protocolVersion, reply.state == "done", reply.confirmed == true,
+              reply.changed == false, capabilities.isSubset(of: reply.capabilities ?? []),
+              let playing = reply.playing, reply.paused == !playing, let observed = reply.observedAt,
+              issuedAt >= 0, now >= issuedAt, now - issuedAt <= 2500,
+              observed >= issuedAt, observed <= now else { return nil }
+        return playing
     }
 
     // One request, one reply. A timeout reports unconfirmed and checks status; it never resends.
@@ -395,8 +414,9 @@ private enum HControlNumber {
     }
 
     func stop() {
-        for entry in pending.values { entry.cancelTimer() }
+        let abandoned = Array(pending.values)
         pending.removeAll()
+        for entry in abandoned { entry.cancelTimer(); entry.playbackProbe?(nil) }
         supportsVideoMusicResume = false; musicBridge = nil
     }
 
@@ -405,6 +425,10 @@ private enum HControlNumber {
         guard let entry = pending[reply.requestId], entry.action == reply.action else { return }
         pending[reply.requestId] = nil
         entry.cancelTimer()
+        if entry.action == "playbackStatus" {
+            entry.playbackProbe?(Self.playbackState(reply, issuedAt: entry.issuedAt, now: now()))
+            return
+        }
         let compatible = reply.protocolVersion == Self.protocolVersion
         let currentStatus = entry.sequence >= appliedSequence
         switch (reply.state, entry.action == "status") {
@@ -478,6 +502,7 @@ private enum HControlNumber {
                        preserveMusicState: Bool = false,
                        musicContext: (@MainActor (VideoMusicResumeContext, Int, VideoMusicBridgeIdentity) -> Void)? = nil,
                        musicProbe: (@MainActor (VideoMusicBridgeIdentity?) -> Void)? = nil,
+                       playbackProbe: (@MainActor (Bool?) -> Void)? = nil,
                        completion: (@MainActor (VideoCommandOutcome) -> Void)?, timeout: TimeInterval) {
         let id = makeID()
         let issuedAt = now()
@@ -485,7 +510,8 @@ private enum HControlNumber {
         if action == "play" || action == "pause" { latestPlaybackSequence = sequence }
         let preserve = action == "play" && preserveMusicState && supportsVideoMusicResume && transport.carriesMusicState
         pending[id] = Pending(action: action, sequence: sequence, issuedAt: issuedAt, volume: volume, completion: completion,
-                              musicContext: preserve ? musicContext : nil, musicBridge: preserve ? musicBridge : nil, musicProbe: musicProbe)
+                              musicContext: preserve ? musicContext : nil, musicBridge: preserve ? musicBridge : nil, musicProbe: musicProbe,
+                              playbackProbe: playbackProbe)
         let cancel = schedule(timeout) { [weak self] in self?.expire(id) }
         if pending[id] != nil { pending[id]?.cancelTimer = cancel } else { cancel() }
         let absolute = volume.flatMap { $0.isRelative ? nil : $0.amount }
@@ -496,6 +522,7 @@ private enum HControlNumber {
 
     private func expire(_ id: String) {
         guard let entry = pending.removeValue(forKey: id) else { return }
+        if entry.action == "playbackStatus" { entry.playbackProbe?(nil); return }
         if entry.action == "status" {
             if entry.sequence >= appliedSequence { supportsVideoMusicResume = false; musicBridge = nil }
             entry.musicProbe?(nil)

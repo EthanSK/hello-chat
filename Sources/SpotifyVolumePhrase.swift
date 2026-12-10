@@ -24,12 +24,13 @@ struct SpokenValuePhrase<Value: Equatable> {
         var argumentStart: Int?
         var signUTF16: Int?
     }
-    private struct Occurrence { let id = UUID(); var prefix: Range<Int>; var audio: ClosedRange<Double>?; var value: Value?; var count = 1; var range: Range<Int>?; var finalized = false; var incompleteFinalEnd: Double?; var cancelled = false }
+    private struct Occurrence { let id = UUID(); var prefix: Range<Int>; var audio: ClosedRange<Double>?; var value: Value?; var count = 1; var range: Range<Int>?; var finalized = false; var incompleteFinalEnd: Double?; var cancelled = false; var pendingEnding = false }
     private var occurrenceClock = SpeechOccurrenceTimings()
     private var detector = StandaloneWake()
     private var text = ""
     private var words: [String] = []
     private var checkedText: String?
+    private var waitingForEnding = false
     private var admitted: [Occurrence] = []
     private var timings: [(word: String, start: Double, end: Double)]?
     private var sequence: DirectCommandSequence?
@@ -106,7 +107,7 @@ struct SpokenValuePhrase<Value: Equatable> {
         // a real later word completes; the measured recording endpoint still decides. — Claude Opus 5.5
         let measuredEnd = last >= 0
             && occurrenceClock.hasMeasuredWords(in: last..<(last + 1)) ? occurrenceClock.spans[last].end : nil
-        for index in admitted.indices {
+        for index in admitted.indices where !admitted[index].pendingEnding {
             admitted[index].finalized = true
             admitted[index].incompleteFinalEnd = admitted[index].value == nil ? measuredEnd : nil
         }
@@ -121,7 +122,8 @@ struct SpokenValuePhrase<Value: Equatable> {
         // F2 may resolve on a real final or decoded progress without changing words. Re-poll
         // only an actual unfinished competing trigger; completed values remain revision-only.
         // Found by GPT-6.2 Astra; fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-        guard checkedText != text || detector.hasPendingLongerPhrase else { return [] }
+        guard checkedText != text || detector.hasPendingLongerPhrase || waitingForEnding else { return [] }
+        waitingForEnding = false
         let owners = recognitionOwners(prefixes)
         let prefixes = owners.map(\.pattern)
         guard let first = prefixes.first else { return [] }
@@ -197,6 +199,11 @@ struct SpokenValuePhrase<Value: Equatable> {
                 occurrence.finalized = false
                 occurrence.incompleteFinalEnd = nil
             }
+            if occurrence.value == nil, let origin = owners.first(where: { $0.origin.ownerKey == candidate.owner })?.origin,
+               !detector.endingAllows(origin.endKey, range: candidate.range, valueCountWords: candidate.countWords) {
+                waitingForEnding = true; admitted[index].pendingEnding = true; continue
+            }
+            occurrence.pendingEnding = false
             guard
                   occurrence.value != candidate.value || occurrence.count != candidate.count || occurrence.range != candidate.range else { continue }
             let revised = occurrence.value != nil

@@ -363,6 +363,26 @@ struct CommandRecognitionContext {
     }
     private(set) var finalized = false
     private var genuineUtteranceStart: Int? = 0
+    private var genuineStartAudio: ClosedRange<Double>?
+    private var completedSentenceBeginnings: [ClosedRange<Double>] = []
+    // A renumbered ASR prefix is not a new beginning. Keep the first measured physical
+    // word through revisions and require the current first word to overlap it. — GPT-6.1 Sol
+    var sentenceBeginning: Int? {
+        guard let start = genuineUtteranceStart, let original = genuineStartAudio,
+              occurrenceTimings.hasMeasuredWords(in: start..<(start + 1)),
+              let current = occurrenceTimings.audioRange(in: start..<(start + 1)),
+              SpeechOccurrenceTimings.overlaps(original, current) else { return nil }
+        return start
+    }
+    var sentenceBeginnings: Set<Int> {
+        let clock = occurrenceTimings
+        let starts = completedSentenceBeginnings + (genuineStartAudio.map { [$0] } ?? [])
+        return Set(spans.indices.filter { index in
+            guard clock.hasMeasuredWords(in: index..<(index + 1)),
+                  let audio = clock.audioRange(in: index..<(index + 1)) else { return false }
+            return starts.contains { $0.lowerBound == audio.lowerBound && SpeechOccurrenceTimings.overlaps($0, audio) }
+        })
+    }
     private var previousFinalTrivia = ""
     var beginsUtteranceAtEndpoint: Bool { genuineUtteranceStart == spans.count }
 
@@ -403,6 +423,12 @@ struct CommandRecognitionContext {
             }
             let knownStart = segment.wordRange.lowerBound > 0 ? start : genuineUtteranceStart
             if let knownStart, knownStart < end {
+                if let audio = occurrenceTimings.audioRange(in: knownStart..<(knownStart + 1)),
+                   segment.wordRange.lowerBound > 0 || genuineStartAudio.map({ SpeechOccurrenceTimings.overlaps($0, audio) }) == true,
+                   !completedSentenceBeginnings.contains(audio) {
+                    completedSentenceBeginnings.append(audio)
+                    if completedSentenceBeginnings.count > 64 { completedSentenceBeginnings.removeFirst() }
+                }
                 let finalText: String?
                 if knownStart < prefixCount {
                     finalText = Self.afterGenuineFinal(frozenText, at: knownStart, previousTrivia: previousFinalTrivia)
@@ -413,6 +439,7 @@ struct CommandRecognitionContext {
                 if let finalText { finals.append(.init(finalText, wordRange: knownStart..<end)) }
             }
             genuineUtteranceStart = end
+            genuineStartAudio = nil
             previousFinalTrivia = Self.trailingTrivia(logicalText)
         }
         return finals
@@ -435,7 +462,7 @@ struct CommandRecognitionContext {
     func commandTime(_ decoderTime: Double) -> Double { decoderTime + (anchor ?? 0) - credit }
 
     mutating func endUtterance() { finalized = true }
-    mutating func lostUtteranceStart() { genuineUtteranceStart = nil }
+    mutating func lostUtteranceStart() { genuineUtteranceStart = nil; genuineStartAudio = nil }
 
     private static let token = try! NSRegularExpression(pattern: "[\\p{L}\\p{N}]+")
     // Preserve quotation marks that belong to the next utterance. Strip only
@@ -682,6 +709,8 @@ struct CommandRecognitionContext {
                 }
             } else {
                 let startsKnownUtterance = genuineUtteranceStart == prefixCount
+                let originalBeginning = genuineStartAudio
+                let completedBeginnings = completedSentenceBeginnings
                 let refused = contestedOwners, oldGroup = customGroup, droppedPrefix = prefixCount, ownerKeys = enabledVolumeOwners, limit = retainedClaimLimit
                 let recorded = Array(claims.filter { $0.audio != nil }.suffix(limit))
                     .map { Claim(words: 0..<0, audio: $0.audio, action: $0.action) }
@@ -700,6 +729,8 @@ struct CommandRecognitionContext {
                 }
                 enabledVolumeOwners = ownerKeys; retainedClaimLimit = limit; claims = recorded
                 if !startsKnownUtterance { lostUtteranceStart() }
+                else { genuineStartAudio = originalBeginning }
+                completedSentenceBeginnings = completedBeginnings
                 anchorClock(capturedAt: capturedAt, inputTime: inputTime); kept = false
             }
             needsFreshWords = false; canCompleteFrozen = false; quietCompleted = false
@@ -722,6 +753,10 @@ struct CommandRecognitionContext {
         hostWordEnds = frozenHostEnds + timings.map { span in
             guard Self.measured(span, nativePoint: nativePoints) else { return nil }
             return anchor.map { $0 + span.end }
+        }
+        if genuineStartAudio == nil, let start = genuineUtteranceStart,
+           occurrenceTimings.hasMeasuredWords(in: start..<(start + 1)) {
+            genuineStartAudio = occurrenceTimings.audioRange(in: start..<(start + 1))
         }
         if let forms { observePartialOwners(forms: forms, capturedAt: capturedAt) }
         observeContestedFragment(words, capturedAt: capturedAt)

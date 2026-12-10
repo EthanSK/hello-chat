@@ -19,6 +19,7 @@ struct ShowChatPhrase {
     private var sourceWords: [String] = []
     private(set) var protectedPrefix: Range<Int>?
     var protectsCommands: Bool { protectedPrefix != nil }
+    var pendingRequest: Request? { pending }
     mutating func reset() { self = Self() }
     mutating func audio(level: Double, seconds: Double, at time: Double?) {
         detector.audio(level: level, seconds: seconds, at: time)
@@ -65,9 +66,11 @@ struct ShowChatPhrase {
               let title = Self.title(after: prefix, wordCount: words.count) else { return nil }
         return CommandArgumentSpan(trigger: prefix, argument: title)
     }
-    mutating func poll(finalized: Bool, at time: Double, words: [String]) -> Request? {
+    mutating func poll(finalized: Bool, at time: Double, words: [String],
+                       allows: (Request) -> Bool = { _ in true }) -> Request? {
         guard finalized, let pending, sourceWords == words,
-              pending.range.lowerBound >= 0, pending.range.upperBound <= words.count else { return nil }
+              pending.range.lowerBound >= 0, pending.range.upperBound <= words.count,
+              allows(pending) else { return nil }
         let complete = PhrasePattern(text: words[pending.range].joined(separator: " "), similar: false)
         guard detector.poll(at: time, phrase: complete.text, similar: false,
                             patterns: [complete], utteranceEnded: true) else { return nil }

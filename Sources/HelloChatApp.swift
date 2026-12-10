@@ -813,6 +813,14 @@ struct MainView: View {
                     }.disabled(model.busy && !preparing && !model.enabled)
                         .accessibilityIdentifier("listeningToggle")
                         .help("Listen for the phrases below with the command microphone.")
+                    Toggle(isOn: $model.commandTimingEnabled) {
+                        HStack(spacing: 6) {
+                            Text(CommandTimingCopy.title)
+                            CommandInfoButton(title: CommandTimingCopy.title, detail: CommandTimingCopy.detail)
+                        }
+                    }
+                    .accessibilityIdentifier("commandTimingEnabled")
+                    .help(CommandTimingCopy.title)
                     // Preserve Ethan's removal of redundant always-visible status/instruction rows.
                     // Explain only preparation, dock waiting or interrupted capture on Home.
                     if preparing || model.status.hasPrefix("Waiting") || model.status == "Needs attention"
@@ -1093,6 +1101,11 @@ struct SpeakerOutputEditor: View {
     @State private var enabledDraft: Bool
     // Plurals is saved by Done too, like Repeat count. — Claude Opus 5.5
     @State private var pluralsDraft: Bool
+    @State private var timingDraft: CommandTimingSettings.Mode
+    private let initialTiming: CommandTimingSettings.Mode
+    private let timingEnabled: Bool
+    private let timingValid: Bool
+    private let saveTiming: (CommandTimingSettings.Mode) -> Void
     private let initial: SpeakerOutputSettings
     private let initialRepeat: Bool
     private let initialSound: String
@@ -1119,9 +1132,15 @@ struct SpeakerOutputEditor: View {
     @State private var hasReconnectHelper = true // Former hasOutputHelper; connected routing is now bundled.
     init(initial: SpeakerOutputSettings, otherPatterns: [PhrasePattern], literalPhrases: [String] = [], initialEnabled: Bool = true,
          saveEnabled: @escaping (Bool) -> Void = { _ in }, initialPlurals: Bool = true, savePlurals: @escaping (Bool) -> Void = { _ in },
+         initialTiming: CommandTimingSettings.Mode = .inherited, timingEnabled: Bool = CommandTimingSettings.defaultEnabled,
+         timingValid: Bool = true,
+         saveTiming: @escaping (CommandTimingSettings.Mode) -> Void = { _ in },
          preview: ((FeedbackSounds.Cue) -> Void)? = nil, save: @escaping (SpeakerOutputSettings) -> Bool) {
         _draft = State(initialValue: initial); self.otherPatterns = otherPatterns; self.literalPhrases = literalPhrases; self.preview = preview; self.save = save
         self.initial = initial; self.saveEnabled = saveEnabled; self.savePlurals = savePlurals
+        self.initialTiming = initialTiming; self.timingEnabled = timingEnabled; self.saveTiming = saveTiming
+        self.timingValid = timingValid
+        _timingDraft = State(initialValue: initialTiming)
         initialRepeat = CommandRepetition.enabled(RepeatCountToggle.speakerOutput)
         initialSound = UserDefaults.standard.string(forKey: FeedbackSounds.preferenceKey("speakerOutput")) ?? "default"
         self.initialPlurals = initialPlurals
@@ -1163,7 +1182,7 @@ struct SpeakerOutputEditor: View {
     }
     // Turning off an invalid saved command must not require repairing its phrases first. — GPT-6.1 Sol
     private var onlyDisabling: Bool {
-        !enabledDraft && draft == initial && repeatDraft == initialRepeat && soundDraft == initialSound && pluralsDraft == initialPlurals
+        !enabledDraft && draft == initial && repeatDraft == initialRepeat && soundDraft == initialSound && pluralsDraft == initialPlurals && timingDraft == initialTiming
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1179,6 +1198,7 @@ struct SpeakerOutputEditor: View {
                 Text("Say a phrase, then a speaker name, such as “Switch audio to Kitchen”.")
                     .foregroundStyle(.secondary)
                 CommandEnabledToggle(command: .speakerOutput, isOn: $enabledDraft)
+                CommandTimingPicker(mode: $timingDraft, homeEnabled: timingEnabled, isValid: timingValid)
                 RepeatCountToggle(command: RepeatCountToggle.speakerOutput, example: "Switch audio to Kitchen", draft: $repeatDraft)
                 CommandPluralsToggle(command: .speakerOutput, isOn: $pluralsDraft,
                                      example: alternateSpellings ? validation.pluralExample : nil, hasAlternateSpellings: alternateSpellings)
@@ -1304,6 +1324,7 @@ struct SpeakerOutputEditor: View {
                 CommandRepetition.setEnabled(repeatDraft, command: RepeatCountToggle.speakerOutput)
             }
             if pluralsDraft != initialPlurals { savePlurals(pluralsDraft) }
+            if timingDraft != initialTiming { saveTiming(timingDraft) }
             saveEnabled(enabledDraft)
             dismiss()
         } else {
@@ -1744,6 +1765,10 @@ struct CommandPhrasesView: View {
                 CommandEnabledToggle(command: command, isOn: Binding(
                     get: { model.commandAvailability.isEnabled(command) },
                     set: { model.setCommandEnabled($0, command: command) }))
+                CommandTimingPicker(mode: Binding(
+                    get: { model.commandTiming.mode(for: command.id) },
+                    set: { model.setCommandTimingMode($0, key: command.id) }), homeEnabled: model.commandTimingEnabled,
+                    isValid: model.commandTiming.loadValid)
             }
             HStack {
                 if let first = slots.first {

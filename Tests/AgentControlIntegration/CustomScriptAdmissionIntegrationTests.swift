@@ -13,6 +13,9 @@ import XCTest
               FileManager.default.fileExists(atPath: home + "/control-fixture-owner") else { throw XCTSkip("Needs isolated app profile") }
         let dir = URL(fileURLWithPath: home).appendingPathComponent("custom-admission-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Preserve this fixture’s literal admission checks; timing has paired owner tests.
+        UserDefaults.standard.set(false, forKey: CommandTimingSettings.enabledPreferenceKey)
+        UserDefaults.standard.removeObject(forKey: CommandTimingSettings.preferenceKey)
         let model = GateModel(enableSpotifyControl: false)
         model.soundEffects = false
         model.bringHomeForward = true

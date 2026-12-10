@@ -34,6 +34,9 @@ import Foundation
             title: slot.settingsTitle, groupID: group?.id, configuredEnabled: enabled,
             operationRefs: slot.inventoryOperations, grammar: slot.inventoryGrammar(self))
         if let group {
+            row.sentenceTiming = commandTiming.mode(for: group.id).rawValue
+            row.sentenceTimingKey = group.id
+            row.sentenceTimingEnabled = commandTiming.usesTiming(group.id, enabled: commandTimingEnabled)
             row.repeats = .init(enabled: CommandRepetition.enabled(group.id), maximum: CommandRepetition.maximum,
                                 requiresTimes: slot.repeatCountRequiresTimes)
             if CommandPlurals.applies(to: group) { row.pluralsEnabled = commandPlurals.isEnabled(group) }
@@ -106,6 +109,11 @@ import Foundation
             // The existing per-name control can repeat. A length prefix makes the ordinal
             // unambiguous even for names containing punctuation or other ordinals.
             var row = CommandInventory.Row(kind: .custom, id: "\(control.utf8.count):\(control):\(index)", title: command.name)
+            if let key = customTimingKey(command) {
+                row.sentenceTimingKey = key
+                row.sentenceTiming = commandTiming.mode(for: key).rawValue
+                row.sentenceTimingEnabled = commandTiming.usesTiming(key, enabled: commandTimingEnabled)
+            }
             row.phrases = command.phrases.enumerated().map { position, phrase in
                 .init(role: position == 0 ? "primary" : "alias", text: phrase,
                       issue: reservesCustomPhrase(phrase) ? "shadowed" : nil)
@@ -144,6 +152,9 @@ import Foundation
             groupID: HomeCommand.speakerOutput.id, configuredEnabled: enabled, operationRefs: ["output.switch"],
             grammar: "destination", repeats: .init(enabled: CommandRepetition.enabled(HomeCommand.speakerOutput.id),
                 maximum: CommandRepetition.maximum, requiresTimes: false), pluralsEnabled: commandPlurals.isEnabled(.speakerOutput))
+        row.sentenceTiming = commandTiming.mode(for: HomeCommand.speakerOutput.id).rawValue
+        row.sentenceTimingKey = HomeCommand.speakerOutput.id
+        row.sentenceTimingEnabled = commandTiming.usesTiming(HomeCommand.speakerOutput.id, enabled: commandTimingEnabled)
         if !enabled { row.recognition = "disabled" }
         else if settings.hasUnresolvedModeProvider { row.recognition = "unsupported" }
         else if speakerOutputConflict != nil { row.recognition = "conflict" }

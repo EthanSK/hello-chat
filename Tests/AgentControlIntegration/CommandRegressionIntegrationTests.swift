@@ -217,6 +217,9 @@ import XCTest
         defaults.set(false, forKey: "soundEffects")
         defaults.set(false, forKey: "bringHomeForward")
         defaults.set(true, forKey: "similarPhrases")
+        // The exhaustive literal registry witnesses retain their explicit supported policy;
+        // CommandAdmissionIntegrationTests separately exercises default sentence timing.
+        defaults.set(false, forKey: CommandTimingSettings.enabledPreferenceKey)
         // Astra r10 02:02 note: listener.stop() in teardown would otherwise schedule a transcript
         // archive boundary on the archive's private queue, outside the model's task list.
         defaults.set(false, forKey: "saveTranscripts")

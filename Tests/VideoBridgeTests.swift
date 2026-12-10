@@ -308,6 +308,48 @@ private final class FakeTimers {
               "Generic rewind accepts an explicit repetition argument")
         check(rewindRepeat.matches(in: PhraseMatcher.words("Rewind video three seconds")).first?.end == 4,
               "A distance belongs inside the command, rather than becoming a repeat suffix")
+        // Playback evidence is an actual read, with no control request or health fallback.
+        let playbackTransport = FakeTransport(), playbackTimers = FakeTimers()
+        let playbackClock = 10_000
+        let playbackBridge = VideoBridge(transport: playbackTransport, now: { playbackClock }, schedule: playbackTimers.schedule)
+        let required = ["videoPlaybackStateV1", "hostVideoPlaybackStateV1", "relayVideoPlaybackStateV1"]
+        var samples: [Bool?] = []
+        for playing in [true, false] {
+            playbackBridge.readPlayback { samples.append($0) }
+            let request = playbackTransport.posts.last!
+            check(request.action == "playbackStatus", "The playback reader emits only its read operation")
+            playbackTransport.onReply?(.init(requestId: request.requestId, action: request.action, state: "done",
+                changed: false, protocolVersion: 1, capabilities: required, playing: playing, paused: !playing,
+                confirmed: true, observedAt: playbackClock))
+            check(samples.last! == playing, "Actual playing and stopped samples remain distinct")
+        }
+        let valid = VideoBridgeReply(requestId: UUID().uuidString, action: "playbackStatus", state: "done",
+            changed: false, protocolVersion: 1, capabilities: required, playing: true, paused: false,
+            confirmed: true, observedAt: playbackClock)
+        for fault in ["version", "state", "changed", "confirmed", "capability", "inverse", "clock", "future", "old", "late"] {
+            var reply = valid, now = playbackClock
+            switch fault {
+            case "version": reply.protocolVersion = 2
+            case "state": reply.state = "available"
+            case "changed": reply.changed = true
+            case "confirmed": reply.confirmed = nil
+            case "capability": reply.capabilities = Array(required.dropFirst())
+            case "inverse": reply.paused = true
+            case "clock": reply.observedAt = nil
+            case "future": reply.observedAt = now + 1
+            case "old": reply.observedAt = now - 1
+            default: now += 2501
+            }
+            check(VideoBridge.playbackState(reply, issuedAt: playbackClock, now: now) == nil, "No playback authority from \(fault)")
+        }
+        playbackBridge.readPlayback { samples.append($0) }
+        playbackTimers.fireLast()
+        check(samples.count == 3 && samples.last! == nil && playbackTransport.posts.count == 3,
+            "Read timeout is unknown, with no retry or media control")
+        playbackBridge.readPlayback { samples.append($0) }
+        playbackBridge.stop()
+        check(samples.count == 4 && samples.last! == nil && playbackTimers.live == 0,
+            "Quit completes the pending read as unknown and cancels its timer")
         print("Passed \(checks) video bridge checks")
     }
 }
