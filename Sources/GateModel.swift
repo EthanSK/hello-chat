@@ -3813,7 +3813,7 @@ extension GateModel {
                     // success still confirms its live receipt. Found by GPT-6.2 Astra. Fixed by GPT-6.1 Sol.
                     if authority.owns(receipt) {
                         finishCommand(receipt, outcome.phase, detail: outcome.message,
-                                      skip: expired ? .admissionExpired : nil, hasDispatched: authority.hasLaunched)
+                                      hasDispatched: authority.hasLaunched, skip: expired ? .admissionExpired : nil)
                     }
                     else {
                         // A contributor ageing out is not a newer destination replacing it.
