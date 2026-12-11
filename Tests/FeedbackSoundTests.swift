@@ -102,7 +102,7 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
               "Audio actions cover exactly the audio phrase fields")
         check(PhraseList.chatAudioSplits.allSatisfy { $0.microphone.cue.rawValue == $0.microphoneCue && $0.chat.cue.rawValue == $0.chatCue },
               "The settings split carries a sound-off choice between the right saved sound keys")
-        check(PhraseSlot.muteChatPhrase.soundTitle == "Mute Chat" && PhraseSlot.unmuteChatPhrase.soundTitle == "Unmute Chat",
+        check(PhraseSlot.muteChatPhrase.soundTitle == "Mute Chat (microphone and Voice sound)" && PhraseSlot.unmuteChatPhrase.soundTitle == "Unmute Chat (microphone and Voice sound)",
               "Sound previews name the combined commands")
         check(VideoCommand.allCases.map(\.slot.cue) == [.videoPaused, .videoPlayed, .rewindFive, .rewindTen, .rewind], "Video commands")
         check([AppCommandKind.switchApp, .openApp].map(\.slot.cue) == [.switchApp, .openApp], "App commands")
