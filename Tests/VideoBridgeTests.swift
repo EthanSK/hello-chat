@@ -107,18 +107,7 @@ private final class FakeTimers {
         var both = detectors("Pause the video. Play the video.")
         let accepted = both.poll(at: 1, patterns: patterns)
         let spoken = accepted.map(\.command)
-        check(spoken == [.pause, .play] && VideoCommand.isSuperseded(.pause, at: 0, in: spoken) && !VideoCommand.isSuperseded(.play, at: 1, in: spoken),
-              "Commands keep spoken order; the last direction decides")
-        // REGRESSION PV-02 (OI194 batch): two distinct same-direction occurrences each reach the
-        // player; only a later OPPOSITE playback setter supersedes. Rewinds never do. — Claude Opus 5.5
-        check(!VideoCommand.isSuperseded(.pause, at: 0, in: [.pause, .pause]) && !VideoCommand.isSuperseded(.pause, at: 1, in: [.pause, .pause]),
-              "Two same-direction Pause Video occurrences both run")
-        check(VideoCommand.isSuperseded(.pause, at: 0, in: [.pause, .pause, .play]) && VideoCommand.isSuperseded(.pause, at: 1, in: [.pause, .pause, .play])
-              && !VideoCommand.isSuperseded(.play, at: 2, in: [.pause, .pause, .play]), "A later Play leaves only Play")
-        check(VideoCommand.isSuperseded(.pause, at: 0, in: [.pause, .play, .pause]) && VideoCommand.isSuperseded(.play, at: 1, in: [.pause, .play, .pause])
-              && !VideoCommand.isSuperseded(.pause, at: 2, in: [.pause, .play, .pause]), "The last direction decides across alternations")
-        check(!VideoCommand.isSuperseded(.rewindTen, at: 0, in: [.rewindTen, .pause, .play]) && !VideoCommand.isSuperseded(.pause, at: 3, in: [.pause]),
-              "Rewinds and out-of-range positions are never superseded")
+        check(spoken == [.pause, .play], "Both distinct opposite-direction video matches survive in spoken order")
         let allVideo = Dictionary(uniqueKeysWithValues: VideoCommand.allCases.map {
             ($0, [PhrasePattern(slot: $0.slot, text: $0.slot.defaultText, similar: true, dictionaries: .init())])
         })
@@ -133,12 +122,17 @@ private final class FakeTimers {
         check(VideoCommand.rewind.resolved(rewindSeconds: 5) == .rewindFive && VideoCommand.rewind.resolved(rewindSeconds: 10) == .rewindTen &&
               VideoCommand.rewind.resolved(rewindSeconds: 17) == .rewind && VideoCommand.rewindFive.resolved(rewindSeconds: 10) == .rewindFive, "The preference applies to the generic phrase and preserves explicit distances")
         func checkBatch(_ detector: inout VideoPhraseDetectors) -> [VideoCommand] {
-            let matches = detector.poll(at: 2, aliases: allVideo, directCommands: [.rewindFive, .rewindTen])
-            let commands = matches.map(\.command)
-            return matches.enumerated().compactMap { index, match in
-                VideoCommand.isSuperseded(match.command, at: index, in: commands) ? nil : match.command
-            }
+            detector.poll(at: 2, aliases: allVideo, directCommands: [.rewindFive, .rewindTen]).map(\.command)
         }
+        var alternating = detectors("Pause video. Play video. Pause video. Pause video.")
+        check(checkBatch(&alternating) == [.pause, .play, .pause, .pause], "Keep each distinct occurrence across alternations and repeats")
+        check(checkBatch(&alternating).isEmpty, "Republishing the same video words produces no new occurrence")
+        var playbackRevision = detectors("")
+        let playbackTimes = [(start: 1.0, end: 1.18), (start: 1.20, end: 1.38)]
+        playbackRevision.update("Pause video", at: 1, timings: zip(["pause", "video"], playbackTimes).map { ($0, $1.start, $1.end) })
+        check(checkBatch(&playbackRevision) == [.pause], "First playback occurrence is accepted")
+        playbackRevision.update("Play video", at: 2, timings: zip(["play", "video"], playbackTimes).map { ($0, $1.start, $1.end) })
+        check(checkBatch(&playbackRevision).isEmpty, "A revised direction on the same recorded words cannot post another command")
         var independent = detectors("Pause video. Rewind video ten seconds. Rewind video ten seconds.")
         check(checkBatch(&independent) == [.pause, .rewindTen, .rewindTen], "Keep independent commands and genuine repeated seeks in one revision")
         var revised = detectors("")
@@ -303,6 +297,70 @@ private final class FakeTimers {
             check(current.posts.count == start + 1 && gateResults.last == .rejected,
                   "A cancelled repeat cannot dispatch after its availability probe")
         }
+        let chainTransport = FakeTransport(), chainTimers = FakeTimers()
+        var chainClock = 1_800_000_000_000
+        let chainBridge = VideoBridge(transport: chainTransport, now: { chainClock }, schedule: chainTimers.schedule)
+        var pauseResults: [VideoCommandOutcome] = [], playResults: [VideoCommandOutcome] = []
+        func replyToChainPost(_ index: Int, state: String = "available", changed: Bool? = nil, reason: String? = nil) {
+            let post = chainTransport.posts[index]
+            chainBridge.receive(.init(requestId: post.requestId, action: post.action, state: state,
+                changed: changed, reason: reason, protocolVersion: 1))
+        }
+        chainBridge.sendIfAvailable(.pause) { pauseResults.append($0) }
+        chainBridge.sendIfAvailable(.play) { playResults.append($0) }
+        check(chainTransport.posts.map(\.action) == ["status", "status"], "Both playback probes can start immediately")
+        replyToChainPost(1)
+        check(chainTransport.posts.count == 2, "A later Play probe must not post Play before the earlier Pause probe settles")
+        replyToChainPost(0)
+        check(chainTransport.posts.map(\.action) == ["status", "status", "pause", "play"],
+              "Out-of-order probe replies post Pause then Play without waiting for either effect response")
+        check(pauseResults.isEmpty && playResults.isEmpty, "Posting a playback chain does not confirm its effects")
+        replyToChainPost(3, state: "done", changed: true)
+        replyToChainPost(2, state: "done", changed: false, reason: "already-paused")
+        check(pauseResults == [.unchanged("already-paused")] && playResults == [.changed],
+              "Each command owns its result, including an already-paused outcome and reversed effect replies")
+        replyToChainPost(1)
+        replyToChainPost(0)
+        check(chainTransport.posts.count == 4, "Repeated probe replies cannot replay either action")
+
+        var ownsPlay = true
+        chainBridge.sendIfAvailable(.pause) { pauseResults.append($0) }
+        chainBridge.sendIfAvailable(.play, shouldSend: { ownsPlay }) { playResults.append($0) }
+        replyToChainPost(5)
+        ownsPlay = false
+        replyToChainPost(4, state: "unavailable")
+        check(chainTransport.posts.count == 6 && pauseResults.last == .unavailable && playResults.last == .rejected,
+              "An unavailable predecessor and a cancelled successor both finish without posting")
+
+        chainBridge.sendIfAvailable(.pause) { pauseResults.append($0) }
+        chainBridge.sendIfAvailable(.play) { playResults.append($0) }
+        replyToChainPost(7)
+        chainClock += Int(VideoBridge.statusTimeout * 1000) + 1
+        chainTimers.fireLast()
+        check(chainTransport.posts.count == 8 && pauseResults.last == .unavailable && playResults.last == .unavailable,
+              "A timed-out predecessor cannot release a now-expired successor probe")
+
+        chainBridge.sendIfAvailable(.pause) { pauseResults.append($0) }
+        chainBridge.sendIfAvailable(.rewind, seconds: 17) { _ in }
+        chainBridge.sendIfAvailable(.play) { playResults.append($0) }
+        replyToChainPost(10)
+        replyToChainPost(9, state: "done", changed: false, reason: "custom-seek-supported")
+        check(chainTransport.posts.count == 11, "An intervening seek and later Play wait for the earlier Pause probe")
+        replyToChainPost(8, state: "unavailable")
+        check(chainTransport.posts.dropFirst(11).map(\.action) == ["rewind", "play"] && pauseResults.last == .unavailable,
+              "An unavailable Pause releases later eligible effects in order")
+
+        let resultCount = pauseResults.count + playResults.count
+        chainBridge.sendIfAvailable(.pause) { pauseResults.append($0) }
+        chainBridge.sendIfAvailable(.play) { playResults.append($0) }
+        replyToChainPost(14)
+        chainBridge.stop()
+        replyToChainPost(13)
+        check(chainBridge.pendingCount == 0 && chainTimers.live == 0 && chainTransport.posts.count == 15 &&
+            pauseResults.count + playResults.count == resultCount, "Stop cancels pending and already-ready playback admissions")
+        chainBridge.sendIfAvailable(.pause) { pauseResults.append($0) }
+        replyToChainPost(15)
+        check(chainTransport.posts.last?.action == "pause", "A new request after Stop does not inherit old ordering state")
         let rewindRepeat = PhrasePattern(slot: .rewindVideoPhrase, text: "Rewind video", similar: false, dictionaries: .init())
         check(rewindRepeat.matches(in: PhraseMatcher.words("Rewind video three times")).count == 1,
               "Generic rewind accepts an explicit repetition argument")

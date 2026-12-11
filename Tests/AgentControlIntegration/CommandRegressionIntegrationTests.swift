@@ -1964,7 +1964,7 @@ import XCTest
     // first dispatch, none of these may launch a task, set busy or request the host's shortcut-setup
     // lookup: ordinary mixed audio in one frame, two back-to-back frames of the same turn (the second
     // adds a different audio action), a frame past its live deadline (expired admission) and a
-    // busy-discarded occurrence. The sink records only real admissions, in spoken order. Synthetic
+    // busy occurrence without call proof. The sink records only real admissions, in spoken order. Synthetic
     // text only. UNRUN; not cleared for execution. — Claude Opus 5.5
     func testVoiceAudioBatchNeedsATransferableStepAtTheGateModelOwner() async throws {
         guard let profile = try regressionProfile() else { return }
@@ -2014,7 +2014,7 @@ import XCTest
         await settle()
         check("expired", expected: ["muteChatPhrase", "nextTrackPhrase", "muteChatPhrase", "silenceSpeakers"])
         if model.busy { problems.append("expired: busy was left set") }
-        // 4. Busy discard: the occurrence is consumed, never queued, and starts nothing.
+        // 4. Busy without an identified call: consume the occurrence without starting anything.
         if !model.commandFixtureBusy(true) { problems.append("busy could not be held on the armed model") }
         let held = "Silence chat"
         XCTAssertTrue(model.commandFixtureFrame(held, reset: true, timings: Self.spans(held), finalized: true))
@@ -2077,8 +2077,10 @@ import XCTest
     // replacement outcome closure. Synthetic reads and keys only.
     // Test design by parent-verified GPT-6.1 Sol.
     @MainActor private final class ChatOwnerProbe {
-        let call = "fixture-thread:fixture-call"
-        var actualCall = "fixture-thread:fixture-call"
+        let call: String
+        var actualCall: String
+        let direct: Bool
+        var nativePresence: VoicePeerReceipt.Status = .active
         var input: [UInt32] = [11, 22, 33, 44]
         var time = Diagnostics.now
         var microphone: Bool?, speakers: Bool?
@@ -2118,8 +2120,10 @@ import XCTest
         private var closed = false
         var beforeRead: (() -> Void)?
         var started = Int64((Date().timeIntervalSince1970 - 300) * 1000)
-        init(microphone: Bool? = false, speakers: Bool? = false) {
-            self.microphone = microphone; self.speakers = speakers
+        init(microphone: Bool? = false, speakers: Bool? = false, direct: Bool = false) {
+            self.microphone = microphone; self.speakers = speakers; self.direct = direct
+            call = direct ? "\(UUID()):\(UUID())".lowercased() : "fixture-thread:fixture-call"
+            actualCall = call
         }
         func sample() -> VoiceCallAudioReading {
             .init(call: actualCall, pid: 44_001, launch: Date(timeIntervalSince1970: 123),
@@ -2150,6 +2154,7 @@ import XCTest
         }
         var ports: CommandFixtureChatAudioPorts {
             .init(read: { [self] budget in
+                precondition(!direct, "Direct spoken audio must not read Voice controls")
                 precondition(budget > 0 && budget <= 2, "Only the native reader ceiling within the operation deadline")
                 reads += 1; beforeRead?()
                 if holdFirstRead && reads == 1 && !closed {
@@ -2157,6 +2162,7 @@ import XCTest
                 }
                 return sample()
             }, recheck: { [self] budget in
+                precondition(!direct, "Direct spoken audio must not read Voice controls again")
                 precondition(budget > 0 && budget <= 2)
                 rechecks += 1; return sample()
             }, post: { [self] command, pid, beforePost in
@@ -2165,6 +2171,12 @@ import XCTest
                 if command == VoiceCallAudioChannel.microphone.command { channel = .microphone }
                 else if command == VoiceCallAudioChannel.speakers.command { channel = .speakers }
                 else { preconditionFailure("Unexpected shortcut in a combined Chat fixture") }
+                if direct {
+                    try await prepareRaw()
+                    try beforePost()
+                    posts.append(channel); events.append(channel.rawValue + "-key")
+                    return
+                }
                 try beforePost()
                 // Observe the real durable record BEFORE this possible fake key. A failed or
                 // omitted record cannot be hidden by an in-memory fixture persistence stand-in.
@@ -2191,7 +2203,12 @@ import XCTest
                 rawSpeakerPosts.append(command); events.append("speaker-raw")
                 if let rawPostFailureAfterGuard { throw rawPostFailureAfterGuard }
             } : nil, rawSpeakerPreparation: mixed ? { [self] in try await prepareRaw() } : nil,
-            inertEnd: allowsInertEnd ? { [self] in endRequests += 1 } : nil)
+            inertEnd: allowsInertEnd ? { [self] in endRequests += 1 } : nil,
+            savedCall: direct ? { [self] in
+                return .init(status: nativePresence,
+                    call: nativePresence == .active ? VoicePeerCall(token: actualCall + ":44001") : nil,
+                    startedAtMilliseconds: nativePresence == .active ? started : nil)
+            } : nil)
         }
     }
 
@@ -2241,12 +2258,12 @@ import XCTest
         XCTAssertEqual(row.ledger.cues.filter { $0 == action.slots[0].cue.rawValue }.count, sound ? count : 0)
     }
     private func finishChatOwner(_ row: Row, probe: ChatOwnerProbe, runs: Runs, tasks: Int,
-                                 allowedObservers: Set<String> = []) async {
+                                 allowedObservers: Set<String> = [], shortcutLookups: Int? = nil) async {
         probe.close()
         await drainChatOwner(row)
         XCTAssertEqual(probe.pendingContinuations, 0)
         let teardown = await teardownProblems(row, runs: runs, allowedObservers: allowedObservers,
-            expectedVoiceTasks: tasks, expectedShortcutLookups: tasks)
+            expectedVoiceTasks: tasks, expectedShortcutLookups: shortcutLookups ?? tasks)
         XCTAssertEqual(teardown.residue, 0)
         XCTAssertTrue(teardown.problems.isEmpty, teardown.problems.joined(separator: "\n"))
         probe.finished = true
@@ -2438,17 +2455,20 @@ import XCTest
         guard let profile = try regressionProfile() else { return }
         Diagnostics.beginCommandFixtureScope()
         defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
-        for reason in ["busy", "expired", "disabled", "disabled-listening", "required-gap-over-two", "arrival-only", "missing-host-clock"] {
+        for reason in ["busy-no-call", "expired", "disabled", "disabled-listening", "required-gap-over-two", "arrival-only", "missing-host-clock"] {
             let runs = Runs(), probe = ChatOwnerProbe()
             let row = try makeChatOwner("chat-owner-denied-" + reason, profile: profile, probe: probe,
                 preparePreferences: {
                     if reason == "disabled" { CommandAvailability(disabledIDs: [PhraseSlot.muteChatPhrase.rawValue]).save() }
                 }, sink: runs)
-            if reason == "busy" { XCTAssertTrue(row.model.commandFixtureBusy(true)) }
+            if reason == "busy-no-call" {
+                row.model.commandFixtureVoicePresence(.unknown, session: nil)
+                XCTAssertTrue(row.model.commandFixtureBusy(true))
+            }
             ChatOwnerSpeech().say("Mute Chat", row: row, expired: reason == "expired",
                 gap: reason == "required-gap-over-two" ? 2.01 : 0.05,
                 measured: reason != "arrival-only", hostClock: reason != "missing-host-clock", enabled: reason != "disabled-listening")
-            if reason == "busy" { XCTAssertTrue(row.model.commandFixtureBusy(false)) }
+            if reason == "busy-no-call" { XCTAssertTrue(row.model.commandFixtureBusy(false)) }
             await drainChatOwner(row)
             XCTAssertEqual(probe.reads, 0); XCTAssertEqual(probe.inputReads, 0); XCTAssertTrue(probe.posts.isEmpty)
             XCTAssertTrue(row.boundary.chatAudioInvocations.isEmpty)
@@ -2694,17 +2714,19 @@ import XCTest
             XCTAssertEqual(try chatOwnerRows(row).first?.phase, .failedBeforeDispatch)
             await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
         }
-        // Words without measured audio time, a missing host clock, and a busy Voice owner: no
-        // invocation and no later replay.
-        for reason in ["arrival-only", "missing-host-clock", "busy"] {
+        // Missing speech time or missing call proof during busy leaves no command to replay.
+        for reason in ["arrival-only", "missing-host-clock", "busy-no-call"] {
             let runs = Runs(), probe = ChatOwnerProbe()
             let row = try makeChatOwner("spoken-mic-denied-" + reason, profile: profile, probe: probe, sink: runs)
-            if reason == "busy" { XCTAssertTrue(row.model.commandFixtureBusy(true)) }
+            if reason == "busy-no-call" {
+                row.model.commandFixtureVoicePresence(.inactive, session: nil)
+                XCTAssertTrue(row.model.commandFixtureBusy(true))
+            }
             let speech = ChatOwnerSpeech()
             speech.say("Mute mic", row: row, measured: reason != "arrival-only", hostClock: reason != "missing-host-clock")
-            if reason == "busy" { XCTAssertTrue(row.model.commandFixtureBusy(false)) }
+            if reason == "busy-no-call" { XCTAssertTrue(row.model.commandFixtureBusy(false)) }
             await drainChatOwner(row)
-            if reason == "busy" { speech.republish(row); await drainChatOwner(row) }
+            if reason == "busy-no-call" { speech.republish(row); await drainChatOwner(row) }
             XCTAssertTrue(row.boundary.chatAudioInvocations.isEmpty, reason)
             XCTAssertTrue(probe.posts.isEmpty); XCTAssertEqual(probe.reads, 0)
             XCTAssertFalse(try chatOwnerRows(row).contains { $0.phase == .confirmed || $0.phase == .submitted })
@@ -2823,6 +2845,48 @@ import XCTest
                            [SpokenCommandJournal.Phase.confirmed, .submitted].sorted { $0.rawValue < $1.rawValue }, text)
             await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
         }
+        // A real pending non-audio owner can finish before or after this batch. Both commands
+        // still send once in spoken order; the separate cleanup leaves the real owner intact.
+        // Test by GPT-6.2 Sol.
+        for otherFinishesFirst in [false, true] {
+            let runs = Runs(), probe = ChatOwnerProbe(direct: true)
+            let row = try makeMixedOwner("mixed-busy-direct-\(otherFinishesFirst)", profile: profile, probe: probe, runs: runs)
+            let (idle, release) = AsyncStream<Void>.makeStream()
+            let other = Task { for await _ in idle {} }
+            defer { release.finish() }
+            XCTAssertTrue(row.model.commandFixtureReplaceVoiceTask(other, previous: nil))
+            let speech = ChatOwnerSpeech()
+            probe.holdRawPreparation = true
+            let first = expectation(description: "First direct audio key is prepared")
+            probe.rawPreparationStarted = first
+            speech.say("Mute mic", row: row)
+            await fulfillment(of: [first], timeout: 3)
+            probe.holdRawPreparation = false
+            XCTAssertTrue(row.model.busy)
+            if otherFinishesFirst {
+                XCTAssertTrue(row.model.commandFixtureReplaceVoiceTask(nil, previous: other))
+                release.finish()
+                await other.value
+            }
+            speech.say("Silence Voice", row: row)
+            let task = try XCTUnwrap(row.model.commandFixtureSpokenAudioTask)
+            XCTAssertEqual(row.boundary.voiceAudioTaskLaunches, 1)
+            XCTAssertTrue(probe.posts.isEmpty)
+            probe.releaseRawPreparation()
+            await task.value
+            XCTAssertEqual(probe.posts, [.microphone, .speakers])
+            XCTAssertEqual(try chatOwnerRows(row).map(\.phase), [.submitted, .submitted])
+            XCTAssertEqual(row.model.busy, !otherFinishesFirst)
+            if !otherFinishesFirst {
+                XCTAssertTrue(row.model.commandFixtureReplaceVoiceTask(nil, previous: other))
+                release.finish()
+                await other.value
+            }
+            speech.republish(row); await drainChatOwner(row)
+            XCTAssertEqual(probe.posts, [.microphone, .speakers])
+            XCTAssertEqual(row.boundary.startCues.count, 2)
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1, shortcutLookups: 0)
+        }
         // After the task has finished, a new phrase starts its own task as before.
         do {
             let runs = Runs(), probe = ChatOwnerProbe()
@@ -2875,10 +2939,11 @@ import XCTest
             XCTAssertFalse(try chatOwnerRows(row).contains { $0.action == VoiceAudioPhrase.silenceSpeakers.rawValue && $0.phase == .submitted })
             await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
         }
-        // Unrelated busy work (no running spoken audio batch) still consumes without replay.
+        // Missing call authority while another owner is busy refuses without replay.
         do {
             let runs = Runs(), probe = ChatOwnerProbe()
-            let row = try makeMixedOwner("mixed-unrelated-busy", profile: profile, probe: probe, runs: runs)
+            let row = try makeMixedOwner("mixed-busy-no-call", profile: profile, probe: probe, runs: runs)
+            row.model.commandFixtureObserveCall(.inactive, session: nil)
             XCTAssertTrue(row.model.commandFixtureBusy(true))
             let speech = ChatOwnerSpeech()
             speech.say("Silence Voice", row: row)
@@ -2888,6 +2953,45 @@ import XCTest
             XCTAssertTrue(probe.rawSpeakerPosts.isEmpty); XCTAssertEqual(row.boundary.voiceAudioTaskLaunches, 0)
             XCTAssertEqual(try chatOwnerRows(row).map(\.phase), [.superseded])
             await finishChatOwner(row, probe: probe, runs: runs, tasks: 0)
+        }
+        // These are changes after the occurrence was admitted and the first native shortcut
+        // began preparing. The independent batch cannot send into a new call or use its deadline
+        // or input stamp a second time. Test by GPT-6.2 Sol.
+        for refusal in ["changed", "ended", "native-changed", "native-unknown", "expired", "input"] {
+            let runs = Runs(), probe = ChatOwnerProbe(direct: true)
+            let row = try makeMixedOwner("mixed-busy-direct-" + refusal, profile: profile, probe: probe, runs: runs)
+            XCTAssertTrue(row.model.commandFixtureBusy(true))
+            let speech = ChatOwnerSpeech()
+            probe.holdRawPreparation = true
+            let prepared = expectation(description: "First shortcut prepared for " + refusal)
+            probe.rawPreparationStarted = prepared
+            speech.say("Mute mic", row: row)
+            await fulfillment(of: [prepared], timeout: 3)
+            probe.holdRawPreparation = false
+            speech.say("Silence Voice", row: row)
+            let task = try XCTUnwrap(row.model.commandFixtureSpokenAudioTask)
+            let changedCall = "\(UUID()):\(UUID())".lowercased()
+            switch refusal {
+            case "changed":
+                row.model.commandFixtureObserveCall(.active, session: changedCall)
+                probe.actualCall = changedCall
+            case "ended":
+                row.model.commandFixtureObserveCall(.inactive, session: nil)
+                probe.nativePresence = .inactive
+            case "native-changed": probe.actualCall = changedCall
+            case "native-unknown": probe.nativePresence = .unknown
+            case "expired": probe.time += 1_000
+            default: probe.input[0] += 1
+            }
+            probe.releaseRawPreparation()
+            await task.value
+            XCTAssertTrue(probe.posts.isEmpty, refusal)
+            XCTAssertTrue(row.model.busy, "The unrelated owner still owns busy")
+            XCTAssertTrue(row.model.commandFixtureBusy(false))
+            speech.republish(row); await drainChatOwner(row)
+            XCTAssertTrue(probe.posts.isEmpty, refusal + ": no replay")
+            XCTAssertFalse(try chatOwnerRows(row).contains { $0.phase == .submitted || $0.phase == .confirmed })
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1, shortcutLookups: 0)
         }
     }
 

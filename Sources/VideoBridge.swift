@@ -20,16 +20,6 @@ enum VideoCommand: String, CaseIterable, Hashable {
         default: return .rewind
         }
     }
-    var setsPlaybackState: Bool { self == .pause || self == .play }
-    // One poll's accepted commands, in spoken order. Opposite-direction playback setters keep the
-    // established last-wins final state; two same-direction occurrences are each a real request
-    // (Ethan's literal policy: distinct occurrences, including repeats, each count). Rewinds are
-    // never superseded. GateModel applies this before reservation (PV-02). — Claude Opus 5.5
-    static func isSuperseded(_ command: VideoCommand, at position: Int, in commands: [VideoCommand]) -> Bool {
-        guard command.setsPlaybackState, commands.indices.contains(position) else { return false }
-        return commands[(position + 1)...].contains { $0.setsPlaybackState && $0 != command }
-    }
-
     var slot: PhraseSlot {
         switch self {
         case .pause: return .pauseVideoPhrase
@@ -287,6 +277,21 @@ private enum HControlNumber {
         var playbackProbe: (@MainActor (Bool?) -> Void)? = nil
         var cancelTimer: () -> Void = {}
     }
+    // Ethan's “chain of commands” posts each distinct video setter or seek in admission order.
+    // Probes may finish in any order. Once the earlier probe settles, post without waiting for
+    // an effect reply. The existing Bridge worker orders effects it receives. Found and fixed by GPT-6.2 Sol.
+    private final class VideoCommandAdmission {
+        let issuedAt: Int
+        let attempt: @MainActor (Bool) -> Void
+        var ready: Bool?
+
+        init(issuedAt: Int, attempt: @escaping @MainActor (Bool) -> Void) {
+            self.issuedAt = issuedAt
+            self.attempt = attempt
+        }
+    }
+    private var videoCommandAdmissions: [VideoCommandAdmission] = []
+    private var drainingVideoCommandAdmissions = false
     private var pending: [String: Pending] = [:]
     private var sequence = 0
     private var appliedSequence = 0
@@ -356,25 +361,38 @@ private enum HControlNumber {
                          preserveMusicState: @escaping @MainActor () -> Bool,
                          musicContext: (@MainActor (VideoMusicResumeContext, Int, VideoMusicBridgeIdentity) -> Void)?,
                          completion: @escaping @MainActor (VideoCommandOutcome) -> Void) {
-        if command == .rewind {
-            guard VideoCommand.durationRange.contains(seconds) else { completion(.rejected); return }
-            probeRewind(custom: true) { [weak self] ready in
-                guard ready, let self else { completion(.unavailable); return }
-                guard shouldSend() else { completion(.rejected); return }
+        guard command != .rewind || VideoCommand.durationRange.contains(seconds) else {
+            completion(.rejected); return
+        }
+        let admission = VideoCommandAdmission(issuedAt: now()) { [weak self] ready in
+            guard ready, let self else { completion(.unavailable); return }
+            guard shouldSend() else { completion(.rejected); return }
+            if command == .rewind {
                 self.start(action: command.rawValue, seconds: seconds, completion: completion, timeout: Self.commandTimeout)
-            }
-        } else if command.slot.isRewind {
-            probeRewind { [weak self] ready in
-                guard ready, let self else { completion(.unavailable); return }
-                guard shouldSend() else { completion(.rejected); return }
+            } else {
                 self.send(command, preserveMusicState: preserveMusicState(), musicContext: musicContext, completion: completion)
             }
+        }
+        videoCommandAdmissions.append(admission)
+        let finishProbe: @MainActor (Bool) -> Void = { [weak self] ready in
+            admission.ready = ready
+            self?.drainVideoCommandAdmissions()
+        }
+        if command.slot.isRewind {
+            probeRewind(custom: command == .rewind, completion: finishProbe)
         } else {
-            start(action: "status", completion: { [weak self] status in
-                guard status == .unchanged("connected"), let self else { completion(.unavailable); return }
-                guard shouldSend() else { completion(.rejected); return }
-                self.send(command, preserveMusicState: preserveMusicState(), musicContext: musicContext, completion: completion)
-            }, timeout: Self.statusTimeout)
+            start(action: "status", completion: { finishProbe($0 == .unchanged("connected")) }, timeout: Self.statusTimeout)
+        }
+    }
+
+    private func drainVideoCommandAdmissions() {
+        guard !drainingVideoCommandAdmissions else { return }
+        drainingVideoCommandAdmissions = true
+        defer { drainingVideoCommandAdmissions = false }
+        while let admission = videoCommandAdmissions.first, let ready = admission.ready {
+            videoCommandAdmissions.removeFirst()
+            let age = now() - admission.issuedAt
+            admission.attempt(ready && age >= 0 && age <= Int(Self.statusTimeout * 1000))
         }
     }
 
@@ -414,6 +432,7 @@ private enum HControlNumber {
     }
 
     func stop() {
+        videoCommandAdmissions.removeAll()
         let abandoned = Array(pending.values)
         pending.removeAll()
         for entry in abandoned { entry.cancelTimer(); entry.playbackProbe?(nil) }

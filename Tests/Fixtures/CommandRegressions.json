@@ -19,6 +19,7 @@
     "RW-HL",
     "PV-01",
     "PV-02",
+    "PV-OPP",
     "PV-N1",
     "PV-N2",
     "PV-N4",
@@ -640,6 +641,32 @@
         "ranges": [
           "4..<6",
           "13..<15"
+        ]
+      }
+    },
+    {
+      "id": "PV-OPP",
+      "slot": "pauseVideoPhrase",
+      "polarity": "positive",
+      "incident": true,
+      "text": "pause video play video pause video",
+      "highlight": [
+        "pause video",
+        "play video",
+        "pause video"
+      ],
+      "note": "A continuous chain runs every distinct direction in spoken order.",
+      "expect": {
+        "owner": "video",
+        "dispatch": [
+          "pauseVideoPhrase",
+          "playVideoPhrase",
+          "pauseVideoPhrase"
+        ],
+        "ranges": [
+          "0..<2",
+          "2..<4",
+          "4..<6"
         ]
       }
     },

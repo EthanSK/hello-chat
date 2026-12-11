@@ -50,6 +50,7 @@ struct CommandFixtureChatAudioPorts {
     // call is present, so End's real cancel/replace path runs without any host End, snapshot or
     // wait. Nil keeps End forbidden. — Claude Opus 5.5
     var inertEnd: (() -> Void)? = nil
+    var savedCall: (() -> VoicePeerReceipt)? = nil
 
     @MainActor func makeVoice() -> NativeVoice {
         var transport = NativeVoice.Transport(
@@ -67,6 +68,7 @@ struct CommandFixtureChatAudioPorts {
         transport.finishLaunchDefaults = { _, _ in forbidden("chatOwner.finishLaunchDefaults") }
         transport.prepareReuse = { _, _ in forbidden("chatOwner.prepareReuse") }
         transport.currentCall = { forbidden("chatOwner.currentCall") }
+        transport.savedCallStatus = savedCall
         transport.startSession = session
         transport.now = clock
         transport.wait = wait
@@ -234,7 +236,8 @@ enum CommandFixtureExecution {
         switch self {
         case .singleChannelOwner: return VoiceAudioAction(rawValue: action)?.controlsSpeakers == true
         case .chatAudioOwner(let ports):
-            return ownsChatAudio(action) || (ports.rawSpeakers != nil && VoiceAudioAction(rawValue: action)?.controlsSpeakers == true)
+            return ownsChatAudio(action) || ((ports.rawSpeakers != nil || ports.savedCall != nil)
+                && VoiceAudioAction(rawValue: action)?.controlsSpeakers == true)
         case .sink, .speakerOutputOwner, .deviceValueOwner, .voiceCallOwner, .spotifyVolumeOwner, .showVoiceOwner, .appOwner, .agentFlowOwner: return false
         }
     }
@@ -1057,6 +1060,7 @@ extension GateModel {
     // Every speech action supplies its normal replay route here. New actions cannot opt out
     // accidentally: the callback is required, while the user's per-command toggle defaults on. — GPT-6.1 Sol
     func reserveSpeech(_ action: String, target: String = "", range: Range<Int>?, discard: Bool = false,
+                               discardReason: CommandSkipReason = .commandBusy, requiresMeasuredTime: Bool = false,
                                finalizedArgument: Bool = false, measuredFinalizationWait: Double = 0, revealHome: Bool = true, serialGroup: String? = nil, repeatCounts: Bool? = nil,
                                revisionCheck: ((Range<Int>) -> Bool)? = nil,
                                cue: CommandStartCue? = nil, startsAtOwner: Bool = false,
@@ -1078,11 +1082,11 @@ extension GateModel {
         // A directional action (Chat or spoken mic, 8 December 2026) binds a specific call. Arrival-only fallback clocks
         // cannot prove that call existed when the words were spoken. Keep other receipts' policy.
         // Found by GPT-6.2 Astra. Fixed by GPT-6.1 Sol.
-        guard !combinedChat || measuredEnd != nil else {
+        guard !(combinedChat || requiresMeasuredTime) || measuredEnd != nil else {
             Diagnostics.shared.record("command.admission.refused", info: ["action": action, "reason": "missing_measured_audio_time"])
             return nil
         }
-        let frozenEnd = combinedChat || range.upperBound <= commandContext.prefixCount ? measuredEnd : nil
+        let frozenEnd = combinedChat || requiresMeasuredTime || range.upperBound <= commandContext.prefixCount ? measuredEnd : nil
         let freshRange = commandContext.currentRange(range)
         guard frozenEnd != nil || !freshRange.isEmpty else { return nil }
         commandContext.claim(range, action: action)
@@ -1204,7 +1208,7 @@ extension GateModel {
                     execute(step)
                 }
                 reserving = false
-                if discard, repetitions.contains(id) { publishCommandSkip(id, reason: .commandBusy) }
+                if discard, repetitions.contains(id) { publishCommandSkip(id, reason: discardReason) }
                 if step == nil, !repetitions.contains(id) {
                     finishCommand(id, .failedBeforeDispatch, detail: "Use a repeat count from 1 to 100.")
                     if invalidRepeatCount { publishCommandSkip(id, reason: .invalidRepeatCount) }
@@ -1258,20 +1262,41 @@ extension GateModel {
             voiceTask = Task { await openVoice(trigger: "Repeated wake", context: context, receipt: receipt) }
         }
     }
-    private func repeatAudio(_ action: VoiceAudioPhrase, receipt: UUID, chatIntent: VoiceChatAudioIntent? = nil) {
+    private func repeatAudio(_ action: VoiceAudioPhrase, receipt: UUID, chatIntent: VoiceChatAudioIntent? = nil,
+                             scope: SpokenAudioScope? = nil) {
+        if let scope {
+            guard scope == currentSpokenAudioScope, let slot = action.slots.first else {
+                finishCommand(receipt, .superseded); return
+            }
+            var expired = false
+            guard repetitions.shouldRun(receipt, onExpired: { expired = true }) else {
+                finishCommand(receipt, expired ? .failedBeforeDispatch : .superseded,
+                              skip: expired ? .admissionExpired : nil)
+                return
+            }
+            if let activeSpokenAudio, joinableSpokenAudio() !== activeSpokenAudio {
+                finishCommand(receipt, .superseded); return
+            }
+            let batch = activeSpokenAudio ?? VoiceAudioBatch()
+            batch.reserved.append((action, slot, receipt, chatIntent))
+            batch.scopedSteps.insert(receipt)
+            if batch.task == nil { startVoiceAudio(batch) }
+            return
+        }
         Task { @MainActor in
             // The original handler may still be finishing another channel in the same transcript.
             // Await its real completion, without a timer or competing Voice operation. — GPT-6.1 Sol
-            let previous = voiceTask
+            let previous = activeSpokenAudio?.task ?? voiceTask
             await previous?.value
-            guard !quitting, repetitions.shouldRun(receipt) else { finishCommand(receipt, .superseded); return }
+            guard !quitting, !busy, activeSpokenAudio == nil, repetitions.shouldRun(receipt) else {
+                finishCommand(receipt, .superseded); return
+            }
             // OI-187: a queued or repeated Chat or spoken mic step stays in the Voice owner and
             // reads first. It never maps to the manual single-toggle shortcut, so “Mute mic three
             // times” is three reads and at most one key. — Claude Opus 5.5
             if action.direction != nil, let slot = action.slots.first {
                 let batch = VoiceAudioBatch()
                 batch.reserved = [(action, slot, receipt, chatIntent)]
-                batch.started = true
                 startVoiceAudio(batch)
                 return
             }
@@ -4888,6 +4913,7 @@ extension GateModel {
         speechRecovery = SpeechRecovery()
         phraseUpdateTask?.cancel(); phraseUpdateTask = nil
         generation = UUID(); listeningTask?.cancel(); listeningTask = nil
+        cancelSpokenAudio()
         voiceTask?.cancel()
         listener.stop(); enabled = false; detectionRunning = false; changingModel = false; meter.reset()
     }
@@ -5099,6 +5125,7 @@ extension GateModel {
     func manualMute(feedbackAlreadyPlayed: Bool = false, force: Bool = false, receipt: UUID? = nil) {
         guard enabled || voice.connected || voiceStartContext != nil || force, !quitting, !endingVoice else { finishCommand(receipt, .unknown); return }
         cancelStartupSpeech()
+        if activeSpokenAudio?.independent == true { cancelSpokenAudio() }
         if busy, voiceStartContext != nil {
             // Finding 7: a later count of a spoken End can't own an opening that began after its
             // first step (that opening is a different call), so it cancels nothing. The first
@@ -6037,6 +6064,7 @@ extension GateModel {
             // marked this call epoch, so the native End observer does not repeat it.
             if busy { manualMute(feedbackAlreadyPlayed: true, receipt: id) }
             else {
+                cancelSpokenAudio()
                 voiceTask = Task { await muteVoice(event: "Heard \(spokenEndPhrase)", feedbackAlreadyPlayed: true, receipt: id) }
             }
             return
@@ -6049,8 +6077,7 @@ extension GateModel {
             embeddedCommands: [.pause, .play], utteranceEnded: utteranceEnded, onDecision: { command, decision in
                 Diagnostics.shared.record("video.phrase.evaluated", info: ["action": command.rawValue, "decision": decision])
             })
-        let playbackCommands = videoCommands.map(\.command)
-        for (index, accepted) in videoCommands.enumerated() {
+        for accepted in videoCommands {
             // Freeze this occurrence's duration for every admitted repeat. A spoken
             // amount does not edit the saved bare-phrase default. — GPT-6.1 Sol
             let seconds = accepted.command == .rewind ? patterns(for: .rewindVideoPhrase).compactMap { pattern -> Int? in
@@ -6062,20 +6089,8 @@ extension GateModel {
             // detector held this unresolved amount. Pause, Play and the fixed seeks never wait
             // for an argument, and the captured frame's horizon is unchanged. — Claude Opus 5.5
             let wait = accepted.command == .rewind ? videoPhraseDetectors.finalizationWait(.rewind, range: accepted.range) : 0
-            // REGRESSION PV-02 / PV-OPP (OI194 batch): decide the retained opposite-direction
-            // last-wins policy BEFORE the reservation, so the immediate, queued-first and isolated
-            // sink paths agree and a superseded occurrence never starts, cues or reaches a player.
-            // Formerly checked only after the sink or a queued first step had already run, and it
-            // also dropped an earlier SAME-direction occurrence. Two distinct Pause Video
-            // occurrences now each reach the player; Pause then Play still leaves only Play. The
-            // superseded occurrence keeps its claimed words and one superseded receipt (discard),
-            // so a republished frame cannot replay it. Rewinds stay independent. Owning tests:
-            // VideoBridgeTests (same and opposite direction), CommandRegressions PV-02. UNRUN.
-            // — Claude Opus 5.5
-            let superseded = VideoCommand.isSuperseded(accepted.command, at: index, in: playbackCommands)
             starts.add(covering: accepted.range) { [self] in
                 guard let id = reserveSpeech(accepted.command.slot.rawValue, target: seconds.map(String.init) ?? "", range: accepted.range,
-                    discard: superseded,
                     finalizedArgument: utteranceEnded && accepted.command == .rewind,
                     measuredFinalizationWait: wait,
                     repeatAction: { [weak self] id in self?.requestVideo(accepted.command, seconds: seconds, receipt: id) }) else { return }
@@ -6471,17 +6486,17 @@ extension GateModel {
                 return (action, occurrence.words.lowerBound, entries[index].slot, occurrence.words)
             }
         }.sorted { $0.position < $1.position }
-        // Voice audio joins the same word-ordered frame queue. Busy is read once, as before, from
-        // the frame's own state; busy commands are still consumed rather than replayed after an
-        // opening/End finishes. Each audio occurrence reserves at its own word. The task body only
-        // runs after this synchronous frame, so it sees every reservation, in spoken order.
+        // Ethan's chained commands keep their own execution. A positively identified existing
+        // call can receive audio while another action owns busy. An opening without that proof
+        // cannot supply a target, and an already-consumed occurrence is never replayed later.
+        // Found by GPT-6.2 Sol. Fixed by GPT-6.2 Sol.
         // REGRESSION G1 (R12; Gemini 4 Neon, confirmed by GPT-6.2 Astra): the single Voice task used
         // to be created, and busy set, at the first audio word BEFORE its reservation. A refused,
         // covered, expired, sink-owned (regression fixture) or queued-first occurrence then left an
         // empty task that still set busy and, on cleanup, refreshed the shortcut notice from the
         // host. Now the batch starts once, at the first occurrence whose reservation hands back a
         // real transferable step, after that step is appended. A queued first step keeps its own
-        // repeat callback (repeatAudio awaits whatever Voice task exists). Owning test:
+        // repeat callback and its original admission proof. Owning test:
         // CommandRegressionIntegrationTests (voiceAudioTaskLaunches / refusedShortcutLookups).
         // — Claude Opus 5.5
         let audio = VoiceAudioBatch()
@@ -6492,14 +6507,16 @@ extension GateModel {
                     standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: patterns(for: slot)) // Consume fuzzy wakes too, so Hello Chad before mute cannot undo it.
                 }
             }
-            // Captured with the frame's busy snapshot; rechecked synchronously below. — Claude Opus 5.5
-            let joinTarget = wasBusy ? joinableSpokenAudio() : nil
             for item in actions {
                 starts.add(covering: item.range) { [self] in
-                    let joining = joinTarget.flatMap { target in joinableSpokenAudio() === target ? target : nil }
-                    if wasBusy && joining == nil {
-                        _ = reserveSpeech(item.action.rawValue, range: item.range, discard: true, cue: .slot(item.slot),
-                            repeatAction: { [weak self] id in self?.repeatAudio(item.action, receipt: id) })
+                    let sameFrame = activeSpokenAudio === audio
+                    let joining = sameFrame ? nil : joinableSpokenAudio()
+                    let hasOtherAudio = activeSpokenAudio != nil && !sameFrame
+                    let needsCall = joining != nil || (sameFrame ? audio.independent : busy)
+                    let scope = needsCall ? currentSpokenAudioScope : nil
+                    if (needsCall && scope == nil) || (hasOtherAudio && joining == nil) {
+                        _ = reserveSpeech(item.action.rawValue, range: item.range, discard: true,
+                            discardReason: scope == nil ? .voiceUnknown : .callChanged, repeatAction: { _ in })
                         return
                     }
                     // OI-187: a Chat or spoken mic request freezes its call, physical input and
@@ -6507,31 +6524,33 @@ extension GateModel {
                     // — Claude Opus 5.5
                     var intent: VoiceChatAudioIntent?
                     guard let id = reserveSpeech(item.action.rawValue, range: item.range,
+                        requiresMeasuredTime: scope != nil && voice.usesDirectShortcutDispatch,
                         cue: .slot(item.slot), startsAtOwner: true,
                         onAcceptedAt: { [weak self] _, spokenAt in
-                            guard let self, let direction = item.action.direction else { return }
+                            guard let self else { return }
 #if DEBUG
                             // The registry sink stops before even freezing native input. Only the
                             // constructor's actual Chat owner needs these injected observations.
                             // — GPT-6.1 Sol
                             if self.commandFixtureUsesSink(for: item.action.rawValue) { return }
 #endif
-                            intent = self.voice.chatAudioIntent(targetMuted: direction.targetMuted, call: self.receiptSession,
-                                                                spokenAt: spokenAt, channels: direction.channels)
+                            if let direction = item.action.direction {
+                                intent = self.voice.chatAudioIntent(targetMuted: direction.targetMuted, call: self.receiptSession,
+                                                                    spokenAt: spokenAt, channels: direction.channels)
+                            } else if let scope, self.voice.usesDirectShortcutDispatch, let channel = item.action.channel {
+                                intent = self.voice.chatAudioIntent(targetMuted: channel.targetMuted, call: scope.call,
+                                                                    spokenAt: spokenAt, channels: [.speakers])
+                            }
                         },
-                        repeatAction: { [weak self] id in self?.repeatAudio(item.action, receipt: id, chatIntent: intent) }) else { return }
+                        repeatAction: { [weak self] id in
+                            self?.repeatAudio(item.action, receipt: id, chatIntent: intent, scope: scope)
+                        }) else { return }
                     // Joining appends to the running task's own ordered array; it never starts a
                     // second task, cue owner or queue. — Claude Opus 5.5
-                    if let joining {
-                        joining.reserved.append((item.action, item.slot, id, intent))
-                        joining.joined.insert(id)
-                        return
-                    }
-                    audio.reserved.append((item.action, item.slot, id, intent))
-                    if !audio.started {
-                        audio.started = true
-                        startVoiceAudio(audio)
-                    }
+                    let batch = joining ?? audio
+                    batch.reserved.append((item.action, item.slot, id, intent))
+                    if scope != nil { batch.scopedSteps.insert(id) }
+                    if batch.task == nil { startVoiceAudio(batch) }
                 }
             }
         }
@@ -6553,36 +6572,59 @@ extension GateModel {
             }
         }
         starts.drain()
-        // Unchanged: any heard Voice audio action (even while busy or quitting) ends this frame
+        // Any heard Voice audio action (even with an unavailable target or while quitting) ends this frame
         // before the wake check.
         if !actions.isEmpty { return }
         guard enabled, detectionRunning,
               let wakePattern = wakePatterns.first,
-              standaloneWake.poll(at: Diagnostics.now, phrase: wakePattern.text, similar: wakePattern.similar, patterns: wakePatterns, utteranceEnded: utteranceEnded, onDecision: { decision, quiet, stable in
+              standaloneWake.poll(at: Diagnostics.now, phrase: wakePattern.text, similar: wakePattern.similar, patterns: wakePatterns,
+                  collectOccurrences: true, utteranceEnded: utteranceEnded, onDecision: { decision, quiet, stable in
                   Diagnostics.shared.record("phrase.wake.evaluated", numbers: ["quiet_s": quiet, "stable_s": stable], info: ["decision": decision])
-              }), let wakeRange = standaloneWake.acceptedRange, commandContext.permitsNewOccurrence(in: wakeRange) else { return }
-        Diagnostics.shared.record("phrase.wake.detected", info: ["contextChecked": "true", "busy": String(busy)])
-        if busy {
-            // The detector consumed this complete wake. No scheduler receipt is created for
-            // this deliberate refusal. Keep its existing recognition cue and call unchanged.
-            let event = UUID()
-            registerCommandOccurrence(event, action: PhraseSlot.wakePhrase.rawValue, logical: wakeRange)
-            publishCommandSkip(event, reason: .commandBusy)
-            // A detected wake still gets its cue while Voice is busy, without
-            // scheduling another call or cancelling the work already underway.
-            showHomeForDetectedPhrase()
-            feedback.play(PhraseSlot.wakePhrase.cue)
-            lastEvent = "Heard \(spokenWakePhrase) · finishing the current Voice action"
-        } else if let id = reserveSpeech("wakePhrase", range: standaloneWake.acceptedRange,
-            repeatAction: { [weak self] id in
-                self?.repeatWake(receipt: id)
-            }) { beginVoice(trigger: "Heard \(spokenWakePhrase)", wakeRange: standaloneWake.acceptedRange, receipt: id) }
+              }) else { return }
+        // Ethan's chain keeps each distinct heard occurrence. A repeated Start joins its
+        // existing opening; it cannot toggle the call or become an unrelated busy rejection.
+        // The detector still consumes revisions of the same recorded words once. — GPT-6.1 Sol
+        for occurrence in standaloneWake.occurrences {
+            let wakeRange = occurrence.words
+            guard commandContext.permitsNewOccurrence(in: wakeRange),
+                  !commandContext.claimedAcrossCommandOwner(wakeRange, action: PhraseSlot.wakePhrase.rawValue) else { continue }
+            Diagnostics.shared.record("phrase.wake.detected", info: ["contextChecked": "true", "busy": String(busy)])
+            if busy, let opening = voiceStartContext {
+                commandContext.claim(wakeRange, action: PhraseSlot.wakePhrase.rawValue)
+                let event = UUID()
+                registerCommandOccurrence(event, action: PhraseSlot.wakePhrase.rawValue, logical: wakeRange)
+                Diagnostics.shared.record("voice.wake.joined_opening", info: ["opening": opening.id.uuidString,
+                    "occurrence": event.uuidString])
+#if DEBUG
+                commandFixtureJoinedOpenings.append(opening.id)
+#endif
+                showHomeForDetectedPhrase()
+                feedback.play(PhraseSlot.wakePhrase.cue)
+                lastEvent = "Voice is already opening."
+                continue
+            }
+            if busy {
+                // The detector consumed this complete wake. No scheduler receipt is created for
+                // this deliberate refusal. Keep its existing recognition cue and call unchanged.
+                let event = UUID()
+                registerCommandOccurrence(event, action: PhraseSlot.wakePhrase.rawValue, logical: wakeRange)
+                publishCommandSkip(event, reason: .commandBusy)
+                // A detected wake still gets its cue while Voice is busy, without
+                // scheduling another call or cancelling the work already underway.
+                showHomeForDetectedPhrase()
+                feedback.play(PhraseSlot.wakePhrase.cue)
+                lastEvent = "Heard \(spokenWakePhrase) · finishing the current Voice action"
+            } else if let id = reserveSpeech("wakePhrase", range: wakeRange,
+                repeatAction: { [weak self] id in
+                    self?.repeatWake(receipt: id)
+                }) { beginVoice(trigger: "Heard \(spokenWakePhrase)", wakeRange: wakeRange, receipt: id) }
+        }
     }
 
     // R9: one frame's Voice audio reservations, filled in word order by the frame queue and read
     // by the single Voice task once it runs. — Claude Opus 5.5
     private final class VoiceAudioBatch {
-        var started = false
+        var independent = false
         var reserved: [(VoiceAudioPhrase, PhraseSlot, UUID, VoiceChatAudioIntent?)] = []
         // REVIEW FIX (Astra, 8 December 2026): a later transcript frame used to discard every
         // fresh Voice audio command while this batch's task held busy, so “Mute mic … Silence
@@ -6595,13 +6637,13 @@ extension GateModel {
         var token: UUID?
         var call: String?
         var task: Task<Void, Never>?
-        // Steps admitted by a later frame while the task was running. Each rechecks its exact
-        // generation and call immediately before any raw post. — Claude Opus 5.5
-        var joined: Set<UUID> = []
-        // F2: the exact permit of the joined raw speaker step whose sender is in flight, or nil.
+        // Steps admitted during a busy owner or joined from a later frame are tied to the
+        // verified call. — GPT-6.2 Sol
+        var scopedSteps: Set<UUID> = []
+        // F2: the exact permit of the scoped raw speaker step whose sender is in flight, or nil.
         // The live sender prepares in a detached task that task cancellation never reaches, so an
         // owner change revokes this permit itself (see observeReceiptCall). — Claude Opus 5.5
-        var joinedRawPermit: SpokenDispatchPermission?
+        var scopedRawPermit: SpokenDispatchPermission?
     }
     // F3: set from the sender's thread when the raw sender reaches its beforePost guard. An error
     // before that point is a definite no-key failure; after it, delivery is uncertain. — Claude Opus 5.5
@@ -6611,18 +6653,27 @@ extension GateModel {
         func enter() { lock.lock(); value = true; lock.unlock() }
         var entered: Bool { lock.lock(); defer { lock.unlock() }; return value }
     }
-    // The one spoken Voice audio batch whose task currently owns busy, or nil. Set only by
-    // startVoiceAudio and cleared only by that exact batch's close. — Claude Opus 5.5
+    private struct SpokenAudioScope: Equatable {
+        let call: String
+        let generation: UUID
+    }
     private var activeSpokenAudio: VoiceAudioBatch?
-    // A busy frame may join the running spoken audio task only when busy belongs to that exact
-    // task, under the same generation (End, a new opening or quit replace it) and the same verified
-    // active call. Any other busy owner (opening, End, manual shortcut, Show Voice, unrelated
-    // work) keeps the existing consume-without-replay rule. — Claude Opus 5.5
+    private var currentSpokenAudioScope: SpokenAudioScope? {
+        guard !quitting, !endingVoice, voiceStartContext == nil, observedVoicePresence == .active,
+              let call = receiptSession else { return nil }
+        return SpokenAudioScope(call: call, generation: generation)
+    }
     private func joinableSpokenAudio() -> VoiceAudioBatch? {
-        guard busy, !quitting, let batch = activeSpokenAudio, batch.open, batch.token == generation,
-              let task = batch.task, voiceTask == task, observedVoicePresence == .active,
-              let call = receiptSession, batch.call == call else { return nil }
+        guard let scope = currentSpokenAudioScope, let batch = activeSpokenAudio, batch.open,
+              batch.token == scope.generation, batch.call == scope.call,
+              let task = batch.task, batch.independent || voiceTask == task else { return nil }
         return batch
+    }
+    private func cancelSpokenAudio() {
+        guard let batch = activeSpokenAudio else { return }
+        batch.open = false
+        batch.scopedRawPermit?.invalidate()
+        batch.task?.cancel()
     }
     // The single call-identity observation shared by the live Voice observer and the fixture
     // below: a changed or ended call cancels every pending spoken Voice audio step, which also
@@ -6634,9 +6685,9 @@ extension GateModel {
         // UNKNOWN read. A joined raw speaker key was admitted only for its verified active call, so
         // anything other than that same active call revokes its exact permit, even mid-preparation.
         // No other permit changes here. Found by GPT-6.2 Astra. Fixed by Claude Opus 5.5.
-        if let batch = activeSpokenAudio, let permit = batch.joinedRawPermit,
-           presence != .active || receiptSession != batch.call {
-            permit.invalidate()
+        if let batch = activeSpokenAudio, presence != .active || receiptSession != batch.call {
+            if batch.independent { cancelSpokenAudio() }
+            else { batch.scopedRawPermit?.invalidate() }
         }
         if speechCallScope.observe(receiptSession, known: presence == .inactive || receiptSession != nil) {
             for action in VoiceAudioPhrase.allCases {
@@ -6654,11 +6705,13 @@ extension GateModel {
     // owns its one start cue, never a separate cue for each channel or repeat. — GPT-6.1 Sol
     private func runChatAudio(_ action: VoiceAudioPhrase, slot: PhraseSlot, id: UUID, permission: SpokenDispatchPermission,
                               frozenIntent: VoiceChatAudioIntent?) async {
-        guard let direction = action.direction else { return }
+        let intent: VoiceChatAudioIntent
+        if let frozenIntent { intent = frozenIntent }
+        else if let direction = action.direction {
+            intent = VoiceChatAudioIntent(targetMuted: direction.targetMuted, call: nil, input: [], admittedAt: .distantPast,
+                                         channels: direction.channels)
+        } else { return }
         let root = repetitions.root(for: id) ?? id
-        let intent = frozenIntent
-            ?? VoiceChatAudioIntent(targetMuted: direction.targetMuted, call: nil, input: [], admittedAt: .distantPast,
-                                    channels: direction.channels)
 #if DEBUG
         commandFixtureIsolation?.chatAudioInvocations.append((root, action.rawValue, intent))
 #endif
@@ -6707,6 +6760,9 @@ extension GateModel {
         // and then only the state actually read back (confirmed means the requested state was
         // read). Never on unconfirmed or not-run: a requested state is not an effect. Chat keeps its
         // earlier behaviour and lets the native observer report. — Claude Opus 5.5
+        if outcome.phase == .sent, intent.channels == [.speakers] {
+            spotifyVolume.outputPhraseSent(intent.targetMuted, in: spotifyCall)
+        }
         if outcome.phase == .sent, intent.channels == [.microphone] {
             // Match the existing manual shortcut's Spotify intent hook; this is
             // a requested direction, never microphone-state confirmation.
@@ -6728,30 +6784,46 @@ extension GateModel {
 #if DEBUG
             commandFixtureIsolation?.voiceAudioTaskLaunches += 1
 #endif
-            busy = true
+            audio.independent = busy
+            if !audio.independent { busy = true }
             let token = generation
             audio.token = token; audio.call = receiptSession; audio.open = true
             activeSpokenAudio = audio
-            voiceTask = Task {
+            let task = Task {
+                var next = 0
                 defer {
                     closeSpokenAudio(audio)
-                    for (_, _, id, _) in audio.reserved { finishCommand(id, .unknown) }
-                    if generation == token { busy = false; voiceTask = nil; refreshShortcutNotice() }
+                    for (index, step) in audio.reserved.enumerated() {
+                        finishCommand(step.2, audio.independent && index >= next ? .superseded : .unknown)
+                    }
+                    if !audio.independent, generation == token, voiceTask == audio.task {
+                        busy = false; voiceTask = nil; refreshShortcutNotice()
+                    }
                 }
                 do {
                     // A delayed transcript can contain both channels or opposite commands; apply them in
                     // spoken order. Index-based on purpose: a Swift for-in iterates a snapshot, so a
                     // step appended by a later frame during an await would be skipped. — Claude Opus 5.5
-                    var index = 0
-                    while index < audio.reserved.count {
-                        let (action, slot, id, intent) = audio.reserved[index]
-                        index += 1
+                    while next < audio.reserved.count {
+                        guard generation == token, !quitting, !Task.isCancelled else { return }
+                        let (action, slot, id, intent) = audio.reserved[next]
+                        next += 1
+                        let scopedStep = audio.scopedSteps.contains(id)
+                        if scopedStep {
+                            guard let scope = currentSpokenAudioScope, scope.call == audio.call else {
+                                finishCommand(id, .failedBeforeDispatch, skip: .callChanged); continue
+                            }
+                            if voice.usesDirectShortcutDispatch, intent?.call != scope.call {
+                                let reason: CommandSkipReason = intent?.call == nil ? .voiceUnknown : .callChanged
+                                finishCommand(id, .failedBeforeDispatch, skip: reason); continue
+                            }
+                        }
                         // A joined step whose original dispatch window passed while the earlier step
                         // ran is reported as expired, never silently superseded or sent late.
                         // — Claude Opus 5.5
-                        if audio.joined.contains(id), let deadline = repetitions.dispatchDeadline(for: id),
+                        if scopedStep, let deadline = repetitions.dispatchDeadline(for: id),
                            repetitions.clock() > deadline {
-                            finishCommand(id, .failedBeforeDispatch, detail: "The request expired."); continue
+                            finishCommand(id, .failedBeforeDispatch, detail: "The request expired.", skip: .admissionExpired); continue
                         }
                         guard repetitions.shouldRun(id), let permission = repetitions.dispatchPermission(for: id) else {
                             finishCommand(id, .superseded); continue
@@ -6772,23 +6844,16 @@ extension GateModel {
                         // OI-187: the combined Chat request, and since 8 December 2026 spoken mic,
                         // reads first and reports what it saw. Neither uses the single-toggle path
                         // below or Spotify's requested-state phrase hooks. — Claude Opus 5.5
-                        if action.direction != nil {
+                        if action.direction != nil || intent != nil {
                             await runChatAudio(action, slot: slot, id: id, permission: permission, frozenIntent: intent)
                             guard generation == token else { return }
                             try Task.checkCancellation()
                             continue
                         }
                         guard let channel = action.channel else { continue }
-                        // A late-admitted raw speaker step keeps its one-key Sent policy, but only on
-                        // the exact generation and active call it was admitted under. A call change
-                        // or End also invalidates its permission (speechCallScope), checked again at
-                        // the post itself. — Claude Opus 5.5
-                        let joinedStep = audio.joined.contains(id)
-                        if joinedStep {
-                            guard generation == token, observedVoicePresence == .active, receiptSession == audio.call else {
-                                finishCommand(id, .failedBeforeDispatch); continue
-                            }
-                        }
+                        // A scoped live speaker step uses the same frozen native input and call
+                        // checks as Chat above. The older injected raw sender retains its exact
+                        // cancellation permission and one-key outcome. — GPT-6.2 Sol
                         let spotifyCall = spotifyVolume.callEpoch
                         let senderGuard = RawSenderGuard()
                         let sent: Bool
@@ -6801,11 +6866,11 @@ extension GateModel {
                             // pattern) and while in flight (observeReceiptCall), so the sender's
                             // final permission check refuses. A first-frame raw step keeps its
                             // original behaviour. Found by GPT-6.2 Astra. Fixed by Claude Opus 5.5.
-                            if joinedStep { audio.joinedRawPermit = permission }
-                            defer { if joinedStep { audio.joinedRawPermit = nil } }
+                            if scopedStep { audio.scopedRawPermit = permission }
+                            defer { if scopedStep { audio.scopedRawPermit = nil } }
                             sent = try await withTaskCancellationHandler(operation: {
                                 try await voice.setAudio(channel, beforeShortcut: { senderGuard.enter(); try permission.check() })
-                            }, onCancel: { if joinedStep { permission.invalidate() } })
+                            }, onCancel: { if scopedStep { permission.invalidate() } })
                         } catch let failure where !(failure is CancellationError) && !senderGuard.entered && !Task.isCancelled {
                             // F3 (GPT-6.2 Astra review r3): an error before the sender reached its
                             // guard (for example a speaker binding that needs a restart) sent no key.
@@ -6842,7 +6907,8 @@ extension GateModel {
                 }
             }
             // The main-actor task body cannot run before this synchronous assignment. — Claude Opus 5.5
-            audio.task = voiceTask
+            audio.task = task
+            if !audio.independent { voiceTask = task }
     }
 
 #if DEBUG
@@ -6909,7 +6975,8 @@ extension GateModel {
             ("inputNoiseReduction", inputNoiseReductionTask), ("showChat", showChatTask), ("showVoice", showVoiceTask),
             ("modelBarLaunch", modelBarLaunchTask), ("modelBarLaunchExpiry", modelBarLaunchExpiry),
             ("speakerOutput", speakerOutputTask), ("desktop", desktopTask), ("permissionRecovery", permissionRecoveryTask),
-            ("voice", voiceTask), ("listening", listeningTask), ("automaticStart", automaticStartTask),
+            ("voice", voiceTask), ("spokenAudio", activeSpokenAudio?.independent == true ? activeSpokenAudio?.task : nil),
+            ("listening", listeningTask), ("automaticStart", automaticStartTask),
             ("input", inputTask), ("phraseUpdate", phraseUpdateTask)]
         var live = tasks.compactMap { name, task in task == nil ? nil : name }
         if dotTail != nil || !dotTasks.isEmpty { live.append("dot") }
@@ -6920,6 +6987,7 @@ extension GateModel {
         if await desktopCommands.drainNameLookupForCommandFixture(), !live.contains("nameLookup") { live.append("catalog") }
         _ = await commandSummaryTask?.value
         commandSummaryTask = nil
+        cancelSpokenAudio()
         for (_, task) in tasks { task?.cancel() }
         dotTail?.cancel(); dotTasks.values.forEach { $0.cancel() }
         voiceStatusTask = nil; speedTail = nil; speechModelSwitchTask = nil; inputNoiseReductionTask = nil
@@ -7025,6 +7093,22 @@ extension GateModel {
         busy = value
         return true
     }
+    private(set) var commandFixtureJoinedOpenings: [UUID] = []
+    // Only an armed disposable profile may model an opening; this creates no task or call.
+    func commandFixturePendingOpening() -> UUID? {
+        guard hasCommandFixtureHome, commandFixtureIsolation != nil else { return nil }
+        let context = VoiceStartContext()
+        voiceStartContext = context
+        busy = true
+        return context.id
+    }
+    func commandFixtureReplaceVoiceTask(_ task: Task<Void, Never>?, previous: Task<Void, Never>?) -> Bool {
+        guard hasCommandFixtureHome, commandFixtureIsolation != nil, voiceTask == previous else { return false }
+        voiceTask = task
+        busy = task != nil
+        return true
+    }
+    var commandFixtureSpokenAudioTask: Task<Void, Never>? { activeSpokenAudio?.task }
     func commandFixtureFrame(_ text: String, reset: Bool = false, enabled: Bool = true,
                              timings: [(word: String, start: Double, end: Double)]? = nil, finalized: Bool = false,
                              capturedAt: Double? = nil, inputAudioTime: Double? = nil, liveDeadline: Double? = nil,
@@ -7215,10 +7299,12 @@ extension GateModel {
         voicePeerMailbox.stop()
         videoBridge.stop()
         let previous = voiceTask
+        let pendingSpokenAudio = activeSpokenAudio?.task
         voice.detachForQuit()
         stopLocal()
         await voicePeerPriority.shutdown()
         await previous?.value
+        await pendingSpokenAudio?.value
         await pendingModelBar?.value
         await pendingSpeed?.value
         for operation in pendingDot { _ = await operation.value }

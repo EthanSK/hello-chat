@@ -465,6 +465,28 @@ import XCTest
         XCTAssertEqual(effects.mediaPairs, 0)
         await model.notificationReplies.shutdown()
     }
+    func testDistinctWakesJoinOnePendingOpeningWithoutBusySkipOrReplay() async throws {
+        let effects = Effects(), model = try model(effects, timing: false)
+        model.soundEffects = false
+        _ = model.armCommandFixtureIsolation()
+        XCTAssertTrue(model.commandFixtureFrame("", reset: true))
+        let opening = try XCTUnwrap(model.commandFixturePendingOpening())
+        let text = Array(repeating: model.wakePhrase, count: 3).joined(separator: " ")
+        let words = PhraseMatcher.words(text)
+        let spans = words.enumerated().map { (word: $0.element, start: 1 + Double($0.offset) * 0.1, end: 1.1 + Double($0.offset) * 0.1) }
+        let now = Diagnostics.now
+        XCTAssertTrue(model.commandFixtureFrame(text, timings: spans, finalized: true,
+            capturedAt: now, inputAudioTime: spans.last?.end, liveDeadline: now + 3))
+        XCTAssertEqual(model.commandFixtureJoinedOpenings, [opening, opening, opening])
+        XCTAssertTrue(model.busy, "Acknowledging another Start leaves the original opening owner intact")
+        XCTAssertTrue(model.commandOutcomeHighlights.isEmpty, "Joining the same opening is not a deliberate skip")
+        XCTAssertNil(model.lastCommandMessage, "No shortcut or completed call is fabricated for an acknowledgement")
+        XCTAssertEqual(model.lastEvent, "Voice is already opening.")
+        XCTAssertTrue(model.commandFixtureFrame(text, timings: spans, finalized: true,
+            capturedAt: now, inputAudioTime: spans.last?.end, liveDeadline: now + 3))
+        XCTAssertEqual(model.commandFixtureJoinedOpenings.count, 3, "Republishing the same spoken words cannot join again")
+        await model.notificationReplies.shutdown()
+    }
     func testSentenceTimingFinalCustomRetainsOnlyItsOriginalProof() async throws {
         for mode in ["quiet", "playing", "expired", "expired-revised"] {
             let effects = Effects(), model = try model(effects, timing: true)

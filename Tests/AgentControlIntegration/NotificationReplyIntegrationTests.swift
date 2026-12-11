@@ -2604,26 +2604,32 @@ import SwiftUI
         return (bundle, tool, executable, launched)
     }
     func testSpokenNavigationUsesTheOriginalNotificationWithoutExternalVerification() async throws {
-        let f = try fixture(), event = UUID(), m = f.coordinator
-        _ = try bindOpenChatDesktop(f)
-        var opened: [UUID] = [], controls: [NotificationReplyControl] = []
-        m.openOrigin = { _, thread in opened.append(thread); return true }
-        m.acceptedControl = { control, _ in controls.append(control) }
-        _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "", spokenText: "Fixture notification.", manualFinish: true, stopSpeaking: true)
-        f.clock.time = 100.1
-        _ = try m.audioStarted(event: event, instance: m.instance, uptime: 100.1, wall: f.clock.wallBase + 100.1)
-        f.clock.time = 101
-        var adapter = NotificationReplySpeech()
-        let times = [(word: "show", start: 0.2, end: 0.3), (word: "notification", start: 0.3, end: 0.4), (word: "chat", start: 0.4, end: 0.5)]
-        let frame = try XCTUnwrap(adapter.observe(text: "Show notification chat", timings: times, inputTime: 0.7,
-            capturedAt: 101, finalWords: 3, ended: true))
-        m.recognized(frame)
-        for _ in 0..<1000 where opened.isEmpty { await Task.yield() }
-        XCTAssertEqual(opened, [f.origin.thread])
-        XCTAssertEqual(controls, [.openChat])
-        XCTAssertEqual(f.calls.count, 0, "Opening a chat cannot submit a reply")
-        await m.shutdown()
-        try? FileManager.default.removeItem(at: f.root)
+        for phrase in ["Show notification chat", "Open chat"] {
+            let f = try fixture(), event = UUID(), m = f.coordinator
+            _ = try bindOpenChatDesktop(f)
+            var opened: [UUID] = [], controls: [NotificationReplyControl] = []
+            var presented: NotificationReplyCoordinator.Presentation?
+            m.showPresentation = { presented = $0 }
+            m.openOrigin = { _, thread in opened.append(thread); return true }
+            m.acceptedControl = { control, _ in controls.append(control) }
+            _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "", spokenText: "Fixture notification.", manualFinish: true, stopSpeaking: true)
+            f.clock.time = 100.1
+            _ = try m.audioStarted(event: event, instance: m.instance, uptime: 100.1, wall: f.clock.wallBase + 100.1)
+            f.clock.time = 101
+            var adapter = NotificationReplySpeech()
+            let words = PhraseMatcher.words(phrase)
+            let times = words.enumerated().map { (word: $0.element, start: 0.2 + Double($0.offset) * 0.1, end: 0.3 + Double($0.offset) * 0.1) }
+            let frame = try XCTUnwrap(adapter.observe(text: phrase, timings: times, inputTime: 0.7,
+                capturedAt: 101, finalWords: words.count, ended: true))
+            m.recognized(frame)
+            for _ in 0..<1000 where opened.isEmpty { await Task.yield() }
+            XCTAssertEqual(opened, [f.origin.thread])
+            XCTAssertEqual(controls, [.openChat])
+            XCTAssertEqual(f.calls.count, 0, "Opening a chat cannot submit a reply")
+            XCTAssertEqual(presented?.phase, .announcing, "Navigation keeps the notification's speech owner")
+            await m.shutdown()
+            try? FileManager.default.removeItem(at: f.root)
+        }
     }
     func testOpenChatUsesRenderedEventWithoutChangingTypedDraft() async throws {
         let f = try fixture(), event = UUID(), m = f.coordinator

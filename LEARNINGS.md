@@ -1101,3 +1101,12 @@ A complete unique custom phrase must reach that same boundary check before a mod
 An expired pending custom final must consume its still-identical same-scope audio occurrence before its proof is dropped. Otherwise a newly broadened early scan can reconsider it against a newer frame. The uninstalled candidate failed the retained original250ms-final/300ms-callback regression; the correction reuses the existing occurrence claim and does not claim replacement clocks/settings. Fixture decoded progress and input time must also remain separate: input backlog must not manufacture a modeled final. — GPT-6.1 Sol
 
 Use the same measured-overlap identity as existing occurrence claims when retiring an expired final after a timestamp revision. Exact endpoint equality alone can lose that original deadline. The native original-proof test includes a same-word+10ms revision and a separate later occurrence, so a refusal cannot become a phrase blacklist. — GPT-6.1 Sol
+
+
+## 11 December 2026 — distinct chains and busy ownership
+
+A second heard Start during the same opening joins that opening instead of reporting an unrelated busy-command skip; it does not post another shortcut or claim that the call has already opened. Collect every distinct Wake occurrence before consuming the detector frame, retaining same-audio revision claims. The actual 00:00 incident showed one Start key and a later confirmed call, not a proved failed overlapping player command.
+
+Distinct opposite Pause/Play commands must each reach admission. Their independent availability reads can complete backwards, so order outgoing posts on those existing bounded probe settlements without waiting for effect replies. Keep each original action deadline and result; this proves caller post order, not atomic cross-process effects.
+
+Voice audio may run alongside an unrelated busy action only for its known existing call. Keep its task and cleanup separate from the unrelated owner; cancellation, a changed or unknown native call, physical input and expiry still refuse a post. Source-only and injected qualification do not establish a physical Voice effect.

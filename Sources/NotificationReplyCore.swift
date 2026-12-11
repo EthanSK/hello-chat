@@ -52,8 +52,10 @@ struct NotificationReplyCore {
         static let defaultStopSpeakingSpellings = ["Go away"]
         static let openChatPhrase = "Show notification chat"
         static let openChatSpellingKey = "notificationOpenChat"
-        // Ethan's optional “the” applies to these stock command words only.
-        static let defaultOpenChatSpellings = ["Go to notification chat", "Show the notification chat", "Go to the notification chat"]
+        // Ethan's optional “the” applies to these stock command words only. “Open chat”
+        // uses this notification's current source; it is not an ordinary title-search prefix.
+        // User-requested 10 December 2026. — GPT-6.1 Sol
+        static let defaultOpenChatSpellings = ["Go to notification chat", "Show the notification chat", "Go to the notification chat", "Open chat"]
         static let finishHint = "Say \(endReplyPhrase) to send · \(cancelReplyPhrase) to discard."
         static let defaultReplySpellings: [String] = []
         static let defaultEndReplySpellings = ["And reply"]

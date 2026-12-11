@@ -357,8 +357,9 @@ import Foundation
             check(core.openChatRequests == 1 && core.draftText == "Keep this typed draft" && core.phase == .composing, "Navigation leaves typed Reply open and unchanged")
         }
         let primary = NotificationReplyCore.Commands.openChatPhrase
-        let spellings = ["Show the notification chat", "Go to notification chat", "Go to the notification chat"]
+        let spellings = ["Show the notification chat", "Go to notification chat", "Go to the notification chat", "Open chat"]
         let modes: [(NotificationReplyCore.Commands, [String])] = [
+            (.init(), [primary] + spellings),
             (.init(alternateSpellings: false), [primary]),
             (.init(openChatSpellings: []), [primary]),
             (.init(openChatSpellings: ["Visit notice chat"]), [primary, "Visit notice chat"])
