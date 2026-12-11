@@ -83,7 +83,13 @@ Cross-control spelling/prefix conflicts refuse the attempt before either send or
 During a verified active Codex Voice call, a negotiated notification may be admitted for dismissal
 only, using the same selected listener and desktop checks. It receives `canSayReply:false`, cannot
 begin or submit Reply, and cannot change Voice audio/call state. Pending Voice startup, unavailable
-listening and the remaining exact-origin/owner guards are unchanged. Ordinary replies continue to
+listening and the remaining owner guards are unchanged. If an original chat or question becomes
+stale/unavailable while negotiated notification audio is still pending or playing, the app revokes
+all spoken/typed Reply permission and retires its origin watchers, but retains this same finite
+speech-dismissal owner. Shut up/Go away still stops only that exact notification; no stale reply can
+send. Source/capture loss, original setup/announcement bounds and terminal cancellations still
+cancel normally. After actual audio exit, origin failure keeps ordinary unsent cancellation.
+Ordinary replies continue to
 use the independent Voice guard. No second listener, media toggle or call-control fallback is added.
 
 The existing private app status carries the exact event/instance and this explicit reason.

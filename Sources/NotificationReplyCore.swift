@@ -155,8 +155,9 @@ struct NotificationReplyCore {
     let manualFinish: Bool
     let stopSpeaking: Bool
     let spokenInputAvailable: Bool
-    // A concurrent Voice call admits only notification dismissal, never a Reply. — GPT-6.1 Sol
-    let replyEnabled: Bool
+    // A concurrent Voice call or invalidated reply origin admits only notification
+    // dismissal, never a Reply. — GPT-6.1 Sol
+    private(set) var replyEnabled: Bool
     private static let retiredCommands = Commands(alternateSpellings: false)
     private var commands: Commands
     let preparedAt: Double
@@ -259,6 +260,15 @@ struct NotificationReplyCore {
         manualFinish && phase == .composing ? ownerSeenAt.map { $0 + Self.ownerLeaseSeconds } : nil
     }
     var canDispatch: Bool { phase == .releasing && reason == "end-reply" && body?.isEmpty == false }
+
+    // Ethan's notification Stop must survive loss of permission to reply to its
+    // original chat. Keep only this negotiated, still-pending/playing speaker;
+    // no cancelled/finished reply is revived. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    @discardableResult mutating func restrictToSpeechDismissalOnly() -> Bool {
+        guard stopSpeaking, spokenInputAvailable, [.preparing, .announcing].contains(phase) else { return false }
+        replyEnabled = false
+        return true
+    }
 
     mutating func audioStarted(at time: Double? = nil) {
         guard phase == .preparing else { return }

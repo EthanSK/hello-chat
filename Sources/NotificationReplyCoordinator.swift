@@ -243,7 +243,11 @@ import Foundation
                 if wallClock() >= expiresAt { session.core.cancel("prepare-expired", unavailable: true) }
                 else if captureReadiness(session) != .ready { session.core.cancel(captureReadiness(session).rawValue, unavailable: true) }
                 else { session.origin = origin; installObservers(session) }
-            } catch { session.core.cancel(Self.reason(error), unavailable: true) }
+            } catch {
+                if !retainSpeechDismissalAfterOriginFailure(session, error: error) {
+                    session.core.cancel(Self.reason(error), unavailable: true)
+                }
+            }
             publish(session)
         }
         await files.flush()
@@ -1001,11 +1005,38 @@ import Foundation
                 if reply == nil, session.replyIdentity != nil, self.deliveryTasks[event] != nil {
                     self.originAgain.remove(event); self.checkOrigin(session); return
                 }
-                if session.core.phase != .queued && session.core.phase != .delivered { self.cancelSession(session, reason: Self.reason(error)) }
+                if session.core.phase != .queued && session.core.phase != .delivered,
+                   !self.retainSpeechDismissalAfterOriginFailure(session, error: error) {
+                    self.cancelSession(session, reason: Self.reason(error))
+                }
             }
             self.publish(session)
             if self.originAgain.remove(session.event) != nil { self.checkOrigin(session) }
         }
+    }
+    // Reply origin validation cannot remove the only stop listener while its
+    // exact notification audio is still pending/playing. Revoke reply authority
+    // and its watchers, preserving all native capture/instance/time bounds.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    private func retainSpeechDismissalAfterOriginFailure(_ session: Session, error: Error) -> Bool {
+        guard let failure = error as? NotificationReplyOrigin.Failure else { return false }
+        switch failure {
+        case .originStale, .originUnavailable, .questionClosed: break
+        case .duplicateDispatch, .submissionUnknown, .invalidContent: return false
+        }
+        guard !Task.isCancelled, sessions[session.event] === session, active == session.event,
+              !session.releaseAcknowledged, session.relay?.sendClaimed != true,
+              deliveryTasks[session.event] == nil, captureReadiness(session) == .ready,
+              session.core.restrictToSpeechDismissalOnly() else { return false }
+        if session.interruptionReason == nil { session.interruptionReason = failure.rawValue }
+        session.lease.cancel()
+        session.observers.forEach { $0.cancel() }; session.observers.removeAll()
+        originTasks[session.event]?.cancel(); originTasks[session.event] = nil
+        originAgain.remove(session.event)
+        session.origin = nil; session.replyIdentity = nil
+        Diagnostics.shared.record("notification.reply.dismissal_only", info: ["notification_event": session.event.uuidString,
+            "cause": failure.rawValue, "phase": session.core.phase.rawValue])
+        return true
     }
     private func openAcceptedOrigin(_ session: Session, origin: NotificationReplyOrigin,
                                     desktop: (executable: URL, pid: Int32)) async {

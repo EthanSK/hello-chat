@@ -8,6 +8,93 @@ import SwiftUI
 @testable import HelloChat
 
 @MainActor final class NotificationReplyIntegrationTests: XCTestCase {
+    // Reproduce the real origin-change -> audio-start -> spoken-stop order with
+    // the production file observer and no live audio/Voice ports. — GPT-6.1 Sol
+    func testStaleReplyOriginRetainsOnlyItsNegotiatedSpeechDismissal() async throws {
+        for beforeAudio in [true, false] {
+            for phrase in ["Shut up", "Go away", "Be quiet"] {
+                let f = try fixture(), m = f.coordinator, event = UUID()
+                m.commandForms = { .init(stopSpeakingSpellings: ["Go away", "Be quiet"]) }
+                _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                    spokenText: "Original notification remains visible.", manualFinish: true, stopSpeaking: true)
+                if !beforeAudio {
+                    f.clock.time = 100.1
+                    _ = try m.audioStarted(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
+                }
+                let handle = try FileHandle(forWritingTo: f.origin.rollout)
+                try handle.seekToEnd()
+                try handle.write(contentsOf: Data("{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"newer fixture input\"}}\n".utf8))
+                try handle.close()
+                for _ in 0..<200 {
+                    if try m.status(event: event, instance: m.instance)["interruptionReason"] as? String == "originStale" { break }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                let stale = try m.status(event: event, instance: m.instance)
+                XCTAssertEqual(stale["interruptionReason"] as? String, "originStale")
+                XCTAssertEqual(stale["phase"] as? String, beforeAudio ? "preparing" : "announcing")
+                XCTAssertEqual(stale["canSayReply"] as? Bool, false)
+                XCTAssertTrue(m.interceptsSpeech, "The same notification still owns dismissal before ambient Voice")
+                XCTAssertEqual(m.lifecycleCounts.watchers, 0, "A rejected reply origin needs no further watch")
+                if beforeAudio {
+                    f.clock.time = 100.2
+                    _ = try m.audioStarted(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
+                }
+                f.clock.time = 101
+                m.recognized(.init(batch: UUID(), text: "Reply", words: [.init(text: "reply", start: 100.5, end: 100.7)], stableWords: 1))
+                m.beginTyping(event: event)
+                XCTAssertFalse(m.isComposing, "Loss of reply permission must never be repaired by dismissal ownership")
+                m.currentReadiness = { .voiceActive }
+                m.currentDismissalReadiness = { .ready }
+                f.clock.time = 102
+                m.recognized(.init(batch: UUID(), text: phrase, words: phrase.lowercased().split(separator: " ").enumerated().map {
+                    .init(text: String($0.element), start: 101.2 + Double($0.offset) * 0.2, end: 101.3 + Double($0.offset) * 0.2)
+                }, stableWords: 2))
+                let stopped = try m.status(event: event, instance: m.instance)
+                XCTAssertEqual(stopped["reason"] as? String, "user-stop-speaking")
+                XCTAssertEqual(stopped["releaseRequested"] as? Bool, true)
+                XCTAssertEqual(stopped["canSayReply"] as? Bool, false)
+                XCTAssertFalse(m.interceptsSpeech)
+                XCTAssertNil(m.presentedChatEvent)
+                XCTAssertEqual(f.calls.count, 0, "No stale Reply, Voice action or replay is dispatched")
+                await m.shutdown()
+            }
+        }
+    }
+
+    func testUnavailableReplyOriginCanPrepareOnlyNegotiatedSpeechDismissal() async throws {
+        for negotiated in [false, true] {
+            let f = try fixture(), m = f.coordinator, event = UUID()
+            m.captureOrigin = { _, _, _ in throw NotificationReplyOrigin.Failure.originStale }
+            let prepared = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "Original notification.", manualFinish: true, stopSpeaking: negotiated)
+            XCTAssertEqual(prepared["phase"] as? String, negotiated ? "preparing" : "unavailable")
+            if negotiated {
+                XCTAssertEqual(prepared["canSayReply"] as? Bool, false)
+                XCTAssertEqual(prepared["interruptionReason"] as? String, "originStale")
+                m.dismiss(event: event)
+                XCTAssertEqual(try m.status(event: event, instance: m.instance)["reason"] as? String, "user-stop-speaking")
+            }
+            XCTAssertEqual(f.calls.count, 0)
+            await m.shutdown()
+        }
+    }
+
+    func testOriginDismissalRetentionStillLosesCaptureAndSetupAtOriginalBounds() async throws {
+        for cause in ["capture", "setup-expired"] {
+            let f = try fixture(), m = f.coordinator, event = UUID()
+            m.captureOrigin = { _, _, _ in throw NotificationReplyOrigin.Failure.originStale }
+            _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "Original notification.", manualFinish: true, stopSpeaking: true)
+            if cause == "capture" { m.currentReadiness = { .listenerUnavailable } }
+            else { f.clock.time = 281 }
+            m.checkBounds()
+            XCTAssertFalse(m.interceptsSpeech)
+            XCTAssertNotEqual(try m.status(event: event, instance: m.instance)["reason"] as? String, "user-stop-speaking")
+            XCTAssertEqual(f.calls.count, 0)
+            await m.shutdown()
+        }
+    }
+
     func testAfterWordsUseActualQuietAndDecodedProgressNotForcedCommandFinals() async throws {
         for stale in [false, true] {
             let f = try fixture(), m = f.coordinator, event = UUID()
@@ -1123,12 +1210,16 @@ import SwiftUI
         XCTAssertEqual(announcing.detail, "Say Shut up to stop speaking.")
     }
 
-    func testStaleOriginCannotBecomeAStopRequest() async throws {
+    func testStaleOriginAfterAudioCannotBecomeAStopRequest() async throws {
         let f = try fixture(), event = UUID(), m = f.coordinator
         _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
             spokenText: "Original fixture.", manualFinish: true, stopSpeaking: true)
         f.clock.time = 100.1
         _ = try m.audioStarted(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
+        // Once audio really ended, origin loss keeps ordinary cancellation;
+        // the new pending/playing retention cannot invent an interruption. — GPT-6.1 Sol
+        f.clock.time = 100.2
+        _ = try m.audioEnded(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time, completed: true)
         let changed = expectation(description: "The real origin watcher rejects newer user input")
         var observed = false
         m.outcome = { _, _, reason, _ in
