@@ -463,9 +463,10 @@ enum PhraseAction: String, CaseIterable {
         case .unmuteMicrophone: return "Unmute microphone (Codex Voice)"
         case .silenceSpeakers: return "Silence Voice"
         case .unsilenceSpeakers: return "Unsilence Voice"
-        // Ethan's own command names (OI-187). — Claude Opus 5.5
-        case .muteChat: return "Mute Chat"
-        case .unmuteChat: return "Unmute Chat"
+        // Ethan's combined command names; channel scope is shared by Home and inventory.
+        // Wording by Claude Sonnet 5.5, 11 December 2026; phrases stay unchanged.
+        case .muteChat: return "Mute Chat (microphone and Voice sound)"
+        case .unmuteChat: return "Unmute Chat (microphone and Voice sound)"
         case .pauseVideo: return "Pause video"
         case .playVideo: return "Play video"
         case .rewind: return "Rewind video"

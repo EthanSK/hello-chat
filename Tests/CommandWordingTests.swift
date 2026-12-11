@@ -70,7 +70,7 @@ import Foundation
               "Stock mic spellings stay with the microphone owner")
         check(actions("Un mute chat", similar: true) == [.unmuteChat], "A split un-prefix never runs the embedded Mute Chat")
         check(actions("Mute chat and unmute mic", similar: true) == [.unmuteMicrophone, .muteChat], "Adjacent distinct requests are each detected")
-        check(PhraseAction.muteChat.settingsTitle == "Mute Chat" && PhraseAction.unmuteChat.settingsTitle == "Unmute Chat"
+        check(PhraseAction.muteChat.settingsTitle == "Mute Chat (microphone and Voice sound)" && PhraseAction.unmuteChat.settingsTitle == "Unmute Chat (microphone and Voice sound)"
               && PhraseAction.muteMicrophone.settingsTitle == "Mute microphone (Codex Voice)", "Distinct command titles")
         check(VoiceAudioPhrase.allCases.map(\.slots) == [[.mutePhrase], [.unmutePhrase], [.silentPhrase, .silencePhrase], [.unsilencePhrase],
                                                          [.muteChatPhrase], [.unmuteChatPhrase]]

@@ -1468,9 +1468,10 @@ private extension PhraseSlot {
         case .unmutePhrase: return "Turns the microphone back on in the current Codex Voice call."
         case .silentPhrase, .silencePhrase: return "Mutes the sound coming from the current Codex Voice call. Other Mac audio isn’t changed."
         case .unsilencePhrase: return "Turns sound back on in the current Codex Voice call."
-        // OI-187 drafts by Claude Opus 5.5, pending the Sonnet tooltip pass.
-        case .muteChatPhrase: return "Mutes both the microphone and the sound in the current Codex Voice call. Each is checked first, so one that’s already muted stays as it is. Other Mac audio isn’t changed."
-        case .unmuteChatPhrase: return "Turns the microphone and the sound back on in the current Codex Voice call. Each is checked first, so one that’s already on stays as it is."
+        // Combined controls use Ethan's direct-shortcut policy; no state-read guarantee.
+        // Tooltip wording by Claude Sonnet 5.5, 11 December 2026.
+        case .muteChatPhrase: return "Mutes both the microphone and the sound in the current Codex Voice call. Each shortcut is sent once without checking its state, so one that’s already muted can switch back on. Other Mac audio isn’t changed."
+        case .unmuteChatPhrase: return "Turns the microphone and the sound back on in the current Codex Voice call. Each shortcut is sent once without checking its state, so one that’s already on can switch off."
         case .pauseVideoPhrase: return "Pauses the browser video through Agent Flow."
         case .playVideoPhrase: return "Resumes the browser video through Agent Flow."
         case .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase: return "Jumps back in the browser video through Agent Flow. Say a phrase followed by a number of seconds."
