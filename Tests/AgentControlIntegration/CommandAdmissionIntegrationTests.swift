@@ -468,7 +468,10 @@ import XCTest
     func testDistinctWakesJoinOnePendingOpeningWithoutBusySkipOrReplay() async throws {
         let effects = Effects(), model = try model(effects, timing: false)
         model.soundEffects = false
-        _ = model.armCommandFixtureIsolation()
+        XCTAssertTrue(model.recordCommandFixtureDispatch { _, _, _ in
+            XCTFail("Joining an existing opening must not dispatch another Start")
+        })
+        XCTAssertNotNil(model.armCommandFixtureIsolation())
         XCTAssertTrue(model.commandFixtureFrame("", reset: true))
         let opening = try XCTUnwrap(model.commandFixturePendingOpening())
         let text = Array(repeating: model.wakePhrase, count: 3).joined(separator: " ")
