@@ -188,7 +188,7 @@ import SwiftUI
             }
             XCTAssertTrue(hud.panels.isEmpty)
             XCTAssertTrue(cues.isEmpty)
-            XCTAssertTrue(f.calls.isEmpty)
+            XCTAssertEqual(f.calls.count, 0)
             await m.shutdown()
         }
     }
