@@ -69,7 +69,9 @@ request and immediately dismissing that event's floating panel. In waiting/compo
 already typed draft when the existing listener still runs, the same control uses ordinary
 `user-dismissed` cancellation. Completed audio cannot manufacture a stopped-child proof.
 The Shut up button beside Open chat and the floating panel's Dismiss control use the same exact-event speech-stop request while
-its negotiated notification is speaking. It hides the panel immediately, never creates a spoken
+its negotiated notification is preparing or speaking. A pre-audio click latches silence for that
+exact event, including late start/end callbacks; another notification does not inherit it.
+It hides the panel immediately, never creates a spoken
 command cue, and leaves Codex Voice untouched. After speech ends, it only dismisses the unsent reply.
 Partial recognition requests the existing native final without a post-command quiet wait.
 Complete configured forms are literal within the owned timed recognition, including surrounding
@@ -90,7 +92,10 @@ pump and terminates its own admitted child, even if a status IPC call is still w
 release receipt remains the hold/cleanup signal. Generic cancellation or unavailable reply
 admission never stops ordinary TTS.
 The speaker then follows its existing bounded reap, balanced media cleanup and FIFO finalizer.
-Its private `stoppedSpeaking` proof confirms only that cleanup; the app's terminal cancelled state
+Its private `stoppedSpeaking` proof confirms only that cleanup. Before child creation and before
+admitting a parked child, the speaker checks the same original stop decision. A separate
+`preventedSpeaking` proof records balanced cleanup with no audio admitted, not a fabricated
+audio start or interrupted child. The app's terminal cancelled state
 can never grant body-send permission. Physical detection and audible-stop latency need separate
 acceptance evidence; a requested stop alone is not proof that playback stopped.
 

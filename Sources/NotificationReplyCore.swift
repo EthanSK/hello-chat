@@ -424,9 +424,10 @@ struct NotificationReplyCore {
     }
     mutating func dismiss() {
         guard interceptsSpeech else { return }
-        // Ethan's Dismiss click stops only this negotiated, currently speaking notification.
-        // Completed/legacy audio keeps ordinary unsent cancellation, never a stopped-child claim. — GPT-6.1 Sol
-        hasRequestedSpeechStop = phase == .announcing && stopSpeaking
+        // Ethan's Shut up/Dismiss click silences this notification even before
+        // its audio starts. The native owner separately proves prevented versus
+        // interrupted playback; completed/legacy audio keeps ordinary cancellation. — GPT-6.1 Sol
+        hasRequestedSpeechStop = stopSpeaking && (phase == .preparing || phase == .announcing)
         cancel(hasRequestedSpeechStop ? "user-stop-speaking" : "user-dismissed")
     }
     mutating func queued() {

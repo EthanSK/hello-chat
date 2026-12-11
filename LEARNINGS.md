@@ -1116,3 +1116,8 @@ Voice audio may run alongside an unrelated busy action only for its known existi
 App spelling aliases alone cannot remove a native bundle name: exact native-name matching precedes aliases, and fuzzy matching also used native names. Whole-name exclusions now belong to the existing per-app spelling owner and constrain immediate cached admission, running/installed resolution and exact/alias/fuzzy matching. An explicit empty exclusion list restores normal native names for that app; exclusions do not remove another app or a dedicated command containing the same word.
 
 Freeze this same settings value through async catalogue lookup, and refuse the old request if it changed before native admission. The original source reproduced the unwanted Live-to-Ableton resolution; the repaired resolver and all four affected pure owners passed with the normal default, explicit-empty and cross-app cases.
+
+
+## 11 December 2026 — notification stop before audio admission
+
+A panel can be dismissed while the notification is still preparing. Keep a negotiated exact-event stop sticky through late audio callbacks and generic cleanup; the native speaker must read it before child creation and again before releasing a parked child, as well as during playback. Distinguish balanced prevention with no audio admitted from termination of an admitted child. Do not manufacture audio-start times, replay the notification, or extend the stop to other events or Codex Voice. The prelaunch and parked admission fixtures failed the original shared speaker, and the pure Core fixture failed the original preparing-phase cancellation.

@@ -162,6 +162,35 @@ import SwiftUI
             await m.shutdown()
         }
     }
+    func testPanelDismissBeforeAudioLatchesOnlyItsExactNotification() async throws {
+        for activeVoice in [false, true] {
+            let f = try fixture(), m = f.coordinator, event = UUID()
+            m.currentReadiness = { activeVoice ? .voiceActive : .ready }
+            m.currentDismissalReadiness = { .ready }
+            var cues: [NotificationReplyControl] = []
+            let hud = NotificationReplyHUD(showsWindows: false)
+            hud.onDismiss = { m.dismiss(event: $0) }
+            m.showPresentation = { hud.show($0) }
+            m.acceptedControl = { control, _ in cues.append(control) }
+            m.openOrigin = { _, _ in XCTFail("Pending dismissal must not control Voice or navigate"); return false }
+            _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "Silent pending fixture.", manualFinish: true, stopSpeaking: true)
+            m.dismiss(event: UUID())
+            XCTAssertEqual(try m.status(event: event, instance: m.instance)["phase"] as? String, "preparing")
+            hud.dismissCurrent()
+            for status in [try m.status(event: event, instance: m.instance),
+                           try m.audioStarted(event: event, instance: m.instance, uptime: 100.1, wall: f.clock.wallBase + 100.1),
+                           try m.audioEnded(event: event, instance: m.instance, uptime: 100.2, wall: f.clock.wallBase + 100.2, completed: true)] {
+                XCTAssertEqual(status["phase"] as? String, "cancelled")
+                XCTAssertEqual(status["reason"] as? String, "user-stop-speaking")
+                XCTAssertEqual(status["releaseRequested"] as? Bool, true)
+            }
+            XCTAssertTrue(hud.panels.isEmpty)
+            XCTAssertTrue(cues.isEmpty)
+            XCTAssertTrue(f.calls.isEmpty)
+            await m.shutdown()
+        }
+    }
     // A real verified download must wait through a reply's held media lease,
     // then switch on its completion publication, without a polling delay.
     // Only one-byte fixture assets are installed; listening stays off. — GPT-6.1 Sol
