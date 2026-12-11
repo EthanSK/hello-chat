@@ -2101,12 +2101,13 @@ private struct AppSpellingsView: View {
                 Text(excluded.isEmpty ? "No excluded names" : excluded.joined(separator: ", "))
                     .font(.callout).foregroundStyle(.secondary).lineLimit(2)
                     .accessibilityIdentifier("appNameExclusionList")
-                HStack {
+                // Keep both actions readable at the app editor's normal width. The horizontal
+                // row clipped Restore's label in the installed UI. Found/fixed by GPT-6.1 Sol.
+                VStack(alignment: .leading, spacing: 8) {
                     Button("Edit excluded names…") {
                         draft = excluded.joined(separator: "\n"); editingExclusions = true; editing = true; editorFocused = true
                     }.accessibilityIdentifier("appNameExclusionEdit")
                         .help("Set spoken names H Chat won’t accept for this app.")
-                    Spacer()
                     if names.exclusionOverrides[app.id] != nil {
                         Button("Restore built-in excluded names") { model.appNameSpellings.exclusionOverrides[app.id] = nil }
                             .accessibilityIdentifier("appNameExclusionRestore")
