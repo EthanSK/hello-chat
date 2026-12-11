@@ -178,6 +178,7 @@ import SwiftUI
             m.dismiss(event: UUID())
             XCTAssertEqual(try m.status(event: event, instance: m.instance)["phase"] as? String, "preparing")
             hud.dismissCurrent()
+            f.clock.time = 100.2
             for status in [try m.status(event: event, instance: m.instance),
                            try m.audioStarted(event: event, instance: m.instance, uptime: 100.1, wall: f.clock.wallBase + 100.1),
                            try m.audioEnded(event: event, instance: m.instance, uptime: 100.2, wall: f.clock.wallBase + 100.2, completed: true)] {
