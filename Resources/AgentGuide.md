@@ -73,7 +73,7 @@ For an authorized local development update, `update.prepareLocal` prepares the s
 - `settings.read`: every editable setting plus its `revision`. It includes phrases, spellings, `commands` (enabled per Home command), `plurals`, microphone priority, the Switch input destinations, named microphones and speaker destinations.
 - `devices`: microphones (UID and name), displays and speaker outputs. `output.volume.read` reads the current output and its volume.
 - `voice.identity`: the current Codex Voice call's status and exact `call` token.
-- `desktop.apps`: apps H Chat can open, with their bundle IDs and spoken spellings.
+- `desktop.apps`: apps H Chat can open, with their bundle IDs, spoken spellings, excluded names and effective accepted names. Exclusions match a whole spoken name for that app, including native and fuzzy resolution; they do not ban the app from explicit bundle-ID control. `settings.appNameExclusions` edits the per-app list with the current settings revision; `.restore` restores built-in exclusions. An explicit empty list excludes nothing. Private command inventory exposes the same exclusions; shareable inventory omits their text.
 - `history.commands`, `diagnostics`, `permissions`, `update.status`.
 - `transcripts.current` and `archive.days`, `archive.list` and `archive.read`: private transcripts. Read them only on request. Archive reads return byte ranges as base64 chunks; decode them before reading the UTF-8 JSON document.
 

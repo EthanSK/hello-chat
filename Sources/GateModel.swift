@@ -1942,7 +1942,10 @@ extension GateModel {
     }
     // Mac app and zoom commands don't depend on a connected Voice call.
     @Published var appNameSpellings = AppNameSpellings.load(from: .standard) { // Applies new built-ins to saved lists once.
-        didSet { UserDefaults.standard.set(appNameSpellings.overrides, forKey: AppNameSpellings.defaultsKey) }
+        didSet {
+            UserDefaults.standard.set(appNameSpellings.overrides, forKey: AppNameSpellings.defaultsKey)
+            UserDefaults.standard.set(appNameSpellings.exclusionOverrides, forKey: AppNameSpellings.exclusionsDefaultsKey)
+        }
     }
     @Published private(set) var speakerOutputSettings = SpeakerOutputSettings.load()
     @Published private(set) var speakerOutputStatus: String?
@@ -3995,11 +3998,14 @@ extension GateModel {
             while !Task.isCancelled, let self, self.desktopCommandGeneration == token,
                   let (candidate, id) = self.pendingAppCommands.first {
                 self.pendingAppCommands.removeFirst()
-                let prepared = await self.desktopCommands.repetitionCandidate(candidate, spellings: self.appNameSpellings)
+                // Keep name admission and the async lookup on one settings value. A new
+                // exclusion revokes this old request before any native attempt. — GPT-6.1 Sol
+                let spellings = self.appNameSpellings
+                let prepared = await self.desktopCommands.repetitionCandidate(candidate, spellings: spellings)
                 if prepared.name != candidate.name, let range = prepared.wordRange, self.repetitions.isFirst(id) {
                     guard self.repetitions.setArgumentRange(range, for: id),
                           let root = self.repetitions.root(for: id),
-                          self.receipts.retarget(root, to: self.appNameSpellings.commandTarget(prepared.name)) else {
+                          self.receipts.retarget(root, to: spellings.commandTarget(prepared.name)) else {
                         self.finishCommand(id, .failedBeforeDispatch); continue
                     }
                 }
@@ -4014,8 +4020,9 @@ extension GateModel {
                 // even if macOS refuses the launch. Never substitute an accepted-dispatch callback.
                 // Found by Ethan. Fixed by GPT-6.2 Astra and GPT-6.1 Sol. — GPT-6.2 Astra
                 var transferRefused = false
-                let result = await self.desktopCommands.perform(candidate, spellings: self.appNameSpellings, valid: {
-                    !self.quitting && self.desktopCommandGeneration == token && self.repetitions.shouldRun(id)
+                let result = await self.desktopCommands.perform(candidate, spellings: spellings, valid: {
+                    !self.quitting && self.desktopCommandGeneration == token && self.repetitions.shouldRun(id) &&
+                        self.appNameSpellings == spellings
                 }, willAttempt: { _ in
                     let allowed = self.transferSpeech(id)
                     transferRefused = !allowed

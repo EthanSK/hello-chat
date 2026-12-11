@@ -1110,3 +1110,9 @@ A second heard Start during the same opening joins that opening instead of repor
 Distinct opposite Pause/Play commands must each reach admission. Their independent availability reads can complete backwards, so order outgoing posts on those existing bounded probe settlements without waiting for effect replies. Keep each original action deadline and result; this proves caller post order, not atomic cross-process effects.
 
 Voice audio may run alongside an unrelated busy action only for its known existing call. Keep its task and cleanup separate from the unrelated owner; cancellation, a changed or unknown native call, physical input and expiry still refuse a post. Source-only and injected qualification do not establish a physical Voice effect.
+
+## 11 December 2026 — Per-app native-name exclusions
+
+App spelling aliases alone cannot remove a native bundle name: exact native-name matching precedes aliases, and fuzzy matching also used native names. Whole-name exclusions now belong to the existing per-app spelling owner and constrain immediate cached admission, running/installed resolution and exact/alias/fuzzy matching. An explicit empty exclusion list restores normal native names for that app; exclusions do not remove another app or a dedicated command containing the same word.
+
+Freeze this same settings value through async catalogue lookup, and refuse the old request if it changed before native admission. The original source reproduced the unwanted Live-to-Ableton resolution; the repaired resolver and all four affected pure owners passed with the normal default, explicit-empty and cross-app cases.

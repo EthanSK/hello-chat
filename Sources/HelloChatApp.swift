@@ -1993,6 +1993,7 @@ private struct AppSpellingsView: View {
     @State private var selectedID: String? = nil
     @State private var search = ""
     @State private var editing = false
+    @State private var editingExclusions = false
     @State private var draft = ""
     @FocusState private var editorFocused: Bool
     init(model: GateModel) {
@@ -2008,6 +2009,7 @@ private struct AppSpellingsView: View {
         do {
             let values = try AppNameSpellings.parse(draft)
             guard let selected else { return nil }
+            if editingExclusions { return nil }
             let conflicts = names.conflicts(values, for: selected.id, among: apps)
             return conflicts.isEmpty ? nil : "Already used by \(conflicts.joined(separator: ", "))."
         } catch { return error.localizedDescription }
@@ -2020,7 +2022,7 @@ private struct AppSpellingsView: View {
                 Button("Done") { dismiss() }.disabled(editing)
                     .accessibilityIdentifier("appSpellingsClose")
             }
-            Text("Other names H Chat accepts for each app, for every app phrase. App names always work.")
+            Text("Other names H Chat accepts for each app, for every app phrase. App names work unless excluded.")
                 .font(.callout).foregroundStyle(.secondary)
             HStack(alignment: .top, spacing: 16) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -2055,10 +2057,12 @@ private struct AppSpellingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(app.displayName).font(.headline).accessibilityIdentifier("appSpellingSelection")
             if editing {
-                Text("One per line. Leave empty to use app names only.").font(.caption).foregroundStyle(.secondary)
+                Text(editingExclusions ? "One per line. Matches whole spoken names only. Leave empty to exclude nothing." :
+                    "One per line. Leave empty to use app names only.").font(.caption).foregroundStyle(.secondary)
                 TextEditor(text: $draft).font(.body.monospaced()).border(.separator)
-                    .accessibilityLabel("App spellings").accessibilityIdentifier("appSpellingEditor")
-                    .help("Other names for this app, one per line.")
+                    .accessibilityLabel(editingExclusions ? "Excluded names" : "App spellings")
+                    .accessibilityIdentifier(editingExclusions ? "appNameExclusionEditor" : "appSpellingEditor")
+                    .help(editingExclusions ? "Spoken names H Chat won’t accept for this app, one per line." : "Other names for this app, one per line.")
                     .focused($editorFocused)
                 if let validation { Text(validation).font(.caption).foregroundStyle(.red).accessibilityIdentifier("appSpellingError") }
                 // An edit inside the sheet uses Save; Done closes the sheet.
@@ -2067,10 +2071,11 @@ private struct AppSpellingsView: View {
                     Spacer()
                     Button("Save") {
                         guard let values = try? AppNameSpellings.parse(draft), validation == nil else { return }
-                        model.appNameSpellings.overrides[app.id] = values
+                        if editingExclusions { model.appNameSpellings.exclusionOverrides[app.id] = values }
+                        else { model.appNameSpellings.overrides[app.id] = values }
                         editing = false
                     }.disabled(validation != nil).accessibilityIdentifier("appSpellingSave")
-                        .help("Save these spellings for this app.")
+                        .help(editingExclusions ? "Save these excluded names for this app." : "Save these spellings for this app.")
                 }
             } else {
                 let values = names.spellings(for: app.id)
@@ -2082,13 +2087,30 @@ private struct AppSpellingsView: View {
                 }
                 HStack {
                     Button("Edit spellings…") {
-                        draft = values.joined(separator: "\n"); editing = true; editorFocused = true
+                        draft = values.joined(separator: "\n"); editingExclusions = false; editing = true; editorFocused = true
                     }.accessibilityIdentifier("appSpellingEdit")
                     Spacer()
                     if names.overrides[app.id] != nil {
                         Button("Restore built-in spellings") { model.appNameSpellings.overrides[app.id] = nil }
                             .accessibilityIdentifier("appSpellingRestore")
                             .help("Discard edits and use built-in spellings for this app.")
+                    }
+                }
+                let excluded = names.excludedNames(for: app.id)
+                Text("Excluded names").font(.callout).accessibilityAddTraits(.isHeader)
+                Text(excluded.isEmpty ? "No excluded names" : excluded.joined(separator: ", "))
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                    .accessibilityIdentifier("appNameExclusionList")
+                HStack {
+                    Button("Edit excluded names…") {
+                        draft = excluded.joined(separator: "\n"); editingExclusions = true; editing = true; editorFocused = true
+                    }.accessibilityIdentifier("appNameExclusionEdit")
+                        .help("Set spoken names H Chat won’t accept for this app.")
+                    Spacer()
+                    if names.exclusionOverrides[app.id] != nil {
+                        Button("Restore built-in excluded names") { model.appNameSpellings.exclusionOverrides[app.id] = nil }
+                            .accessibilityIdentifier("appNameExclusionRestore")
+                            .help("Discard edits and use built-in excluded names for this app.")
                     }
                 }
             }

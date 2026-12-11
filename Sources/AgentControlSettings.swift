@@ -247,6 +247,24 @@ extension HAgentControl {
             }
             model.appNameSpellings.overrides[id] = nil
         }
+        add("settings.appNameExclusions", "settings", ["revision": .text, "bundleId": .text, "text": .text]) { [unowned self] request in
+            let apps = await self.model.appSpellingChoices()
+            try self.requireRevision(request)
+            let id = request.string("bundleId")
+            guard apps.contains(where: { $0.id == id }) else { throw HControlFailure.unavailable("Choose an installed app.") }
+            let entries: [String]
+            do { entries = try AppNameSpellings.parse(request.string("text")) }
+            catch { throw HControlFailure.invalid(error.localizedDescription) }
+            self.model.appNameSpellings.exclusionOverrides[id] = entries
+            return .init(.confirmed, ["revision": try self.settingsSnapshot()["revision"] ?? NSNull()])
+        }
+        write("settings.appNameExclusions.restore", ["bundleId": .text]) { [model] request in
+            let id = request.string("bundleId")
+            guard !id.isEmpty, model.appNameSpellings.exclusionOverrides[id] != nil || AppNameSpellings.defaultExclusions[id] != nil else {
+                throw HControlFailure.unavailable("No excluded names")
+            }
+            model.appNameSpellings.exclusionOverrides[id] = nil
+        }
         write("settings.speakerPrefixes.restore", [:]) { [model] _ in
             var settings = model.speakerOutputSettings
             settings.prefixes = SpeakerOutputSettings.defaultPrefixes
@@ -341,7 +359,10 @@ extension HAgentControl {
             "microphonePriority": model.inputs.priority.saved,
             "display": UserDefaults.standard.string(forKey: WindowDisplay.preferenceKey) ?? "", "rewindVideoSeconds": model.rewindVideoSeconds,
             "automaticChecks": updater.automaticChecks, "automaticDownloads": updater.automaticDownloads,
-            "phrases": phrases, "appSpellings": model.appNameSpellings.overrides, "speakerDestinations": try HControlField.json(speaker),
+            "phrases": phrases, "appSpellings": model.appNameSpellings.overrides,
+            "appNameExclusions": model.appNameSpellings.exclusionOverrides,
+            "effectiveAppNameExclusions": model.appNameSpellings.effectiveExclusions,
+            "speakerDestinations": try HControlField.json(speaker),
             "effectiveSpeakerPrefixSpellings": speakerSpellings,
             "repeat": Dictionary(uniqueKeysWithValues: repeatKeys.map { ($0, CommandRepetition.enabled($0)) }),
             "sound": Dictionary(uniqueKeysWithValues: soundKeys.map { ($0, UserDefaults.standard.string(forKey: FeedbackSounds.preferenceKey($0)) ?? "default") })]

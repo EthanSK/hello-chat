@@ -1172,6 +1172,41 @@ private final class Probe {
         check(!discovered.commandNames(spellings: .init()) {}.contains { AppResolver.key($0) == "codingroom" }, "Edited overrides are read from the same current store, not a stale second dictionary")
 
         var reveals = 0
+        // The real executor and warmed name catalog share exclusions; all native effects are
+        // replaced here, including the allowed Ableton control. — GPT-6.1 Sol
+        let excludedApp = AppCandidate(id: "com.ableton.live", names: ["Live"], url: URL(fileURLWithPath: "/fixture/Live.app"))
+        var excludedEnvironment = environment
+        var excludedAttempts = 0, admittedExcluded = 0
+        excludedEnvironment.running = { [] }
+        excludedEnvironment.installed = { [excludedApp] }
+        excludedEnvironment.verify = { _ in true }
+        excludedEnvironment.open = { _ in excludedAttempts += 1; return true }
+        excludedEnvironment.isFrontmost = { _ in false }
+        excludedEnvironment.sleep = { _ in }
+        let excludedExecutor = DesktopCommands(environment: excludedEnvironment)
+        _ = await excludedExecutor.spellingChoices()
+        check(!excludedExecutor.commandNames(spellings: .init()) {}.contains { AppResolver.key($0) == "live" },
+              "Warm immediate admission omits the excluded native app name")
+        for bare in [false, true] {
+            let result = await excludedExecutor.perform(.init(kind: .openApp, name: "live", bare: bare, alternateName: nil),
+                willAttempt: { _ in admittedExcluded += 1; return true })
+            check(["ignored", "not-resolved"].contains(result.diagnostic) && excludedAttempts == 0 && admittedExcluded == 0,
+                  "An excluded installed target has no launch attempt or cue admission")
+        }
+        _ = await excludedExecutor.perform(.init(kind: .openApp, name: "Ableton", bare: true, alternateName: nil),
+            willAttempt: { _ in admittedExcluded += 1; return true })
+        check(excludedAttempts == 1 && admittedExcluded == 1, "The same known app remains available through Ableton")
+        check(excludedExecutor.commandNames(spellings: .init(exclusionOverrides: [excludedApp.id: []])) {}.contains("Live"),
+              "An exclusion edit is reflected immediately without rescanning the cached app catalog")
+        var currentNames = AppNameSpellings(exclusionOverrides: [excludedApp.id: []])
+        let originalNames = currentNames
+        excludedEnvironment.installed = { currentNames = .init(); return [excludedApp] }
+        let changedNames = await DesktopCommands(environment: excludedEnvironment).perform(
+            .init(kind: .openApp, name: "Live", bare: true, alternateName: nil), spellings: originalNames,
+            valid: { currentNames == originalNames }, willAttempt: { _ in admittedExcluded += 1; return true })
+        check(changedNames.diagnostic == "expired" && excludedAttempts == 1 && admittedExcluded == 1,
+              "An exclusion saved during async lookup revokes the old request before native admission")
+
         var covered = environment
         covered.activate = { _ in true }
         covered.sleep = { _ in }

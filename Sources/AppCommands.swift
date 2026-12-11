@@ -487,9 +487,15 @@ enum AppResolution: Equatable {
 
 // Ethan's "app-specific spellings" are names after the app prefix, not extra wake phrases.
 // Bundle IDs keep them attached to the same app after a rename or move. Missing means built-in;
-// an empty saved list means app names only. Native app names always remain available.
+// an empty saved spelling list means app names only, except explicitly excluded names.
+// Ethan's “word exemptions” use this same per-app owner. — GPT-6.1 Sol
 struct AppNameSpellings: Equatable, Sendable {
     static let defaultsKey = "appNameSpellings"
+    static let exclusionsDefaultsKey = "appNameExclusions"
+    // “Live” must not launch Ableton; “Ableton” and Show live transcription stay independent.
+    // A saved empty list restores native names for this app only. Found by the Ableton incident
+    // owner (model unverified); fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    static let defaultExclusions = ["com.ableton.live": ["Live"]]
     static let maximumSpellings = 100
     static let maximumLength = 120
     // The 15 November table followed by each later upgrade's additions, in the same order.
@@ -551,10 +557,15 @@ struct AppNameSpellings: Equatable, Sendable {
         ]),
     ]
     var overrides: [String: [String]] = [:]
+    var exclusionOverrides: [String: [String]] = [:]
 
-    init(overrides: [String: [String]] = [:]) { self.overrides = overrides }
-    init(saved: Any?) {
+    init(overrides: [String: [String]] = [:], exclusionOverrides: [String: [String]] = [:]) {
+        self.overrides = overrides
+        self.exclusionOverrides = exclusionOverrides
+    }
+    init(saved: Any?, savedExclusions: Any? = nil) {
         overrides = (saved as? [String: [String]] ?? [:]).mapValues { Self.cleaned($0) }
+        exclusionOverrides = (savedExclusions as? [String: [String]] ?? [:]).mapValues { Self.cleaned($0) }
     }
     // The saved settings, after any upgrade not yet applied to them. Other saved apps, unknown
     // bundle IDs and the saved text of existing entries are written back unchanged.
@@ -567,7 +578,7 @@ struct AppNameSpellings: Equatable, Sendable {
             }
             defaults.set(true, forKey: upgrade.marker)
         }
-        return AppNameSpellings(saved: saved)
+        return AppNameSpellings(saved: saved, savedExclusions: defaults.object(forKey: exclusionsDefaultsKey))
     }
     static func upgraded(_ saved: [String: [String]], adding additions: [String: [String]]) -> [String: [String]] {
         var result = saved
@@ -600,6 +611,25 @@ struct AppNameSpellings: Equatable, Sendable {
         }
     }
 
+    func excludedNames(for id: String) -> [String] {
+        Self.cleaned(exclusionOverrides[id] ?? Self.defaultExclusions[id] ?? [])
+    }
+
+    var effectiveExclusions: [String: [String]] {
+        Dictionary(uniqueKeysWithValues: Set(Self.defaultExclusions.keys).union(exclusionOverrides.keys).map {
+            ($0, excludedNames(for: $0))
+        })
+    }
+
+    func permitsSpokenName(_ name: String, for id: String) -> Bool {
+        let target = AppResolver.key(name)
+        return !excludedNames(for: id).contains { AppResolver.key($0) == target }
+    }
+
+    func acceptedNames(for app: AppCandidate) -> [String] {
+        (app.names + spellings(for: app.id)).filter { permitsSpokenName($0, for: app.id) }
+    }
+
     var aliases: [String: [String]] {
         var result: [String: [String]] = [:]
         // Preserve the existing ChatGPT preference, including its running-Codex fallback.
@@ -608,7 +638,7 @@ struct AppNameSpellings: Equatable, Sendable {
             return rank($0) == rank($1) ? $0 < $1 : rank($0) < rank($1)
         }
         for id in ids {
-            for spelling in spellings(for: id) {
+            for spelling in spellings(for: id) where permitsSpokenName(spelling, for: id) {
                 let key = AppResolver.key(spelling)
                 if !key.isEmpty, !(result[key] ?? []).contains(id) { result[key, default: []].append(id) }
             }
@@ -661,10 +691,10 @@ struct AppNameSpellings: Equatable, Sendable {
             (targets.count > 1 && !Self.isChatGPTFamily(key, ids: targets))
     }
     func conflicts(_ values: [String], for id: String, among apps: [AppCandidate]) -> [String] {
-        let keys = Set(values.map(AppResolver.key))
+        let keys = Set(values.filter { permitsSpokenName($0, for: id) }.map(AppResolver.key))
         return apps.filter { app in
             guard app.id != id else { return false }
-            let overlap = keys.intersection((app.names + spellings(for: app.id)).map(AppResolver.key))
+            let overlap = keys.intersection(acceptedNames(for: app).map(AppResolver.key))
             return overlap.contains {
                 !Self.isChatGPTFamily($0, ids: [id, app.id]) && !(id == "com.google.Chrome" && $0 == "chrome")
             }
@@ -688,14 +718,15 @@ enum AppResolver {
                         spellings: AppNameSpellings = .init()) -> AppResolution {
         let target = key(spoken)
         guard !target.isEmpty else { return .none }
+        let eligible = candidates.filter { spellings.permitsSpokenName(spoken, for: $0.id) }
         let aliases = spellings.aliases
         let preferred = aliases[target] ?? []
         // “Chrome” names the real browser even when a local Automator wrapper has that display name.
         if target == "chrome", preferred.contains("com.google.Chrome") {
-            let matches = candidates.filter { $0.id == "com.google.Chrome" }
+            let matches = eligible.filter { $0.id == "com.google.Chrome" }
             if !matches.isEmpty { return uniqueAlias(matches) }
         }
-        let exact = candidates.filter { $0.names.contains { key($0) == target } }
+        let exact = eligible.filter { $0.names.contains { key($0) == target } }
         if exact.count == 1 { return .match(exact[0], .exact) }
         if exact.count > 1 {
             // Two apps with the same name are reported, unless both belong to one alias family.
@@ -706,7 +737,7 @@ enum AppResolver {
             }
             return .ambiguous(exact.map(\.displayName))
         }
-        let aliasMatches = candidates.filter { preferred.contains($0.id) }
+        let aliasMatches = eligible.filter { preferred.contains($0.id) }
         if !aliasMatches.isEmpty {
             if AppNameSpellings.isChatGPTFamily(target, ids: preferred),
                let id = preferred.first(where: { id in aliasMatches.contains { $0.id == id } }) {
@@ -715,9 +746,8 @@ enum AppResolver {
             return uniqueAlias(aliasMatches)
         }
         guard allowFuzzy, target.count >= minimumFuzzyLength else { return .none }
-        let scored = candidates.map { app in
-            let spokenNames = aliases.compactMap { $0.value.contains(app.id) ? $0.key : nil }
-            let keys = app.names.map(key) + spokenNames
+        let scored = eligible.map { app in
+            let keys = spellings.acceptedNames(for: app).map(key)
             return (app: app, score: keys.map { similarity(target, $0) }.max() ?? 0)
         }
             .sorted { $0.score > $1.score }

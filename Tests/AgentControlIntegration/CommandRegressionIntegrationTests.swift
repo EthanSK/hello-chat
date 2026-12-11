@@ -4035,6 +4035,7 @@ import XCTest
             ("expired", "Open app Fixture Editor", 0), ("cancelled", "Open app Fixture Editor", 0),
             ("activate-failed", "Switch app Fixture Editor", 1), ("open-failed", "Open app Fixture Editor", 1),
             ("running", "Open app Fixture Editor", 1), ("alias", "Show Pencil", 1),
+            ("excluded-native", "Open app Live", 0), ("allowed-ableton", "Open app Ableton", 1),
             ("fuzzy", "Open app Fixture Editer", 1), ("count", "Open app Fixture Editor two times", 2)
         ]
         for (variant, text, effects) in variants {
@@ -4043,7 +4044,8 @@ import XCTest
             defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
             let runs = Runs(), clock = SpeakerOwnerClock()
             let installed = ["open-failed", "verify-failed"].contains(variant)
-            let app = AppCandidate(id: "fixture.editor", names: ["Fixture Editor"],
+            let ableton = variant == "excluded-native" || variant == "allowed-ableton"
+            let app = AppCandidate(id: ableton ? "com.ableton.live" : "fixture.editor", names: ableton ? ["Live"] : ["Fixture Editor"],
                 url: URL(fileURLWithPath: "/Fixture/Editor.app"), pid: installed ? nil : getpid())
             let other = AppCandidate(id: "fixture.other", names: app.names, url: nil, pid: getpid() + 1)
             var attempts: [String] = [], verifications = 0
@@ -4070,7 +4072,7 @@ import XCTest
                     return variant != "open-failed"
                 }
             }, execution: .appOwner, soundEffects: true, preparePreferences: {
-                UserDefaults.standard.set([app.id: ["Pencil"]], forKey: AppNameSpellings.defaultsKey)
+                UserDefaults.standard.set(ableton ? [:] : [app.id: ["Pencil"]], forKey: AppNameSpellings.defaultsKey)
             }, sink: runs.record)
             boundary = row.boundary
             row.engine.clock = clock.read

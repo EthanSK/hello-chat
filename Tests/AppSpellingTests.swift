@@ -69,6 +69,40 @@ import Foundation
             }
         }
         let builtIn = AppNameSpellings()
+        for spoken in ["live", "LIVE", "L-i-v-e"] {
+            for fuzzy in [false, true] {
+                check(AppResolver.resolve(spoken, among: [live], allowFuzzy: fuzzy) == .none,
+                      "Excluded native Ableton name cannot enter exact, alias or fuzzy resolution: \(spoken)")
+            }
+        }
+        let aliasExcluded = AppNameSpellings(overrides: [live.id: ["Live", "Ableton"]])
+        check(aliasExcluded.spellings(for: live.id) == ["Live", "Ableton"] && aliasExcluded.aliases["live"] == nil,
+              "Configured spellings remain editable while an exclusion wins actual admission")
+        check(AppResolver.resolve("Live", among: [live], allowFuzzy: true, spellings: aliasExcluded) == .none,
+              "A saved alias cannot restore an excluded native name")
+        let justLive = installed(live.id, ["Live"])
+        check(AppResolver.resolve("lave", among: [justLive], allowFuzzy: true) == .none,
+              "An excluded native name cannot seed fuzzy matching")
+        let anotherLive = installed("test.other-live", ["Live"])
+        check(AppResolver.resolve("Live", among: [live, anotherLive], allowFuzzy: true) == .match(anotherLive, .exact),
+              "Excluding one app's name never bans that word globally")
+        let exclusionsEmpty = AppNameSpellings(exclusionOverrides: [live.id: []])
+        check(AppResolver.resolve("Live", among: [live], allowFuzzy: false, spellings: exclusionsEmpty) == .match(live, .exact),
+              "An explicit empty exclusion list restores the native name")
+        let excludeAlias = AppNameSpellings(exclusionOverrides: [live.id: ["Ableton"]])
+        check(AppResolver.resolve("Ableton", among: [live], allowFuzzy: true, spellings: excludeAlias) == .none,
+              "Every app can exclude any complete spoken name, not just the shipped Ableton example")
+        check(AppResolver.resolve("Ableton Live", among: [live], allowFuzzy: false, spellings: excludeAlias) == .match(live, .alias),
+              "An excluded word does not remove longer complete names")
+        let excludedDefaults = fresh()
+        check(AppNameSpellings.load(from: excludedDefaults).excludedNames(for: live.id) == ["Live"] &&
+              excludedDefaults.object(forKey: AppNameSpellings.exclusionsDefaultsKey) == nil,
+              "Fresh exclusions derive from one default without creating a saved override")
+        let savedExclusions = [live.id: [String](), "test.unknown-app": ["Chosen name"]]
+        excludedDefaults.set(savedExclusions, forKey: AppNameSpellings.exclusionsDefaultsKey)
+        check(AppNameSpellings.load(from: excludedDefaults).exclusionOverrides == savedExclusions &&
+              excludedDefaults.dictionary(forKey: AppNameSpellings.exclusionsDefaultsKey) as? [String: [String]] == savedExclusions,
+              "Saved empty and unknown-app exclusions survive reload without an upgrade rewrite")
         for (key, ids) in builtIn.aliases where ids.count > 1 {
             check(AppNameSpellings.isChatGPTFamily(key, ids: ids), "Only the ordered ChatGPT family shares a built-in spelling: \(key)")
         }
@@ -332,10 +366,11 @@ import Foundation
         check(heard("Show app voice").commands.map(summary) == ["openApp voice bare=false alternate=app voice"],
               "An explicit Show app request isn't the Show voice phrase")
 
-        // Ambiguity: a strict short form stays silent; the full prefix explains.
+        // With this app's exclusion explicitly cleared, the previous same-name ambiguity
+        // still stays silent for a short form and explains the full prefix. — GPT-6.1 Sol
         let otherLive = installed("com.example.live", ["Live"])
-        check(heard("Show Live").commands.first.map { plan($0, apps: catalogue + [otherLive]) } == .ignore, "Ambiguous Show short form is silent")
-        if case .failure(let text)? = heard("Show app Live").commands.first.map({ plan($0, apps: catalogue + [otherLive]) }) {
+        check(heard("Show Live").commands.first.map { plan($0, spellings: exclusionsEmpty, apps: catalogue + [otherLive]) } == .ignore, "Ambiguous Show short form is silent")
+        if case .failure(let text)? = heard("Show app Live").commands.first.map({ plan($0, spellings: exclusionsEmpty, apps: catalogue + [otherLive]) }) {
             check(text.contains("Ableton Live 12 Suite") && text.contains("Say the full app name"), "Ambiguous full prefix asks for the full name")
         } else { check(false, "Ambiguous full prefix must not dispatch") }
         check(heard("Show Chrome").commands.first.map { plan($0) } == .activate(chrome), "Chrome still means the browser, not its Automator wrapper")

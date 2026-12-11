@@ -223,7 +223,11 @@ import Foundation
             return .init(.accepted, message: "macOS handles the permission request on the receiving Mac.")
         }
         add("desktop.apps") { [model] _ in
-            .init(.confirmed, await model.appSpellingChoices().map { ["id": $0.id, "name": $0.displayName, "spellings": model.appNameSpellings.spellings(for: $0.id)] as [String: Any] })
+            .init(.confirmed, await model.appSpellingChoices().map {
+                ["id": $0.id, "name": $0.displayName, "spellings": model.appNameSpellings.spellings(for: $0.id),
+                 "excludedNames": model.appNameSpellings.excludedNames(for: $0.id),
+                 "effectiveNames": model.appNameSpellings.acceptedNames(for: $0)] as [String: Any]
+            })
         }
         add("desktop.open", "action", ["bundleId": .text]) { [model] request in
             let apps = await model.appSpellingChoices()

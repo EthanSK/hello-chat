@@ -161,7 +161,7 @@ struct DesktopCommandResult: Equatable {
             }
         }
         return AppCommandPlanner.merged(running: environment.running(), installed: catalog?.apps ?? []).flatMap {
-            $0.names + spellings.spellings(for: $0.id)
+            spellings.acceptedNames(for: $0)
         }
     }
 

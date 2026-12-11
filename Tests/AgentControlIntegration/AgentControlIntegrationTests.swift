@@ -5,6 +5,64 @@ import XCTest
 @testable import HelloChat
 
 final class AgentControlIntegrationTests: XCTestCase {
+    @MainActor func testAppNameExclusionsUseRevisionedSettingsAndPrivateInventory() async throws {
+        try requireIsolatedHome()
+        let keys = [AppNameSpellings.defaultsKey, AppNameSpellings.exclusionsDefaultsKey]
+        let old = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, old) { UserDefaults.standard.set(value, forKey: key) } }
+        keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        let app = AppCandidate(id: "com.ableton.live", names: ["Live"], url: URL(fileURLWithPath: "/fixture/Live.app"))
+        let model = GateModel(enableSpotifyControl: false)
+        var environment = DesktopCommands.Environment()
+        environment.session = { .interactive }
+        environment.running = { [] }
+        environment.installed = { [app] }
+        environment.open = { _ in XCTFail("A settings test must not open an app"); return false }
+        environment.activate = { _ in XCTFail("A settings test must not activate an app"); return false }
+        model.desktopCommands = DesktopCommands(environment: environment)
+        let control = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
+        func perform(_ operation: String, _ arguments: [String: Any] = [:]) async throws -> HControlOutcome {
+            try await control.handle(HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
+                "expiresAt": Date().timeIntervalSince1970 + 20, "operation": operation, "arguments": arguments])))
+        }
+        let beforeOutcome = try await perform("settings.read")
+        let before = try XCTUnwrap(beforeOutcome.result as? [String: Any])
+        let revision = try XCTUnwrap(before["revision"] as? String)
+        let settings = try XCTUnwrap(before["settings"] as? [String: Any])
+        XCTAssertEqual((settings["effectiveAppNameExclusions"] as? [String: [String]])?[app.id], ["Live"])
+        XCTAssertEqual(settings["appNameExclusions"] as? [String: [String]], [:])
+        let appsOutcome = try await perform("desktop.apps")
+        let apps = try XCTUnwrap(appsOutcome.result as? [[String: Any]])
+        let installed = try XCTUnwrap(apps.first { $0["id"] as? String == app.id })
+        XCTAssertEqual(installed["excludedNames"] as? [String], ["Live"])
+        XCTAssertFalse((installed["effectiveNames"] as? [String] ?? []).contains("Live"))
+        let privateName = "Private excluded studio"
+        let saved = try await perform("settings.appNameExclusions", ["bundleId": app.id, "text": "Live\n\(privateName)", "revision": revision])
+        XCTAssertEqual(saved.state, .confirmed)
+        let next = try XCTUnwrap((saved.result as? [String: Any])?["revision"] as? String)
+        XCTAssertNotEqual(next, revision)
+        XCTAssertEqual(AppNameSpellings.load(from: .standard).excludedNames(for: app.id), ["Live", privateName])
+        do { _ = try await perform("settings.appNameExclusions", ["bundleId": app.id, "text": "", "revision": revision]); XCTFail("Stale edit accepted") }
+        catch HControlFailure.conflict {}
+        do { _ = try await perform("settings.appNameExclusions", ["bundleId": app.id, "text": "one two three four five", "revision": next]); XCTFail("Invalid entry accepted") }
+        catch HControlFailure.invalid {}
+        do { _ = try await perform("settings.appNameExclusions", ["bundleId": "missing.app", "text": "Live", "revision": next]); XCTFail("Unknown app accepted") }
+        catch HControlFailure.unavailable {}
+        let inventory = model.commandInventory(settingsRevision: next)
+        let appRow = try XCTUnwrap(inventory.rows.first { $0.id == PhraseSlot.openAppPhrase.rawValue })
+        XCTAssertTrue(appRow.targets.contains { $0.excludedNames.contains(privateName) && $0.exclusionSource == "saved" })
+        let shared = try inventory.result(profile: .shareable, view: .json, cursor: nil)
+        XCTAssertFalse(String(decoding: try JSONSerialization.data(withJSONObject: shared), as: UTF8.self).contains(privateName))
+        let clear = try await perform("settings.appNameExclusions", ["bundleId": app.id, "text": "", "revision": next])
+        XCTAssertEqual(clear.state, .confirmed)
+        XCTAssertTrue(model.desktopCommands.commandNames(spellings: model.appNameSpellings) {}.contains("Live"))
+        let cleared = try XCTUnwrap((clear.result as? [String: Any])?["revision"] as? String)
+        let restored = try await perform("settings.appNameExclusions.restore", ["bundleId": app.id, "revision": cleared])
+        XCTAssertEqual(restored.state, .confirmed)
+        XCTAssertEqual(model.appNameSpellings.excludedNames(for: app.id), ["Live"])
+        XCTAssertFalse(model.desktopCommands.commandNames(spellings: model.appNameSpellings) {}.contains("Live"))
+        await model.notificationReplies.shutdown()
+    }
     @MainActor func testRejectionWordsUseOneRevisionGuardedStoreAndPrivateInventory() async throws {
         try requireIsolatedHome()
         let old = UserDefaults.standard.object(forKey: CommandRejectionWords.preferenceKey)
@@ -543,7 +601,7 @@ extension AgentControlIntegrationTests {
         let catalog = try await read([:], "capabilities")
         let operations = try XCTUnwrap(catalog["operations"] as? [String: Object])
         XCTAssertEqual(operations["commands.list"]?["kind"] as? String, "read")
-        XCTAssertEqual(operations.count, 120) // Adds rejection words, combined Chat shortcuts and exact-panel dismissal.
+        XCTAssertEqual(operations.count, 122) // Existing catalogue plus per-app excluded-name edit and restore.
         XCTAssertEqual(operations["video.playback"]?["kind"] as? String, "read")
         XCTAssertEqual(operations["settings.commandTiming"]?["kind"] as? String, "settings")
         XCTAssertEqual(operations["settings.commandTimingEnabled"]?["kind"] as? String, "settings")

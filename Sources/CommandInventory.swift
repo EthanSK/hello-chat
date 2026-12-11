@@ -54,6 +54,8 @@ struct CommandInventory {
         var names: [String]
         var effectiveNames: [String]
         var derivedPlurals: [String] = []
+        var excludedNames: [String] = []
+        var exclusionSource: String?
         var binding: String
         var recognition: String
         var connectedness = "unknown"

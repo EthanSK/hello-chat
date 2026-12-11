@@ -90,12 +90,15 @@ import Foundation
         if slot == .switchAppPhrase || slot == .openAppPhrase {
             // Dynamic installed/running app lookup remains at the real action. Explicitly empty
             // overrides are choices, so include the row even when no spelling survives.
-            let ids = Set(AppNameSpellings.defaults.keys).union(appNameSpellings.overrides.keys).sorted()
+            let ids = Set(AppNameSpellings.defaults.keys).union(appNameSpellings.overrides.keys)
+                .union(AppNameSpellings.defaultExclusions.keys).union(appNameSpellings.exclusionOverrides.keys).sorted()
             row.targets = ids.enumerated().map { index, id in
                 let override = appNameSpellings.overrides[id]
-                let effective = appNameSpellings.spellings(for: id)
+                let effective = appNameSpellings.spellings(for: id).filter { appNameSpellings.permitsSpokenName($0, for: id) }
                 return .init(id: "app-\(index)", names: override ?? AppNameSpellings.defaults[id] ?? [],
-                             effectiveNames: row.active ? effective : [], binding: override == nil ? "default" : "saved",
+                             effectiveNames: row.active ? effective : [], excludedNames: appNameSpellings.excludedNames(for: id),
+                             exclusionSource: appNameSpellings.exclusionOverrides[id] == nil ? "default" : "saved",
+                             binding: override == nil ? "default" : "saved",
                              recognition: row.active ? (effective.isEmpty ? "noAlias" : "active") : row.recognition)
             }
         }
