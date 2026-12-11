@@ -377,15 +377,15 @@ enum ZoomAmount {
     }
 
     // A first claim is required, not advisory. A repeat or corrected amount shares that start
-    // but owns a new step. Recheck the original deadline after the synchronous cue and history
+    // but owns a new step. Recheck the original deadline after start feedback and history
     // work, without marking any physical effect sent. Found and fixed by GPT-6.2 Astra.
-    func transfer(_ step: UUID) -> Bool {
-        guard let record = steps[step], record.transferredStep != step, shouldRun(step) else { return false }
+    func transfer(_ step: UUID, onExpired: () -> Void = {}) -> Bool {
+        guard let record = steps[step], record.transferredStep != step, shouldRun(step, onExpired: onExpired) else { return false }
         record.transferredStep = step
         if record.firstStep == step {
             guard claimStart(step) else { return false }
         } else if record.startedAt == nil { return false }
-        return shouldRun(step)
+        return shouldRun(step, onExpired: onExpired)
     }
     // App identity is resolved before its first dispatch, so a numeric app name wins over a count.
     func setArgumentRange(_ range: Range<Int>, for step: UUID) -> Bool {

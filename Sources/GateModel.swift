@@ -1231,7 +1231,12 @@ extension GateModel {
     // All attempt owners use this same admission check, including the isolated test sink.
     // A denied transfer must settle its active step and never fall through to the sender.
     private func transferSpeech(_ step: UUID) -> Bool {
-        guard repetitions.transfer(step) else { finishCommand(step, .superseded); return false }
+        var expired = false
+        guard repetitions.transfer(step, onExpired: { expired = true }) else {
+            finishCommand(step, expired ? .failedBeforeDispatch : .superseded,
+                          skip: expired ? .admissionExpired : nil)
+            return false
+        }
         return true
     }
 
@@ -3800,14 +3805,22 @@ extension GateModel {
                 let outcome = await selectSpeakerOutputForOwner(request.output, command: request.command, modes: request.modes, authority: authority)
                 speakerAuthority = nil
                 // A participant that had expired or been cancelled before the first real effect
-                // never carried it: finish it as superseded, never with that later result.
+                // never carried it: report its own expiry/cancellation, never that later result.
                 for receipt in speakerQueue.finished() {
+                    let permission = repetitions.dispatchPermission(for: receipt)
+                    let expired = permission.map { !$0.isCancelled && !$0.permits() } == true
                     // Only the authority's actual launch retires capture age; an already-selected
                     // success still confirms its live receipt. Found by GPT-6.2 Astra. Fixed by GPT-6.1 Sol.
                     if authority.owns(receipt) {
-                        finishCommand(receipt, outcome.phase, detail: outcome.message, hasDispatched: authority.hasLaunched)
+                        finishCommand(receipt, outcome.phase, detail: outcome.message,
+                                      skip: expired ? .admissionExpired : nil, hasDispatched: authority.hasLaunched)
                     }
-                    else { finishCommand(receipt, .superseded) }
+                    else {
+                        // A contributor ageing out is not a newer destination replacing it.
+                        // Preserve cancellation/supersession while reporting real expiry honestly.
+                        finishCommand(receipt, expired ? .failedBeforeDispatch : .superseded,
+                                      skip: expired ? .admissionExpired : nil)
+                    }
                 }
                 Diagnostics.shared.record("speaker.output.completed", numbers: ["elapsed_ms": (Diagnostics.now - started) * 1000],
                                           info: ["verified": String(outcome.verified), "receipt": first, "destination": destination])

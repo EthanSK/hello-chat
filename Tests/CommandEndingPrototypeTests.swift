@@ -93,12 +93,12 @@ import Foundation
         let embeddedChain = "discuss " + audioChain, embeddedClock = spans(embeddedChain)
         var embeddedTail = Fixed(music)
         check(embeddedTail.feed(embeddedChain,embeddedClock,sequence(embeddedChain,embeddedClock,patterns:[speaker,music],
-                 keys:[speaker.endKey,music.endKey],leading:true,start:0)).isEmpty, "the genuine chain beginning still matters")
+                 keys:[speaker.endKey,music.endKey],leading:true,start:0)) == [4..<6], "a complete chain needs no leading gap")
         let falseChainClock = spans(embeddedChain,gapAt:4,gap:0.4)
         var standaloneAfterMention = Fixed(music)
         check(standaloneAfterMention.feed(embeddedChain,falseChainClock,sequence(embeddedChain,falseChainClock,
-                 patterns:[speaker,music],keys:[speaker.endKey,music.endKey],leading:true,start:0)).isEmpty,
-              "an embedded predecessor cannot waive the ending of a nearby standalone command")
+                 patterns:[speaker,music],keys:[speaker.endKey,music.endKey],leading:true,start:0)) == [4..<6],
+              "a complete adjacent pair remains a chain with a measured internal gap")
         let countedChain = "Zoom in three times Pause music", countedClock = spans(countedChain)
         let countedSequence = sequence(countedChain,countedClock,leading:true,start:0)
         var countedTail = Fixed()

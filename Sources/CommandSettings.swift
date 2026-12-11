@@ -133,7 +133,7 @@ enum CommandTimingCopy {
     static let loadFailure = "Command timing settings couldn’t be read. Saved choices have been kept."
     static var detail: String {
         let gap = CommandEnding.threshold.formatted(.number.precision(.fractionLength(1)))
-        return "Use \(gap)-second speech gaps before and after a standalone command and its volume, duration or name. When you chain complete commands, only the first needs a gap before it.\n\nNeither gap is needed while Agent Flow Bridge confirms a video is playing. If playback can’t be read, keep the normal gaps. Each command’s gear can follow the Home setting or choose On or Off."
+        return "Use \(gap)-second speech gaps before and after a standalone command and its volume, duration or name. Complete chained commands need no gaps before, between or after them.\n\nNeither gap is needed while Agent Flow Bridge confirms a video is playing. If playback can’t be read, keep the normal gaps. Each command’s gear can follow the Home setting or choose On or Off."
     }
 }
 

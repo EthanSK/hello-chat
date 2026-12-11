@@ -38,7 +38,7 @@ private actor PausedResolution {
             let cue = FeedbackSounds.Cue(rawValue: url.lastPathComponent)!, player = Player()
             players[cue] = player; return player
         }, createCustomPlayer: { _ in let player = Player(); generated.append(player); return player },
-        resolveCustom: { $0.name == "First" ? 1 : 2 }, defaults: preferences,
+        resolveCustom: { $0.name == "First" ? 1 : 2 }, defaults: preferences, playbackExecutor: FeedbackPlaybackExecutor(submit: { $0() }),
         record: { event, _, fields in if event == "feedback.requested" { requests.append(fields["cue"]!) } })
         await owner.play(custom: first).value
         check(generated.count == 1 && generated[0].plays == 1 && requests == ["CustomScript:1"], "Accepted named command requests its generated default once")
@@ -69,7 +69,7 @@ private actor PausedResolution {
             let paused = PausedResolution()
             var delayedRequests = 0, valid = true
             let delayed = FeedbackSounds(locate: { _ in nil }, createCustomPlayer: { _ in Player() },
-                resolveCustom: { _ in try await paused.resolve() }, defaults: preferences,
+                resolveCustom: { _ in try await paused.resolve() }, defaults: preferences, playbackExecutor: FeedbackPlaybackExecutor(submit: { $0() }),
                 record: { event, _, _ in if event == "feedback.requested" { delayedRequests += 1 } })
             preferences.set("default", forKey: key); preferences.set(true, forKey: "soundEffects")
             let pending = delayed.play(custom: first, valid: { valid })
@@ -128,7 +128,7 @@ private actor PausedResolution {
         let newOverridePaused = PausedResolution()
         var staleGenerated = 0
         let changingChoice = FeedbackSounds(locate: { _ in nil }, createCustomPlayer: { _ in Player() },
-            resolveCustom: { _ in try await newOverridePaused.resolve() }, defaults: preferences,
+            resolveCustom: { _ in try await newOverridePaused.resolve() }, defaults: preferences, playbackExecutor: FeedbackPlaybackExecutor(submit: { $0() }),
             record: { event, _, _ in if event == "feedback.requested" { staleGenerated += 1 } })
         let pendingGenerated = changingChoice.play(custom: sharedA)
         await newOverridePaused.waiting()
@@ -210,7 +210,7 @@ private actor PausedResolution {
             let paused = PausedResolution()
             var previewRequests = 0, valid = true
             let delayed = FeedbackSounds(locate: { _ in nil }, createCustomPlayer: { _ in Player() },
-                resolveCustom: { _ in try await paused.resolve() }, defaults: preferences,
+                resolveCustom: { _ in try await paused.resolve() }, defaults: preferences, playbackExecutor: FeedbackPlaybackExecutor(submit: { $0() }),
                 record: { event, _, _ in if event == "feedback.requested" { previewRequests += 1 } })
             preferences.set(true, forKey: "soundEffects")
             let pending = delayed.sample(custom: sharedA, valid: { valid })
@@ -229,7 +229,7 @@ private actor PausedResolution {
         var previewAfterNewer = 0
         let superseded = FeedbackSounds(locate: { $0 == .wake ? URL(fileURLWithPath: "/never-read/Wake") : nil },
             createPlayer: { _ in newerPlayer }, createCustomPlayer: { _ in Player() },
-            resolveCustom: { _ in try await paused.resolve() }, defaults: preferences,
+            resolveCustom: { _ in try await paused.resolve() }, defaults: preferences, playbackExecutor: FeedbackPlaybackExecutor(submit: { $0() }),
             record: { event, _, _ in if event == "feedback.requested" { previewAfterNewer += 1 } })
         let pendingPreview = superseded.sample(custom: sharedA)
         await paused.waiting()

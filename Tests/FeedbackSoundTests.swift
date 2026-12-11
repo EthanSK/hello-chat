@@ -53,7 +53,7 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
 }
 
 @main enum FeedbackSoundTests {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
         for slot in PhraseSlot.allCases {
             precondition(FeedbackSounds.selected(nil, default: slot.cue) == slot.cue)
             precondition(FeedbackSounds.selected("off", default: slot.cue) == nil)
@@ -65,6 +65,35 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
         precondition(FeedbackSounds.selected("Wake", default: nil) == .wake)
         var checks = 0
         func check(_ condition: Bool, _ message: String) { precondition(condition, message); checks += 1 }
+        // Exercise the production executor with an owned silent player. A blocked native play
+        // may finish only after the caller returns; no audio or live command is emitted.
+        // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        final class BlockedPlayback: FeedbackPlayback, @unchecked Sendable {
+            var currentTime = 0.0
+            var volume: Float = 0
+            var duration = 0.1
+            let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+            func play() -> Bool { entered.signal(); release.wait(); return true }
+            func stop() {}
+        }
+        final class PlaybackResult: @unchecked Sendable {
+            var returnedBeforeRelease = false
+        }
+        let blocked = BlockedPlayback(), result = PlaybackResult(), callerReturned = DispatchSemaphore(value: 0)
+        let preferences = UserDefaults(suiteName: "HChatBlockedCue-" + UUID().uuidString)!
+        let serialOwner = FeedbackSounds(locate: { $0 == .speakerOutput ? URL(fileURLWithPath: "/never-read/cue") : nil },
+            createPlayer: { _ in blocked }, defaults: preferences, record: { _, _, _ in })
+        let finished = Task.detached {
+            guard blocked.entered.wait(timeout: .now() + 5) == .success else {
+                blocked.release.signal(); return
+            }
+            result.returnedBeforeRelease = callerReturned.wait(timeout: .now() + 2) == .success
+            blocked.release.signal()
+        }
+        serialOwner.play(command: .speakerOutput)
+        callerReturned.signal()
+        await finished.value
+        check(result.returnedBeforeRelease, "A blocked native cue does not block the command caller")
         typealias Cue = FeedbackSounds.Cue
         let commandCues: Set<Cue> = [.silent, .videoPaused, .videoPlayed, .rewind, .rewindFive, .rewindTen, .musicPause, .musicPlay, .spotifyVolume, .outputVolume, .youtubeVolume, .nextTrack, .back, .forward, .callDot, .hangUpDot, .switchApp, .openApp, .switchInput, .zoomIn, .zoomOut, .setZoom, .showVoice, .showChat, .showTranscription, .codexWidthHalf, .codexWide, .setSpeed, .customScript, .speakerOutput, .chatMuted, .chatUnmuted, .agentFlow]
 
@@ -283,7 +312,7 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
         let startSounds = FeedbackSounds(locate: { URL(fileURLWithPath: "/nonexistent/\($0.rawValue).wav") },
             createPlayer: { url in StartPlayer(url.deletingPathExtension().lastPathComponent) { started.append($0) } },
             createCustomPlayer: { _ in StartPlayer("custom") { started.append($0) } },
-            resolveCustom: { _ in 1 }, defaults: startDefaults, record: { _, _, _ in })
+            resolveCustom: { _ in 1 }, defaults: startDefaults, playbackExecutor: FeedbackPlaybackExecutor(submit: { $0() }), record: { _, _, _ in })
         startSounds.play(start: .slot(.pauseVideoPhrase))
         startSounds.play(start: .slot(.silentPhrase)); startSounds.play(start: .slot(.silencePhrase))
         startSounds.play(start: .dedicated(.speakerOutput))

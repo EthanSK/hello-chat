@@ -259,7 +259,7 @@ import XCTest
             createPlayer: { Player($0.deletingPathExtension().lastPathComponent, ledger: ledger) },
             createCustomPlayer: { _ in ledger.deny("cue.generated.player"); throw Denied(name: "cue.generated.player") },
             resolveCustom: { _ in ledger.deny("cue.generated.resolve"); throw Denied(name: "cue.generated.resolve") },
-            defaults: .standard, record: { _, _, _ in })
+            defaults: .standard, playbackExecutor: FeedbackPlaybackExecutor(submit: { $0() }), record: { _, _, _ in })
         var transport = NativeVoice.Transport(snapshot: {
             VoiceSnapshot(pid: nil, inputRunning: false, recorderRunning: false, microphone: nil, accessibilityAllowed: true)
         }, send: { _, _ in ledger.deny("voice.send"); throw Denied(name: "voice.send") },
@@ -913,10 +913,10 @@ import XCTest
             await self.awaitSpeakerOwnerIdle(row)
             self.assertSpeakerParticipant(first, row: row, started: true)
             self.assertSpeakerParticipant(expired, row: row, started: false)
-            XCTAssertEqual(try self.speakerOwnerEntry(expired, row: row).phase, .superseded)
+            XCTAssertEqual(try self.speakerOwnerEntry(expired, row: row).phase, .failedBeforeDispatch)
             XCTAssertEqual(row.ledger.cues, ["SpeakerOutput"])
             XCTAssertEqual(running.count, 1)
-            XCTAssertEqual(row.model.lastCommandMessage, HomeCommand.speakerOutput.title + " · Confirmed")
+            XCTAssertEqual(row.model.lastCommandMessage, "Heard Switch audio, but didn’t run because it came too late.")
         }
     }
 
@@ -935,7 +935,7 @@ import XCTest
             let stale = try speech.say("Switch audio Alpha fixture", row: row, deadline: deadline)
             row.ledger.observeCue(nil)
             self.assertSpeakerParticipant(stale, row: row, started: true)
-            XCTAssertEqual(try self.speakerOwnerEntry(stale, row: row).phase, .superseded)
+            XCTAssertEqual(try self.speakerOwnerEntry(stale, row: row).phase, .failedBeforeDispatch)
             XCTAssertEqual(running.count, 2)
             self.assertSpeakerParticipant(beta, row: row, started: false)
             await self.assertSpeakerOwnerCount(probe, 1)
@@ -948,7 +948,7 @@ import XCTest
             XCTAssertEqual(running.count, 3)
             await self.completeSpeakerOwner(probe, 1, .init(phase: .confirmed, message: "Fixture confirmed."))
             await self.awaitSpeakerOwnerIdle(row)
-            XCTAssertEqual(try self.speakerOwnerEntry(stale, row: row).phase, .superseded, "A refused transfer cannot inherit the active confirmed result or remove another destination")
+            XCTAssertEqual(try self.speakerOwnerEntry(stale, row: row).phase, .failedBeforeDispatch, "A refused transfer cannot inherit the active confirmed result or remove another destination")
         }
     }
 
@@ -1142,7 +1142,7 @@ import XCTest
             await self.completeSpeakerOwner(probe, 0, .init(phase: .confirmed, message: "Fixture confirmed."))
             await self.awaitSpeakerOwnerIdle(row)
             XCTAssertEqual(try self.speakerOwnerEntry(joiner, row: row).phase, .confirmed)
-            XCTAssertEqual(try self.speakerOwnerEntry(original, row: row).phase, .superseded, "An expired contributor never inherits the later result")
+            XCTAssertEqual(try self.speakerOwnerEntry(original, row: row).phase, .failedBeforeDispatch, "An expired contributor never inherits the later result")
             for root in [original, joiner] { self.assertSpeakerParticipant(root, row: row, started: true) }
         }
     }
@@ -1323,7 +1323,7 @@ import XCTest
                 let phases = try [first, second].map { try self.speakerOwnerEntry($0, row: row).phase }
                 switch variant {
                 case "mixed", "counted":
-                    XCTAssertEqual(phases, [.confirmed, .superseded], "Expired during the read: never Confirmed")
+                    XCTAssertEqual(phases, [.confirmed, .failedBeforeDispatch], "Expired during the read: never Confirmed")
                     XCTAssertEqual(row.model.speakerOutputStatus, "Mac output already uses Fixture output beta.")
                 case "expired":
                     XCTAssertEqual(phases, [.failedBeforeDispatch, .failedBeforeDispatch], "Nobody live: nothing Confirmed")
@@ -1374,7 +1374,7 @@ import XCTest
                 let phases = try [first, second].map { try self.speakerOwnerEntry($0, row: row).phase }
                 switch variant {
                 case "mixed":
-                    XCTAssertEqual(phases, [.confirmed, .superseded], "Expired during status: never Confirmed")
+                    XCTAssertEqual(phases, [.confirmed, .failedBeforeDispatch], "Expired during status: never Confirmed")
                     XCTAssertEqual(row.model.speakerOutputStatus, "Scarlett to Headset Relay is already stopped.")
                 case "expired":
                     XCTAssertEqual(phases, [.failedBeforeDispatch, .failedBeforeDispatch])

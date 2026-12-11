@@ -19,7 +19,7 @@ Say **Agent Flow** to start voice recording in the installed Agent Flow app. An 
 
 ## How It Works
 
-Sentence timing is on by default. Outside browser-video playback, a standalone command and its argument need short speech gaps before and after. When you chain complete commands, only the first needs a gap before it. A fresh read of a playing video removes both gap requirements. If playback cannot be read, normal timing stays in effect. Home has the switch and explanation; each command’s gear can use Home’s choice or override it. Notification Reply and speech dismissal keep their own current-notification rules.
+Sentence timing is on by default. Outside browser-video playback, a standalone command and its argument need short speech gaps before and after. Complete chained commands need no gaps before, between or after them. A fresh read of a playing video removes both gap requirements. If playback cannot be read, normal timing stays in effect. Home has the switch and explanation; each command’s gear can use Home’s choice or override it. Notification Reply and speech dismissal keep their own current-notification rules.
 
 | Say | What happens |
 | --- | --- |

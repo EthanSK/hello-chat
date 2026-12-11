@@ -454,7 +454,8 @@ import SwiftUI
             activate: { _ in XCTFail("No live activation") },
             requestEnd: { XCTFail("No live End"); throw CancellationError() }, startSession: { .interactive }, physicalInput: { [0] }))
         let feedback = FeedbackSounds(locate: { URL(fileURLWithPath: "/fixture/" + $0.rawValue) },
-            createPlayer: { _ in SilentWakeCue() }, record: { _, _, _ in })
+            createPlayer: { _ in SilentWakeCue() },
+            playbackExecutor: FeedbackPlaybackExecutor(submit: { $0() }), record: { _, _, _ in })
         // This witness tests the Reply-to-literal-Wake handoff, independently of timing.
         UserDefaults.standard.set(false, forKey: CommandTimingSettings.enabledPreferenceKey)
         let model = GateModel(enableSpotifyControl: false, voice: native, feedback: feedback)

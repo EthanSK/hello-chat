@@ -71,9 +71,12 @@ struct CommandEnding {
         guard enabled.contains(key) else { return .literal }
         let clock = fullClock ?? clock
         if playback?.permits(key, range: range, words: words, clock: clock, now: checkedAt) == true { return .literal }
-        if requiresBeginning && !hasBeginning(before: range.lowerBound, clock: clock) { return .precedingSpeech }
+        // Complete chains have no timing requirement, including a leading gap. Requiring one
+        // was an agent interpretation, not Ethan's chain exception. Standalone commands still
+        // need both gaps. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
         let candidate = CommandTimingCandidate(key: key, range: range)
         if let chain = adjoiningChain(candidate, clock: clock) { return chain }
+        if requiresBeginning && !hasBeginning(before: range.lowerBound, clock: clock) { return .precedingSpeech }
         guard clock.spans.map(\.word) == words, clock.hasMeasuredWords(in: (end - 1)..<end) else { return .pending }
         if end < words.count {
             guard clock.hasMeasuredWords(in: end..<(end + 1)) else { return .pending }
@@ -110,7 +113,6 @@ struct CommandEnding {
     // adjacent commands prove the chain. Normal admission and deadlines still apply.
     func chainBoundary(_ candidate: CommandTimingCandidate, clock: SpeechOccurrenceTimings) -> Decision? {
         let clock = fullClock ?? clock
-        guard !requiresBeginning || hasBeginning(before: candidate.range.lowerBound, clock: clock) else { return nil }
         return adjoiningChain(candidate, clock: clock)
     }
 
@@ -122,14 +124,13 @@ struct CommandEnding {
         // Later ordinary words do not undo the complete chain in the same ASR frame.
         if completed.contains(where: { prior in
             connected(prior, to: candidate, clock: clock)
-                && (!requiresBeginning || hasBeginning(before: prior.range.lowerBound, clock: clock))
         }) { return .chainedTail }
         return nil
     }
 
-    // Ethan's complete command chain shares a genuine beginning and can run its tail
-    // without silence. Real nearby words and the existing count owner establish adjacency.
-    // Standalone commands still need both boundaries outside video playback. — GPT-6.1 Sol; GPT-6.2 Sol
+    // A standalone command needs a genuine beginning. A complete chain has already passed its
+    // separate no-gap rule above. Real word times establish this boundary; a decoder reset
+    // cannot invent one. — GPT-6.1 Sol; GPT-6.2 Sol
     private func hasBeginning(before first: Int, clock: SpeechOccurrenceTimings) -> Bool {
         guard clock.spans.map(\.word) == words else { return false }
         var start = first
@@ -148,6 +149,7 @@ struct CommandEnding {
 
     func connected(_ prior: CommandTimingCandidate, to next: CommandTimingCandidate, clock: SpeechOccurrenceTimings) -> Bool {
         guard !prior.range.isEmpty, !next.range.isEmpty, prior.range.lowerBound >= 0,
+              rejected[prior.key]?.contains(prior.range) != true, rejected[next.key]?.contains(next.range) != true,
               prior.range.upperBound <= next.range.lowerBound, next.range.upperBound <= words.count,
               clock.hasMeasuredWords(in: prior.range.lowerBound..<next.range.upperBound) else { return false }
         let afterNext = starts.filter { $0 >= next.range.upperBound }.min() ?? words.count

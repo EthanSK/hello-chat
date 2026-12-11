@@ -59,6 +59,39 @@ protocol FeedbackPlayback: AnyObject {
 }
 extension AVAudioPlayer: FeedbackPlayback {}
 
+// A native audio-device call can block even for a cached cue. All playback mutations use one
+// serial executor, so cue preparation cannot block recognition, command sends or notification
+// Stop publication. Fixtures may execute the same work synchronously with silent players.
+// Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+final class FeedbackPlaybackExecutor: @unchecked Sendable {
+    private let submit: (@escaping @Sendable () -> Void) -> Void
+    init(submit: @escaping (@escaping @Sendable () -> Void) -> Void = {
+        FeedbackPlaybackExecutor.queue.async(execute: $0)
+    }) { self.submit = submit }
+    private static let queue = DispatchQueue(label: "com.ethansk.HeyChat.feedback", qos: .userInitiated)
+    func perform(_ work: @escaping @Sendable () -> Void) { submit(work) }
+}
+
+// Player references cross the executor boundary together, and are mutated only there after
+// construction. Capturing them also keeps an evicted custom cue alive until its stop completes.
+// Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+private struct FeedbackPlaybackWork: @unchecked Sendable {
+    let player: any FeedbackPlayback
+    let previous: [any FeedbackPlayback]
+    // UserDefaults supports concurrent reads; keeping it in this transfer avoids claiming that
+    // arbitrary playback objects are Sendable. — GPT-6.1 Sol
+    var preferences: UserDefaults? = nil
+}
+
+// Cue requests keep the existing latest-cue ownership while audio is busy. This token never
+// owns a command and cannot cancel or replay a command. — GPT-6.1 Sol
+private final class FeedbackPlaybackGeneration: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = UUID()
+    func replace(_ next: UUID) { lock.lock(); value = next; lock.unlock() }
+    func contains(_ expected: UUID) -> Bool { lock.lock(); defer { lock.unlock() }; return value == expected }
+}
+
 @MainActor final class FeedbackSounds: NSObject, AVAudioPlayerDelegate {
     enum Cue: String, CaseIterable {
         case wake = "Wake", ended = "Ended"
@@ -114,9 +147,11 @@ extension AVAudioPlayer: FeedbackPlayback {}
     }
     private var sounds: [Cue: any FeedbackPlayback] = [:]
     private var customSound: (recipe: UInt32, player: any FeedbackPlayback)?
-    private var requestGeneration = UUID()
+    private let playbackGeneration = FeedbackPlaybackGeneration()
+    private var requestGeneration = UUID() { didSet { playbackGeneration.replace(requestGeneration) } }
     private var customLevel = 0.1
     private let defaults: UserDefaults
+    private let playbackExecutor: FeedbackPlaybackExecutor
     private let createCustomPlayer: (Data) throws -> any FeedbackPlayback
     private let resolveCustom: @Sendable (CustomCommandSound.Identity) async throws -> UInt32
     private let record: (String, [String: Double], [String: String]) -> Void
@@ -126,8 +161,10 @@ extension AVAudioPlayer: FeedbackPlayback {}
          createCustomPlayer: @escaping (Data) throws -> any FeedbackPlayback = { try AVAudioPlayer(data: $0) },
          resolveCustom: (@Sendable (CustomCommandSound.Identity) async throws -> UInt32)? = nil,
          defaults: UserDefaults = .standard,
+         playbackExecutor: FeedbackPlaybackExecutor = FeedbackPlaybackExecutor(),
          record: @escaping (String, [String: Double], [String: String]) -> Void = { Diagnostics.shared.record($0, numbers: $1, info: $2) }) {
-        self.defaults = defaults; self.createCustomPlayer = createCustomPlayer; self.record = record
+        self.defaults = defaults; self.playbackExecutor = playbackExecutor
+        self.createCustomPlayer = createCustomPlayer; self.record = record
         let store = CustomCommandSound.Store()
         self.resolveCustom = resolveCustom ?? { identity in
             try await Task.detached(priority: .utility) { try store.recipe(for: identity) }.value
@@ -275,7 +312,10 @@ extension AVAudioPlayer: FeedbackPlayback {}
                 guard self.current(generation, valid: valid, selectionIsCurrent: selectionIsCurrent) else { return }
                 let player = try self.createCustomPlayer(data)
                 (player as? AVAudioPlayer)?.delegate = self
-                self.customSound?.player.stop()
+                if let old = self.customSound?.player {
+                    let work = FeedbackPlaybackWork(player: old, previous: [])
+                    self.playbackExecutor.perform { work.player.stop() }
+                }
                 self.customSound = (recipe, player)
                 self.sample(player, label: "CustomScript:\(recipe)")
             } catch {
@@ -311,15 +351,27 @@ extension AVAudioPlayer: FeedbackPlayback {}
         }
         let requestedAt = Diagnostics.now
         record("feedback.requested", ["uptime": requestedAt], ["cue": label])
-        sounds.values.forEach { $0.stop() }
-        customSound?.player.stop()
-        // Preserve the existing one app-audio channel, reset and gain policy.
-        sound.currentTime = 0
-        sound.volume = FeedbackVolume.level(defaults.object(forKey: FeedbackVolume.defaultsKey))
-        let played = sound.play()
-        record("feedback.play", ["play_call_ms": (Diagnostics.now - requestedAt) * 1000,
-            "volume": Double(sound.volume), "duration_s": sound.duration],
-            ["cue": label, "started": String(played), "player": "AVAudioPlayer"])
+        let work = FeedbackPlaybackWork(player: sound, previous: Array(sounds.values) + (customSound.map { [$0.player] } ?? []), preferences: defaults)
+        let level = FeedbackVolume.level(defaults.object(forKey: FeedbackVolume.defaultsKey))
+        let generation = requestGeneration, ownership = playbackGeneration
+        playbackExecutor.perform { [weak self] in
+            guard ownership.contains(generation), work.preferences?.object(forKey: "soundEffects") as? Bool != false else { return }
+            let began = Diagnostics.now
+            work.previous.forEach { $0.stop() }
+            // A device stop can itself stall. Retire a cue superseded during that call too;
+            // it must not emerge after a newer command or a disabled master switch.
+            guard ownership.contains(generation), work.preferences?.object(forKey: "soundEffects") as? Bool != false else { return }
+            work.player.currentTime = 0
+            work.player.volume = level
+            let played = work.player.play()
+            let numbers = ["play_call_ms": (Diagnostics.now - began) * 1000,
+                "request_wait_ms": (began - requestedAt) * 1000,
+                "volume": Double(level), "duration_s": work.player.duration]
+            Task { @MainActor in
+                self?.record("feedback.play", numbers,
+                    ["cue": label, "started": String(played), "player": "AVAudioPlayer"])
+            }
+        }
     }
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         let label: String?

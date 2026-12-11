@@ -360,11 +360,20 @@ import Foundation
             let id = UUID()
             let step = owner.begin(id: id, range: 0..<2, repeats: false, firstDispatchBefore: 2,
                                    onStart: { starts.append($0); now = 3 }) { _ in }!
-            if owner.transfer(step) { sends += 1 }
+            var expiryReports = 0
+            if owner.transfer(step, onExpired: { expiryReports += 1 }) { sends += 1 }
+            precondition(expiryReports == 1, "A live expired permit is reported as expiry, not a newer command")
             owner.finish(step, .superseded)
             precondition(sends == 0 && starts == (expireAtStart ? [id] : []))
             precondition(phases == [.superseded] && !owner.hasPendingWork)
         }
+        let cancelledTransfer = RepeatedCommands()
+        cancelledTransfer.update(["play", "music"], timings: nil)
+        let cancelledStep = cancelledTransfer.begin(id: UUID(), range: 0..<2, repeats: false) { _ in }!
+        cancelledTransfer.cancelPending(command: nil)
+        var cancelledExpiry = false
+        precondition(!cancelledTransfer.transfer(cancelledStep, onExpired: { cancelledExpiry = true }) && !cancelledExpiry,
+                     "Actual cancellation is not relabelled as expiry")
         print("Start claims: once per root at the first real step; repeats, queued, cancelled, expired, discarded and value revisions checked.")
     }
 }

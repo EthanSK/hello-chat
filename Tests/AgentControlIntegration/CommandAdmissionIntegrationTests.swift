@@ -88,7 +88,9 @@ import XCTest
         let playback = PlaybackRead()
     }
     private func model(_ effects: Effects, allowAudio: Bool = false, repetitions: RepeatedCommands? = nil,
-                       journal: SpokenCommandJournal? = nil, timing: Bool = false) throws -> GateModel {
+                       journal: SpokenCommandJournal? = nil, timing: Bool = false,
+                       playbackExecutor: FeedbackPlaybackExecutor? = nil,
+                       playCue: ((String) -> Void)? = nil) throws -> GateModel {
         guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
               home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
@@ -101,9 +103,13 @@ import XCTest
         UserDefaults.standard.removeObject(forKey: CommandTimingSettings.preferenceKey)
         UserDefaults.standard.removeObject(forKey: "disabledCommands")
         let feedback = FeedbackSounds(locate: { URL(fileURLWithPath: "/fixture/" + $0.rawValue) },
-            createPlayer: { url in Player { effects.cues.append(url.lastPathComponent) } },
+            createPlayer: { url in Player {
+                if let playCue { playCue(url.lastPathComponent) }
+                else { effects.cues.append(url.lastPathComponent) }
+            } },
             createCustomPlayer: { _ in Player { XCTFail("Unexpected custom cue") } },
-            resolveCustom: { _ in throw CancellationError() }, record: { _, _, _ in })
+            resolveCustom: { _ in throw CancellationError() },
+            playbackExecutor: playbackExecutor ?? FeedbackPlaybackExecutor(submit: { $0() }), record: { _, _, _ in })
         // Even an unexpected Wake/End/audio match must stay inside inert ports.
         // New mixed-command fixtures must never use NativeVoice.live. — GPT-6.1 Sol
         let native = NativeVoice(transport: .init(snapshot: {
@@ -163,6 +169,45 @@ import XCTest
             effects.buttons.append(button); effects.events.append(button == 3 ? "Back" : "Forward")
         }
         return model
+    }
+    // Run the real immediate media handler while the production cue executor is held by an
+    // inert player. Native media/key/call transports remain the fixture's silent ports.
+    // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+    func testBlockedCueCannotHoldAnAcceptedCommandUntilExpiry() async throws {
+        let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let returned = DispatchSemaphore(value: 0)
+        let effects = Effects()
+        let model = try model(effects, playbackExecutor: FeedbackPlaybackExecutor(), playCue: { _ in
+            entered.signal(); release.wait()
+        })
+        let watchdog = Task.detached {
+            guard entered.wait(timeout: .now() + 5) == .success else { release.signal(); return false }
+            let early = returned.wait(timeout: .now() + 2) == .success
+            release.signal()
+            return early
+        }
+        let now = Diagnostics.now
+        XCTAssertTrue(model.commandFixtureFrame("Pause music", reset: true, capturedAt: now, liveDeadline: now + 0.5))
+        returned.signal()
+        XCTAssertEqual(effects.mediaPairs, 1, "The real owner sends while the cue is blocked")
+        let early = await watchdog.value
+        XCTAssertTrue(early, "Recognition/dispatch returned before the native cue was released")
+        XCTAssertTrue(model.commandFixtureFrame("Pause music", capturedAt: now, liveDeadline: now + 0.5))
+        XCTAssertEqual(effects.mediaPairs, 1, "The same occurrence does not replay")
+        await model.notificationReplies.shutdown()
+    }
+    func testExpiredTransferReportsLateRatherThanSuperseded() async throws {
+        let effects = Effects(), engine = RepeatedCommands()
+        var expired = false
+        engine.clock = { expired ? .greatestFiniteMagnitude : 0 }
+        let model = try model(effects, repetitions: engine, playCue: { _ in expired = true })
+        let now = Diagnostics.now
+        XCTAssertTrue(model.commandFixtureFrame("Pause music", reset: true, capturedAt: now, liveDeadline: now + 2))
+        XCTAssertEqual(effects.mediaPairs, 0)
+        XCTAssertTrue(model.lastCommandMessage?.contains("came too late") == true)
+        XCTAssertFalse(model.lastCommandMessage?.contains("Superseded") == true)
+        XCTAssertFalse(engine.hasPendingWork)
+        await model.notificationReplies.shutdown()
     }
     func testSentenceTimingPlaybackReceiptKeepsUnknownDistinctFromConfirmed() async throws {
         let effects = Effects(), model = try model(effects, timing: true)
@@ -557,7 +602,7 @@ import XCTest
         XCTAssertEqual(effects.mediaPairs, 0)
         await model.notificationReplies.shutdown()
     }
-    func testSentenceTimingChainedCommandsShareOneBeginning() async throws {
+    func testSentenceTimingCompleteChainsNeedNoBeginningOrEndingGap() async throws {
         let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
         let text = "Pause music play music"
         let spans = PhraseMatcher.words(text).enumerated().map { (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1) }
@@ -573,6 +618,19 @@ import XCTest
         model.commandFixtureQuiet(seconds: 0.3, capturedAt: now, inputTime: 1.7, deadline: now + 3)
         XCTAssertEqual(effects.mediaPairs, 2, "An eventual gap does not repeat the chain")
         await model.notificationReplies.shutdown()
+        let embedded = Effects(), embeddedModel = try self.model(embedded, timing: true)
+        let sentence = "ordinary pause music play music continuing"
+        let sentenceSpans = PhraseMatcher.words(sentence).enumerated().map {
+            (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1)
+        }
+        let captured = Diagnostics.now
+        XCTAssertTrue(embeddedModel.commandFixtureFrame(sentence, reset: true, timings: sentenceSpans,
+            capturedAt: captured, inputAudioTime: 1.7, liveDeadline: captured + 3))
+        XCTAssertEqual(embedded.mediaPairs, 2, "A complete chain bypasses both timing gaps, even after ordinary speech")
+        XCTAssertTrue(embeddedModel.commandFixtureFrame(sentence, timings: sentenceSpans,
+            capturedAt: captured, inputAudioTime: 1.7, liveDeadline: captured + 3))
+        XCTAssertEqual(embedded.mediaPairs, 2, "The same chained occurrences cannot run twice")
+        await embeddedModel.notificationReplies.shutdown()
     }
     func testSentenceTimingMixedOwnerChainsStartWithoutFinalOrTailGap() async throws {
         struct Case {
@@ -592,7 +650,8 @@ import XCTest
             .init(text: "Fixture lamp play video", actions: ["customScript", "playVideoPhrase"]),
             .init(text: "Background fixture lamp play video", actions: ["customScript", "playVideoPhrase"],
                   leadingGap: 0.34), // 0.35 s measured before the chain; the internal gap is 0.01 s.
-            .init(text: "Background fixture lamp play video", actions: []),
+            .init(text: "Background fixture lamp play video", actions: ["customScript", "playVideoPhrase"]),
+            .init(text: "Background fixture lamp play", actions: []),
             .init(text: "Play music fixture shade", actions: []),
             .init(text: "Play music fixture lamp", actions: [], longerConfigured: true),
             .init(text: "Play music fixture lamp bright", actions: [], longerConfigured: true),
@@ -1272,7 +1331,7 @@ import XCTest
     // Use the real journal acquisition and immediate media owner. Advancing the injected
     // permission clock inside the journal makes expiry deterministic, without holding a lock,
     // waiting or touching any system media session. Found and fixed by GPT-6.2 Astra.
-    func testExpiryDuringReservationCannotDispatchOrTakeLastCommand() async throws {
+    func testExpiryDuringReservationCannotDispatchAndReportsActualReason() async throws {
         let effects = Effects(), engine = RepeatedCommands()
         let directory = AppPaths.support.appendingPathComponent("expiry-" + UUID().uuidString)
         var expired = false
@@ -1284,18 +1343,18 @@ import XCTest
         // Seed a private entry so the journal's age check must run during begin itself.
         _ = try journal.begin("fixture", target: "", session: nil, at: Date().timeIntervalSince1970)
         expired = false
-        let previous = model.lastCommandMessage, detail = model.lastCommandDetail
+        let detail = model.lastCommandDetail
         let captured = Diagnostics.now
         XCTAssertTrue(model.commandFixtureFrame("Pause music", reset: true, capturedAt: captured, liveDeadline: captured + 2))
         XCTAssertTrue(expired)
         XCTAssertEqual(effects.mediaPairs, 0)
         XCTAssertTrue(effects.cues.isEmpty)
-        XCTAssertEqual(model.lastCommandMessage, previous)
+        XCTAssertTrue(model.lastCommandMessage?.contains("came too late") == true)
         XCTAssertEqual(model.lastCommandDetail, detail)
         XCTAssertFalse(engine.hasPendingWork)
         let entries = try JSONDecoder().decode([SpokenCommandJournal.Entry].self,
             from: Data(contentsOf: directory.appendingPathComponent("recent.json")))
-        XCTAssertEqual(entries.filter { $0.action == PhraseSlot.pauseMusicPhrase.rawValue }.map(\.phase), [.superseded])
+        XCTAssertEqual(entries.filter { $0.action == PhraseSlot.pauseMusicPhrase.rawValue }.map(\.phase), [.failedBeforeDispatch])
         await model.notificationReplies.shutdown()
     }
 
