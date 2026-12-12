@@ -3,6 +3,8 @@
 import Foundation
 
 private final class FakeTransport: VideoBridgeTransport {
+    var listen: (@MainActor (VideoPlaybackNotice) -> Void)?
+    func observePlayback(_ listener: (@MainActor (VideoPlaybackNotice) -> Void)?) { listen = listener }
     var onReply: (@MainActor (VideoBridgeReply) -> Void)?
     var posts: [(requestId: String, action: String, issuedAt: Int)] = []
     var lastSeconds: Int?
@@ -408,6 +410,85 @@ private final class FakeTimers {
         playbackBridge.stop()
         check(samples.count == 4 && samples.last! == nil && playbackTimers.live == 0,
             "Quit completes the pending read as unknown and cancels its timer")
+
+        // Home listens only while visible. A fresh all-tab read is the sole way
+        // to open the badge. Push notifications cannot control playback. — GPT-6.3 Astra
+        let home = FakeTransport(), homeTimers = FakeTimers()
+        var homeClock = 100_000
+        let badge = VideoBridge(transport: home, now: { homeClock }, schedule: homeTimers.schedule)
+        func notice(_ type: String = "youtube-state", tab: Int = 9, playing: Bool = true, age: Int = 0) {
+            let payload = """
+            {"type":"\(type)","nativeTimestamp":\(homeClock),"tabId":\(tab),"playing":\(playing),"contentTimestamp":\(homeClock-age)}
+            """
+            home.listen?(VideoPlaybackNotice.decode(payload)!)
+        }
+        func answer(_ playing: Bool, id: String? = nil, confirmed: Bool = true) {
+            home.onReply?(.init(requestId: id ?? home.posts.last!.requestId, action: "playbackStatus", state: "done",
+                changed: false, protocolVersion: 1, capabilities: required, playing: playing, paused: !playing,
+                confirmed: confirmed, observedAt: homeClock))
+        }
+        check(VideoPlaybackNotice.decode("{}") == nil && VideoPlaybackNotice.decode(
+            #"{"type":"youtube-play-result","nativeTimestamp":9000}"#) == nil, "A command result is not player state")
+        check(home.listen == nil && home.posts.isEmpty && !badge.showsVideoPlaying, "Hidden by default")
+        var commandSample: Bool?
+        badge.readPlayback { commandSample = $0 }
+        badge.setHomeVisible(true)
+        badge.setHomeVisible(true)
+        check(home.posts.count == 1 && home.listen != nil, "Reuse an in-flight speech read on reveal")
+        let initialPlaybackRead = home.posts.last!.requestId
+        notice(playing: false)
+        answer(true, id: initialPlaybackRead)
+        check(commandSample == true && !badge.showsVideoPlaying && home.posts.count == 2,
+              "A pause invalidates older UI proof without stealing a command's reply")
+        answer(false)
+        notice(playing: false)
+        notice(age: 2501)
+        notice(age: -1)
+        check(!badge.showsVideoPlaying && home.posts.count == 2, "Steady paused, stale or future events cause no scan")
+        notice()
+        check(!badge.showsVideoPlaying && home.posts.count == 3, "A play notice alone never opens the badge")
+        answer(true)
+        check(badge.showsVideoPlaying && homeTimers.live == 1, "Fresh playback opens the badge")
+        homeClock += 5000
+        notice()
+        notice(tab: 11, playing: false)
+        notice(playing: false, age: 20)
+        check(home.posts.count == 3 && homeTimers.live == 1 && badge.showsVideoPlaying,
+              "Steady heartbeats, unrelated paused tabs and old reports require no scan")
+        homeTimers.fireLast()
+        check(!badge.showsVideoPlaying && home.posts.count == 3, "Missing heartbeat hides once without polling")
+        notice()
+        answer(true, confirmed: false)
+        check(!badge.showsVideoPlaying, "Uncertain state stays hidden")
+        notice()
+        answer(true)
+        notice(playing: false)
+        check(!badge.showsVideoPlaying, "A pause clears before rechecking the remaining tabs")
+        answer(true)
+        check(badge.showsVideoPlaying, "Another playing tab can keep the badge")
+        notice("youtube-tab-closed", tab: 22)
+        check(!badge.showsVideoPlaying, "Closing an unknown player invalidates the aggregate")
+        answer(false)
+        notice()
+        homeTimers.fireLast()
+        check(!badge.showsVideoPlaying && badge.pendingCount == 0, "Read timeout is unknown")
+        notice("extension-ready")
+        let beforeDisconnect = home.posts.last!.requestId
+        notice("bridge-disconnected")
+        answer(true, id: beforeDisconnect)
+        check(!badge.showsVideoPlaying, "A pre-disconnect answer cannot revive playback")
+        notice("extension-ready")
+        let beforeHide = home.posts.last!.requestId
+        badge.setHomeVisible(false)
+        check(home.listen == nil && !badge.showsVideoPlaying, "Hidden Home releases its observer")
+        badge.setHomeVisible(true)
+        answer(true, id: beforeHide)
+        check(!badge.showsVideoPlaying && home.posts.last!.requestId != beforeHide, "Reopening needs fresh proof")
+        answer(true)
+        check(badge.showsVideoPlaying, "The new view can show current playback")
+        badge.stop()
+        check(!badge.showsVideoPlaying && home.listen == nil && homeTimers.live == 0 &&
+              home.posts.allSatisfy { $0.action == "playbackStatus" }, "Only read-only queries and no remaining work")
         print("Passed \(checks) video bridge checks")
     }
 }

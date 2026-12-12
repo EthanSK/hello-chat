@@ -779,6 +779,43 @@ struct TranscriptLegend: View {
     }
 }
 
+// Keep the title and status together, moving the controls as one unit if needed. — GPT-6.3 Astra
+struct LiveTranscriptionHeader<Controls: View>: View {
+    @ObservedObject var bridge: VideoBridge
+    @ViewBuilder let controls: () -> Controls
+
+    private var title: some View {
+        HStack(spacing: 6) {
+            Text("Live transcription").accessibilityIdentifier("liveTranscriptionTitle")
+            if bridge.showsVideoPlaying {
+                Label("Video playing", systemImage: "play.fill")
+                    .font(.caption.weight(.medium))
+                    .labelStyle(.titleAndIcon)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(.tint.opacity(0.14), in: Capsule())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Video playing")
+                    .accessibilityIdentifier("videoPlayingBadge")
+            }
+        }
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                title.fixedSize()
+                Spacer(minLength: 6)
+                controls().fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                title
+                HStack { Spacer(); controls() }
+            }
+        }
+        .textCase(nil)
+    }
+}
+
 struct MainView: View {
     @ObservedObject var model: GateModel
     @ObservedObject var zoom: InterfaceZoom
@@ -811,9 +848,7 @@ struct MainView: View {
                     LastCommandRow(message: model.lastCommandMessage, detail: model.lastCommandDetail,
                         spotifyPermission: model.lastCommandNeedsSpotifyPermission ? model.spotifyVolume : nil) { model.openCommandHistory() }
                 } header: {
-                    HStack {
-                        Text("Live transcription").accessibilityIdentifier("liveTranscriptionTitle")
-                        Spacer()
+                    LiveTranscriptionHeader(bridge: model.videoBridge) {
                         Button { showingTranscriptLegend.toggle() } label: {
                             HStack(spacing: 4) { Text("Legend"); Image(systemName: "chevron.down").font(.caption) }
                         }
@@ -836,7 +871,6 @@ struct MainView: View {
                         .accessibilityLabel("Show newest words and refresh chat status")
                         .accessibilityIdentifier("voiceRefreshButton")
                     }
-                    .textCase(nil)
                 }.id(GateModel.HomeSection.liveTranscription.rawValue)
                 if updater.waitingToInstall {
                     Section {
@@ -964,7 +998,11 @@ struct MainView: View {
             .controlSize(zoom.scale >= 1.3 ? .large : .regular)
             .coordinateSpace(name: TranscriptPane.coordinateSpace)
             // Unseen Home windows stop optional display work, not speech recognition. — GPT-6.1 Sol
-            .background(WindowRenderingVisibility(onChange: { homeRenderingVisible = $0 }))
+            .background(WindowRenderingVisibility(onChange: { visible in
+                homeRenderingVisible = visible
+                model.videoBridge.setHomeVisible(visible)
+            }))
+            .onDisappear { model.videoBridge.setHomeVisible(false) }
             // Presented from the whole Form, not its row, so live layout changes can't dismiss it. — Claude Opus 5.5
             .sheet(isPresented: $editingMicrophonePriority) { MicrophonePriorityEditor(inputs: model.inputs) }
             // A model that isn't downloaded is fetched only after this explicit confirmation.

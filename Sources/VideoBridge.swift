@@ -183,7 +183,28 @@ enum YouTubeVolumeReply {
     }
 }
 
+// The existing Bridge reports player changes and a five-second state heartbeat for
+// YouTube and generic video tabs. Decode no titles, URLs or page content. These are
+// display hints only. Opening the badge still requires the normal playbackStatus proof. — GPT-6.3 Astra
+struct VideoPlaybackNotice: Decodable {
+    let type: String
+    let nativeTimestamp: Int
+    let tabId: Int?
+    let playing: Bool?
+    let contentTimestamp: Int?
+    let extensionTimestamp: Int?
+
+    static func decode(_ payload: String) -> Self? {
+        guard payload.utf8.count <= 65536,
+              let event = try? JSONDecoder().decode(Self.self, from: Data(payload.utf8)),
+              ["youtube-state", "youtube-tab-closed", "bridge-disconnected", "extension-ready"].contains(event.type)
+        else { return nil }
+        return event
+    }
+}
+
 protocol VideoBridgeTransport: AnyObject {
+    func observePlayback(_ listener: (@MainActor (VideoPlaybackNotice) -> Void)?)
     var onReply: (@MainActor (VideoBridgeReply) -> Void)? { get set }
     func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?)
     // Additive: a transport that can't carry a delta never receives a relative request.
@@ -193,6 +214,7 @@ protocol VideoBridgeTransport: AnyObject {
     func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?, volumeDeltaPercent: Int?, preserveMusicState: Bool?)
 }
 extension VideoBridgeTransport {
+    func observePlayback(_ listener: (@MainActor (VideoPlaybackNotice) -> Void)?) {}
     var carriesVolumeDelta: Bool { false }
     var carriesMusicState: Bool { false }
     func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?, volumeDeltaPercent: Int?) {
@@ -214,6 +236,22 @@ final class DistributedVideoBridgeTransport: NSObject, VideoBridgeTransport {
         // while Ethan watches a video. Replies must still arrive immediately.
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(received(_:)),
             name: Self.reply, object: nil, suspensionBehavior: .deliverImmediately)
+    }
+    private static let stateNotice = Notification.Name("com.ethan.youtubeSpotifyMediaKey.bridgeToApp")
+    private var onPlayback: (@MainActor (VideoPlaybackNotice) -> Void)?
+    func observePlayback(_ listener: (@MainActor (VideoPlaybackNotice) -> Void)?) {
+        let center = DistributedNotificationCenter.default()
+        if onPlayback != nil { center.removeObserver(self, name: Self.stateNotice, object: nil) }
+        onPlayback = listener
+        if listener != nil {
+            center.addObserver(self, selector: #selector(playerChanged(_:)),
+                               name: Self.stateNotice, object: nil, suspensionBehavior: .deliverImmediately)
+        }
+    }
+    @objc private func playerChanged(_ notification: Notification) {
+        guard let payload = notification.userInfo?["payload"] as? String,
+              let event = VideoPlaybackNotice.decode(payload) else { return }
+        Task { @MainActor [weak self] in self?.onPlayback?(event) }
     }
     deinit { DistributedNotificationCenter.default().removeObserver(self) }
     var carriesVolumeDelta: Bool { true }
@@ -300,6 +338,104 @@ private enum HControlNumber {
     private var supportsVideoMusicResume = false
     private var musicBridge: VideoMusicBridgeIdentity?
     private var latestPlaybackSequence = 0
+
+    // Ethan's “Video playing” badge shares command and agent playback reads. No
+    // repeating timer, media action, or permission to bypass command timing. — GPT-6.3 Astra
+    @Published private(set) var showsVideoPlaying = false
+    private var homeReadSequence: Int?
+    private static let homeLifetime = 5000 + Int(statusTimeout * 1000)
+    private var homeExpiry: (() -> Void)?
+    private var homeObservation = 0
+    private var tabStates: [Int: (playing: Bool, observedAt: Int)] = [:]
+    private var hiddenThroughSequence = 0
+
+    func setHomeVisible(_ visible: Bool) {
+        guard visible != (homeReadSequence != nil) else { return }
+        if visible {
+            transport.observePlayback { [weak self] event in self?.playerChanged(event) }
+            // An in-flight command read can also provide the initial view.
+            if let latest = pending.values.filter({ $0.action == "playbackStatus" }).map(\.sequence).max(),
+               latest > hiddenThroughSequence {
+                homeReadSequence = latest
+            } else {
+                refreshHomePlayback()
+            }
+        } else {
+            transport.observePlayback(nil)
+            homeReadSequence = nil
+            hiddenThroughSequence = sequence
+            clearHomePlayback()
+        }
+    }
+
+    private func clearHomePlayback(forgetTabs: Bool = true) {
+        homeExpiry?()
+        homeExpiry = nil
+        homeObservation = 0
+        if forgetTabs { tabStates.removeAll() }
+        if showsVideoPlaying { showsVideoPlaying = false }
+    }
+
+    private func refreshHomePlayback() {
+        homeReadSequence = sequence + 1
+        readPlayback { _ in }
+    }
+
+    private func displayPlayback(observedAt: Int) {
+        // Only live player observations keep the badge visible. If the next
+        // normal report goes missing, expire once, without asking again.
+        let remaining = Self.homeLifetime - (now() - observedAt)
+        guard remaining > 0 else { clearHomePlayback(); return }
+        homeObservation = observedAt
+        homeExpiry?()
+        homeExpiry = schedule(Double(remaining) / 1000) { [weak self] in
+            guard self?.homeObservation == observedAt else { return }
+            self?.clearHomePlayback()
+        }
+        if !showsVideoPlaying { showsVideoPlaying = true }
+    }
+
+    private func playerChanged(_ event: VideoPlaybackNotice) {
+        guard homeReadSequence != nil else { return }
+        let time = now()
+        guard event.nativeTimestamp > 0, event.nativeTimestamp <= time,
+              time - event.nativeTimestamp <= 2500 else { return }
+        if event.type == "bridge-disconnected" {
+            homeReadSequence = sequence + 1
+            clearHomePlayback()
+            return
+        }
+        if event.type == "youtube-state" {
+            guard let tab = event.tabId, tab >= 0, let playing = event.playing,
+                  let sample = event.contentTimestamp ?? event.extensionTimestamp, sample > 0,
+                  sample <= time, time - sample <= 2500 else { return }
+            let previous = tabStates[tab]
+            guard sample >= (previous?.observedAt ?? 0) else { return }
+            tabStates[tab] = (playing, sample)
+            // A fresh heartbeat keeps a confirmed badge alive without another
+            // all-tab scan. A paused background tab cannot extend that deadline.
+            if playing && showsVideoPlaying {
+                if sample > homeObservation { displayPlayback(observedAt: sample) }
+                return
+            }
+            if previous?.playing == playing { return }
+            if !playing {
+                if previous == nil {
+                    if tabStates.values.contains(where: { $0.playing && time - $0.observedAt <= Self.homeLifetime }) { return }
+                    if !showsVideoPlaying && !pending.values.contains(where: { $0.sequence == homeReadSequence }) { return }
+                }
+                clearHomePlayback(forgetTabs: false)
+            }
+        } else if event.type == "youtube-tab-closed" {
+            if let tab = event.tabId, tabStates.removeValue(forKey: tab)?.playing == false { return }
+            clearHomePlayback(forgetTabs: false)
+        } else {
+            clearHomePlayback()
+        }
+        // A different tab may still be playing. Ask the existing all-tab reader
+        // on a change, never infer the answer from a Play command or connection.
+        refreshHomePlayback()
+    }
     var pendingCount: Int { pending.count }
 
     init(transport: VideoBridgeTransport = DistributedVideoBridgeTransport(),
@@ -432,6 +568,7 @@ private enum HControlNumber {
     }
 
     func stop() {
+        setHomeVisible(false)
         videoCommandAdmissions.removeAll()
         let abandoned = Array(pending.values)
         pending.removeAll()
@@ -445,7 +582,12 @@ private enum HControlNumber {
         pending[reply.requestId] = nil
         entry.cancelTimer()
         if entry.action == "playbackStatus" {
-            entry.playbackProbe?(Self.playbackState(reply, issuedAt: entry.issuedAt, now: now()))
+            let playing = Self.playbackState(reply, issuedAt: entry.issuedAt, now: now())
+            if homeReadSequence == entry.sequence {
+                if playing == true, let observed = reply.observedAt { displayPlayback(observedAt: observed) }
+                else { clearHomePlayback() }
+            }
+            entry.playbackProbe?(playing)
             return
         }
         let compatible = reply.protocolVersion == Self.protocolVersion
@@ -527,6 +669,7 @@ private enum HControlNumber {
         let issuedAt = now()
         sequence += 1
         if action == "play" || action == "pause" { latestPlaybackSequence = sequence }
+        if action == "playbackStatus", homeReadSequence != nil { homeReadSequence = sequence }
         let preserve = action == "play" && preserveMusicState && supportsVideoMusicResume && transport.carriesMusicState
         pending[id] = Pending(action: action, sequence: sequence, issuedAt: issuedAt, volume: volume, completion: completion,
                               musicContext: preserve ? musicContext : nil, musicBridge: preserve ? musicBridge : nil, musicProbe: musicProbe,
@@ -541,7 +684,11 @@ private enum HControlNumber {
 
     private func expire(_ id: String) {
         guard let entry = pending.removeValue(forKey: id) else { return }
-        if entry.action == "playbackStatus" { entry.playbackProbe?(nil); return }
+        if entry.action == "playbackStatus" {
+            if homeReadSequence == entry.sequence { clearHomePlayback() }
+            entry.playbackProbe?(nil)
+            return
+        }
         if entry.action == "status" {
             if entry.sequence >= appliedSequence { supportsVideoMusicResume = false; musicBridge = nil }
             entry.musicProbe?(nil)
@@ -556,6 +703,10 @@ private enum HControlNumber {
     private func apply(_ value: VideoBridgeAvailability, sequence: Int) {
         guard sequence >= appliedSequence else { return } // An older request's late answer never overwrites a newer one.
         appliedSequence = sequence
+        if case .unavailable = value, let read = homeReadSequence, sequence >= read {
+            homeReadSequence = self.sequence + 1
+            clearHomePlayback()
+        }
         if availability != value { availability = value }
     }
 }

@@ -178,6 +178,57 @@ import SwiftUI
         await model.notificationReplies.shutdown()
     }
 
+    func testVideoPlayingBadgeUpdatesActualHomeAtNarrowWidth() async throws {
+        try isolatedHome()
+        _ = NSApplication.shared
+        final class Transport: VideoBridgeTransport {
+            var onReply: (@MainActor (VideoBridgeReply) -> Void)?
+            var request: String?
+            func post(requestId: String, action: String, issuedAt: Int, seconds: Int?, volumePercent: Int?) {
+                XCTAssertEqual(action, "playbackStatus")
+                request = requestId
+            }
+        }
+        let transport = Transport()
+        let bridge = VideoBridge(transport: transport, now: { 1000 }, schedule: { _, _ in {} })
+        let model = GateModel(enableSpotifyControl: false, videoBridge: bridge)
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 380, height: 520),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { bridge.stop(); window.close() }
+        let view = NSHostingView(rootView: MainView(model: model, zoom: InterfaceZoom(), updater: AppUpdater()))
+        window.contentView = view
+        let original = model.transcript
+        func layout() async throws {
+            for _ in 0..<6 { view.layoutSubtreeIfNeeded(); try await Task.sleep(nanoseconds: 20_000_000) }
+            XCTAssertFalse(window.isVisible)
+        }
+        try await layout()
+        XCTAssertNil(transport.request, "Hidden Home does no player work")
+        bridge.setHomeVisible(true)
+        for (name, playing, width) in [("paused", false, 380), ("playing", true, 380),
+                                       ("wide", true, 560), ("stopped", false, 380)] {
+            window.setContentSize(NSSize(width: width, height: 520))
+            if name != "paused" { bridge.readPlayback { _ in } }
+            let id = try XCTUnwrap(transport.request)
+            transport.onReply?(.init(requestId: id, action: "playbackStatus", state: "done", changed: false,
+                protocolVersion: 1, capabilities: ["videoPlaybackStateV1","hostVideoPlaybackStateV1","relayVideoPlaybackStateV1"],
+                playing: playing, paused: !playing, confirmed: true, observedAt: 1000))
+            try await layout()
+            XCTAssertEqual(bridge.showsVideoPlaying, playing)
+            XCTAssertEqual(model.transcript, original)
+            if let directory = ProcessInfo.processInfo.environment["HCHAT_COMMAND_SETTINGS_CAPTURE_DIR"] {
+                let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                let destination = URL(fileURLWithPath: directory)
+                try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+                try png.write(to: destination.appendingPathComponent("badge-\(name).png"))
+            }
+        }
+        await model.notificationReplies.shutdown()
+    }
+
     func testLiveTranscriptionScrollsActualHomeWithoutShowingAWindow() async throws {
         try isolatedHome()
         _ = NSApplication.shared
