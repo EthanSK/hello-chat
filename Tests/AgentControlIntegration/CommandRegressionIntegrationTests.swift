@@ -231,7 +231,7 @@ import XCTest
                          execution: CommandFixtureExecution = .sink, soundEffects: Bool = false,
                          preparePreferences: () -> Void = {}, journalDirectory: URL? = nil, trapsOnDenial: Bool = false,
                          constructionProbe: (@MainActor (CommandFixtureDependencies, CommandFixtureConstruction) throws -> Void)? = nil,
-                         microphones: MicrophoneInputs.Hardware? = nil,
+                         microphones: MicrophoneInputs.Hardware? = nil, docked: Bool = false,
                          sink: @escaping (String, String, UUID) -> Void) throws -> Row {
         resetOwnedPreferences()
         UserDefaults.standard.set(soundEffects, forKey: "soundEffects")
@@ -336,7 +336,7 @@ import XCTest
                 ledger.deny("voiceCalls.read")
                 return (VoiceCallRead(controlsPresent: false, controlsComplete: false, applicationAbsent: true), nil, [], 0, [])
             }),
-            dock: DockMonitor(fixedOnPower: false, externalDisplays: 0),
+            dock: DockMonitor(fixedOnPower: docked, externalDisplays: docked ? 1 : 0),
             desktopSession: DesktopSessionMonitor(readState: { .interactive }, observe: false),
             notificationReplies: replies,
             notificationHUD: NotificationReplyHUD(defaults: .standard, showsWindows: false),
@@ -1835,7 +1835,9 @@ import XCTest
         // Drain the private diagnostics writes after the last callbacks, before the scope closes.
         defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
         let runs = Runs()
-        let row = try makeRow("reply-ownership", profile: profile) { action, target, id in runs.record(action, target, id) }
+        // Ethan only wants Reply at the dock. Supply the dock here and keep the real
+        // listener, desktop and Voice readiness checks in the path. — GPT-6.3 Astra
+        let row = try makeRow("reply-ownership", profile: profile, docked: true) { action, target, id in runs.record(action, target, id) }
         let model = row.model, c = row.replies, probe = ReplyProbe()
         let origin = try replyOrigin(in: row.directory)
         // R11: a synthetic saved command whose complete phrase is later spoken inside the Reply body.
@@ -1859,6 +1861,7 @@ import XCTest
         c.openOrigin = { _, _ in probe.opens += 1; return false }
         c.settings.enabled = true
         XCTAssertTrue(model.commandFixtureFrame("", reset: true))
+        XCTAssertEqual(c.readiness, .ready, "The docked fixture must genuinely admit a new Reply")
         func recognition(_ text: String, at start: Double) -> NotificationReplyCore.Recognition {
             let words = PhraseMatcher.words(text).enumerated().map {
                 NotificationReplyCore.Word(text: $0.element, start: start + Double($0.offset) * 0.2, end: start + Double($0.offset) * 0.2 + 0.1)
@@ -2270,12 +2273,12 @@ import XCTest
     }
     private func makeChatOwner(_ id: String, profile: CommandFixtureProfile, probe: ChatOwnerProbe,
                                sound: Bool = true, preparePreferences: () -> Void = {}, journal: URL? = nil,
-                               sink: Runs) throws -> Row {
+                               docked: Bool = false, sink: Runs) throws -> Row {
         let row = try makeRow(id, profile: profile, execution: .chatAudioOwner(ports: probe.ports),
             soundEffects: sound, preparePreferences: preparePreferences, journalDirectory: journal, trapsOnDenial: true,
             constructionProbe: { dependencies, _ in
                 XCTAssertNil(GateModel.commandFixture(dependencies, construction: nil), "No token constructs nothing")
-            }, sink: sink.record)
+            }, docked: docked, sink: sink.record)
         probe.journalFile = (journal ?? row.directory.appendingPathComponent("CommandReceipts", isDirectory: true))
             .appendingPathComponent("recent.json")
         probe.activeRoot = { row.boundary.chatAudioInvocations.last?.root }
@@ -3219,10 +3222,11 @@ import XCTest
         await drainChatOwner(title)
         XCTAssertEqual(titleRuns.values, [PhraseSlot.showChatPhrase.rawValue + ":mute chat notes"])
         XCTAssertTrue(title.boundary.chatAudioInvocations.isEmpty); XCTAssertEqual(titleProbe.reads, 0)
+        XCTAssertEqual(title.replies.currentReadiness(), .undocked, "Manual command capture does not enable Reply away from the dock")
         await finishChatOwner(title, probe: titleProbe, runs: titleRuns, tasks: 0)
 
         let runs = Runs(), probe = ChatOwnerProbe()
-        let row = try makeChatOwner("chat-owner-reply-data", profile: profile, probe: probe, sink: runs)
+        let row = try makeChatOwner("chat-owner-reply-data", profile: profile, probe: probe, docked: true, sink: runs)
         let c = row.replies, reply = ReplyProbe(), origin = try replyOrigin(in: row.directory)
         c.showPresentation = { if let value = $0 { reply.presentations.append(value) } else { reply.dismissals += 1 } }
         c.refreshAdmissionReadiness = { reply.refreshes += 1 }
@@ -3235,6 +3239,7 @@ import XCTest
         // rather than an unavailable attempt that never owned its words. — GPT-6.1 Sol
         row.model.commandFixtureVoicePresence(.inactive, session: nil)
         XCTAssertTrue(row.model.commandFixtureFrame("", reset: true))
+        XCTAssertEqual(c.readiness, .ready, "Reply requires a docked, listening Mac without an active call")
         let event = UUID()
         _ = try await c.prepare(event: event, thread: origin.thread, turn: nil, question: "", spokenText: "Mute Chat", manualFinish: true)
         _ = try c.audioStarted(event: event, instance: c.instance, uptime: 100, wall: reply.wallBase + 100)
