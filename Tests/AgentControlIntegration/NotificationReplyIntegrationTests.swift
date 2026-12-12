@@ -1823,7 +1823,11 @@ import SwiftUI
                 let f = try fixture(), m = f.coordinator, event = UUID()
                 m.currentReadiness = { missing }; m.currentTypedReadiness = { .ready }
                 m.currentDismissalReadiness = { missing }
-                m.showPresentation = { _ in XCTFail("No panel, including unavailable states") }
+                var panelUpdates = 0
+                m.showPresentation = { value in
+                    XCTAssertNil(value, "Unavailable events never display a panel")
+                    panelUpdates += 1
+                }
                 m.captureOrigin = { _, _, _ in XCTFail("No chat access"); return f.origin }
                 m.resetRecognition = { XCTFail("No interference with manual commands") }
                 func start() async throws -> [String: Any] {
@@ -1841,8 +1845,9 @@ import SwiftUI
                 m.beginTyping(event: event)
                 XCTAssertFalse(m.interceptsSpeech); XCTAssertNil(m.presentedChatEvent)
                 XCTAssertEqual(m.lifecycleCounts.watchers, 0); XCTAssertEqual(f.calls.count, 0)
-                m.resetRecognition = nil
+                XCTAssertEqual(panelUpdates, 0, "Do not even clear another panel")
                 await m.shutdown()
+                XCTAssertEqual(panelUpdates, 1, "Coordinator shutdown clears its UI exactly once")
             }
         }
     }
