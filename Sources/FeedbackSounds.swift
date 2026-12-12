@@ -113,7 +113,7 @@ private final class FeedbackPlaybackGeneration: @unchecked Sendable {
         case codexWidthHalf = "CodexWidthHalf", codexWide = "CodexWide"
         case switchApp = "SwitchApp", openApp = "OpenApp", zoomIn = "ZoomIn", zoomOut = "ZoomOut", showVoice = "ShowVoice", showTranscription = "ShowTranscription"
         case showChat = "ShowChat"
-        case agentFlow = "AgentFlowRecording"
+        case agentFlow = "AgentFlowRecording", stopAgentFlow = "AgentFlowStopped"
         case switchInput = "SwitchInput"
         // OI-187: the combined Chat commands own new cue identities and preference keys, so a
         // microphone-only sound choice is never shared. Assets come from
@@ -469,7 +469,8 @@ extension PhraseSlot {
         case .showChatPhrase: return .showChat
         case .switchInputPhrase: return .switchInput
         case .showTranscriptionPhrase: return .showTranscription
-        case .agentFlowPhrase, .stopAgentFlowPhrase: return .agentFlow
+        case .agentFlowPhrase: return .agentFlow
+        case .stopAgentFlowPhrase: return .stopAgentFlow
         case .codexWidthHalfPhrase: return .codexWidthHalf
         case .codexWidePhrase: return .codexWide
         }
