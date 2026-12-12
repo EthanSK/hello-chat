@@ -1636,6 +1636,15 @@ extension GateModel {
     var speechModel: SpeechModel { speechSelection.saved }
     var runningSpeechModel: SpeechModel { speechSelection.running }
     var pendingSpeechModel: SpeechModel? { speechSelection.pending }
+    // Keep the existing hint behaviour until Ethan unchecks “Use word hints”.
+    // Changing the vocabulary alone must not restart capture or edit commands. — GPT-6.3 Astra
+    @Published var wordHintsEnabled = UserDefaults.standard.object(forKey: "wordHintsEnabled") as? Bool ?? true {
+        didSet {
+            guard oldValue != wordHintsEnabled else { return }
+            UserDefaults.standard.set(wordHintsEnabled, forKey: "wordHintsEnabled")
+            updateRecognitionWordHints()
+        }
+    }
     @Published private(set) var speechModelSwitchWaiting = false
     private var speechModelSwitchTask: Task<Void, Never>?
     private var speechModelSwitchObservations: [AnyCancellable] = []
@@ -4744,6 +4753,11 @@ extension GateModel {
         }
     }
     private func updateRecognitionWordHints() {
+        guard wordHintsEnabled else {
+            // An empty vocabulary clears existing hints on the next recognition frame.
+            listener.recognitionWordHints = []
+            return
+        }
         let mainCustomPhrases = (customScriptPhrases?.entries ?? []).compactMap { command -> String? in
             guard let main = command.phrases.first, !reservesCustomPhrase(main) else { return nil }
             return main
@@ -6946,6 +6960,7 @@ extension GateModel {
         readOutputVolumeDevice = { throw BridgeError.message("The fixture has no output device.") }
         return true
     }
+    var recognitionWordHintsFixture: [String] { listener.recognitionWordHints }
     var inputNoiseReductionFixtureApplied: Bool { listener.inputNoiseReductionEnabled }
     var commandFixtureOrphanedOutputVolumeRequests: Int { outputVolumeRequests.values.filter { $0.root == nil }.count }
     var commandFixtureOutputVolumeRequestCount: Int { outputVolumeRequests.count }

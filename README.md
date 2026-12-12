@@ -324,12 +324,14 @@ Missing microphone and Voice audio bindings use Command–Control–Shift–M an
 | Model | Notes |
 | --- | --- |
 | Nemotron Speech EN 0.6B · 560 ms | Included default. NVIDIA’s original English streaming model. |
-| Nemotron 3.5 Latin 0.6B (supports word hints) · 560 ms | Optional multilingual Core ML model, used in English. Receives recognition-time hints from enabled commands’ main phrases. |
+| Nemotron 3.5 Latin 0.6B (supports word hints) · 560 ms | Optional multilingual Core ML model, used in English. Supports optional word hints from enabled commands’ main phrases. |
 | Parakeet EOU · 320 ms | NVIDIA's Parakeet Realtime EOU 120M, converted to Core ML by Fluid Inference. |
 | Parakeet EOU · 160 ms | Lower latency, with more recognition mistakes in recorded checks, including a false wake on a phrase mention and a missed end phrase. Prefer 320 ms or Nemotron for reliability. |
 | Apple Speech · local | macOS 26 only, using English speech assets already installed on your Mac. If they're missing, Hello Chat shows an error instead of downloading them. |
 
 New installations select the original English Nemotron first. Existing saved model choices are preserved. A local comparison of 21 synthetic clips found no overall command-accuracy gain from 3.5 or Unified over that default; it is not a physical-microphone accuracy benchmark. Nemotron 3.5 is offered for its recognition-time word hints. Unified is not exposed in this release.
+
+On Home, **Use word hints** appears below the speech model while a supported model is in use. It starts on and remembers your choice. Turn it off to clear hints without disabling any commands.
 
 **Word hints** use only the main phrases of applicable enabled commands, including custom commands and notification controls. They exclude alternate phrases, spelling dictionaries and variable arguments. Hints affect recognition; the usual command matching and safety checks still apply afterward. The dropdown labels word-hint support only on the model that consumes it.
 

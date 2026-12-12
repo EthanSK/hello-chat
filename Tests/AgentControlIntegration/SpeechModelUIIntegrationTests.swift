@@ -37,18 +37,20 @@ import XCTest
             .parakeet320: .init(availability: .notDownloaded, bytes: 224_238_533),
             .parakeet160: .init(availability: .notDownloaded, bytes: 224_047_838),
             .appleLocal: .init(availability: .system)]
-        for state in ["fresh", "missing-saved", "downloading", "failed", "downloaded-hints", "unsupported"] {
+        for state in ["fresh", "missing-saved", "downloading", "failed", "downloaded-hints", "downloaded-hints-off", "unsupported"] {
             var statuses = fresh
             if state == "downloading" { statuses[.nemotron35Latin560]?.transfer = .downloading(received: 120_000_000, total: 610_993_681) }
             if state == "failed" { statuses[.nemotron35Latin560]?.transfer = .failed("You're offline. Connect to the internet, then try again.") }
-            if state == "downloaded-hints" { statuses[.nemotron35Latin560]?.availability = .downloaded }
+            let supportsHints = state.hasPrefix("downloaded-hints")
+            if supportsHints { statuses[.nemotron35Latin560]?.availability = .downloaded }
             if state == "unsupported" { statuses[.appleLocal]?.availability = .unsupported("Needs macOS 26 or later.") }
             let library = SpeechModelLibrary(preview: statuses)
-            let saved: SpeechModel = state == "missing-saved" ? .parakeet160 : state == "unsupported" ? .appleLocal : state == "downloaded-hints" ? .nemotron35Latin560 : .nemotron560
+            let saved: SpeechModel = state == "missing-saved" ? .parakeet160 : state == "unsupported" ? .appleLocal : supportsHints ? .nemotron35Latin560 : .nemotron560
             var selection = SpeechModelSelection(saved: saved, canRun: library.canRun)
             if state == "downloading" || state == "failed" { selection.awaitDownload(.nemotron35Latin560) }
             if state == "missing-saved" || state == "unsupported" { XCTAssertEqual(selection.running, .nemotron560) }
-            let picker = SpeechModelPicker(library: library, selection: selection, switchWaiting: false, disabled: false,
+            let picker = SpeechModelPicker(library: library, selection: selection,
+                wordHintsEnabled: .constant(state != "downloaded-hints-off"), switchWaiting: false, disabled: false,
                 request: { _ in XCTFail("Rendering cannot select") }, askToDownload: { _ in XCTFail("Rendering cannot download") },
                 retry: { _ in XCTFail("Rendering cannot retry") }, cancel: { _ in XCTFail("Rendering cannot cancel") },
                 openLibrary: { XCTFail("Rendering cannot open Settings") })

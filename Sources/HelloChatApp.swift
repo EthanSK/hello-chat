@@ -864,6 +864,7 @@ struct MainView: View {
             }
                     // The only speech model selector. Its gear opens Settings → Speech Models.
                     SpeechModelPicker(library: model.speechModels, selection: model.speechSelection,
+                                      wordHintsEnabled: $model.wordHintsEnabled,
                                       switchWaiting: model.speechModelSwitchWaiting,
                                       disabled: model.busy || model.checkingSpeech || model.changingModel,
                                       request: { choice in

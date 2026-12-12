@@ -36,7 +36,7 @@ extension HAgentControl {
             }
         }
         var bools: [String: ReferenceWritableKeyPath<GateModel, Bool>] = [
-            "commandTimingEnabled": \.commandTimingEnabled,
+            "commandTimingEnabled": \.commandTimingEnabled, "wordHintsEnabled": \.wordHintsEnabled,
             "soundEffects": \.soundEffects, "lowerSpotifyDuringChat": \.lowerSpotifyDuringChat, "saveTranscripts": \.saveTranscripts,
             "automaticListening": \.automaticListening, "similarPhrases": \.similarPhrases, "bringHomeForward": \.bringHomeForward,
             "showChatPinnedOnly": \.showChatPinnedOnly, "restoreVideoMusicState": \.restoreVideoMusicState,
@@ -352,7 +352,8 @@ extension HAgentControl {
             "reuseLastCreatedVoiceChat": VoiceChatReuseSettings().enabled,
             "reuseVoiceChatOnlyIfPinned": VoiceChatReuseSettings().pinnedOnly,
             "lastHChatCreatedVoiceChat": VoiceChatReuseSettings().rememberedThread?.uuidString.lowercased() ?? "",
-            "speechModel": model.speechModel.rawValue, "microphone": model.inputs.selectedUID,
+            "speechModel": model.speechModel.rawValue, "wordHintsEnabled": model.wordHintsEnabled,
+            "microphone": model.inputs.selectedUID,
             "inputNoiseReductionEnabled": model.inputNoiseReductionEnabled,
             // Include the same owner state in the revision so a newer priority edit cannot be
             // overwritten by a stale agent request. Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.

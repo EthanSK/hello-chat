@@ -68,6 +68,7 @@ enum SpeechModelText {
 struct SpeechModelPicker: View {
     @ObservedObject var library: SpeechModelLibrary
     let selection: SpeechModelSelection
+    @Binding var wordHintsEnabled: Bool
     let switchWaiting: Bool
     let disabled: Bool
     let request: (SpeechModel) -> Void
@@ -85,7 +86,7 @@ struct SpeechModelPicker: View {
                     Text("Speech model")
                     CommandInfoButton(title: "Speech model", detail: "Turns command microphone audio into text on this Mac. \(selection.running.detail) "
                         + "\(SpeechModel.defaultModel.modelName) is included. Other models download only when you choose them; the gear opens Speech Models in Settings. "
-                        + "Models marked supports word hints use enabled commands' main phrases during recognition. Alternate phrases are checked after recognition.")
+                        + "You can turn word hints on or off for supported models. Alternate phrases are checked after recognition.")
                 }
                 Spacer(minLength: 12)
                 CommandSettingsButton(title: "Speech models", open: openLibrary)
@@ -103,6 +104,13 @@ struct SpeechModelPicker: View {
             .disabled(disabled).accessibilityIdentifier("speechModelPicker")
             .help("Speech model that turns command microphone audio into text on this Mac.")
             if let target { notice(for: target) }
+            if selection.running.supportsWordHints {
+                Toggle("Use word hints", isOn: $wordHintsEnabled)
+                    .toggleStyle(.checkbox)
+                    .accessibilityIdentifier("wordHintsEnabled")
+                Text("Use enabled commands’ main phrases to help recognize them.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -355,7 +363,7 @@ struct SpeechModelsPreviewApp: App {
     }
 
     private func picker(_ library: SpeechModelLibrary, _ selection: SpeechModelSelection) -> some View {
-        SpeechModelPicker(library: library, selection: selection, switchWaiting: false, disabled: false,
+        SpeechModelPicker(library: library, selection: selection, wordHintsEnabled: .constant(true), switchWaiting: false, disabled: false,
                           request: { _ in }, askToDownload: { _ in }, retry: { _ in }, cancel: { _ in }, openLibrary: {})
     }
 }

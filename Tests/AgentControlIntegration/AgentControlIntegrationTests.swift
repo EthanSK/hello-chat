@@ -101,6 +101,49 @@ final class AgentControlIntegrationTests: XCTestCase {
         XCTAssertTrue(CommandRejectionWords(defaults: .standard).entry(for: key).isEmpty)
         await model.notificationReplies.shutdown()
     }
+    @MainActor func testWordHintsClearAndFollowEditsOnlyWhenEnabled() async throws {
+        try requireIsolatedHome()
+        let defaults = UserDefaults.standard
+        let keys = ["wordHintsEnabled", "pauseVideoPhrase"]
+        let previous = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, previous) { defaults.set(value, forKey: key) } }
+        defaults.removeObject(forKey: "wordHintsEnabled")
+        let model = GateModel(enableSpotifyControl: false)
+        let controller = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
+        func perform(_ operation: String, _ arguments: [String: Any] = [:]) async throws -> HControlOutcome {
+            try await controller.handle(HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
+                "expiresAt": Date().timeIntervalSince1970 + 20, "operation": operation, "arguments": arguments])))
+        }
+        let original = model.recognitionWordHintsFixture
+        XCTAssertTrue(model.wordHintsEnabled)
+        XCTAssertTrue(original.contains(model.pauseVideoPhrase))
+        let before = try await perform("settings.read")
+        let revision = try XCTUnwrap((before.result as? [String: Any])?["revision"] as? String)
+        let disabled = try await perform("settings.wordHintsEnabled", ["value": false, "revision": revision])
+        XCTAssertEqual(disabled.state, .confirmed)
+        XCTAssertFalse(model.wordHintsEnabled)
+        XCTAssertTrue(model.recognitionWordHintsFixture.isEmpty)
+        let after = try await perform("settings.read")
+        let result = try XCTUnwrap(after.result as? [String: Any])
+        XCTAssertEqual((result["settings"] as? [String: Any])?["wordHintsEnabled"] as? Bool, false)
+        XCTAssertNotEqual(result["revision"] as? String, revision)
+        do {
+            _ = try await perform("settings.wordHintsEnabled", ["value": true, "revision": revision])
+            XCTFail("Stale request restored hints")
+        } catch HControlFailure.conflict {}
+        let reloaded = GateModel(enableSpotifyControl: false)
+        XCTAssertFalse(reloaded.wordHintsEnabled)
+        XCTAssertTrue(reloaded.recognitionWordHintsFixture.isEmpty)
+        let previousPhrase = reloaded.pauseVideoPhrase
+        reloaded.pauseVideoPhrase = "Fixture new main phrase"
+        XCTAssertTrue(reloaded.recognitionWordHintsFixture.isEmpty)
+        reloaded.wordHintsEnabled = true
+        XCTAssertTrue(reloaded.recognitionWordHintsFixture.contains(reloaded.pauseVideoPhrase))
+        XCTAssertFalse(reloaded.recognitionWordHintsFixture.contains(previousPhrase))
+        XCTAssertTrue(defaults.bool(forKey: "wordHintsEnabled"))
+        await model.notificationReplies.shutdown()
+        await reloaded.notificationReplies.shutdown()
+    }
     @MainActor func testSentenceTimingUsesOneRevisionGuardedSettingsOwner() async throws {
         try requireIsolatedHome()
         UserDefaults.standard.removeObject(forKey: CommandTimingSettings.enabledPreferenceKey)
@@ -604,6 +647,7 @@ extension AgentControlIntegrationTests {
         XCTAssertEqual(operations.count, 122) // Existing catalogue plus per-app excluded-name edit and restore.
         XCTAssertEqual(operations["video.playback"]?["kind"] as? String, "read")
         XCTAssertEqual(operations["settings.commandTiming"]?["kind"] as? String, "settings")
+        XCTAssertEqual(operations["settings.wordHintsEnabled"]?["kind"] as? String, "settings")
         XCTAssertEqual(operations["settings.commandTimingEnabled"]?["kind"] as? String, "settings")
         XCTAssertEqual(operations["settings.commandRejectionWords"]?["kind"] as? String, "settings")
         XCTAssertEqual(operations["shortcut.muteChat"]?["kind"] as? String, "action")
