@@ -905,7 +905,11 @@ import Foundation
             do { try await cancelled.start(context: cancelledContext) }
             catch { await cancelled.recoverFromStartFailure(error, context: cancelledContext) }
         }
-        try await Task.sleep(nanoseconds: 250_000_000)
+        // A busy runner can still be preparing Start after 250 ms. Cancel only
+        // after the fixture receives it. Found and fixed by GPT-6.3 Astra.
+        let lateDeadline = ContinuousClock.now + .seconds(10)
+        while lateSends == 0 && ContinuousClock.now < lateDeadline { await Task.yield() }
+        precondition(lateSends == 1 && late.microphone == nil, "Cancel before late controls appear")
         opening.cancel()
         await cancelled.stop()
         await opening.value
@@ -916,10 +920,21 @@ import Foundation
         var asynchronous = state()
         var asynchronousSends: [String] = []
         let inFlightContext = VoiceStartContext()
-        let inFlight = NativeVoice(transport: .init(snapshot: { asynchronous }, send: { command, _ in
+        // Hold Start until cleanup actually checks for the opening. The old
+        // 250/400 ms race could cancel before dispatch and test no call at all.
+        // Found and fixed by GPT-6.3 Astra.
+        var finishSend: CheckedContinuation<Void, Never>?
+        let inFlight = NativeVoice(transport: .init(snapshot: {
+            let observed = asynchronous
+            if let pending = finishSend {
+                finishSend = nil
+                pending.resume()
+            }
+            return observed
+        }, send: { command, _ in
             asynchronousSends.append(command)
             if command == VoiceBridge.startCommand {
-                try await Task.detached { try await Task.sleep(nanoseconds: 400_000_000) }.value
+                await withCheckedContinuation { finishSend = $0 }
                 asynchronous = state(.listening)
             } else { asynchronous = state() }
         }, activate: { _ in }))
@@ -927,9 +942,13 @@ import Foundation
             do { try await inFlight.start(context: inFlightContext) }
             catch { await inFlight.recoverFromStartFailure(error, context: inFlightContext) }
         }
-        try await Task.sleep(nanoseconds: 250_000_000)
+        let sendDeadline = ContinuousClock.now + .seconds(10)
+        while finishSend == nil && ContinuousClock.now < sendDeadline { await Task.yield() }
+        precondition(finishSend != nil && asynchronousSends == [VoiceBridge.startCommand])
         sending.cancel()
-        await inFlight.stop(); await sending.value
+        await inFlight.stop()
+        precondition(finishSend == nil, "Cleanup must check the pending opening")
+        await sending.value
         precondition(asynchronousSends == [VoiceBridge.startCommand, VoiceBridge.endCommand] && !inFlight.connected,
                      "Cancellation during an asynchronous send cannot leave an owned call running")
 
