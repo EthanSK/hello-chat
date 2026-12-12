@@ -862,13 +862,23 @@ extension GateModel {
         startPending || presence == .active ? .voiceActive : .ready
     }
 
+    // Ethan's "docked in, and the mic is on" means the same dock as automatic Listening
+    // plus actual command capture. Manual Listening alone does not imply a dock. — GPT-6.3 Astra
+    static func replyListenerReadiness(dock: DockMonitor, listening: Bool, available: Bool,
+                                       dismissalOnly: Bool = false) -> NotificationReplyCoordinator.Readiness {
+        guard listening else { return .listeningOff }
+        guard available else { return .listenerUnavailable }
+        return dock.eligible || dismissalOnly ? .ready : .undocked
+    }
+
     // Shared desktop/listener gates for both inputs. Only an already-admitted typed
     // reply can continue without microphone capture/finalization. — GPT-6.1 Sol
     private func notificationReplyReadiness(requiresListening: Bool, dismissalOnly: Bool = false) -> NotificationReplyCoordinator.Readiness {
         guard !quitting else { return .desktopUnavailable }
         if requiresListening {
-            guard enabled else { return .listeningOff }
-            guard detectionRunning, !checkingSpeech, !changingModel else { return .listenerUnavailable }
+            let listener = Self.replyListenerReadiness(dock: dock, listening: enabled,
+                available: detectionRunning && !checkingSpeech && !changingModel, dismissalOnly: dismissalOnly)
+            guard listener == .ready else { return listener }
         }
         guard readDesktopState() == .interactive else { return .desktopUnavailable }
         let voiceGate = Self.notificationReplyVoiceReadiness(presence: observedVoicePresence,
@@ -3321,6 +3331,8 @@ extension GateModel {
         dock.onChange = { [weak self] in
             guard let self else { return }
             self.updateListeningDelay = nil
+            self.objectWillChange.send()
+            if !self.dock.eligible { self.notificationReplies.didUndock() }
             if self.automaticListening {
                 self.dockDelay.invalidateStartup()
                 self.applyAutomaticListening()

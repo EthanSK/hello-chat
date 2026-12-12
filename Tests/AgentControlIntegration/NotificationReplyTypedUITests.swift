@@ -283,7 +283,7 @@ import SwiftUI
         XCTAssertTrue(hud.panels.values.allSatisfy { !$0.allowsKey })
     }
 
-    // An undocked laptop can offer typing without promising a recognizer is listening. — GPT-6.1 Sol
+    // Compatibility rendering only. The coordinator no longer offers typing while undocked. — GPT-6.3 Astra
     func testTypedOnlyOpportunityUsesNoVoicePromise() throws {
         let event = UUID()
         var v = value(event, phase: .waiting, canType: true)
@@ -308,13 +308,10 @@ import SwiftUI
     }
     func testTypedAvailabilityKeepsSharedSafetyGates() {
         typealias R = NotificationReplyCoordinator.Readiness
-        XCTAssertEqual(R.ready.replyAvailability(typing: nil), "Ready")
-        XCTAssertEqual(R.ready.replyAvailability(typing: .ready), "Ready for spoken or typed replies.")
-        XCTAssertEqual(R.listeningOff.replyAvailability(typing: .ready), "Type replies in the notification. Turn on Listening for spoken replies.")
-        XCTAssertEqual(R.listenerUnavailable.replyAvailability(typing: .ready), "Type replies in the notification. Spoken replies aren't ready.")
-        for blocked in [R.disabled, .voiceActive, .voiceUnknown, .desktopUnavailable, .codexUnavailable] {
-            XCTAssertEqual(blocked.replyAvailability(typing: .ready), blocked.message)
-            XCTAssertEqual(R.listeningOff.replyAvailability(typing: blocked), blocked.message)
+        XCTAssertEqual(R.ready.replyAvailability, "Ready for spoken or typed replies.")
+        XCTAssertEqual(R.undocked.replyAvailability, "Waiting for dock")
+        for blocked in [R.disabled, .listeningOff, .listenerUnavailable, .voiceActive, .voiceUnknown, .desktopUnavailable, .codexUnavailable] {
+            XCTAssertEqual(blocked.replyAvailability, blocked.message)
         }
     }
 

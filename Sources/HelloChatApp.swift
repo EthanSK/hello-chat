@@ -2455,7 +2455,6 @@ struct SettingsView: View {
                 stopSpeakingSpellings: Binding(get: { model.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey] },
                     set: { model.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey] = $0 }),
                 similar: model.similarPhrases, readiness: { model.notificationReplies.readiness }, preview: model.previewSound,
-                typingReadiness: { model.notificationReplies.typingReadiness },
                 openChatSpellings: Binding(get: { model.phraseDictionaries[NotificationReplyCore.Commands.openChatSpellingKey] },
                     set: { model.phraseDictionaries[NotificationReplyCore.Commands.openChatSpellingKey] = $0 }),
                 rejectionWords: { control in Binding(get: { model.commandRejectionWords.entry(for: control.spellingKey) },

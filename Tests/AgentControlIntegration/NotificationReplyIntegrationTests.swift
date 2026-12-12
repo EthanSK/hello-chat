@@ -201,6 +201,7 @@ import SwiftUI
         let read = try await api.handle(request("notification.read"))
         let state = try XCTUnwrap(read.result as? [String: Any])
         XCTAssertEqual(state["event"] as? String, event.uuidString.lowercased())
+        XCTAssertEqual(state["readiness"] as? String, "ready")
         XCTAssertNil(state["spokenText"])
         do { _ = try await api.handle(request("notification.dismiss", ["event": UUID().uuidString])); XCTFail("A stale event dismissed the current notification") }
         catch HControlFailure.unavailable {}
@@ -657,7 +658,7 @@ import SwiftUI
         XCTAssertEqual(f.calls.count, 0)
         await m.shutdown()
     }
-    func testMicrophoneOffTypedPrepareRefreshesOnlySharedUnknownState() async throws {
+    func testListeningOffDoesNotRefreshVoiceToOfferTyping() async throws {
         let f = try fixture(), m = f.coordinator
         var shared: NotificationReplyCoordinator.Readiness = .voiceUnknown
         var refreshes = 0
@@ -666,9 +667,10 @@ import SwiftUI
         m.refreshAdmissionReadiness = { refreshes += 1; shared = .ready }
         let result = try await m.prepare(event: UUID(), thread: f.origin.thread, turn: nil, question: "",
                                          spokenText: "Original fixture.", manualFinish: true)
-        XCTAssertEqual(refreshes, 1)
-        XCTAssertEqual(result["phase"] as? String, "preparing")
-        XCTAssertEqual(m.currentReadiness(), .listeningOff, "Refreshing Voice proof cannot enable the microphone")
+        XCTAssertEqual(refreshes, 0)
+        XCTAssertEqual(result["phase"] as? String, "unavailable")
+        XCTAssertEqual(result["reason"] as? String, "listeningOff")
+        XCTAssertNil(m.presentedChatEvent)
         await m.shutdown()
     }
     func testCachedUnknownRefreshRechecksDisabledState() async throws {
@@ -1715,11 +1717,10 @@ import SwiftUI
         await f.coordinator.shutdown()
     }
     func testTypedAudioAndVisualRepliesShareOneExactDraftCleanupAndClaim() async throws {
-        for (visual, speechOff) in [(false, false), (true, false), (false, true), (true, true)] {
+        for visual in [false, true] {
             let f = try fixture(), event = UUID()
             var presented: NotificationReplyCoordinator.Presentation?
             f.coordinator.showPresentation = { presented = $0 }
-            if speechOff { f.coordinator.currentReadiness = { .listeningOff }; f.coordinator.currentTypedReadiness = { .ready } }
             _ = try await f.coordinator.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
                 spokenText: "May I proceed?", manualFinish: true)
             if visual { _ = try await fallback(f, event: event) }
@@ -1799,42 +1800,121 @@ import SwiftUI
         XCTAssertEqual(f.calls.count, 0); XCTAssertEqual(f.coordinator.lifecycleCounts.textBytes, 0)
         await f.coordinator.shutdown()
     }
-    func testUndockedTypedOnlyOpportunityNeedsNoListenerAndKeepsItsRealWindow() async throws {
-        for missing: NotificationReplyCoordinator.Readiness in [.listeningOff, .listenerUnavailable] {
-            for visual in [false, true] {
-                let f = try fixture(), event = UUID()
-                var presented: NotificationReplyCoordinator.Presentation?
-                f.coordinator.showPresentation = { presented = $0 }
-                f.coordinator.currentReadiness = { missing }; f.coordinator.currentTypedReadiness = { .ready }
-                let prepared = try await f.coordinator.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
-                    spokenText: "Ready?", manualFinish: true)
-                XCTAssertEqual(prepared["phase"] as? String, "preparing"); XCTAssertEqual(prepared["canSayReply"] as? Bool, false)
-                if visual { _ = try await fallback(f, event: event) }
-                else {
-                    f.clock.time += 0.1
-                    _ = try f.coordinator.audioStarted(event: event, instance: f.coordinator.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
-                    f.clock.time += 0.1
-                    _ = try f.coordinator.audioEnded(event: event, instance: f.coordinator.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time, completed: true)
+    func testReplyListenerUsesAutomaticDockConditionAndRunningCaptureTogether() {
+        for power in [false, true] {
+            for count in [0, 1, 2] {
+                let dock = DockMonitor(fixedOnPower: power, externalDisplays: count)
+                var policy = ListeningPolicy()
+                let automatic = policy.shouldListen(automatic: true, onPower: power, externalDisplay: count > 0)
+                for listening in [false, true] {
+                    for running in [false, true] {
+                        let result = GateModel.replyListenerReadiness(dock: dock, listening: listening, available: running)
+                        XCTAssertEqual(result == .ready, automatic && listening && running)
+                        XCTAssertEqual(GateModel.replyListenerReadiness(dock: dock, listening: listening,
+                            available: running, dismissalOnly: true) == .ready, listening && running)
+                    }
                 }
-                XCTAssertEqual(presented?.canTypeReply, true); XCTAssertEqual(presented?.canSayReply, false)
-                f.coordinator.interrupted("listening-stopped")
-                XCTAssertEqual(presented?.phase, .waiting)
-                f.clock.time += 4.9; f.coordinator.checkBounds(); XCTAssertEqual(presented?.phase, .waiting)
-                f.clock.time += 0.11; f.coordinator.checkBounds()
-                XCTAssertEqual(try f.coordinator.status(event: event, instance: f.coordinator.instance)["reason"] as? String, "no-command")
-                XCTAssertEqual(f.calls.count, 0)
-                await f.coordinator.shutdown()
             }
         }
-        // Legacy clients cannot promise a manual typed lifetime; real Voice/desktop
-        // uncertainty cannot be relabelled as a microphone-only absence.
-        let unavailable: [(Bool, NotificationReplyCoordinator.Readiness)] = [(false, .ready), (true, .voiceUnknown), (true, .desktopUnavailable)]
-        for (manual, typed) in unavailable {
-            let f = try fixture(), event = UUID()
-            f.coordinator.currentReadiness = { .listeningOff }; f.coordinator.currentTypedReadiness = { typed }
-            let state = try await f.coordinator.prepare(event: event, thread: f.origin.thread, turn: nil, question: "", spokenText: "Ready?", manualFinish: manual)
-            XCTAssertEqual(state["phase"] as? String, "unavailable"); XCTAssertEqual(f.calls.count, 0)
-            await f.coordinator.shutdown()
+    }
+    func testUnavailableNotificationsCannotOfferTypingOrResurfaceAfterRedocking() async throws {
+        for missing: NotificationReplyCoordinator.Readiness in [.undocked, .listeningOff, .listenerUnavailable, .disabled] {
+            for manual in [false, true] {
+                let f = try fixture(), m = f.coordinator, event = UUID()
+                m.currentReadiness = { missing }; m.currentTypedReadiness = { .ready }
+                m.currentDismissalReadiness = { missing }
+                m.showPresentation = { _ in XCTFail("No panel, including unavailable states") }
+                m.captureOrigin = { _, _, _ in XCTFail("No chat access"); return f.origin }
+                m.resetRecognition = { XCTFail("No interference with manual commands") }
+                func start() async throws -> [String: Any] {
+                    try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                        spokenText: "Ready?", manualFinish: manual, stopSpeaking: manual)
+                }
+                let prepared = try await start()
+                XCTAssertEqual(prepared["phase"] as? String, "unavailable")
+                XCTAssertEqual(prepared["reason"] as? String, missing.rawValue)
+                XCTAssertEqual(prepared["releaseRequested"] as? Bool, true)
+                XCTAssertEqual(prepared["canSayReply"] as? Bool, false)
+                m.currentReadiness = { .ready }
+                let duplicate = try await start()
+                XCTAssertEqual(duplicate["phase"] as? String, "unavailable")
+                m.beginTyping(event: event)
+                XCTAssertFalse(m.interceptsSpeech); XCTAssertNil(m.presentedChatEvent)
+                XCTAssertEqual(m.lifecycleCounts.watchers, 0); XCTAssertEqual(f.calls.count, 0)
+                m.resetRecognition = nil
+                await m.shutdown()
+            }
+        }
+    }
+    func testUndockedManualListeningCanOnlyStopCurrentSpeech() async throws {
+        for scenario in ["visual", "finished", "stop", "unplug"] {
+            let f = try fixture(), m = f.coordinator, event = UUID()
+            let unplug = scenario == "unplug"
+            m.currentReadiness = { unplug ? .ready : .undocked }
+            m.currentDismissalReadiness = { .ready }
+            var panels = 0, resets = 0
+            m.showPresentation = { if $0 != nil { panels += 1 } }
+            m.resetRecognition = { resets += 1 }
+            m.openOrigin = { _, _ in XCTFail("Hidden speech cannot navigate"); return false }
+            let prepared = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "Ready?", manualFinish: true, stopSpeaking: true)
+            XCTAssertEqual(prepared["canSayReply"] as? Bool, unplug)
+            XCTAssertEqual(m.interceptsSpeech, unplug)
+            if !unplug { XCTAssertEqual(resets, 0); XCTAssertEqual(m.lifecycleCounts.watchers, 0) }
+            if scenario == "visual" {
+                let visual = try await fallback(f, event: event)
+                XCTAssertEqual(visual["phase"] as? String, "cancelled")
+                XCTAssertEqual(resets, 0)
+            } else {
+                f.clock.time = 100.1
+                _ = try m.audioStarted(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
+                if unplug {
+                    XCTAssertEqual(m.presentedChatEvent, event)
+                    m.currentReadiness = { .undocked }; m.didUndock()
+                    panels = 0
+                }
+                XCTAssertTrue(m.interceptsSpeech)
+                XCTAssertNil(m.presentedChatEvent)
+                XCTAssertFalse(m.canUseSpokenReply(event: event))
+                m.currentReadiness = { .ready }
+                f.clock.time = 101
+                if scenario == "finished" {
+                    _ = try m.audioEnded(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time, completed: true)
+                } else {
+                    m.recognized(.init(batch: UUID(), text: "Shut up", words: [
+                        .init(text: "shut", start: 100.5, end: 100.65), .init(text: "up", start: 100.7, end: 100.85)], stableWords: 2))
+                }
+            }
+            let state = try m.status(event: event, instance: m.instance)
+            XCTAssertEqual(state["reason"] as? String, ["stop", "unplug"].contains(scenario) ? "user-stop-speaking" : "undocked")
+            XCTAssertEqual(state["releaseRequested"] as? Bool, true)
+            XCTAssertEqual(panels, 0); XCTAssertFalse(m.interceptsSpeech); XCTAssertNil(m.presentedChatEvent)
+            XCTAssertEqual(f.calls.count, 0)
+            await m.shutdown()
+        }
+    }
+    func testUnplugWithdrawsOnlyUnclaimedOfferAndPreservesTypedDraft() async throws {
+        for scenario in ["unplug", "stopped", "editing"] {
+            let f = try fixture(), m = f.coordinator, event = UUID()
+            var panel: NotificationReplyCoordinator.Presentation?
+            m.showPresentation = { panel = $0 }
+            _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "Ready?", manualFinish: true, stopSpeaking: true)
+            _ = try await fallback(f, event: event)
+            XCTAssertEqual(panel?.canTypeReply, true)
+            if scenario == "editing" { m.beginTyping(event: event); m.updateTypedText(event: event, text: "Keep this") }
+            m.currentTypedReadiness = { .ready }
+            if scenario == "stopped" { m.currentReadiness = { .listeningOff }; m.interrupted("listening-stopped") }
+            else { m.currentReadiness = { .undocked }; m.didUndock() }
+            m.checkBounds()
+            if scenario == "editing" {
+                XCTAssertEqual(panel?.replyText, "Keep this")
+                XCTAssertEqual(panel?.phase, .composing)
+            } else {
+                XCTAssertNil(panel); XCTAssertNil(m.presentedChatEvent); XCTAssertFalse(m.interceptsSpeech)
+            }
+            XCTAssertEqual(f.calls.count, 0)
+            await m.shutdown()
         }
     }
     func testNativeAcceptedArrivalObservationExpiresWithoutRetryOrHeavyState() async throws {

@@ -54,7 +54,11 @@ extension HAgentControl {
             guard !candidate.hasConflictingFinishes else { throw HControlFailure.conflict("Notification command spellings overlap.") }
             model.phraseDictionaries[control.spellingKey] = entries
         }
-        add("notification.read") { [model] _ in .init(.confirmed, model.notificationReplies.presentedControlState) }
+        add("notification.read") { [model] _ in
+            var state = model.notificationReplies.presentedControlState
+            state["readiness"] = model.notificationReplies.readiness.rawValue
+            return .init(.confirmed, state)
+        }
         add("notification.dismiss", "action", ["event": .uuid]) { [model] request in
             guard let event = UUID(uuidString: request.string("event")), model.notificationReplies.presentedChatEvent == event else {
                 throw HControlFailure.unavailable("That notification is no longer shown.")

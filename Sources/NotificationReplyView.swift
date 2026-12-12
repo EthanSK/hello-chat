@@ -7,6 +7,7 @@ extension NotificationReplyCoordinator.Readiness {
         switch self {
         case .ready: return "Ready"
         case .disabled: return "Off"
+        case .undocked: return "Waiting for dock"
         case .listeningOff: return "Turn on Listening on Home."
         case .listenerUnavailable: return "Waiting for H Chat listening."
         case .voiceActive: return "Available after Codex Voice ends."
@@ -15,19 +16,7 @@ extension NotificationReplyCoordinator.Readiness {
         case .codexUnavailable: return "Couldn't verify Codex."
         }
     }
-    // Typed replies remain available on an undocked MacBook without enabling the microphone.
-    // Shared desktop/Voice/Codex guards still win; absent typed capability retains old wording. — GPT-6.1 Sol
-    func replyAvailability(typing: Self?) -> String {
-        guard let typing else { return message }
-        if self == .disabled { return message }
-        guard typing == .ready else { return typing.message }
-        switch self {
-        case .ready: return "Ready for spoken or typed replies."
-        case .listeningOff: return "Type replies in the notification. Turn on Listening for spoken replies."
-        case .listenerUnavailable: return "Type replies in the notification. Spoken replies aren't ready."
-        default: return message
-        }
-    }
+    var replyAvailability: String { self == .ready ? "Ready for spoken or typed replies." : message }
 }
 
 /// The notification controls, in their existing order. Fixed phrases keep their saved
@@ -92,7 +81,6 @@ struct NotificationReplySettingsSection: View {
     let similar: Bool
     let readiness: () -> NotificationReplyCoordinator.Readiness
     let preview: ((FeedbackSounds.Cue) -> Void)?
-    var typingReadiness: (() -> NotificationReplyCoordinator.Readiness)? = nil
     var openChatSpellings: Binding<[String]?> = .constant(nil)
     var rejectionWords: ((NotificationReplyControl) -> Binding<CommandRejectionWords.Entry>)? = nil
     var rejectionLoadValid = true
@@ -110,7 +98,7 @@ struct NotificationReplySettingsSection: View {
             }.accessibilityIdentifier("notificationRepliesEnabled")
                 .help("Answer Codex notifications by speaking or typing in their Reply panel.")
             ForEach(NotificationReplyControl.allCases) { row($0) }
-            Text(readiness().replyAvailability(typing: typingReadiness?())).foregroundStyle(.secondary).accessibilityIdentifier("notificationReplyReadiness")
+            Text(readiness().replyAvailability).foregroundStyle(.secondary).accessibilityIdentifier("notificationReplyReadiness")
         }
         .sheet(item: $editing) { control in
             let spellings = spellingCount(control)
@@ -852,6 +840,7 @@ struct NotificationReplyHUDContent: View {
             switch readiness {
             case .ready: return nil
             case .disabled: return "Notification Replies were turned off."
+            case .undocked: return readiness.message
             case .listeningOff: return "Listening was turned off."
             case .listenerUnavailable: return "H Chat listening isn't available."
             case .voiceActive: return "Codex Voice took priority."
