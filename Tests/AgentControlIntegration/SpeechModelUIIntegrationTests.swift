@@ -30,6 +30,10 @@ import XCTest
     }
 
     func testFreshMissingDownloadingFailedAndUnsupportedModelStatesRenderWithoutEffects() async throws {
+        // First text layout registers AppKit line-break defaults in a fresh test process.
+        // Initialise it before comparing the full defaults snapshot. Found and fixed by GPT-6.3 Astra.
+        try await render(Form { Text(String(repeating: "Speech model ", count: 12)) }.formStyle(.grouped),
+                         name: "text-layout", width: 480, height: 200)
         let before = UserDefaults.standard.dictionaryRepresentation()
         let fresh: [SpeechModel: SpeechModelLibrary.Status] = [
             .nemotron560: .init(availability: .bundled, bytes: 625_851_482),
@@ -61,6 +65,11 @@ import XCTest
             try await render(Form { section }.formStyle(.grouped), name: "model-library-" + state, height: 650)
             XCTAssertFalse(library.isTransferring && state != "downloading")
         }
-        XCTAssertEqual(UserDefaults.standard.dictionaryRepresentation() as NSDictionary, before as NSDictionary)
+        // Report only changed keys, never dump a whole profile into test output.
+        let after = UserDefaults.standard.dictionaryRepresentation()
+        let changed = Set(before.keys).union(after.keys).filter { key in
+            (before[key] as? NSObject)?.isEqual(after[key]) != true
+        }
+        XCTAssertEqual(changed.sorted(), [])
     }
 }

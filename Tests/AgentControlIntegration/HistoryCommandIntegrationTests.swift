@@ -37,6 +37,9 @@ import XCTest
         e.open = { _ in XCTFail("History must never open an app"); return false }
         model.desktopCommands = DesktopCommands(environment: e)
         model.historyNavigation.session = { .interactive }; model.historyNavigation.trusted = { true }
+        // The fixture models an ordinary app even when Codex is frontmost. Never
+        // route its fake navigation to a live shortcut. Found and fixed by GPT-6.3 Astra.
+        model.historyNavigation.codexShortcut = { _, _, _ in nil }
         model.historyNavigation.frontmost = { pid }
         model.historyNavigation.post = { pair, tap in
             XCTAssertFalse(coversPointer, "Home was yielded before mouse-button input")

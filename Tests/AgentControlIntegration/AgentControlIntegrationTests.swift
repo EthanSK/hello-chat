@@ -644,7 +644,7 @@ extension AgentControlIntegrationTests {
         let catalog = try await read([:], "capabilities")
         let operations = try XCTUnwrap(catalog["operations"] as? [String: Object])
         XCTAssertEqual(operations["commands.list"]?["kind"] as? String, "read")
-        XCTAssertEqual(operations.count, 122) // Existing catalogue plus per-app excluded-name edit and restore.
+        XCTAssertEqual(operations.count, 123) // Includes the word hints setting.
         XCTAssertEqual(operations["video.playback"]?["kind"] as? String, "read")
         XCTAssertEqual(operations["settings.commandTiming"]?["kind"] as? String, "settings")
         XCTAssertEqual(operations["settings.wordHintsEnabled"]?["kind"] as? String, "settings")
