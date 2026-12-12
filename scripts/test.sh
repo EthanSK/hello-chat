@@ -32,7 +32,7 @@ swiftc -swift-version 5 -parse-as-library Sources/NotificationReplyOrigin.swift 
 "$build_dir/NotificationReplyOriginTests"
 swiftc -swift-version 5 -parse-as-library Sources/NotificationReplyOrigin.swift Tests/NotificationReplyRelayArrivalTests.swift -o "$build_dir/NotificationReplyRelayArrivalTests" -lsqlite3
 "$build_dir/NotificationReplyRelayArrivalTests"
-swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/TranscriptArchive.swift Sources/AgentControlMailbox.swift Sources/AgentControlArchive.swift Tests/AgentControlTests.swift -o "$build_dir/AgentControlTests"
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/TranscriptHistory.swift Sources/TranscriptArchive.swift Sources/AgentControlMailbox.swift Sources/AgentControlArchive.swift Tests/AgentControlTests.swift -o "$build_dir/AgentControlTests"
 "$build_dir/AgentControlTests"
 # The MCP server over a fake transport, a temporary mailbox and its own stdio loop, all in a
 # private fixture home; it never reaches the installed app. — Claude Opus 5.5
@@ -148,7 +148,7 @@ swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/Diagnos
 
 swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/SpeechResampler.swift Tests/SpeechResamplerTests.swift -o "$build_dir/SpeechResamplerTests" -framework AVFoundation
 "$build_dir/SpeechResamplerTests"
-swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/TranscriptArchive.swift Tests/TranscriptArchiveTests.swift -o "$build_dir/TranscriptArchiveTests"
+swiftc -swift-version 5 -parse-as-library Sources/AppPaths.swift Sources/TranscriptHistory.swift Sources/TranscriptArchive.swift Tests/TranscriptArchiveTests.swift -o "$build_dir/TranscriptArchiveTests"
 "$build_dir/TranscriptArchiveTests"
 
 # Read the one existing transcript archive in pages, then exercise the actual native

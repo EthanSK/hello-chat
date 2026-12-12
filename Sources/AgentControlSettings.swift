@@ -136,9 +136,30 @@ extension HAgentControl {
             guard model.commandRejectionWords.loadValid else { throw HControlFailure.conflict("Rejection words couldn’t be read. Saved words have been kept.") }
             do {
                 let entry = try CommandRejectionWords.Entry(before: CommandRejectionWords.parse(request.string("before")),
-                    after: CommandRejectionWords.parse(request.string("after")))
+                    after: CommandRejectionWords.parse(request.string("after")), sentence: model.commandRejectionWords.entry(for: key).sentence)
                 model.setCommandRejectionWords(entry, key: key)
             } catch { throw HControlFailure.invalid(error.localizedDescription) }
+        }
+        write("settings.commandSentenceDetection", ["command": .text, "before": .text, "after": .text,
+              "mode": .oneOf(CommandRejectionWords.SentenceRule.Mode.allCases.map(\.rawValue))]) { [model] request in
+            let key = request.string("command")
+            guard model.commandRejectionKeys.contains(key),
+                  let mode = CommandRejectionWords.SentenceRule.Mode(rawValue: request.string("mode")) else {
+                throw HControlFailure.invalid("Unknown command or sentence detection mode.")
+            }
+            guard model.commandRejectionWords.loadValid else { throw HControlFailure.conflict("Saved rules couldn’t be read.") }
+            var entry = model.commandRejectionWords.entry(for: key)
+            do {
+                entry.sentence = try .init(mode: mode, before: CommandRejectionWords.SentenceRule.parse(request.string("before")),
+                    after: CommandRejectionWords.SentenceRule.parse(request.string("after")))
+            } catch { throw HControlFailure.invalid(error.localizedDescription) }
+            model.setCommandRejectionWords(entry, key: key)
+        }
+        add("commands.sentenceTrials") { [model] _ in
+            .init(.confirmed, ["matches": model.sentenceTrials.recent.map { record -> [String: Any] in
+                ["command": record.key, "side": record.match.side.rawValue, "phrase": record.match.word,
+                 "at": record.date.timeIntervalSince1970]
+            }])
         }
         write("settings.commandTiming", ["command": .text, "mode": .oneOf(CommandTimingSettings.Mode.allCases.map(\.rawValue))]) { [model] request in
             let key = request.string("command")
@@ -339,6 +360,10 @@ extension HAgentControl {
             "commands": Dictionary(uniqueKeysWithValues: HomeCommand.all.map { ($0.id, model.commandAvailability.isEnabled($0)) }),
             "commandTimingEnabled": model.commandTimingEnabled,
             "commandTimingModes": Dictionary(uniqueKeysWithValues: model.commandTimingKeys.map { ($0, model.commandTiming.mode(for: $0).rawValue) }),
+            "commandSentenceRulesValid": model.commandRejectionWords.loadValid,
+            "commandSentenceRules": Dictionary(uniqueKeysWithValues: model.commandRejectionKeys.map {
+                ($0, model.commandRejectionWords.entry(for: $0).sentence.fields)
+            }),
             "commandRejectionWords": Dictionary(uniqueKeysWithValues: model.commandRejectionKeys.map {
                 let entry = model.commandRejectionWords.entry(for: $0)
                 return ($0, ["before": entry.before, "after": entry.after])

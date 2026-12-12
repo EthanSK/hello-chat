@@ -732,6 +732,50 @@ private struct HControlWindow: ViewModifier {
     }
 }
 
+// Ethan's Legend uses the actual transcript colours and makes Trial matches
+// visible without changing Last Command or playing a cue. — GPT-6.3 Astra
+struct TranscriptLegend: View {
+    let trials: [SentenceTrialHistory.Observation]
+    private let rows: [(TranscriptHighlightStyle.Role, String, String)] = [
+        (.heard, "Command", "Heard"),
+        (.argument, "10 seconds", "Volume, duration, name or count"),
+        (.sent, "Sent", "Sent without confirmation"),
+        (.confirmed, "Confirmed", "Confirmed by the app"),
+        (.skipped, "Skipped", "Deliberately skipped"),
+        (.failed, "Couldn’t run", "Failed before sending")
+    ]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 9) {
+                ForEach(rows.indices, id: \.self) { index in
+                    let (role, title, explanation) = rows[index]
+                    GridRow {
+                        Text(title).bold().underline(role == .confirmed)
+                            .foregroundStyle(role.color).padding(.horizontal, 3).background(role.background)
+                        Text(explanation)
+                    }
+                }
+            }
+            if !trials.isEmpty {
+                Divider()
+                Text("Recent trial matches").font(.headline)
+                ForEach(trials.indices.reversed().prefix(5), id: \.self) { index in
+                    let observation = trials[index]
+                    let command = HomeCommand.all.first { $0.id == observation.key }?.title
+                        ?? NotificationReplyControl.allCases.first { $0.spellingKey == observation.key }?.rawValue.capitalized
+                        ?? "Custom command"
+                    HStack {
+                        Text(observation.date, style: .time).foregroundStyle(.secondary)
+                        Text("“\(observation.match.word)” \(observation.match.side.rawValue) \(command)")
+                    }
+                }
+                Text("Trial matches don’t block commands.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(14).frame(width: 360).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct MainView: View {
     @ObservedObject var model: GateModel
     @ObservedObject var zoom: InterfaceZoom
@@ -739,6 +783,7 @@ struct MainView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var editingMicrophonePriority = false
     @State private var speechModelDownload: SpeechModel?
+    @State private var showingTranscriptLegend = false
     @State private var transcriptShowNewestRequest = 0
     @State private var homeRenderingVisible = true
     private var preparing: Bool { (model.busy && model.status == "Starting") || model.changingModel }
@@ -763,8 +808,14 @@ struct MainView: View {
                 } header: {
                     HStack {
                         Text("Live transcription").accessibilityIdentifier("liveTranscriptionTitle")
-                        CommandInfoButton(title: "Live transcription", detail: "Shows what H Chat heard on this Mac. Green marks a phrase H Chat heard, including alternate spellings. Orange marks a command H Chat skipped. Light blue marks what the command was given, such as a volume, duration, name or count. Last command shows what happened next.")
                         Spacer()
+                        Button { showingTranscriptLegend.toggle() } label: {
+                            HStack(spacing: 4) { Text("Legend"); Image(systemName: "chevron.down").font(.caption) }
+                        }
+                        .buttonStyle(.borderless).accessibilityIdentifier("transcriptLegend")
+                        .popover(isPresented: $showingTranscriptLegend) {
+                            TranscriptLegend(trials: model.sentenceTrials.recent)
+                        }
                         // Ethan, 3 December 2026: "the refresh button should reset it and scrol to
                         // bottom". Refresh first returns the transcript to its newest words, a view
                         // reset that leaves saved transcripts alone, then rechecks chat status as

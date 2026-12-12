@@ -81,6 +81,8 @@ struct HeardTranscript: View, Equatable {
                     part.foregroundColor = role.color
                     part.backgroundColor = role.background
                     part.inlinePresentationIntent = .stronglyEmphasized
+                    if role == .confirmed { part.underlineStyle = .single }
+                    if let reason = run.reason { part[TranscriptHighlightStyle.ReasonAttribute.self] = reason }
                     part[TranscriptHighlightStyle.RoleAttribute.self] = role.rawValue
                 }
                 result.append(part)
@@ -90,41 +92,63 @@ struct HeardTranscript: View, Equatable {
     }
 }
 
-// OI-196 (Ethan, 7 December 2026): the transcript's one highlight palette, shared by the SwiftUI
-// previews and the native Home transcript. All spellings share green. A known deliberate
-// refusal marks only its own trigger orange. Every command argument shares one distinct light-blue role: a light
-// blue highlight whose text stays readable, a deeper blue on light backgrounds and light blue on
-// dark ones, with stronger values under Increase contrast. TranscriptRenderingTests checks those
-// contrasts and the hue separation for all four palettes without opening a window.
-// — Claude Opus 5.5, GPT-6.2 Astra
+// Ethan's Live transcription legend. Text identifies what was heard. Solid
+// backgrounds show the reported result. Only actual confirmation adds an
+// underline. AppKit, SwiftUI and the legend share these roles. — GPT-6.3 Astra
 enum TranscriptHighlightStyle {
     enum Role: String, CaseIterable {
-        case heard, skipped, argument
+        case heard, argument, sent, confirmed, skipped, failed
         init?(_ run: PhraseHighlights.Run) {
             if run.argument { self = .argument; return }
             guard run.kind != nil else { return nil }
-            self = run.skipped ? .skipped : .heard
-        }
-        var color: Color {
-            switch self {
-            case .heard: return .green
-            case .skipped: return .orange
-            case .argument: return Color(nsColor: TranscriptHighlightStyle.argumentText)
+            switch run.outcome {
+            case .sent: self = .sent
+            case .confirmed: self = .confirmed
+            case .failed: self = .failed
+            case .skipped: self = .skipped
+            case nil: self = run.skipped ? .skipped : .heard
             }
         }
-        var background: Color {
-            self == .argument ? Color(nsColor: TranscriptHighlightStyle.argumentBackground) : color.opacity(0.12)
-        }
+        var color: Color { Color(nsColor: nativeText) }
+        var background: Color { Color(nsColor: nativeBackground) }
         var nativeText: NSColor {
             switch self {
-            case .heard: return .systemGreen
-            case .skipped: return .systemOrange
-            case .argument: return TranscriptHighlightStyle.argumentText
+            case .heard: return heardText
+            case .argument: return argumentText
+            case .sent: return srgb(0x130D21)
+            case .confirmed: return srgb(0x051B12)
+            case .skipped: return srgb(0x301700)
+            case .failed: return srgb(0x25040B)
             }
         }
         var nativeBackground: NSColor {
-            self == .argument ? TranscriptHighlightStyle.argumentBackground : nativeText.withAlphaComponent(0.12)
+            switch self {
+            case .heard: return .clear
+            case .argument: return argumentBackground
+            case .sent: return srgb(0xBF89FF)
+            case .confirmed: return srgb(0x39E889)
+            case .skipped: return srgb(0xFF962F)
+            case .failed: return srgb(0xFF5866)
+            }
         }
+        func attributes(font: NSFont) -> [NSAttributedString.Key: Any] {
+            var result: [NSAttributedString.Key: Any] = [.foregroundColor: nativeText, .backgroundColor: nativeBackground,
+                .font: NSFont.boldSystemFont(ofSize: font.pointSize)]
+            if self == .confirmed { result[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+            return result
+        }
+    }
+    static let heardText = NSColor(name: "HChatTranscriptHeardText") { appearance in
+        switch appearance.bestMatch(from: appearances) {
+        case .darkAqua: return srgb(0xD5A4FF)
+        case .accessibilityHighContrastDarkAqua: return srgb(0xE6C6FF)
+        case .accessibilityHighContrastAqua: return srgb(0x4C087D)
+        default: return srgb(0x6815A5)
+        }
+    }
+    struct ReasonAttribute: AttributedStringKey {
+        typealias Value = String
+        static let name = "HChatTranscriptReason"
     }
     // Carries the semantic role through AttributedString, so the native renderer never infers a
     // role back from a colour value.
@@ -161,8 +185,9 @@ enum TranscriptHighlightStyle {
         for run in styled.runs {
             let length = String(styled.characters[run.range]).utf16.count
             if let raw = run[RoleAttribute.self], let role = Role(rawValue: raw) {
-                native.addAttributes([.foregroundColor: role.nativeText, .backgroundColor: role.nativeBackground,
-                                      .font: NSFont.boldSystemFont(ofSize: font.pointSize)], range: NSRange(location: location, length: length))
+                var attributes = role.attributes(font: font)
+                if let reason = run[ReasonAttribute.self] { attributes[.toolTip] = reason }
+                native.addAttributes(attributes, range: NSRange(location: location, length: length))
             }
             location += length
         }

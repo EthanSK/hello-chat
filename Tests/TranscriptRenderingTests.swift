@@ -15,13 +15,13 @@ import AppKit
         precondition(separate.runs.allSatisfy { $0.foregroundColor == nil }, "Separate contexts must not invent a highlighted command")
         let revised = cache.render(["Hello", "Chat is open. Mute Chat"], configuration: configuration)
         precondition(String(revised.characters) == "Hello\nChat is open. Mute Chat", "Revising the current segment preserves completed words")
-        precondition(revised.runs.contains { $0.foregroundColor == .green }, "The current segment still highlights its complete exact command")
+        precondition(revised.runs.contains { $0.foregroundColor == TranscriptHighlightStyle.Role.heard.color }, "The current segment still highlights its complete exact command")
         let shortened = cache.render(["Earlier words"], configuration: configuration)
         precondition(String(shortened.characters) == "Earlier words", "A shorter new session cannot retain stale segments")
         precondition(cache.render([], configuration: configuration).characters.isEmpty)
         let custom = HeardTranscript.HighlightCache.Configuration(phrase: "Start Lantern", endPhrase: "End Lantern", similar: false, controlPhrases: [])
         let changed = cache.render(["Start Lantern"], configuration: custom)
-        precondition(changed.runs.contains { $0.foregroundColor == .green }, "Changed phrase settings replace cached highlighting")
+        precondition(changed.runs.contains { $0.foregroundColor == TranscriptHighlightStyle.Role.heard.color }, "Changed phrase settings replace cached highlighting")
         let speech = "I said Finger Bought. Finger Bought!"
         let match = PhraseHighlights.Accepted(phrase: "finger bought", range: 4..<6, in: speech)!
         let plain = cache.render([speech], configuration: custom)
@@ -30,9 +30,9 @@ import AppKit
         accepted.accepted = [match]
         let styled = cache.render([speech], configuration: accepted)
         let colored = styled.runs.filter { $0.foregroundColor != nil }
-        precondition(colored.count == 1 && colored.first?.foregroundColor == .green
+        precondition(colored.count == 1 && colored.first?.foregroundColor == TranscriptHighlightStyle.Role.heard.color
                      && colored.first.map { String(styled.characters[$0.range]) } == "Finger Bought",
-                     "A newly accepted custom range restyles unchanged text in built-in green")
+                     "A newly accepted custom range restyles unchanged text in the heard colour")
         refusalChecks(cache: cache)
         argumentRoleChecks(cache: cache, configuration: configuration)
         print("Transcript rendering: full text, separate-context highlights, revisions, resets and changed phrases passed")
@@ -60,9 +60,21 @@ import AppKit
         }
         precondition(roles([mark(3..<5)]) == ["heard:zum in", "skipped:zoom in", "heard:zoom in"])
         let two = cache.render([text, text], configuration: config)
-        precondition(two.runs.filter { $0.foregroundColor == .orange }.count == 1)
+        precondition(two.runs.filter { $0.foregroundColor == TranscriptHighlightStyle.Role.skipped.color }.count == 1)
         precondition(roles([mark(0..<2), mark(6..<8)]) == ["skipped:zum in", "heard:zoom in", "skipped:zoom in"])
         precondition(roles([mark(3..<5, owner: "customScript"), mark(2..<5)]) == all)
+        for (state, role) in [(PhraseHighlights.Outcome.confirmed, TranscriptHighlightStyle.Role.confirmed),
+                              (.sent, .sent), (.skipped, .skipped), (.failed, .failed)] {
+            config.accepted = [mark(3..<5).withOutcome(state, reason: state == .skipped ? "fixture" : nil)]
+            let current = cache.render([text], configuration: config)
+            let native = TranscriptHighlightStyle.native(current, font: .systemFont(ofSize: 13))
+            let attrs = native.attributes(at: (text as NSString).range(of: "zoom in").location, effectiveRange: nil)
+            precondition(attrs[.backgroundColor] as? NSColor == role.nativeBackground)
+            precondition(role.nativeBackground.alphaComponent == 1)
+            precondition((attrs[.underlineStyle] != nil) == (state == .confirmed))
+            precondition((attrs[.toolTip] != nil) == (state == .skipped))
+            precondition(native.attribute(.backgroundColor, at: 0, effectiveRange: nil) as? NSColor == NSColor.clear)
+        }
         let wrong = PhraseHighlights.Accepted(occurrence: "zoom in", range: 3..<5, in: "an earlier document zoom in",
                                               action: "zoomInPhrase")!.withSkipped(true)
         precondition(roles([wrong]) == all)
@@ -70,24 +82,24 @@ import AppKit
         let matched = PhraseHighlights.Accepted(phrase: custom, range: 0..<2, in: custom)!
         let skip = PhraseHighlights.Accepted(occurrence: custom, range: 0..<2, in: custom, action: "customScript")!.withSkipped(true)
         config.accepted = [matched, skip]
-        precondition(cache.render([custom], configuration: config).runs.first?.foregroundColor == .orange)
+        precondition(cache.render([custom], configuration: config).runs.first?.foregroundColor == TranscriptHighlightStyle.Role.skipped.color)
         let signed = "Volume +10"
         let typed = PhraseHighlights.Accepted(occurrence: "Volume 10", range: 0..<2, in: signed, action: "customScript")!.withSkipped(true)
         let amount = PhraseHighlights.Accepted(phrase: "Volume 10", range: 0..<2, in: signed)!
         config.accepted = [typed, amount]
-        precondition(cache.render([signed], configuration: config).runs.first?.foregroundColor == .orange)
-        precondition(cache.render(["Volume −10"], configuration: config).runs.first?.foregroundColor == .green)
+        precondition(cache.render([signed], configuration: config).runs.first?.foregroundColor == TranscriptHighlightStyle.Role.skipped.color)
+        precondition(cache.render(["Volume −10"], configuration: config).runs.first?.foregroundColor == TranscriptHighlightStyle.Role.heard.color)
         let ending = PhraseHighlights.Accepted(occurrence: "pie chart", range: 0..<2, in: "pie chart",
                                               action: PhraseSlot.sleepPhrase.rawValue, finalEnd: true)!
         config.accepted = [ending]
-        precondition(cache.render(["pie chart"], configuration: config).runs.first?.foregroundColor == .green)
+        precondition(cache.render(["pie chart"], configuration: config).runs.first?.foregroundColor == TranscriptHighlightStyle.Role.heard.color)
         config.accepted = []
         precondition(cache.render(["pie chart"], configuration: config).runs.first?.foregroundColor == nil)
         for kind in [PhraseMatcher.MatchKind.exact, .dictionary, .fuzzy] {
             let heard = TranscriptHighlightStyle.Role(.init(text: "fixture", kind: kind))
-            precondition(heard?.color == .green && heard?.nativeText == NSColor.systemGreen)
+            precondition(heard?.color == TranscriptHighlightStyle.Role.heard.color && heard?.nativeText == TranscriptHighlightStyle.Role.heard.nativeText)
             let refused = TranscriptHighlightStyle.Role(.init(text: "fixture", kind: kind, skipped: true))
-            precondition(refused?.color == .orange && refused?.nativeText == NSColor.systemOrange)
+            precondition(refused?.color == TranscriptHighlightStyle.Role.skipped.color && refused?.nativeText == TranscriptHighlightStyle.Role.skipped.nativeText)
         }
         print("Transcript refusals: spelling, occurrence, owner, raw sign, final End and cached restyle passed")
     }
@@ -121,7 +133,7 @@ import AppKit
             native.attributes(at: source.range(of: text).location, effectiveRange: nil)
         }
         precondition(native.string == sample, "The native transcript keeps the same characters")
-        precondition(attributes(of: "Rewind")[.foregroundColor] as? NSColor == NSColor.systemGreen, "Native command words stay system green")
+        precondition(attributes(of: "Rewind")[.foregroundColor] as? NSColor == TranscriptHighlightStyle.Role.heard.nativeText, "Native command words use the heard colour")
         precondition(attributes(of: "twenty")[.foregroundColor] as? NSColor == TranscriptHighlightStyle.argumentText
                      && attributes(of: "twenty")[.backgroundColor] as? NSColor == TranscriptHighlightStyle.argumentBackground
                      && (attributes(of: "twenty")[.font] as? NSFont)?.fontDescriptor.symbolicTraits.contains(.bold) == true,

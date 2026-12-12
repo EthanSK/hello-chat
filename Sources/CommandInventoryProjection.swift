@@ -22,6 +22,11 @@ import Foundation
         }
         rows += inventoryCustom()
         rows += inventoryNotifications()
+        for index in rows.indices {
+            guard let key = rows[index].rejectionWordsKey else { continue }
+            let rule = commandRejectionWords.entry(for: key).sentence
+            rows[index].sentenceDetection = .init(mode: rule.mode.rawValue, before: rule.before, after: rule.after)
+        }
         return CommandInventory(rows: rows, customLoadStatus: customLoadStatus, generation: customGeneration,
             similarPhrases: similarPhrases, running: running, installed: installed ? running : nil,
             observedAt: observedAt, settingsRevision: settingsRevision)

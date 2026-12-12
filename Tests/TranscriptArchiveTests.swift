@@ -51,10 +51,14 @@ import Foundation
         // including after midnight; the UI identity/start stays authoritative.
         linked.update("first context with later words", model: "test", microphone: "test", at: date.addingTimeInterval(86_400),
                       contextID: context, startedAt: date)
+        let results = [TranscriptResultRange(start: 0, end: 5, role: "skipped")]
+        linked.updateResults(results, contextID: context, text: "first context with later words")
+        linked.updateResults([], contextID: context, text: "stale text")
         linked.flush()
         var linkedFiles = files().filter { $0.path.contains("/linked-contexts/") }
         precondition(linkedFiles.count == 1 && linkedFiles[0].lastPathComponent == context.uuidString + ".json")
         let linkedValue = try decoder.decode(TranscriptArchive.Document.self, from: Data(contentsOf: linkedFiles[0]))
+        precondition(linkedValue.results == results)
         precondition(linkedValue.startedAt == date && linkedValue.text == "first context with later words")
         linked.update(linkedValue.text, model: "test", microphone: "test", at: date.addingTimeInterval(86_401),
                       contextID: nextContext, startedAt: date.addingTimeInterval(86_401))
@@ -63,6 +67,7 @@ import Foundation
         precondition(linkedFiles.count == 2, "Identical words in a genuine new context still create a distinct saved context")
         let linkedValues = try linkedFiles.map { try decoder.decode(TranscriptArchive.Document.self, from: Data(contentsOf: $0)) }
         precondition(linkedValues.first { $0.id == context }?.endedAt == date.addingTimeInterval(86_401))
+        precondition(linkedValues.first { $0.id == nextContext }?.results == nil)
         precondition(Set(linkedValues.map(\.id)) == [context, nextContext])
         print("Transcript archive: revision, phrase timing, finalization, day boundary, permissions and timed persistence passed")
     }

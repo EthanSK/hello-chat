@@ -3,7 +3,7 @@ import Foundation
 import Darwin
 
 @main struct TranscriptHistoryTests {
-    struct Stored: Encodable { let id: UUID; let startedAt: Date; let text: String }
+    struct Stored: Encodable { let id: UUID; let startedAt: Date; let text: String; var results: [TranscriptResultRange]? }
     static var checks = 0
     static func check(_ value: @autoclosure () -> Bool, _ reason: String) {
         precondition(value(), reason); checks += 1
@@ -23,6 +23,18 @@ import Darwin
             let file = day.appendingPathComponent(value.id.uuidString + ".json")
             try encoder.encode(value).write(to: file); return file
         }
+        let testRange = TranscriptResultRange(start: 249, end: 270, role: "confirmed")
+        let testDocument = Stored(id: UUID(), startedAt: base, text: String(repeating: "x", count: 510), results: [testRange])
+        let testURL = try write(testDocument)
+        let tail = try await reader.page(direction: .older, maximumUTF16: 256)
+        let head = try await reader.page(direction: .older, anchor: tail.pieces.first!.before, maximumUTF16: 256)
+        var resultWindow = TranscriptHistoryWindow()
+        resultWindow.insert(tail, direction: .older)
+        check(tail.pieces.first?.results == [testRange], "partial result persisted")
+        check(testRange.clipped(to: 254..<510) == NSRange(location: 0, length: 16), "clipped outcome")
+        resultWindow.insert(head, direction: .older)
+        check(resultWindow.segments.first?.results == [testRange], "one outcome across pages")
+        try FileManager.default.removeItem(at: testURL)
         var documents: [Stored] = []
         for number in 0..<65 {
             let date = base.addingTimeInterval(Double(number / 23) * 86400 + Double(number % 23))

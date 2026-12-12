@@ -80,6 +80,9 @@ struct CommandRejectionWordsEditor: View {
     let validation: ((Bool) -> Void)?
     @State private var beforeText: String
     @State private var afterText: String
+    @State private var sentenceMode: CommandRejectionWords.SentenceRule.Mode
+    @State private var sentenceBefore: String
+    @State private var sentenceAfter: String
     @State private var lastCommitted: CommandRejectionWords.Entry
     @State private var problem: String?
     @FocusState private var focused: Bool
@@ -87,23 +90,74 @@ struct CommandRejectionWordsEditor: View {
         _entry = entry; self.isValid = isValid; self.validation = validation
         _beforeText = State(initialValue: entry.wrappedValue.before.joined(separator: ", "))
         _afterText = State(initialValue: entry.wrappedValue.after.joined(separator: ", "))
+        let rule = entry.wrappedValue.sentence
+        _sentenceMode = State(initialValue: rule.mode)
+        _sentenceBefore = State(initialValue: rule.before.joined(separator: ", "))
+        _sentenceAfter = State(initialValue: rule.after.joined(separator: ", "))
         _lastCommitted = State(initialValue: entry.wrappedValue)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
+            Picker("Sentence detection", selection: $sentenceMode) {
+                ForEach(CommandRejectionWords.SentenceRule.Mode.allCases, id: \.self) { mode in
+                    Text(mode.rawValue.capitalized).tag(mode)
+                }
+            }
+            .accessibilityIdentifier("commandSentenceMode").disabled(!isValid)
+            if sentenceMode != .off {
+                Text(sentenceMode == .trial ? "Show matches in the live transcription legend without skipping commands." :
+                    "Skip this command when a phrase comes right before or after it without a pause, even during video playback.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+                    GridRow {
+                        Text("Before")
+                        TextField("Before", text: $sentenceBefore, prompt: Text("Phrases separated by commas"))
+                            .accessibilityIdentifier("commandSentenceBefore").focused($focused).disabled(!isValid)
+                            .labelsHidden()
+                    }
+                    GridRow {
+                        Text("After")
+                        TextField("After", text: $sentenceAfter, prompt: Text("Phrases separated by commas"))
+                            .accessibilityIdentifier("commandSentenceAfter").focused($focused).disabled(!isValid)
+                            .labelsHidden()
+                    }
+                }
+                if sentenceMode == .on && !sentenceAfter.isEmpty {
+                    Text("After phrases wait for the next words or a pause.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             HStack(spacing: 6) {
                 Text("Rejection words")
                 CommandInfoButton(title: "Rejection words", detail: "H Chat skips this command when one of these words comes right before or after it. For example, with “to” in Back’s Before list, “I want to go back” is skipped, but “go back” still works.\n\nWith After words, the command waits for your next word or for you to stop speaking. These words still apply while a video is playing.")
             }
-            TextField("Before", text: $beforeText, prompt: Text("Words separated by commas"))
-                .accessibilityIdentifier("commandRejectionBefore").help("Skip this command when one of these words comes right before it.").focused($focused)
-                .disabled(!isValid)
-            TextField("After", text: $afterText, prompt: Text("Words separated by commas"))
-                .accessibilityIdentifier("commandRejectionAfter").help("Skip this command when one of these words comes right after the whole command.").focused($focused)
-                .disabled(!isValid)
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+                GridRow {
+                    Text("Before")
+                    TextField("Before", text: $beforeText, prompt: Text("Words separated by commas"))
+                        .accessibilityIdentifier("commandRejectionBefore").help("Skip this command when one of these words comes right before it.").focused($focused)
+                        .disabled(!isValid)
+                        .labelsHidden()
+                }
+                GridRow {
+                    Text("After")
+                    TextField("After", text: $afterText, prompt: Text("Words separated by commas"))
+                        .accessibilityIdentifier("commandRejectionAfter").help("Skip this command when one of these words comes right after the whole command.").focused($focused)
+                        .disabled(!isValid)
+                        .labelsHidden()
+                }
+            }
             if let problem { Text("Not saved. " + problem).font(.caption).foregroundStyle(.red) }
             if !isValid { Text("Rejection words couldn’t be read. Saved words have been kept.").font(.caption).foregroundStyle(.secondary) }
         }
+        .onChange(of: sentenceMode) { value in
+            if value == .off {
+                sentenceBefore = lastCommitted.sentence.before.joined(separator: ", ")
+                sentenceAfter = lastCommitted.sentence.after.joined(separator: ", ")
+            }
+            commit()
+        }
+        .onChange(of: sentenceBefore) { _ in commit(write: validation != nil) }
+        .onChange(of: sentenceAfter) { _ in commit(write: validation != nil) }
         .onChange(of: beforeText) { _ in commit(write: validation != nil) }
         .onChange(of: afterText) { _ in commit(write: validation != nil) }
         .onSubmit { commit() }
@@ -111,13 +165,20 @@ struct CommandRejectionWordsEditor: View {
         .onDisappear { commit() }
         .onChange(of: entry) { value in
             guard value != lastCommitted else { return }
+            sentenceMode = value.sentence.mode
+            sentenceBefore = value.sentence.before.joined(separator: ", ")
+            sentenceAfter = value.sentence.after.joined(separator: ", ")
             lastCommitted = value; beforeText = value.before.joined(separator: ", "); afterText = value.after.joined(separator: ", ")
         }
     }
     private func commit(write: Bool = true) {
         guard isValid else { return }
         do {
-            let next = try CommandRejectionWords.Entry(before: CommandRejectionWords.parse(beforeText), after: CommandRejectionWords.parse(afterText))
+            let rule = try CommandRejectionWords.SentenceRule(mode: sentenceMode,
+                before: CommandRejectionWords.SentenceRule.parse(sentenceBefore),
+                after: CommandRejectionWords.SentenceRule.parse(sentenceAfter))
+            let next = try CommandRejectionWords.Entry(before: CommandRejectionWords.parse(beforeText),
+                after: CommandRejectionWords.parse(afterText), sentence: rule)
             problem = nil; validation?(true)
             guard write, next != lastCommitted else { return }
             lastCommitted = next; entry = next

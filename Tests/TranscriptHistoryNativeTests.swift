@@ -222,52 +222,65 @@ struct TemporaryHost: View {
         let alternate = NSHostingView(rootView: otherPane(nil))
         window.contentView = alternate
         await settle(alternate) { find(NSTextView.self, in: alternate)?.string == "Nothing heard yet" }
-        let emptyText = find(NSTextView.self, in: alternate)!, emptyScroll = find(NSScrollView.self, in: alternate)!
+        let emptyText = find(NSTextView.self, in: alternate)!
         check(emptyText.string == "Nothing heard yet", "An empty archive remains the existing useful empty state")
         // Refresh on empty and short panes is a smoke check: nothing visible should change. — Claude Opus 5.5
         otherRefreshes += 1; alternate.rootView = otherPane(nil); alternate.layoutSubtreeIfNeeded(); await Task.yield()
         check(emptyText.string == "Nothing heard yet", "Refresh on an empty archive keeps the empty state")
+        let older = TranscriptHistoryDocument(id: UUID(), startedAt: liveStart.addingTimeInterval(-1),
+            text: "Show voice", results: [.init(start: 0, end: 10, role: "skipped")])
+        alternate.rootView = otherPane(older)
+        await settle(alternate) { emptyText.string == older.text }
+        let newer = TranscriptHistoryDocument(id: UUID(), startedAt: liveStart, text: "Show voice")
+        alternate.rootView = otherPane(newer)
+        await settle(alternate) { emptyText.string == "Show voice\nShow voice" }
+        check(emptyText.textStorage?.attribute(.backgroundColor, at: 0, effectiveRange: nil) as? NSColor ==
+              TranscriptHighlightStyle.Role.skipped.nativeBackground, "An earlier skip remains orange")
+        check(emptyText.textStorage?.attribute(.backgroundColor, at: 11, effectiveRange: nil) as? NSColor ==
+              NSColor.clear, "Identical later phrase is only heard")
         let short = TranscriptHistoryDocument(id: UUID(), startedAt: liveStart, text: "A short transcript")
-        alternate.rootView = otherPane(short)
-        await settle(alternate) { emptyText.string == short.text }
-        check(emptyText.string == short.text, "A short transcript fits without history glitches")
-        check(emptyScroll.contentView.bounds.minY == 0, "Short content does not acquire an artificial scroll offset")
+        let shortHost = NSHostingView(rootView: otherPane(short))
+        window.contentView = shortHost
+        await settle(shortHost) { find(NSTextView.self, in: shortHost)?.string == short.text }
+        let shortText = find(NSTextView.self, in: shortHost)!, shortScroll = find(NSScrollView.self, in: shortHost)!
+        check(shortText.string == short.text, "A short transcript fits without history glitches")
+        check(shortScroll.contentView.bounds.minY == 0, "Short content does not acquire an artificial scroll offset")
         let shortSelection = NSRange(location: 2, length: 5)
-        emptyText.setSelectedRange(shortSelection)
-        otherRefreshes += 1; alternate.rootView = otherPane(short); alternate.layoutSubtreeIfNeeded(); await Task.yield()
-        check(emptyText.string == short.text && emptyScroll.contentView.bounds.minY == 0 && emptyText.selectedRange() == shortSelection,
+        shortText.setSelectedRange(shortSelection)
+        otherRefreshes += 1; shortHost.rootView = otherPane(short); shortHost.layoutSubtreeIfNeeded(); await Task.yield()
+        check(shortText.string == short.text && shortScroll.contentView.bounds.minY == 0 && shortText.selectedRange() == shortSelection,
               "Refresh on a short transcript keeps its words, selection and zero scroll offset")
         let long = TranscriptHistoryDocument(id: UUID(), startedAt: liveStart.addingTimeInterval(3),
             text: "LONG START " + String(repeating: "Long-context Unicode 🧑🏽‍🚀 words. ", count: 2400) + " LONG END")
-        alternate.rootView = otherPane(long)
-        await settle(alternate) { emptyText.string.hasSuffix("LONG END") }
-        check(emptyText.string.utf16.count < 15_000, "A very long live context initially lays out only a bounded tail")
+        shortHost.rootView = otherPane(long)
+        await settle(shortHost) { shortText.string.hasSuffix("LONG END") }
+        check(shortText.string.utf16.count < 15_000, "A very long live context initially lays out only a bounded tail")
         var longLoads = 0
-        while !emptyText.string.contains("LONG START") && longLoads < 20 {
-            let old = emptyText.string
-            emptyScroll.contentView.scroll(to: .zero); emptyScroll.reflectScrolledClipView(emptyScroll.contentView)
-            await settle(alternate) { emptyText.string != old }; longLoads += 1
+        while !shortText.string.contains("LONG START") && longLoads < 20 {
+            let old = shortText.string
+            shortScroll.contentView.scroll(to: .zero); shortScroll.reflectScrolledClipView(shortScroll.contentView)
+            await settle(shortHost) { shortText.string != old }; longLoads += 1
         }
-        check(emptyText.string.contains("LONG START"), "Unicode paging reaches the first character of a very long current context")
-        check(emptyText.string.utf16.count < 61_000, "Long-context page loading trims the opposite unselected edge")
-        check(!emptyText.string.contains("\u{FFFD}"), "Native long-context pages never split surrogate pairs")
-        alternate.appearance = NSAppearance(named: .darkAqua)
-        alternate.layoutSubtreeIfNeeded()
+        check(shortText.string.contains("LONG START"), "Unicode paging reaches the first character of a very long current context")
+        check(shortText.string.utf16.count < 61_000, "Long-context page loading trims the opposite unselected edge")
+        check(!shortText.string.contains("\u{FFFD}"), "Native long-context pages never split surrogate pairs")
+        shortHost.appearance = NSAppearance(named: .darkAqua)
+        shortHost.layoutSubtreeIfNeeded()
         if let directory = ProcessInfo.processInfo.environment["HCHAT_TRANSCRIPT_HISTORY_CAPTURE_DIR"],
-           let bitmap = alternate.bitmapImageRepForCachingDisplay(in: alternate.bounds) {
+           let bitmap = shortHost.bitmapImageRepForCachingDisplay(in: shortHost.bounds) {
             let output = URL(fileURLWithPath: directory)
-            alternate.cacheDisplay(in: alternate.bounds, to: bitmap)
+            shortHost.cacheDisplay(in: shortHost.bounds, to: bitmap)
             if let png = bitmap.representation(using: .png, properties: [:]) {
                 try png.write(to: output.appendingPathComponent("history-oldest-native.png"))
             }
         }
-        otherRefreshes += 1; alternate.rootView = otherPane(long)
-        await settle(alternate) { !emptyText.string.contains("LONG START") }
-        check(emptyText.string.hasSuffix("LONG END") && !emptyText.string.contains("LONG START"),
+        otherRefreshes += 1; shortHost.rootView = otherPane(long)
+        await settle(shortHost) { !shortText.string.contains("LONG START") }
+        check(shortText.string.hasSuffix("LONG END") && !shortText.string.contains("LONG START"),
               "Refresh at the first character of a long context returns to its newest tail")
-        check(emptyText.string.utf16.count <= TranscriptHistoryWindow.newestViewUTF16 + 64 && !emptyText.string.contains("\u{FFFD}"),
+        check(shortText.string.utf16.count <= TranscriptHistoryWindow.newestViewUTF16 + 64 && !shortText.string.contains("\u{FFFD}"),
               "The newest Unicode tail is about one page and splits no surrogate pair")
-        check(emptyScroll.documentVisibleRect.maxY >= emptyText.bounds.maxY - 25, "Refresh scrolls to the actual native bottom")
+        check(shortScroll.documentVisibleRect.maxY >= shortText.bounds.maxY - 25, "Refresh scrolls to the actual native bottom")
         check(!window.isVisible, "The native test never ordered in its window")
         print("Native transcript history: \(checks) checks passed; \(loads) older loads, \(forwards) newer loads, \(scrollbackChecks) temporary-scrollback checks; no visible window/audio/input.")
     }

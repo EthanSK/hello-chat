@@ -25,6 +25,17 @@ struct CommandEnding {
     var playback: CommandPlaybackEvidence?
     var rejectionWords: CommandRejectionWords?
     var finalized = false
+    var sentenceBreaks = Set<Int>()
+
+    // A gap can split sentence fragments even if timing is off or a video is
+    // playing. Only compare adjacent, measured words on the same clock. — GPT-6.3 Astra
+    static func sentenceBreaks(in clock: SpeechOccurrenceTimings, words: [String]) -> Set<Int> {
+        guard clock.spans.count == words.count, clock.spans.map(\.word) == words else { return [] }
+        return Set(words.indices.dropFirst().filter { index in
+            clock.spans[index].start - clock.spans[index - 1].end + 1e-9 >= threshold &&
+                clock.hasMeasuredWords(in: (index - 1)..<(index + 1))
+        })
+    }
     // Ethan's 0.3 s boundary is a SPEECH boundary, not whole-room silence. The streaming
     // decoder reports `progress` only through audio it has fully decoded, and a later
     // word can only carry a later token time. Decoded progress 0.3 s past the last
@@ -64,9 +75,11 @@ struct CommandEnding {
         // Explicit rejection words apply even while video bypasses sentence timing.
         // Suffix words need the next real word or an observed speech ending; no
         // network classification, timer or action is created here. — GPT-6.1 Sol
-        if rejectionMatch(key, range: range, valueCountWords: valueCountWords) != nil { return .rejectionWord }
-        if rejectionWords?.needsFollowingContext(key, words: words, end: end, starts: utteranceStarts) == true, !finalized {
-            guard trailingSpeechGap(after: end, logical: logical, progress: progress, quiet: quiet) else { return .pending }
+        if let match = rejectionMatch(key, range: range, valueCountWords: valueCountWords),
+           match.sentenceMode != .trial { return .rejectionWord }
+        if rejectionWords?.needsFollowingContext(key, words: words, end: end, starts: utteranceStarts,
+                                                 breaks: sentenceBreaks) == true, !finalized {
+            guard trailingSpeechGap(after: words.count, logical: logical, progress: progress, quiet: quiet) else { return .pending }
         }
         guard enabled.contains(key) else { return .literal }
         let clock = fullClock ?? clock
@@ -106,7 +119,7 @@ struct CommandEnding {
         }
         var beginnings = utteranceStarts
         if let utteranceStart { beginnings.insert(utteranceStart) }
-        return rejectionWords?.match(key, words: words, range: range.lowerBound..<end, starts: beginnings)
+        return rejectionWords?.match(key, words: words, range: range.lowerBound..<end, starts: beginnings, breaks: sentenceBreaks)
     }
 
     // Owners with an existing finalization path may start early only when real

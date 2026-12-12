@@ -1,5 +1,11 @@
 # Hello Chat engineering notes
 
+## 12 December 2026 — Sentence detection and transcript outcomes
+
+Keep a command’s ordered Before and After phrases separate from individual rejection words and the optional sentence timing switch. Use adjacent measured word gaps or a real utterance boundary to split the comparison. Trial must never delay dispatch for future words. The Back fixture checks both word orders, a pause, repeat delivery, revisions, Trial and Off through the normal command owner with isolated effects. These tests exercise known text and timestamps. They cannot establish who spoke or how accurately a live recognizer will time two voices.
+
+A transcript match means Heard until a receipt or a deliberate skip can be tied to the same occurrence. Keep Sent distinct from Confirmed. In saved transcripts store only validated ranges and results alongside the existing text when saving is enabled. Never infer success for an older transcript. Check both native scrollback and the Legend with the same rendering styles. — GPT-6.3 Astra
+
 ## 9 December 2026 — Start-only Agent Flow recording
 
 Reuse Agent Flow’s existing NewChatRecording service with its explicitly typed recording-only action. Its original expiry survives async admission; a compatible read-only status probe precedes one start. A missing reply remains uncertain and never authorizes a toggle or retry. Existing app-name/title ownership must protect “Open Agent Flow” and “Show chat Agent Flow” from the shorter recording command. The real GateModel owner fixture reproduced the app-name overlap before the existing app detector’s pending-name protection was reused. The same client serves explicit native reads/actions; reads never cold-launch. Installed provider status confirms protocol support, not a started microphone capture.

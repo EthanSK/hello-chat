@@ -9,6 +9,48 @@ import FluidAudio
 
 #if DEBUG
 @MainActor final class PauseContinuationIntegrationTests: XCTestCase {
+    func testSentenceDetectionBackWithTimingOffRevisionsPausesTrialAndRapidRepeats() async throws {
+        try await withModel { model in
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            let key = PhraseSlot.backPhrase.rawValue
+            @MainActor func frame(_ text: String, reset: Bool = true, pause: Bool = false, final: Bool = true) {
+                let words = PhraseMatcher.words(text).enumerated().map { index, word in
+                    let start = 0.1 + Double(index) * 0.1 + (pause && index >= 2 ? 0.31 : 0)
+                    return (word, start, start + 0.1)
+                }
+                let now = Diagnostics.now
+                _ = model.commandFixtureFrame(text, reset: reset, timings: words, finalized: final,
+                    capturedAt: now, inputAudioTime: words.last?.2, liveDeadline: now + 5, audioTime: words.last?.2)
+            }
+            frame("you can go back", final: false)
+            frame("you can go back", reset: false)
+            XCTAssertTrue(model.lastCommandMessage?.contains("“you can”") == true)
+            XCTAssertEqual(model.transcriptDocument?.results.last?.role, "skipped")
+            frame("you can’t go back")
+            XCTAssertTrue(runs.isEmpty)
+            frame("can you go back")
+            XCTAssertEqual(runs, [key])
+            XCTAssertEqual(model.transcriptDocument?.results.last?.role, "sent")
+            frame("you can go back", pause: true)
+            XCTAssertEqual(runs, [key, key])
+            frame("go back go back")
+            XCTAssertEqual(runs.count, 4)
+            var entry = model.commandRejectionWords.entry(for: key)
+            entry.sentence.mode = .trial
+            model.setCommandRejectionWords(entry, key: key)
+            frame("you can go back")
+            frame("you can go back", reset: false)
+            XCTAssertEqual(runs.count, 5)
+            XCTAssertEqual(model.sentenceTrials.recent.map(\.match.word), ["you can"])
+            frame("to go back")
+            XCTAssertEqual(runs.count, 5)
+            entry.sentence.mode = .off
+            model.setCommandRejectionWords(entry, key: key)
+            frame("you can go back")
+            XCTAssertEqual(runs.count, 6)
+        }
+    }
     func testRejectionCheckPreservesOriginalRepeatRevisionOwnership() async throws {
         try await withModel { model in
             var runs: [String] = []
@@ -2247,11 +2289,13 @@ import FluidAudio
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
               FileManager.default.fileExists(atPath: home + "/control-fixture-owner") else { throw XCTSkip("Needs the owned isolated app profile") }
         let defaults = UserDefaults.standard
-        let keys = [CommandRejectionWords.preferenceKey, CommandTimingSettings.enabledPreferenceKey, CommandTimingSettings.preferenceKey, SpeakerOutputSettings.defaultsKey, SwitchInputNamedMicrophones.defaultsKey,
+        let keys = [CommandRejectionWords.preferenceKey, CommandRejectionWords.sentencePreferenceKey, CommandTimingSettings.enabledPreferenceKey, CommandTimingSettings.preferenceKey, SpeakerOutputSettings.defaultsKey, SwitchInputNamedMicrophones.defaultsKey,
                     CommandAvailability.preferenceKey, "soundEffects", "bringHomeForward", "similarPhrases"]
         let saved = keys.map { defaults.object(forKey: $0) }
         defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
         defaults.removeObject(forKey: CommandAvailability.preferenceKey)
+        defaults.removeObject(forKey: CommandRejectionWords.preferenceKey)
+        defaults.removeObject(forKey: CommandRejectionWords.sentencePreferenceKey)
         // These parser/rollover witnesses explicitly select the supported literal mode.
         defaults.set(false, forKey: CommandTimingSettings.enabledPreferenceKey)
         defaults.removeObject(forKey: CommandTimingSettings.preferenceKey)

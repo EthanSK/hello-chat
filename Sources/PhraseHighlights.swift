@@ -16,6 +16,7 @@ import Foundation
 // because it contains a number. A refused, incomplete or malformed argument stays neutral. Colour
 // indicates recognition. Only a proved refusal can change a trigger to orange. — Claude Opus 5.5
 enum PhraseHighlights {
+    enum Outcome: String { case sent, confirmed, failed, skipped }
     struct Accepted: Equatable {
         let range: Range<Int>
         fileprivate let prefix: [String]
@@ -32,11 +33,16 @@ enum PhraseHighlights {
         // This exact fragment is held in memory only, and never grants playback or dispatch.
         fileprivate var occurrence: String?
         fileprivate var finalEnd = false
-        fileprivate var skipped = false
-        func withSkipped(_ value: Bool) -> Self {
+        fileprivate var outcome: Outcome?
+        fileprivate var reason: String?
+        func withOutcome(_ outcome: Outcome?, reason: String? = nil) -> Self {
             var copy = self
-            copy.skipped = value
+            copy.outcome = outcome
+            copy.reason = reason
             return copy
+        }
+        func withSkipped(_ value: Bool) -> Self {
+            withOutcome(value ? .skipped : nil)
         }
         init?(occurrence phrase: String, range: Range<Int>, in transcript: String, action: String,
               leadingWords: [String] = [], finalEnd: Bool = false, commandPrefix: String = "") {
@@ -65,7 +71,8 @@ enum PhraseHighlights {
             leadingWords = []
             occurrence = mark.occurrence
             finalEnd = mark.finalEnd
-            skipped = mark.skipped
+            outcome = mark.outcome
+            reason = mark.reason
         }
         init?(phrase: String, range: Range<Int>, in transcript: String, leadingWords: [String] = []) {
             self.init(words: phrase, range: range, in: transcript, argument: false, action: nil, leadingWords: leadingWords)
@@ -97,6 +104,8 @@ enum PhraseHighlights {
         /// a repeat count. `kind` stays nil; every argument shares one style.
         var argument = false
         var skipped = false
+        var outcome: Outcome?
+        var reason: String?
     }
 
     private struct Piece {
@@ -117,7 +126,8 @@ enum PhraseHighlights {
         var takesEvidence = false
         var checksRewindPunctuation = false
         var refusedArgument = false
-        var skipped = false
+        var outcome: Outcome?
+        var reason: String?
         var accepted = false
         // Parser-owned data (value, title or app name): commands inside it are not shown as commands.
         var ownsArgument = false
@@ -432,9 +442,8 @@ enum PhraseHighlights {
             matches.append(candidate)
         }
         matches.sort { $0.start < $1.start }
-        // Ethan, 8 December 2026: all recognised spellings are green. Orange belongs only
-        // to this specific refusal, before a repeat count extends its span. Neither a nested
-        // trigger nor the same words with a different owner may inherit it. — GPT-6.2 Astra
+        // Bind the outcome before a repeat count extends its span. Neither a nested trigger
+        // nor the same words with a different owner may inherit it. — GPT-6.2 Astra; GPT-6.3 Astra
         for mark in accepted where mark.occurrence != nil && !mark.requiresTranslation {
             let range = mark.range
             guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= ranges.count,
@@ -443,12 +452,14 @@ enum PhraseHighlights {
                   mark.occurrence == String(text[ranges[range.lowerBound].lowerBound..<ranges[range.upperBound - 1].upperBound]) else { continue }
             if let index = matches.firstIndex(where: { $0.action == mark.action && $0.start == range.lowerBound
                 && $0.end == range.upperBound && !$0.refusedArgument && $0.triggerEnd > $0.start }) {
-                matches[index].skipped = mark.skipped
+                matches[index].outcome = mark.outcome
+                matches[index].reason = mark.reason
             } else if mark.finalEnd, mark.action == PhraseSlot.sleepPhrase.rawValue,
                       matches.allSatisfy({ $0.end <= range.lowerBound || range.upperBound <= $0.start }) {
                 // The final-only End spelling is deliberately absent from normal phrase search.
                 var end = Span(start: range.lowerBound, end: range.upperBound, kind: .dictionary, triggerEnd: range.upperBound)
-                end.skipped = mark.skipped
+                end.outcome = mark.outcome
+                end.reason = mark.reason
                 matches.insert(end, at: matches.firstIndex { $0.start > range.lowerBound } ?? matches.count)
             }
         }
@@ -461,17 +472,17 @@ enum PhraseHighlights {
             matches[index].end = count.upperBound
         }
         var result: [Run] = [], cursor = visibleStart
-        func emit(through end: String.Index, kind: PhraseMatcher.MatchKind? = nil, argument: Bool = false, skipped: Bool = false) {
+        func emit(through end: String.Index, kind: PhraseMatcher.MatchKind? = nil, argument: Bool = false, outcome: Outcome? = nil, reason: String? = nil) {
             guard cursor < end else { return }
             let part = String(text[cursor..<end])
             if kind == nil, !argument, let last = result.last, last.kind == nil, !last.argument {
                 result[result.count - 1].text += part
-            } else { result.append(Run(text: part, kind: kind, argument: argument, skipped: skipped)) }
+            } else { result.append(Run(text: part, kind: kind, argument: argument, skipped: outcome == .skipped, outcome: outcome, reason: reason)) }
             cursor = end
         }
         for match in matches {
             emit(through: ranges[match.start].lowerBound)
-            if match.triggerEnd > match.start { emit(through: ranges[match.triggerEnd - 1].upperBound, kind: match.kind, skipped: match.skipped) }
+            if match.triggerEnd > match.start { emit(through: ranges[match.triggerEnd - 1].upperBound, kind: match.kind, outcome: match.outcome, reason: match.reason) }
             for piece in match.pieces.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
                 var from = ranges[piece.range.lowerBound].lowerBound
                 // The sign the grammar validated in the gap before the amount belongs to it.

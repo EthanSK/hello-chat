@@ -30,12 +30,14 @@ struct CommandInventory {
         var sentenceTimingKey: String? // Private operation key; never copied into shareable rows.
         var rejectionWords: Rejections? // Private configured text; omitted in shareable rows.
         var rejectionWordsKey: String?
+        var sentenceDetection: SentenceDetection?
         var phrases: [Form] = []
         var targets: [Target] = []
         var conditionalSpellings: [Conditional]?
         var active: Bool { configuredEnabled && recognition == "active" }
     }
     struct Conditional: Encodable { let text, requires: String }
+    struct SentenceDetection: Encodable { let mode: String; let before, after: [String] }
     struct Rejections: Encodable { let before, after: [String] }
     struct Form: Encodable {
         let role: String
@@ -194,6 +196,9 @@ private extension CommandInventory.Row {
         if let grammar { fields["argument"] = grammar }
         if let sentenceTiming { fields["sentenceTiming"] = sentenceTiming }
         if let sentenceTimingEnabled { fields["sentenceTimingEnabled"] = sentenceTimingEnabled }
+        if let rule = sentenceDetection, rule.mode != "off" {
+            fields["sentenceDetection"] = ["mode": rule.mode, "before": rule.before, "after": rule.after] as [String: Any]
+        }
         if let rejectionWords, !rejectionWords.before.isEmpty || !rejectionWords.after.isEmpty {
             fields["rejectionWords"] = ["before": rejectionWords.before, "after": rejectionWords.after]
         }

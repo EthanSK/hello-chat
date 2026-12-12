@@ -365,6 +365,39 @@ import Foundation
         check(beginningContext.sentenceBeginnings.isEmpty, "ASR deleting earlier conversation cannot manufacture a new beginning")
         let backKey = PhraseSlot.backPhrase.rawValue
         var rejects = CommandRejectionWords()
+        func checkContext(_ text: String, gapAt: Int? = nil, gap: Double = 0, expected: Bool) {
+            let words = PhraseMatcher.words(text)
+            let clock = SpeechOccurrenceTimings(spans: spans(text, gapAt: gapAt, gap: gap))
+            let range = (words.count - 2)..<words.count
+            var ending = CommandEnding(words: words, rejectionWords: rejects)
+            ending.sentenceBreaks = CommandEnding.sentenceBreaks(in: clock, words: words)
+            let result = ending.decision(backKey, range: range, valueCountWords: nil, clock: clock, logical: nil, progress: nil, quiet: 0)
+            check(result.allows == expected, "ordered Back context: \(text), gap \(gap), \(result)")
+        }
+        for text in ["You can go back", "you can't go back", "you can’t go back", "if you cannot go back", "you can not go back"] {
+            checkContext(text, expected: false)
+        }
+        for text in ["go back", "can you go back", "kindly go back", "you could go back", "go back go back", "a toucan go back"] {
+            checkContext(text, expected: true)
+        }
+        checkContext("you can go back", gapAt: 1, gap: 0.30, expected: true)
+        checkContext("you can go back", gapAt: 2, gap: 0.30, expected: true)
+        checkContext("you can go back", gapAt: 2, gap: 0.299, expected: false)
+        check(rejects.match(backKey, words: ["you","can","go","back"], range: 2..<4, starts: [2]) == nil, "fresh utterance")
+        check((try? CommandRejectionWords.SentenceRule.parse(" You can, you CAN, you can’t")) == ["you can", "you can't"], "rule normalization")
+        check((try? CommandRejectionWords.SentenceRule.parse("one two three four five six seven eight nine")) == nil, "phrase limit")
+        let demo = CommandRejectionWords(overrides: [backKey: .init(sentence: .init(mode: .on, after: ["to work"]))])
+        let more = ["go", "back", "to"]
+        check(demo.needsFollowingContext(backKey, words: more, end: 2), "ordered tail awaits its last word")
+        check(!demo.needsFollowingContext(backKey, words: more, end: 2, breaks: [2]), "after list cannot connect across measured pause")
+        check(demo.match(backKey, words: more + ["work"], range: 0..<2)?.sentenceMode == .on, "complete ordered tail")
+        let monitor = CommandRejectionWords(overrides: [backKey: .init(sentence: .init(mode: .trial, after: ["to work"]))])
+        check(!monitor.needsFollowingContext(backKey, words: more, end: 2), "trial never adds a wait")
+        let timer = ContinuousClock()
+        let contextElapsed = timer.measure {
+            for _ in 0..<10_000 { _ = rejects.match(backKey, words: ["you","can","go","back"], range: 2..<4) }
+        }
+        print("10,000 local Back context checks: \(contextElapsed)")
         check(rejects.entry(for: backKey).before == ["to"], "Back ships the requested preceding to")
         check((try? CommandRejectionWords.parse(" TO, to\nnot! ")) == ["to", "not"], "individual rejection words normalize punctuation/case and duplicates")
         check((try? CommandRejectionWords.parse("go back")) == nil, "a multiword rejection is not silently split")

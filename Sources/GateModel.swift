@@ -629,7 +629,9 @@ extension GateModel {
         var range: Range<Int>
         var audio: ClosedRange<Double>?
         var protectedResult = false
-        var skipped = false
+        var outcome: PhraseHighlights.Outcome?
+        var skipReason: String?
+        var skipped: Bool { outcome == .skipped }
         var mark: PhraseHighlights.Accepted?
     }
     enum CommandSkipReason: String {
@@ -700,7 +702,7 @@ extension GateModel {
               initial || record.mark != nil else { return }
         defer {
             commandOccurrences[root] = record
-            if record.skipped || record.finalEnd { publishCommandOutcomes() }
+            if record.outcome != nil || record.finalEnd { publishCommandOutcomes() }
         }
         record.mark = nil
         let words = PhraseMatcher.words(commandContext.text)
@@ -727,17 +729,43 @@ extension GateModel {
             if clock.hasMeasuredWords(in: entry.range), let fresh = clock.audioRange(in: entry.range),
                SpeechOccurrenceTimings.overlaps(audio, fresh) { continue }
             commandOccurrences[root]?.mark = nil
-            changed = changed || entry.skipped || entry.finalEnd
+            changed = changed || entry.outcome != nil || entry.finalEnd
         }
         if changed { publishCommandOutcomes() }
     }
     private func publishCommandOutcomes() {
         let marks = commandOccurrenceOrder.compactMap { root -> PhraseHighlights.Accepted? in
-            guard let record = commandOccurrences[root], record.skipped || record.finalEnd else { return nil }
-            return record.mark?.withSkipped(record.skipped)
+            guard let record = commandOccurrences[root], record.outcome != nil || record.finalEnd else { return nil }
+            return record.mark?.withOutcome(record.outcome, reason: record.skipReason)
         }
         let combined = timingPresentationHighlights + marks
-        if combined != commandOutcomeHighlights { commandOutcomeHighlights = combined }
+        if combined != commandOutcomeHighlights {
+            commandOutcomeHighlights = combined
+            snapshotTranscriptResults()
+        }
+    }
+    // Freeze only the exact, revision-checked ranges from the renderer. Run on
+    // result changes, not on every audio callback or scroll. — GPT-6.3 Astra
+    private var transcriptResults: [TranscriptResultRange] = []
+    private func snapshotTranscriptResults() {
+        guard pendingTranscriptBatchID == nil else { return }
+        var results: [TranscriptResultRange] = []
+        if !commandOutcomeHighlights.isEmpty {
+            let runs = PhraseHighlights.runs(in: transcript, phrase: wakePhrase, endPhrase: sleepPhrase,
+                similar: similarPhrases, patterns: phrasePatterns,
+                accepted: customTranscriptHighlights + commandOutcomeHighlights, commandPrefix: transcriptCommandPrefix)
+            var offset = 0
+            for run in runs {
+                let end = offset + run.text.utf16.count
+                if let outcome = run.outcome {
+                    results.append(.init(start: offset, end: end, role: outcome.rawValue))
+                }
+                offset = end
+            }
+        }
+        guard results != transcriptResults else { return }
+        transcriptResults = results
+        if saveTranscripts { archive.updateResults(results, contextID: transcriptBatchID, text: transcript) }
     }
     private func clearCommandOutcomeMarks() {
         timingPresentationHighlights.removeAll()
@@ -835,7 +863,8 @@ extension GateModel {
     private func publishCommandSkip(_ root: UUID, reason: CommandSkipReason, clause: String? = nil) {
         guard let occurrence = commandOccurrences[root], !occurrence.protectedResult,
               !occurrence.skipped else { return }
-        commandOccurrences[root]?.skipped = true
+        commandOccurrences[root]?.outcome = .skipped
+        commandOccurrences[root]?.skipReason = clause ?? reason.clause
         publishCommandOutcomes()
         guard latestCommandID == root || occurrence.ordinal > displayedOrdinal else { return }
         displayedOrdinal = max(displayedOrdinal, occurrence.ordinal)
@@ -932,6 +961,21 @@ extension GateModel {
         defer { customCommandNames[root] = nil }
         let attempt = repetitions.attempt(root: root)
         guard let action = entry?.action ?? attempt?.action, let spoken = entry?.at ?? attempt?.spokenAt else { return }
+        // Use the same terminal receipt as Last Command. A dispatched shortcut
+        // can finish at Sent. Uncertain results never become green. — GPT-6.3 Astra
+        if let record = commandOccurrences[root], !record.skipped, let phase = entry?.phase {
+            let outcome: PhraseHighlights.Outcome?
+            switch phase {
+            case .confirmed: outcome = .confirmed
+            case .submitted: outcome = .sent
+            case .failedBeforeDispatch: outcome = record.protectedResult ? nil : .failed
+            case .attempted, .superseded, .unknown, .fallback: outcome = nil
+            }
+            if let outcome {
+                commandOccurrences[root]?.outcome = outcome
+                publishCommandOutcomes()
+            }
+        }
         let title = commandTitle(action)
         let displayTitle = customCommandNames[root] ?? title
         let result: String
@@ -1584,7 +1628,7 @@ extension GateModel {
     let transcriptHistory = TranscriptHistoryReader(directory: TranscriptArchive.directory)
     var transcriptDocument: TranscriptHistoryDocument? {
         guard !transcript.isEmpty, let transcriptStartedAt else { return nil }
-        return .init(id: transcriptBatchID, startedAt: transcriptStartedAt, text: transcript)
+        return .init(id: transcriptBatchID, startedAt: transcriptStartedAt, text: transcript, results: transcriptResults)
     }
     @Published private(set) var archiveError: String?
     @Published var saveTranscripts = UserDefaults.standard.object(forKey: "saveTranscripts") as? Bool ?? true {
@@ -1828,6 +1872,7 @@ extension GateModel {
     }
     @Published private(set) var commandTiming = CommandTimingSettings(defaults: .standard)
     @Published private(set) var commandRejectionWords = CommandRejectionWords(defaults: .standard)
+    @Published private(set) var sentenceTrials = SentenceTrialHistory()
     private var timingConfigurationGeneration: UInt64 = 0
     private var commandPlayback = CommandPlaybackEvidence()
     private struct PendingTimedCustom {
@@ -1941,13 +1986,20 @@ extension GateModel {
         guard let ending = commandContext.sequence?.ending,
               let match = ending.rejectionMatch(key, range: range) else { return true }
         let claimed = commandContext.claimedByBuiltIn(in: range) || commandContext.claimedByCustom(in: range)
+        if match.sentenceMode == .trial {
+            sentenceTrials.observe(key, match: match, document: transcriptBatchID, range: range,
+                                   audio: commandContext.occurrenceTimings.audioRange(in: range))
+            return true
+        }
         if commandContext.reject(range, key: key), !claimed {
             let id = UUID()
             let title = HomeCommand.all.first(where: { $0.id == key })?.title
                 ?? customCommands?.first(where: { customTimingKey($0) == key })?.name
             registerCommandOccurrence(id, action: key, logical: range, displayName: title)
-            publishCommandSkip(id, reason: .rejectionWord,
-                clause: "“\(match.word)” is a rejection word \(match.side.rawValue) this command")
+            let clause = match.sentenceMode == .on
+                ? "“\(match.word)” came right \(match.side.rawValue) the command"
+                : "“\(match.word)” is a rejection word \(match.side.rawValue) this command"
+            publishCommandSkip(id, reason: .rejectionWord, clause: clause)
         }
         return false
     }
@@ -3163,6 +3215,9 @@ extension GateModel {
         }
         listener.onText = { [weak self] text, timings in self?.heard(text, timings: timings) }
         notificationReplies.currentReadiness = { [weak self] in self?.notificationReplyReadiness(requiresListening: true) ?? .desktopUnavailable }
+        notificationReplies.sentenceTrial = { [weak self] key, match, document, range, audio in
+            self?.sentenceTrials.observe(key, match: match, document: document, range: range, audio: audio)
+        }
         notificationReplies.commandRejectionWords = { [weak self] in self?.commandRejectionWords ?? .init() }
         notificationReplies.commandQuietSeconds = { [weak self] in self?.standaloneWake.quietSeconds ?? 0 }
         notificationReplies.refreshAdmissionReadiness = { [weak self] in
@@ -5624,6 +5679,7 @@ extension GateModel {
         receiptWordEnds = alignedReceipt ? timings.map(\.end) : []
         let transcriptDate = Date()
         if let next = pendingTranscriptBatchID, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            transcriptResults.removeAll()
             transcriptBatchID = next; transcriptStartedAt = transcriptDate; pendingTranscriptBatchID = nil
         }
         if saveTranscripts {
@@ -5631,7 +5687,9 @@ extension GateModel {
                            at: transcriptDate, contextID: transcriptBatchID, startedAt: transcriptStartedAt)
         }
         if changed {
+            let revised = !transcriptResults.isEmpty && !text.hasPrefix(transcript)
             transcript = text
+            if revised { snapshotTranscriptResults() }
         }
         // The same words remain visible/archived under the existing preference, but reply content cannot execute ambient commands. — GPT-6.1 Sol
         guard !notificationReplies.interceptsSpeech else { return }
@@ -5717,6 +5775,7 @@ extension GateModel {
             utteranceEnded: commandContext.finalized)
         commandContext.sequence = commandSequence
         let fullClock = commandContext.occurrenceTimings
+        let sentenceBreaks = CommandEnding.sentenceBreaks(in: fullClock, words: words)
         showChatDetector.update(text, at: Diagnostics.now, patterns: showChatPrefixes, timings: timings) { range in
             // A pause in “Open app Show Chat” may make the name sound like a new command.
             // Ask the app parser about that occurrence without consuming or dispatching it.
@@ -5755,7 +5814,7 @@ extension GateModel {
             else { return nil }
             if !commandContext.finalized {
                 if commandRejectionWords.needsFollowingContext(key, words: words, end: range.upperBound,
-                    starts: commandContext.sentenceBeginnings) { return nil }
+                    starts: commandContext.sentenceBeginnings, breaks: sentenceBreaks) { return nil }
                 if customScriptPhrases?.awaitsLongerOccurrence(occurrence, in: words, fits: {
                     PhraseMatcher.closeInTime(start: $0.lowerBound, end: $0.upperBound, tokens: words, timings: timings)
                 }) == true { return nil }
@@ -5785,6 +5844,7 @@ extension GateModel {
         candidates.append(contentsOf: bareInputRanges)
         var ending = commandSequence.ending
         ending.utteranceStarts = commandContext.sentenceBeginnings
+        ending.sentenceBreaks = sentenceBreaks
         ending.finalized = commandContext.finalized
         // The running recognizer's own decoded progress can measure a final command's
         // trailing speech gap; room noise no longer holds it past its deadline. — Claude Opus 5.5

@@ -65,6 +65,10 @@ final class AgentControlIntegrationTests: XCTestCase {
     }
     @MainActor func testRejectionWordsUseOneRevisionGuardedStoreAndPrivateInventory() async throws {
         try requireIsolatedHome()
+        let sentenceKey = CommandRejectionWords.sentencePreferenceKey
+        let previous = UserDefaults.standard.object(forKey: sentenceKey)
+        defer { UserDefaults.standard.set(previous, forKey: sentenceKey) }
+        UserDefaults.standard.removeObject(forKey: sentenceKey)
         let old = UserDefaults.standard.object(forKey: CommandRejectionWords.preferenceKey)
         defer { UserDefaults.standard.set(old, forKey: CommandRejectionWords.preferenceKey) }
         UserDefaults.standard.removeObject(forKey: CommandRejectionWords.preferenceKey)
@@ -80,7 +84,7 @@ final class AgentControlIntegrationTests: XCTestCase {
         XCTAssertEqual(model.commandRejectionWords.entry(for: key).before, ["to"])
         let saved = try await perform("settings.commandRejectionWords", ["command": key, "before": "TO, not", "after": "example", "revision": revision])
         XCTAssertEqual(saved.state, .confirmed)
-        XCTAssertEqual(model.commandRejectionWords.entry(for: key), .init(before: ["to", "not"], after: ["example"]))
+        XCTAssertEqual(model.commandRejectionWords.entry(for: key), .init(before: ["to", "not"], after: ["example"], sentence: CommandRejectionWords.defaults[key]!.sentence))
         do { _ = try await perform("settings.commandRejectionWords", ["command": key, "before": "", "after": "", "revision": revision]); XCTFail("Stale words overwrote the current choice") }
         catch HControlFailure.conflict {}
         let next = try XCTUnwrap((saved.result as? [String: Any])?["revision"] as? String)
@@ -98,7 +102,23 @@ final class AgentControlIntegrationTests: XCTestCase {
         XCTAssertTrue(publicRows.allSatisfy { $0["rejectionWords"] == nil && $0["rejectionWordsKey"] == nil })
         let clear = try await perform("settings.commandRejectionWords", ["command": key, "before": "", "after": "", "revision": next])
         XCTAssertEqual(clear.state, .confirmed)
-        XCTAssertTrue(CommandRejectionWords(defaults: .standard).entry(for: key).isEmpty)
+        let cleared = CommandRejectionWords(defaults: .standard).entry(for: key)
+        XCTAssertTrue(cleared.before.isEmpty && cleared.after.isEmpty)
+        XCTAssertEqual(cleared.sentence.mode, .on)
+        XCTAssertTrue(publicRows.allSatisfy { $0["sentenceDetection"] == nil })
+        XCTAssertEqual(row.sentenceDetection?.mode, "on")
+        let current = try XCTUnwrap((clear.result as? [String: Any])?["revision"] as? String)
+        var args = ["command": key, "mode": "trial", "before": "You CAN, you can", "after": "to school", "revision": next]
+        do { _ = try await perform("settings.commandSentenceDetection", args); XCTFail("Stale edit") }
+        catch HControlFailure.conflict {}
+        args["revision"] = current
+        let trial = try await perform("settings.commandSentenceDetection", args)
+        XCTAssertEqual(trial.state, .confirmed)
+        let restored = CommandRejectionWords(defaults: .standard).entry(for: key)
+        XCTAssertEqual(restored.sentence, .init(mode: .trial, before: ["you can"], after: ["to school"]))
+        XCTAssertTrue(restored.before.isEmpty)
+        let history = try await perform("commands.sentenceTrials")
+        XCTAssertEqual(history.state, .confirmed)
         await model.notificationReplies.shutdown()
     }
     @MainActor func testWordHintsClearAndFollowEditsOnlyWhenEnabled() async throws {
@@ -644,7 +664,9 @@ extension AgentControlIntegrationTests {
         let catalog = try await read([:], "capabilities")
         let operations = try XCTUnwrap(catalog["operations"] as? [String: Object])
         XCTAssertEqual(operations["commands.list"]?["kind"] as? String, "read")
-        XCTAssertEqual(operations.count, 123) // Includes the word hints setting.
+        XCTAssertEqual(operations.count, 125)
+        XCTAssertEqual(operations["settings.commandSentenceDetection"]?["kind"] as? String, "settings")
+        XCTAssertEqual(operations["commands.sentenceTrials"]?["kind"] as? String, "read")
         XCTAssertEqual(operations["video.playback"]?["kind"] as? String, "read")
         XCTAssertEqual(operations["settings.commandTiming"]?["kind"] as? String, "settings")
         XCTAssertEqual(operations["settings.wordHintsEnabled"]?["kind"] as? String, "settings")

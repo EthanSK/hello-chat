@@ -3,10 +3,24 @@
 import Foundation
 import Darwin
 
+// Preserve actual outcomes across paging and restarts. Offsets are local to
+// this exact document, with no phrase, script or new transcript copy. — GPT-6.3 Astra
+struct TranscriptResultRange: Equatable, Codable, Sendable {
+    let start: Int
+    let end: Int
+    let role: String
+    func clipped(to range: Range<Int>) -> NSRange? {
+        let lower = max(range.lowerBound, start), upper = min(range.upperBound, end)
+        guard start >= 0, lower < upper else { return nil }
+        return NSRange(location: lower - range.lowerBound, length: upper - lower)
+    }
+}
+
 struct TranscriptHistoryDocument: Equatable, Sendable {
     let id: UUID
     let startedAt: Date
     let text: String
+    var results: [TranscriptResultRange] = []
 }
 
 struct TranscriptHistoryPosition: Equatable, Sendable {
@@ -23,6 +37,7 @@ struct TranscriptHistoryPiece: Equatable, Sendable {
     let start: Int
     let end: Int
     let text: String
+    var results: [TranscriptResultRange] = []
     var before: TranscriptHistoryPosition { .init(day: day, startedAt: startedAt, documentID: documentID, utf16Offset: start) }
     var after: TranscriptHistoryPosition { .init(day: day, startedAt: startedAt, documentID: documentID, utf16Offset: end) }
 }
@@ -38,7 +53,7 @@ struct TranscriptHistoryPage: Sendable {
 actor TranscriptHistoryReader {
     enum Direction: Sendable { case older, newer }
     private struct Header: Decodable { let id: UUID; let startedAt: Date }
-    private struct TextDocument: Decodable { let id: UUID; let startedAt: Date; let text: String }
+    private struct TextDocument: Decodable { let id: UUID; let startedAt: Date; let text: String; let results: [TranscriptResultRange]? }
     private struct File: Equatable { let url: URL; let modified: Date?; let size: Int? }
     private struct Cached { let file: File; let header: Header }
     private struct Indexed { let file: File?; let header: Header; let liveText: String? }
@@ -107,12 +122,14 @@ actor TranscriptHistoryReader {
                     if direction == .older ? !older : older { continue }
                 }
                 let content: String
-                if let text = record.liveText { content = text }
+                let results: [TranscriptResultRange]
+                if let text = record.liveText { content = text; results = live?.results ?? [] }
                 else {
                     guard let file = record.file, let data = try? read(file.url),
                           let value = try? decoder.decode(TextDocument.self, from: data),
                           value.id == record.header.id, value.startedAt == record.header.startedAt else { unreadable += 1; continue }
                     content = value.text
+                    results = value.results ?? []
                 }
                 let text = content as NSString, length = text.length
                 let boundary: Int
@@ -124,7 +141,8 @@ actor TranscriptHistoryReader {
                 // Never cut an emoji/surrogate or combined character across pages. — GPT-6.1 Sol
                 let range = text.rangeOfComposedCharacterSequences(for: raw)
                 let piece = TranscriptHistoryPiece(documentID: record.header.id, startedAt: record.header.startedAt,
-                    day: day, start: range.location, end: NSMaxRange(range), text: text.substring(with: range))
+                    day: day, start: range.location, end: NSMaxRange(range), text: text.substring(with: range),
+                    results: results.filter { $0.start >= 0 && $0.end <= length && $0.end > range.location && $0.start < NSMaxRange(range) })
                 collected.append(piece); budget -= range.length
                 let inside = direction == .older ? piece.start > 0 : piece.end < length
                 if inside || budget <= 0 {
@@ -178,6 +196,7 @@ struct TranscriptHistoryWindow {
         let start: Int
         var end: Int
         var text: String
+        var results: [TranscriptResultRange]
         var displayRange: NSRange
     }
     private(set) var pieces: [TranscriptHistoryPiece] = []
@@ -190,11 +209,12 @@ struct TranscriptHistoryWindow {
         for piece in pieces {
             if let last = result.last, last.documentID == piece.documentID, last.end == piece.start {
                 result[result.count - 1].text += piece.text; result[result.count - 1].end = piece.end
+                result[result.count - 1].results += piece.results.filter { $0.start >= piece.start }
                 result[result.count - 1].displayRange.length += piece.text.utf16.count
             } else {
                 if !result.isEmpty { position += 1 }
                 result.append(.init(documentID: piece.documentID, start: piece.start, end: piece.end,
-                    text: piece.text, displayRange: NSRange(location: position, length: piece.text.utf16.count)))
+                    text: piece.text, results: piece.results, displayRange: NSRange(location: position, length: piece.text.utf16.count)))
             }
             position += piece.text.utf16.count
         }
@@ -221,6 +241,16 @@ struct TranscriptHistoryWindow {
         else { pieces.append(contentsOf: additions); hasNewer = page.hasMore }
         trim(from: direction == .older ? .newer : .older, protecting: positions)
     }
+    // A colour change alone must never move a reader to the bottom. — GPT-6.3 Astra
+    mutating func updateResults(for live: TranscriptHistoryDocument) {
+        let text = live.text as NSString
+        for index in pieces.indices where pieces[index].documentID == live.id {
+            let piece = pieces[index]
+            guard piece.end <= text.length, piece.start >= 0, piece.start <= piece.end,
+                  text.substring(with: NSRange(location: piece.start, length: piece.end - piece.start)) == piece.text else { continue }
+            pieces[index].results = live.results.filter { $0.start < piece.end && $0.end > piece.start }
+        }
+    }
     mutating func updateLive(_ live: TranscriptHistoryDocument, protecting positions: [TranscriptHistoryPosition] = []) {
         guard !live.text.isEmpty else { return }
         pieces.removeAll { $0.documentID == live.id }
@@ -233,7 +263,7 @@ struct TranscriptHistoryWindow {
         // Found and fixed by GPT-6.1 Sol, 2 December 2026.
         if start > 0 { pieces.removeAll() }
         pieces.append(.init(documentID: live.id, startedAt: live.startedAt, day: TranscriptHistoryReader.day(live.startedAt),
-            start: start, end: end, text: text.substring(from: start)))
+            start: start, end: end, text: text.substring(from: start), results: live.results))
         hasNewer = false
         if start > 0 { hasOlder = true }
         trim(from: .older, protecting: positions)

@@ -79,6 +79,7 @@ import Foundation
     // This port cannot authorize reply capture, submission, or Voice control. — GPT-6.1 Sol; GPT-6.3 Astra
     var currentDismissalReadiness: (() -> Readiness)?
     var commandForms: () -> NotificationReplyCore.Commands = { .init() }
+    var sentenceTrial: ((String, CommandRejectionWords.Match, UUID, Range<Int>, ClosedRange<Double>) -> Void)?
     var commandRejectionWords: () -> CommandRejectionWords = { .init() }
     var commandQuietSeconds: () -> Double = { 0 }
     var resetRecognition: (() -> Void)?
@@ -554,19 +555,33 @@ import Foundation
         guard !session.rejectedControls.contains(where: {
             $0.control == candidate.control && $0.clock == clock && SpeechOccurrenceTimings.overlaps($0.audio, audio)
         }) else { return .reject }
-        if settings.match(key, words: words, range: range, starts: candidate.utteranceStarts) != nil {
-            session.rejectedControls.append(.init(control: candidate.control, clock: clock, audio: audio))
-            if session.rejectedControls.count > 64 { session.rejectedControls.removeFirst() }
-            return .reject
+        let rule = settings.entry(for: key)
+        var breaks = Set<Int>()
+        if rule.sentence.isActive {
+            for index in words.indices.dropFirst() {
+                let left = candidate.words[index - 1], right = candidate.words[index]
+                if left.nativeClock != nil, left.nativeClock == right.nativeClock,
+                   let end = left.nativeEnd, let start = right.nativeStart, end.isFinite, start.isFinite,
+                   start - end + 1e-9 >= CommandEnding.threshold { breaks.insert(index) }
+            }
         }
-        if !settings.entry(for: key).after.isEmpty,
+        if let match = settings.match(key, words: words, range: range, starts: candidate.utteranceStarts, breaks: breaks) {
+            if match.sentenceMode == .trial {
+                sentenceTrial?(key, match, clock, range, audio)
+            } else {
+                session.rejectedControls.append(.init(control: candidate.control, clock: clock, audio: audio))
+                if session.rejectedControls.count > 64 { session.rejectedControls.removeFirst() }
+                return .reject
+            }
+        }
+        if !rule.after.isEmpty || (rule.sentence.mode == .on && !rule.sentence.after.isEmpty),
            now > span[span.count - 1].end + candidate.commandSeconds { return .reject }
-        if settings.needsFollowingContext(key, words: words, end: range.upperBound, starts: candidate.utteranceStarts), !candidate.finalized {
+        if settings.needsFollowingContext(key, words: words, end: range.upperBound, starts: candidate.utteranceStarts, breaks: breaks), !candidate.finalized {
             // Native command flushing proves stable words, not silence. Reuse actual
             // decoded progress and the existing PCM quiet counter; no new listener/timer.
             let quiet = commandQuietSeconds()
             guard let progress = candidate.processedThrough, progress.isFinite, quiet.isFinite,
-                  progress - span[span.count - 1].end + 1e-9 >= CommandEnding.threshold,
+                  progress - (candidate.words.last?.end ?? .infinity) + 1e-9 >= CommandEnding.threshold,
                   quiet + 1e-9 >= CommandEnding.threshold else { return .pending }
         }
         if candidate.control == .openChat { session.navigationInput = physicalInputCounters() }

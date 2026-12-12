@@ -48,24 +48,75 @@ struct CommandRejectionWords: Equatable {
     struct Entry: Equatable, Codable {
         var before: [String] = []
         var after: [String] = []
-        var isEmpty: Bool { before.isEmpty && after.isEmpty }
+        var sentence = SentenceRule()
+        var isEmpty: Bool { before.isEmpty && after.isEmpty && !sentence.isActive }
+    }
+
+    // Ethan's “best effort sentence detection” only recognises an ordered fragment
+    // beside this command. Unknown phrasing is welcome. The original single-word
+    // exclusions and speech timing stay independent, even in Trial. — GPT-6.3 Astra
+    struct SentenceRule: Codable, Equatable {
+        enum Mode: String, Codable, CaseIterable { case off, trial, on }
+        var mode: Mode = .off
+        var before: [String] = []
+        var after: [String] = []
+        var isActive: Bool { mode != .off && (!before.isEmpty || !after.isEmpty) }
+        var fields: [String: Any] { ["mode": mode.rawValue, "before": before, "after": after] }
+
+        static func parse(_ text: String) throws -> [String] {
+            guard text.utf8.count <= 4096 else { throw Failure.invalidPhrases }
+            var result: [String] = []
+            for item in text.components(separatedBy: CharacterSet(charactersIn: ",\n\r")) {
+                let words = item.split(whereSeparator: \.isWhitespace)
+                guard !words.isEmpty else { continue }
+                guard words.count <= 8 else { throw Failure.invalidPhrases }
+                let phrase = try words.map { word -> String in
+                    guard let normalized = try? CommandRejectionWords.parse(String(word)).first else {
+                        throw Failure.invalidPhrases
+                    }
+                    return normalized
+                }.joined(separator: " ")
+                guard phrase.utf8.count <= 120 else { throw Failure.invalidPhrases }
+                if !result.contains(phrase) { result.append(phrase) }
+                guard result.count <= 32 else { throw Failure.invalidPhrases }
+            }
+            return result
+        }
+        var valid: Bool {
+            (try? Self.parse(before.joined(separator: ","))) == before &&
+            (try? Self.parse(after.joined(separator: ","))) == after
+        }
     }
     enum Side: String { case before, after }
-    struct Match: Equatable { let side: Side; let word: String }
+    struct Match: Equatable {
+        let side: Side
+        let word: String
+        var sentenceMode: SentenceRule.Mode?
+    }
     static let preferenceKey = "commandRejectionWords"
-    static let defaults: [String: Entry] = ["backPhrase": Entry(before: ["to"])]
+    static let sentencePreferenceKey = "commandSentenceRules"
+    static let defaults: [String: Entry] = [PhraseSlot.backPhrase.rawValue: Entry(before: ["to"],
+        sentence: .init(mode: .on, before: ["you can", "you can't", "you cannot", "you can not"]))]
     private(set) var overrides: [String: Entry]
     let loadValid: Bool
     init(overrides: [String: Entry] = [:]) { self.overrides = overrides; loadValid = true }
     init(defaults: UserDefaults) {
-        guard let saved = defaults.object(forKey: Self.preferenceKey) else {
-            overrides = [:]; loadValid = true; return
-        }
+        let saved = defaults.object(forKey: Self.preferenceKey) ?? [String: [String: [String]]]()
         guard let raw = saved as? [String: [String: [String]]], raw.values.allSatisfy({ Set($0.keys) == ["before", "after"] }) else {
             overrides = [:]; loadValid = false; return
         }
-        let decoded = raw.mapValues { Entry(before: $0["before"]!, after: $0["after"]!) }
+        var decoded: [String: Entry] = [:]
+        for (key, words) in raw {
+            decoded[key] = Entry(before: words["before"]!, after: words["after"]!,
+                                 sentence: Self.defaults[key]?.sentence ?? .init())
+        }
         guard decoded.values.allSatisfy(Self.valid) else { overrides = [:]; loadValid = false; return }
+        // Preserve the original preference shape and explicit empty lists across upgrades.
+        if let value = defaults.object(forKey: Self.sentencePreferenceKey) {
+            guard let data = value as? Data, let rules = try? JSONDecoder().decode([String: SentenceRule].self, from: data),
+                  rules.values.allSatisfy(\.valid) else { overrides = decoded; loadValid = false; return }
+            for (key, rule) in rules { decoded[key, default: Self.defaults[key] ?? Entry()].sentence = rule }
+        }
         overrides = decoded; loadValid = true
     }
     func entry(for command: String) -> Entry { overrides[command] ?? Self.defaults[command] ?? Entry() }
@@ -75,15 +126,21 @@ struct CommandRejectionWords: Equatable {
         return true
     }
     func save(to defaults: UserDefaults) {
-        guard loadValid else { return }
+        guard loadValid, let rules = try? JSONEncoder().encode(overrides.mapValues(\.sentence)) else { return }
+        defaults.set(rules, forKey: Self.sentencePreferenceKey)
         defaults.set(overrides.mapValues { ["before": $0.before, "after": $0.after] }, forKey: Self.preferenceKey)
     }
     enum Failure: LocalizedError {
-        case invalid
-        var errorDescription: String? { "Use up to 32 single words, separated by commas. Each can have up to 64 characters." }
+        case invalid, invalidPhrases
+        var errorDescription: String? {
+            switch self {
+            case .invalid: return "Use up to 32 single words, separated by commas. Each can have up to 64 characters."
+            case .invalidPhrases: return "Use up to 32 short phrases separated by commas. Each can have up to 8 words."
+            }
+        }
     }
     private static func valid(_ entry: Entry) -> Bool {
-        (try? parse(entry.before.joined(separator: ","))) == entry.before
+        entry.sentence.valid && (try? parse(entry.before.joined(separator: ","))) == entry.before
             && (try? parse(entry.after.joined(separator: ","))) == entry.after
     }
     static func parse(_ text: String) throws -> [String] {
@@ -103,16 +160,26 @@ struct CommandRejectionWords: Equatable {
         }
         return result
     }
-    func match(_ key: String, words: [String], range: Range<Int>, starts: Set<Int> = []) -> Match? {
+    func match(_ key: String, words: [String], range: Range<Int>, starts: Set<Int> = [],
+               breaks: Set<Int> = []) -> Match? {
         guard range.lowerBound >= 0, !range.isEmpty, range.upperBound <= words.count else { return nil }
         let entry = entry(for: key)
-        for word in entry.before {
+        if let match = adjacent(entry.before, entry.after, words: words, range: range, starts: starts) { return match }
+        let rule = entry.sentence
+        guard rule.isActive, var match = adjacent(rule.before, rule.after, words: words, range: range,
+                                                   starts: starts.union(breaks)) else { return nil }
+        match.sentenceMode = rule.mode
+        return match
+    }
+    private func adjacent(_ before: [String], _ after: [String], words: [String], range: Range<Int>,
+                          starts: Set<Int>) -> Match? {
+        for word in before {
             let tokens = PhraseMatcher.words(word), lower = range.lowerBound - tokens.count
             if lower >= 0, !tokens.isEmpty,
                !(lower + 1...range.lowerBound).contains(where: starts.contains),
                Array(words[lower..<range.lowerBound]) == tokens { return .init(side: .before, word: word) }
         }
-        for word in entry.after {
+        for word in after {
             let tokens = PhraseMatcher.words(word), upper = range.upperBound + tokens.count
             if upper <= words.count, !tokens.isEmpty,
                !(range.upperBound..<upper).contains(where: starts.contains),
@@ -121,14 +188,43 @@ struct CommandRejectionWords: Equatable {
         return nil
     }
     // A recognizer may have only the first token of a contraction so far.
-    func needsFollowingContext(_ key: String, words: [String], end: Int, starts: Set<Int> = []) -> Bool {
+    func needsFollowingContext(_ key: String, words: [String], end: Int, starts: Set<Int> = [],
+                               breaks: Set<Int> = []) -> Bool {
         guard end >= 0, end <= words.count else { return true }
-        let following = Array(words.dropFirst(end))
-        return entry(for: key).after.contains { word in
+        let entry = entry(for: key)
+        let following = words.dropFirst(end)
+        func unfinished(_ word: String) -> Bool {
             let tokens = PhraseMatcher.words(word)
             return following.count < tokens.count && tokens.starts(with: following)
-                && !(end..<words.count).contains(where: starts.contains)
         }
+        guard !(end..<words.count).contains(where: starts.contains) else { return false }
+        if entry.after.contains(where: unfinished) { return true }
+        return entry.sentence.mode == .on && !entry.sentence.after.isEmpty &&
+            !(end..<words.count).contains(where: breaks.contains) && entry.sentence.after.contains(where: unfinished)
     }
 
+}
+
+// Keep Ethan's “trial mode” separate from dispatch claims. Record the matching
+// rule and position in memory only. Never retain audio or surrounding speech. — GPT-6.3 Astra
+struct SentenceTrialHistory {
+    struct Observation {
+        let key: String
+        let match: CommandRejectionWords.Match
+        let document: UUID
+        let range: Range<Int>
+        let audio: ClosedRange<Double>?
+        let date: Date
+    }
+    private(set) var recent: [Observation] = []
+    mutating func observe(_ key: String, match: CommandRejectionWords.Match, document: UUID,
+                          range: Range<Int>, audio: ClosedRange<Double>?) {
+        guard match.sentenceMode == .trial, !recent.contains(where: { previous in
+            guard previous.key == key, previous.document == document else { return false }
+            if let old = previous.audio, let audio { return SpeechOccurrenceTimings.overlaps(old, audio) }
+            return previous.range == range
+        }) else { return }
+        recent.append(.init(key: key, match: match, document: document, range: range, audio: audio, date: Date()))
+        if recent.count > 64 { recent.removeFirst() }
+    }
 }

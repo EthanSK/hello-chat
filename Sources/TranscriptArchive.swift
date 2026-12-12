@@ -22,6 +22,7 @@ final class TranscriptArchive: @unchecked Sendable {
         var source = "Local microphone recognition; speaker identity is unknown; may include background speech"
         var text: String
         var phrases: [Phrase]
+        var results: [TranscriptResultRange]?
     }
     private let root: URL
     private let queue = DispatchQueue(label: "com.ethansk.HeyChat.transcripts", qos: .utility)
@@ -68,12 +69,25 @@ final class TranscriptArchive: @unchecked Sendable {
                     last.lastUpdatedAt = date; value.phrases[value.phrases.count - 1] = last
                 }
             } else { value.phrases = [Phrase(firstHeardAt: date, lastUpdatedAt: date, text: text, wordOffset: 0)] }
+            if let results = value.results, !text.hasPrefix(value.text) {
+                let prefix = zip(value.text.utf16, text.utf16).prefix { $0 == $1 }.count
+                value.results = results.filter { $0.end <= prefix }
+            }
             value.text = text; value.updatedAt = date; document = value
             // Throttle, not debounce: continuous speech must reach disk too.
             if pending == nil {
                 let item = DispatchWorkItem { [weak self] in self?.pending = nil; self?.save() }
                 pending = item; queue.asyncAfter(deadline: .now() + 1, execute: item)
             }
+        }
+    }
+    // A status can arrive after the text has already been saved. Keep the
+    // same queue and atomic writer. A newer context never inherits it. — GPT-6.3 Astra
+    func updateResults(_ results: [TranscriptResultRange], contextID: UUID, text: String) {
+        queue.async { [self] in
+            guard document?.id == contextID, document?.text == text, document?.results != results else { return }
+            document?.results = results
+            if pending == nil { save() }
         }
     }
     func boundary(at date: Date = Date()) {

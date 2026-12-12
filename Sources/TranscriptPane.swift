@@ -236,7 +236,14 @@ private struct NativeTranscript: NSViewRepresentable {
                            scale nextScale: Double, enabled nextEnabled: Bool, refreshLayout: Bool = false) {
             let styleChanged = configuration != next || scale != nextScale || enabled != nextEnabled || refreshLayout
             configuration = next; scale = nextScale; enabled = nextEnabled
-            let changed = currentLive != live
+            let changed = currentLive?.id != live?.id || currentLive?.text != live?.text ||
+                currentLive?.startedAt != live?.startedAt
+            let resultsChanged = currentLive?.results != live?.results
+            if !changed, resultsChanged, let live {
+                reading.updateResults(for: live)
+                newestWhileReading?.updateResults(for: live)
+                if displayedLive?.id == live.id && displayedLive?.text == live.text { displayedLive = live }
+            }
             currentLive = live
             if let live { latestLive = live }
             if refreshLayout, (live == nil || !changed), checkScrollbackReturn() { return }
@@ -268,7 +275,7 @@ private struct NativeTranscript: NSViewRepresentable {
                     }
                     if !followsLatest, styleChanged { applyHistory(anchor: readingAnchor(), following: false) }
                 }
-            } else if styleChanged { applyHistory(anchor: readingAnchor(), following: followsLatest) }
+            } else if styleChanged || resultsChanged { applyHistory(anchor: readingAnchor(), following: followsLatest) }
             if refreshLayout, reading.pieces.isEmpty, reading.hasOlder { loadHistory(.older) }
         }
         /// Pause only native rendering and page/timer work. Lightweight bounded history still
@@ -476,7 +483,20 @@ private struct NativeTranscript: NSViewRepresentable {
                     config.accepted = []
                     config.commandPrefix = ""
                 }
-                value.append(render([segment.text], style, config))
+                let rendered = render([segment.text], style, config)
+                // A saved result belongs to one document and the exact UTF-16 interval.
+                // Never assign it to the same words in another recording. — GPT-6.3 Astra
+                if !segment.results.isEmpty && (segment.documentID != currentLive?.id || segment.start != 0 || config.accepted.isEmpty) {
+                    let restored = NSMutableAttributedString(attributedString: rendered)
+                    let font = NSFont.systemFont(ofSize: 13 * (scale ?? 1))
+                    for mark in segment.results {
+                        guard let role = TranscriptHighlightStyle.Role(rawValue: mark.role),
+                              let range = mark.clipped(to: segment.start..<segment.end),
+                              NSMaxRange(range) <= restored.length else { continue }
+                        restored.addAttributes(role.attributes(font: font), range: range)
+                    }
+                    value.append(restored)
+                } else { value.append(rendered) }
             }
             if segments.isEmpty { value.append(render([], cache, configuration)) }
             let retained = Set(segments.map(\.documentID)); historyStyles = historyStyles.filter { retained.contains($0.key) }

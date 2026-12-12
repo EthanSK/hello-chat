@@ -37,6 +37,18 @@ import XCTest
         XCTAssertNil(preferences.object(forKey: FeedbackSounds.preferenceKey(try command.soundIdentity.preferenceControl())), "Opening the editor cannot migrate the old per-name preference")
     }
 
+    func testSentenceSettingsAndTranscriptLegendRenderWithoutActions() async throws {
+        _ = try isolatedHome()
+        let key = PhraseSlot.backPhrase.rawValue
+        let entry = CommandRejectionWords().entry(for: key)
+        var history = SentenceTrialHistory()
+        history.observe(key, match: .init(side: .before, word: "you can", sentenceMode: .trial),
+                        document: UUID(), range: 2..<4, audio: nil)
+        try await capture(TranscriptLegend(trials: history.recent), name: "sentence-legend", width: 360, height: 300)
+        try await capture(CommandRejectionWordsEditor(entry: .constant(entry)).padding().frame(width: 440, height: 290),
+                          name: "sentence-back", width: 440, height: 280)
+    }
+
     func testUnsupportedModelCannotBeSelectedOrMistakenForADownload() async throws {
         _ = try isolatedHome()
         let previous = UserDefaults.standard.object(forKey: "speechModel")
