@@ -4,7 +4,7 @@ import Foundation
 @main enum CommandAvailabilityTests {
     static func main() {
         let commands = HomeCommand.all
-        precondition(commands.count == 32) // Agent Flow joins the directional Chat rows and Set zoom; personal window scripts have no built-in row.
+        precondition(commands.count == 30) // Agent Flow joins the directional Chat rows and Set zoom; personal window scripts have no built-in row.
         precondition(HomeCommand.containing(.agentFlowPhrase)?.id == PhraseSlot.agentFlowPhrase.rawValue)
         precondition(HomeCommand.containing(.agentFlowPhrase)?.slots == [.agentFlowPhrase])
         precondition(Set(commands.map(\.id)).count == commands.count)
@@ -19,7 +19,7 @@ import Foundation
         // Show Voice belongs to the Voice group while also controlling the desktop;
         // controlsDesktop is not a Home section classifier. — GPT-6.1 Sol
         precondition(commands[..<audio].flatMap(\.slots) == PhraseSlot.homeVoiceSlots + PhraseSlot.videoSlots + PhraseSlot.musicSlots)
-        precondition(commands.suffix(2).map(\.id) == [PhraseSlot.callDotPhrase.rawValue, PhraseSlot.hangUpDotPhrase.rawValue])
+        precondition(["callDotPhrase", "hangUpDotPhrase"].allSatisfy { PhraseSlot(rawValue: $0) == nil })
         precondition(HomeCommand.containing(.openAppPhrase) == HomeCommand.containing(.switchAppPhrase))
         precondition(HomeCommand.containing(.rewindFivePhrase) == HomeCommand.containing(.rewindVideoPhrase))
         precondition(HomeCommand.containing(.rewindTenPhrase) == HomeCommand.containing(.rewindVideoPhrase))

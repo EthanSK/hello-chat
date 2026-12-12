@@ -110,7 +110,6 @@ private final class FeedbackPlaybackGeneration: @unchecked Sendable {
         case speakerOutput = "SpeakerOutput"
         case outputVolume = "OutputVolume", youtubeVolume = "YouTubeVolume"
         case nextTrack = "NextTrack", back = "Back", forward = "Forward"
-        case callDot = "CallDot", hangUpDot = "HangUpDot"
         case codexWidthHalf = "CodexWidthHalf", codexWide = "CodexWide"
         case switchApp = "SwitchApp", openApp = "OpenApp", zoomIn = "ZoomIn", zoomOut = "ZoomOut", showVoice = "ShowVoice", showTranscription = "ShowTranscription"
         case showChat = "ShowChat"
@@ -461,8 +460,6 @@ extension PhraseSlot {
         case .nextTrackPhrase: return .nextTrack
         case .backPhrase: return .back
         case .forwardPhrase: return .forward
-        case .callDotPhrase: return .callDot
-        case .hangUpDotPhrase: return .hangUpDot
         case .switchAppPhrase: return .switchApp
         case .openAppPhrase: return .openApp
         case .zoomInPhrase: return .zoomIn

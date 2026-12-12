@@ -816,7 +816,7 @@ import XCTest
             ("Shut up", "silenceSpeakers"), ("Silence Voice", "silenceSpeakers"),
             ("Speak again", "unsilenceSpeakers"), ("Unsilence Voice", "unsilenceSpeakers"),
             ("Switch audio computer", "speakerOutput"), ("Switch input Scarlett", "switchInputPhrase"),
-            ("Switch app Fixture", "app"), ("Call Dot", "callDotPhrase"), ("Hang up", "hangUpDotPhrase"),
+            ("Switch app Fixture", "app"),
             ("Rewind video five seconds", "rewindFivePhrase"), ("Rewind video ten seconds", "rewindTenPhrase"),
             ("Rewind video seven seconds", "rewindVideoPhrase"),
             ("Zoom in", "zoomInPhrase"), ("Zoom out", "zoomOutPhrase"),

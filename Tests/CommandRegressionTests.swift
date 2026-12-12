@@ -97,7 +97,7 @@ enum RegressionSpeech {
     }
 }
 
-// Generic two-command detector, standing in for history, Dot and zoom's own enums.
+// Generic two-command detector, standing in for history and zoom's own enums.
 enum RegressionPair: CaseIterable, Hashable { case first, second }
 
 struct RegressionOwners {
@@ -121,7 +121,7 @@ struct RegressionPipeline {
     // OI-187: every spoken Voice audio owner, including the combined Mute Chat / Unmute Chat.
     var audio = Dictionary(uniqueKeysWithValues: VoiceAudioPhrase.allCases.map { ($0, StandaloneWake()) })
     var video = VideoPhraseDetectors()
-    var history = CommandPhraseDetectors<RegressionPair>(), dot = CommandPhraseDetectors<RegressionPair>(), zoom = CommandPhraseDetectors<RegressionPair>()
+    var history = CommandPhraseDetectors<RegressionPair>(), zoom = CommandPhraseDetectors<RegressionPair>()
     var credits: [Double] = []
     init(owners: RegressionOwners) { self.owners = owners }
 
@@ -131,7 +131,7 @@ struct RegressionPipeline {
         showVoice.audio(level: level, seconds: seconds, at: time); transcription.audio(level: level, seconds: seconds, at: time)
         for action in VoiceAudioPhrase.allCases { audio[action, default: StandaloneWake()].audio(level: level, seconds: seconds, at: time) }
         video.audio(level: level, seconds: seconds, at: time); history.audio(level: level, seconds: seconds, at: time)
-        dot.audio(level: level, seconds: seconds, at: time); zoom.audio(level: level, seconds: seconds, at: time)
+        zoom.audio(level: level, seconds: seconds, at: time)
     }
     mutating func update(_ text: String, at time: Double, timings: RegressionSpeech.Spans?) {
         // LITERAL POLICY: like GateModel, every owner (End, wake and Voice audio included) shares one
@@ -148,7 +148,6 @@ struct RegressionPipeline {
         history.update(text, at: time, timings: timings, commandSequence: sequence, occurrenceTimings: clock)
         showVoice.update(text, at: time, timings: timings, commandSequence: sequence, occurrenceTimings: clock)
         transcription.update(text, at: time, timings: timings, commandSequence: sequence, occurrenceTimings: clock)
-        dot.update(text, at: time, timings: timings, commandSequence: sequence, occurrenceTimings: clock)
     }
     private mutating func consumedWake(by slots: [PhraseSlot]) {
         wake.cancelPending(patterns: owners.of(.wakePhrase), endPatterns: slots.flatMap { owners.of($0) })
@@ -170,7 +169,6 @@ struct RegressionPipeline {
             history.cancelPending(aliases: owners.pair(.backPhrase, .forwardPhrase), endPatterns: endPatterns)
             showVoice.cancelPending(patterns: owners.of(.showVoicePhrase), endPatterns: endPatterns)
             transcription.cancelPending(patterns: owners.of(.showTranscriptionPhrase), endPatterns: endPatterns)
-            dot.cancelPending(aliases: owners.pair(.callDotPhrase, .hangUpDotPhrase), endPatterns: endPatterns)
             wake.cancelPending(patterns: owners.of(.wakePhrase), endPatterns: endPatterns)
             return [("sleepPhrase", range)]
         }
@@ -204,10 +202,6 @@ struct RegressionPipeline {
             for occurrence in music.occurrences {
                 if let index = occurrence.patternIndex, musicPatterns.indices.contains(index) { out.append((musicPatterns[index].slot.rawValue, occurrence.words)) }
             }
-        }
-        for accepted in dot.poll(at: time, aliases: owners.pair(.callDotPhrase, .hangUpDotPhrase), directOnly: true, utteranceEnded: ended) {
-            let slot: PhraseSlot = accepted.command == .first ? .callDotPhrase : .hangUpDotPhrase
-            consumedWake(by: [slot]); out.append((slot.rawValue, accepted.range))
         }
         let voicePatterns = owners.of(.showVoicePhrase)
         if let first = voicePatterns.first, showVoice.poll(at: time, phrase: first.text, similar: first.similar, rejectNegated: true,
@@ -260,7 +254,7 @@ struct RegressionPipeline {
 @main enum CommandRegressionTests {
     static let pureActions: Set<String> = Set([PhraseSlot.wakePhrase, .sleepPhrase, .pauseVideoPhrase, .playVideoPhrase,
         .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase, .pauseMusicPhrase, .playMusicPhrase, .nextTrackPhrase,
-        .backPhrase, .forwardPhrase, .callDotPhrase, .hangUpDotPhrase, .showVoicePhrase, .showTranscriptionPhrase,
+        .backPhrase, .forwardPhrase, .showVoicePhrase, .showTranscriptionPhrase,
         .zoomInPhrase, .zoomOutPhrase].map(\.rawValue) + VoiceAudioPhrase.allCases.map(\.rawValue))
     static let knownActions: Set<String> = Set(PhraseSlot.allCases.filter { !$0.isRetiredWindowPreset }.map { RegressionSpeech.actionKey($0.rawValue) })
         .union(["customScript", "speakerOutput"])

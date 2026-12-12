@@ -95,7 +95,6 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     case muteChatPhrase, unmuteChatPhrase
     case pauseVideoPhrase, playVideoPhrase, rewindVideoPhrase, rewindFivePhrase, rewindTenPhrase
     case pauseMusicPhrase, playMusicPhrase, spotifyVolumePhrase, outputVolumePhrase, youtubeVolumePhrase, nextTrackPhrase
-    case callDotPhrase, hangUpDotPhrase
     // OI-178/OI-186 (Chrome Zoom): absolute “Set zoom N” follows Zoom out, so Home lists it directly
     // below Zoom out (Home's Mac group follows this case order). Only its own position is new: every
     // other slot keeps its relative order, saved key, sound and matching priority. — Claude Opus 5.5
@@ -126,8 +125,6 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .nextTrackPhrase: return "Next track phrase"
         case .backPhrase: return "Back phrase"
         case .forwardPhrase: return "Forward phrase"
-        case .callDotPhrase: return "Call Dot phrase"
-        case .hangUpDotPhrase: return "Hang up Dot phrase"
         case .switchAppPhrase, .openAppPhrase: return "App prefix"
         case .switchInputPhrase: return "Switch input phrase"
         case .zoomInPhrase: return "Zoom in phrase"
@@ -185,8 +182,6 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .nextTrackPhrase: return "Next track"
         case .backPhrase: return "Go back"
         case .forwardPhrase: return "Go forward"
-        case .callDotPhrase: return "Call Dot"
-        case .hangUpDotPhrase: return "Hang up"
         case .switchAppPhrase: return "Switch app"
         case .openAppPhrase: return "Open app"
         // Ethan's 4 December named microphones: the stock phrase is the prefix, and names
@@ -236,16 +231,14 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     }
     var controlsMusic: Bool { [.pauseMusicPhrase, .playMusicPhrase, .spotifyVolumePhrase, .nextTrackPhrase].contains(self) }
     // Desktop phrases act on Mac apps and never reach Codex Voice either.
-    var controlsDot: Bool { [.callDotPhrase, .hangUpDotPhrase].contains(self) }
-    static let dotSlots = allCases.filter(\.controlsDot)
     var controlsDesktop: Bool { [.switchAppPhrase, .openAppPhrase, .switchInputPhrase, .zoomInPhrase, .zoomOutPhrase, .setZoomPhrase, .showVoicePhrase, .outputVolumePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .agentFlowPhrase].contains(self) }
     // Ethan's later “Actually, no … above unsilence” replaces Silence-first: the pair
     // follows the microphone rows, preserving every other row's relative order. — GPT-6.1 Sol
-    static let voiceSlots = allCases.filter { !$0.controlsVideo && !$0.controlsMusic && !$0.controlsDesktop && !$0.controlsDot }
+    static let voiceSlots = allCases.filter { !$0.controlsVideo && !$0.controlsMusic && !$0.controlsDesktop }
     static let videoSlots = allCases.filter(\.controlsVideo)
     static let musicSlots = allCases.filter(\.controlsMusic)
     static let desktopSlots = allCases.filter(\.controlsDesktop)
-    // Ethan asked for Show Voice near the top and Dot lower down. These are Home
+    // Ethan asked for Show Voice near the top. These are Home
     // display groups only; matching order, saved slots and sound identities stay put. — GPT-6.1 Sol
     static let homeVoiceSlots: [PhraseSlot] = [.wakePhrase, .sleepPhrase, .showVoicePhrase]
         + voiceSlots.filter { $0 != .wakePhrase && $0 != .sleepPhrase }
@@ -346,8 +339,6 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
             .youtubeVolumePhrase: ["YouTube volume": ["YouTube volume to", "Set YouTube volume", "Set YouTube volume to", "Set the YouTube volume", "Set the YouTube volume to", "You tube volume"],
                                    "Video volume": ["Video volume to", "Set video volume", "Set video volume to", "Set the video volume", "Set the video volume to"]],
             .outputVolumePhrase: ["Set volume": ["Set volume to", "Set the volume", "Set the volume to", "Change volume", "Change volume to", "System volume", "Computer volume"]],
-            .callDotPhrase: ["Call Dot": ["Call my dot", "Call dots", "Call the dot"]],
-            .hangUpDotPhrase: ["Hang up": ["Hang up Dot", "Hang up my dot", "Hang up the dot"]],
             .switchAppPhrase: ["Switch app": ["Switch apps", "Switch the app"], "Switch up": ["Switch upp"],
                                "Switch to": ["Switch too"]],
             .openAppPhrase: ["Open app": ["Open apps", "Open the app"], "Show app": ["Show apps", "Show the app"],
@@ -425,8 +416,6 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .nextTrackPhrase: return .nextTrack
         case .backPhrase: return .back
         case .forwardPhrase: return .forward
-        case .callDotPhrase: return .callDot
-        case .hangUpDotPhrase: return .hangUpDot
         case .switchAppPhrase, .openAppPhrase: return .app
         case .switchInputPhrase: return .switchInput
         case .zoomInPhrase: return .zoomIn
@@ -449,7 +438,7 @@ enum CodexWidthPreset: String, CaseIterable {
 }
 
 enum PhraseAction: String, CaseIterable {
-    case wake, end, muteMicrophone, unmuteMicrophone, silenceSpeakers, unsilenceSpeakers, pauseVideo, playVideo, rewind, rewindFive, rewindTen, mediaPlayPause, spotifyVolume, outputVolume, youtubeVolume, nextTrack, back, forward, callDot, hangUpDot, app, switchInput, zoomIn, zoomOut, showVoice, setSpeed, showTranscription, codexWidth, showChat
+    case wake, end, muteMicrophone, unmuteMicrophone, silenceSpeakers, unsilenceSpeakers, pauseVideo, playVideo, rewind, rewindFive, rewindTen, mediaPlayPause, spotifyVolume, outputVolume, youtubeVolume, nextTrack, back, forward, app, switchInput, zoomIn, zoomOut, showVoice, setSpeed, showTranscription, codexWidth, showChat
     case agentFlow
     case setZoom // OI-178/OI-186 absolute Chrome zoom (“Set zoom 150”). — Claude Opus 5.5
     case muteChat, unmuteChat // OI-187 combined microphone and speaker commands. — Claude Opus 5.5
@@ -479,8 +468,6 @@ enum PhraseAction: String, CaseIterable {
         case .nextTrack: return "Next track"
         case .back: return "Back"
         case .forward: return "Forward"
-        case .callDot: return "Call Dot (ChatGPT)"
-        case .hangUpDot: return "Hang up Dot (ChatGPT)"
         case .app: return "Switch app"
         case .switchInput: return "Switch input"
         case .zoomIn: return "Zoom in"
@@ -513,13 +500,13 @@ struct HomeCommand: Identifiable, Equatable {
     // input, audio, and app things further down.” This replaces his 1 December audio/app-first
     // order. Voice (Start Voice Phrase first), video and music keep their order. The Mac group
     // follows, in its previous relative order (Switch audio, Switch input, Switch app), then
-    // the other Mac commands. Dot stays last. MainView's Commands section follows this list.
+    // the other Mac commands. MainView's Commands section follows this list.
     // — Claude Opus 5.5
     private static func groups(_ slots: [PhraseSlot]) -> [HomeCommand] {
         PhraseSlot.settingsGroups(slots).compactMap { slots in slots.first.map { HomeCommand(id: $0.rawValue, slots: slots) } }
     }
     static let all: [HomeCommand] = groups(PhraseSlot.homeVoiceSlots + PhraseSlot.videoSlots + PhraseSlot.musicSlots)
-        + [speakerOutput] + groups(PhraseSlot.homeAppSlots + PhraseSlot.homeDesktopSlots) + groups(PhraseSlot.dotSlots)
+        + [speakerOutput] + groups(PhraseSlot.homeAppSlots + PhraseSlot.homeDesktopSlots)
     static func containing(_ slot: PhraseSlot) -> HomeCommand? { all.first { $0.slots.contains(slot) } }
     static func forAction(_ action: String) -> HomeCommand? {
         if action == speakerOutput.id { return speakerOutput }
@@ -585,9 +572,8 @@ struct CommandPlurals: Equatable {
 // for H Chat / B Chat discussion safety. App names stay exactly as saved. — Claude Opus 5.5
 enum PluralForms {
     // “headset”, “earbud” and “earphone” join the audio-device nouns for phrase rows such as
-    // the retired “Switch input headset”. “dot” covers Call/Hang up Dot rows: “Call dots” was
-    // already a shipped spelling, and Ethan saved “Call my dots” himself. — Claude Opus 5.5
-    static let nouns: Set<String> = ["app", "application", "device", "dot", "earbud", "earphone", "headphone", "headset", "input",
+    // the retired “Switch input headset”.
+    static let nouns: Set<String> = ["app", "application", "device", "earbud", "earphone", "headphone", "headset", "input",
                                      "mic", "microphone", "output", "song", "speaker", "tab", "track", "transcription", "vid", "video", "window"]
     private static let singularDeterminers: Set<String> = ["a", "an", "another", "each", "every", "one", "that", "this"]
     static func plural(of text: String) -> String? {

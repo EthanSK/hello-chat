@@ -1099,8 +1099,6 @@ extension GateModel {
         case .playMusicPhrase, .pauseMusicPhrase: return musicPhraseDetector.finalizationWait(over: range)
         case .backPhrase: return historyDetectors.finalizationWait(.back, range: range)
         case .forwardPhrase: return historyDetectors.finalizationWait(.forward, range: range)
-        case .callDotPhrase: return dotPhraseDetectors.finalizationWait(.start, range: range)
-        case .hangUpDotPhrase: return dotPhraseDetectors.finalizationWait(.hangUp, range: range)
         case .showVoicePhrase: return showVoiceDetector.finalizationWait(over: range)
         case .showTranscriptionPhrase: return showTranscriptionDetector.finalizationWait(over: range)
         case .agentFlowPhrase: return agentFlowDetector.finalizationWait(over: range)
@@ -1797,12 +1795,6 @@ extension GateModel {
     @Published var spotifyVolumePhrase = PhraseSlot.spotifyVolumePhrase.savedValue() {
         didSet { UserDefaults.standard.set(spotifyVolumePhrase, forKey: PhraseSlot.spotifyVolumePhrase.rawValue); updatePhrases() }
     }
-    @Published var callDotPhrase = PhraseSlot.callDotPhrase.savedValue() {
-        didSet { UserDefaults.standard.set(callDotPhrase, forKey: PhraseSlot.callDotPhrase.rawValue); updatePhrases() }
-    }
-    @Published var hangUpDotPhrase = PhraseSlot.hangUpDotPhrase.savedValue() {
-        didSet { UserDefaults.standard.set(hangUpDotPhrase, forKey: PhraseSlot.hangUpDotPhrase.rawValue); updatePhrases() }
-    }
     @Published var switchAppPhrase = PhraseSlot.switchAppPhrase.savedValue() {
         didSet { UserDefaults.standard.set(switchAppPhrase, forKey: "switchAppPhrase"); updatePhrases() }
     }
@@ -2458,44 +2450,42 @@ extension GateModel {
         // OI199: a near-miss note is retained in history but never restored as Last Command.
         Diagnostics.shared.record("command.history", info: ["command": "Volume", "result": "Not run", "summary": summary, "display": "false"])
     }
-    private var dotPhraseDetectors = CommandPhraseDetectors<DotCallCommand.Action>()
-    private var dotTasks: [UUID: Task<DotCallCommand.Result, Never>] = [:]
-    private var dotTail: Task<DotCallCommand.Result, Never>?
-    private var dotPatterns: [DotCallCommand.Action: [PhrasePattern]] {
-        [.start: patterns(for: .callDotPhrase), .hangUp: patterns(for: .hangUpDotPhrase)]
-    }
-    private func runDot(_ action: DotCallCommand.Action, valid: @escaping () -> Bool = { true }) async -> DotCallCommand.Result {
-        let previous = dotTail
-        let token = UUID()
-        let operation = Task { @MainActor [weak self] in
-            _ = await previous?.value
-            guard let self, !self.quitting, !Task.isCancelled else { return DotCallCommand.Result(status: "unavailable", state: .unknown) }
-            return await DotCallCommand.perform(action, valid: valid)
-        }
-        dotTasks[token] = operation; dotTail = operation
-        let result = await operation.value
-        dotTasks[token] = nil
-        if dotTasks.isEmpty { dotTail = nil }
-        return result
-    }
-    private func requestDot(_ action: DotCallCommand.Action, receipt id: UUID) {
-        Task { @MainActor [weak self] in
-            guard let self, !self.quitting, self.repetitions.shouldRun(id) else { self?.finishCommand(id, .superseded); return }
-            let result = await self.runDot(action, valid: { !self.quitting && self.repetitions.shouldRun(id) })
-            let phase: SpokenCommandJournal.Phase = result.confirmed ? .confirmed : (result.submitted ? .submitted : (result.beforeDispatch ? .failedBeforeDispatch : .unknown))
-            self.finishCommand(id, phase, detail: result.message)
-            Diagnostics.shared.record("dot.command.completed", info: ["action": action.rawValue, "status": result.status, "state": result.state.rawValue])
-        }
-    }
     private var showVoiceTask: Task<Void, Never>?
+    @Published var newVoiceDefaults = NewVoiceDefaults.read() {
+        didSet {
+            guard oldValue != newVoiceDefaults else { return }
+            newVoiceDefaults.save()
+            // A settings change never retargets a launch already in flight.
+            newVoiceHandoff = nil
+            modelBarLaunch.cancel()
+        }
+    }
+    private var newVoiceHandoff: VoiceDefaultsHandoff?
+    func voiceStartup(for call: VoicePeerCall, claim: Bool) -> [String: Any] {
+        let input = CodexChatSpeed.physicalInputCounters()
+        let now = Date()
+        guard let handoff = newVoiceHandoff else {
+            let pending = voiceChatCreation.pending
+            let waiting = pending != nil && pending?.pid == call.pid && (pending?.call == nil || pending?.call == call)
+            return ["state": waiting ? "pending" : "unavailable"]
+        }
+        guard handoff.call == call, handoff.deadline > now, handoff.input == input, handoff.preferences == newVoiceDefaults,
+              !quitting, !handoff.claimed else { return ["state": "unavailable"] }
+        if handoff.unconfirmed { return ["state": "unconfirmed"] }
+        guard let remaining = handoff.remaining else { return ["state": "pending"] }
+        var fields: [String: Any] = ["state": remaining.isEmpty ? "finished" : "ready",
+                                   "firstResponse": "unverified", "target": handoff.target.fields,
+                                   "expiresAtMs": Int64(handoff.deadline.timeIntervalSince1970 * 1000)]
+        if claim, let missing = newVoiceHandoff?.take(for: call, input: input, at: now, preferences: newVoiceDefaults) {
+            fields["state"] = "claimed"
+            fields["remaining"] = missing
+        }
+        return fields
+    }
     private var modelBarLaunch = ModelBarVoiceLaunch()
     private var modelBarLaunchTask: Task<Void, Never>?
     private var modelBarLaunchExpiry: Task<Void, Never>?
     private var modelBarReadinessChanged = false
-    // True once this launch's startup step continued after a settled click
-    // (ModelBarStartupInputSettle). It makes the speed step keep a speed Ethan
-    // picked during that click. Reset on every new H Chat launch.
-    private var modelBarInputSettled = false
     private var voiceChatCreation = VoiceChatCreationTracker()
     private var voiceChatCreationInput: [UInt32]?
     private var reusedStartup: (id: UUID, thread: UUID, pid: Int32, sent: Date, input: [UInt32]?)?
@@ -2805,8 +2795,6 @@ extension GateModel {
         case .nextTrackPhrase: return \.nextTrackPhrase
         case .backPhrase: return \.backPhrase
         case .forwardPhrase: return \.forwardPhrase
-        case .callDotPhrase: return \.callDotPhrase
-        case .hangUpDotPhrase: return \.hangUpDotPhrase
         case .switchAppPhrase: return \.switchAppPhrase
         case .openAppPhrase: return \.openAppPhrase
         case .showVoicePhrase: return \.showVoicePhrase
@@ -3418,6 +3406,7 @@ extension GateModel {
             self.voice.onNewCall = { [weak self] context in
                 guard let self, !self.quitting, let pid = context.requestedPID, let sent = context.sentAt else { return }
                 self.postLaunchID = context.id
+                self.newVoiceHandoff = nil
                 self.voiceChatCreation.cancel()
                 if let thread = context.reusedThread {
                     self.reusedStartup = (context.id, thread, pid, sent, context.dispatchInput)
@@ -3427,10 +3416,9 @@ extension GateModel {
                     self.voiceChatCreationInput = context.dispatchInput
                 }
                 self.modelBarLaunch.cancel()
-                self.modelBarInputSettled = false
-                // Model setup is independent of the optional Ultrafast preference. Keep
-                // the dispatch input baseline so a later manual choice wins. — GPT-6.1 Sol
-                if let input = context.dispatchInput {
+                // Leave reused conversations alone. The new thread must also pass
+                // VoiceChatCreationTracker before it can receive configured defaults.
+                if context.reusedThread == nil, let input = context.dispatchInput {
                     self.modelBarLaunch.arm(sent: sent, pid: pid, input: input)
                     Diagnostics.shared.record("voice.model_bar.armed", numbers: ["sent_wall": sent.timeIntervalSince1970],
                                               info: ["pid": String(pid)])
@@ -4749,7 +4737,6 @@ extension GateModel {
         setZoomDetector.reset()
         outputVolumeDetector.reset()
         youtubeVolumeDetector.reset()
-        dotPhraseDetectors.reset()
         speakerOutputDetector.reset()
         appCommandDetector.reset()
     }
@@ -5063,15 +5050,6 @@ extension GateModel {
     // Siri and personally trained Vocal Shortcuts use the same native actions
     // and task ownership as the window/phrases. A native shortcut can start a
     // call while local transcription is off, without turning that listener on.
-    func performDotShortcut(_ action: DotCallCommand.Action, playFeedback: Bool = true, valid: @escaping () -> Bool = { true }) async -> DotCallCommand.Result {
-        guard !quitting else { return .init(status: "unavailable", state: .unknown) }
-        let result = await runDot(action, valid: valid)
-        if playFeedback, result.confirmed || result.submitted, result.status != "unchanged" {
-            feedback.play(action == .start ? PhraseSlot.callDotPhrase.cue : PhraseSlot.hangUpDotPhrase.cue)
-        }
-        return result
-    }
-
     func cancelRemoteStart(request: UUID) throws {
         guard !quitting, busy, let context = voiceStartContext, let task = voiceTask,
               context.matches(request: request, generation: generation),
@@ -5088,12 +5066,6 @@ extension GateModel {
     }
 
     func performShortcut(_ action: HChatShortcutAction, playFeedback: Bool = true, remoteGuard: HControlCall? = nil, remoteStartRequest: UUID? = nil, beforeRemoteDispatch: (() throws -> Void)? = nil) async throws -> String {
-        if action == .callDot || action == .hangUpDot {
-            guard !quitting else { throw CancellationError() }
-            let result = await performDotShortcut(action == .callDot ? .start : .hangUp, playFeedback: playFeedback)
-            guard result.confirmed || result.submitted else { throw BridgeError.message(result.message) }
-            return result.message
-        }
         if action == .status {
             let snapshot = await voice.readStatus()
             guard snapshot.accessibilityAllowed else {
@@ -5165,7 +5137,7 @@ extension GateModel {
             case .unmuteMicrophone: audio = .unmuteMicrophone
             case .silenceSpeakers: audio = .silenceSpeakers
             case .unsilenceSpeakers: audio = .unsilenceSpeakers
-            case .start, .end, .ultrafast, .status, .callDot, .hangUpDot: preconditionFailure("Handled above")
+            case .start, .end, .ultrafast, .status: preconditionFailure("Handled above")
             }
             busy = true
             let record = ShortcutDispatchRecord()
@@ -5191,7 +5163,7 @@ extension GateModel {
                     self.error = error.localizedDescription
                 }
             }
-        case .status, .callDot, .hangUpDot: break // Read-only status and Dot returned before reserving any control work.
+        case .status: break // Read-only status returned before reserving any control work.
         }
         let completionGeneration = generation // End may supersede an opening/audio operation.
         let operation = voiceTask
@@ -5220,7 +5192,6 @@ extension GateModel {
         case .silenceSpeakers, .unsilenceSpeakers: return VoiceAudioAction.silenceSpeakers.shortcutSentMessage
         case .ultrafast: return "Ultrafast selected for the next turn."
         case .status: return "Chat status is unknown."
-        case .callDot, .hangUpDot: preconditionFailure("Dot commands returned above")
         }
     }
     func manualMute(feedbackAlreadyPlayed: Bool = false, force: Bool = false, receipt: UUID? = nil) {
@@ -5496,7 +5467,6 @@ extension GateModel {
                 // The settled reading is the new "no further input" baseline for
                 // navigation and for every Model Bar phase below.
                 self.modelBarLaunch.rebaseline(quietInput)
-                self.modelBarInputSettled = true
                 Diagnostics.shared.record("voice.model_bar.input_settled", info: ["changed": changed])
                 // The settle wait can take seconds; never act on the call state
                 // read before it.
@@ -5523,6 +5493,9 @@ extension GateModel {
             guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
             guard let opening = self.modelBarLaunch.pending else { return }
             let previousGate = self.modelBarLaunch.readiness
+            // A catalogue update can trail the call identity. Wait for the same
+            // creation event rather than consuming its one setup attempt early.
+            guard self.voiceChatCreation.pending == nil else { return }
             let selected = self.modelBarLaunch.take(state, at: Date(), composerReady: titleReady)
             // Retain the actual gate, once per transition, without logging titles or body text
             // or adding another read/poller. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
@@ -5533,13 +5506,20 @@ extension GateModel {
             self.finishPostLaunchIfIdle()
             guard let call = selected else { return }
             guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
-            let automaticUltrafast = UserDefaults.standard.object(forKey: CodexVoiceSpeed.preferenceKey) as? Bool ?? true
-            let result = await ModelBarVoiceSpeed.perform(call: call, speed: automaticUltrafast ? .ultrafast : nil,
-                modelPolicy: .latestSupportedSol, expiresAt: opening.sent.addingTimeInterval(30),
-                expectedInput: opening.input, keepManualSpeed: self.modelBarInputSettled,
-                valid: { [weak self] in self?.postLaunchID == launchID && self?.quitting == false })
-            guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting else { return }
-            self.lastEvent = result.message
+            guard let handoff = self.newVoiceHandoff, handoff.call == call,
+                  handoff.input == CodexChatSpeed.physicalInputCounters() else {
+                self.newVoiceHandoff = nil
+                Diagnostics.shared.record("voice.defaults.no_new_thread")
+                return
+            }
+            let result = await ModelBarVoiceSpeed.perform(call: call, speed: nil, modelPolicy: .configured,
+                target: handoff.target, expiresAt: opening.sent.addingTimeInterval(30), expectedInput: opening.input,
+                valid: { [weak self] in self?.postLaunchID == launchID && self?.quitting == false && self?.newVoiceHandoff?.call == call })
+            guard self.postLaunchID == launchID, !Task.isCancelled, !self.quitting, self.newVoiceHandoff?.call == call else { return }
+            self.newVoiceHandoff?.finish(result)
+            self.lastEvent = result.succeeded
+                ? (self.newVoiceHandoff?.remaining?.isEmpty == true ? "Voice settings confirmed for the next turn." : "Voice model and reasoning set. The startup skill can set the speed.")
+                : result.message
             Diagnostics.shared.record("voice.model_bar.after_launch", info: ["outcome": result.status,
                 "selected": result.speed?.rawValue ?? "unverified", "effective_first_turn": "unverified"])
         }
@@ -5557,6 +5537,19 @@ extension GateModel {
                 guard postLaunchID == launchID, !Task.isCancelled, !quitting else { return }
                 if let thread = voiceChatCreation.observe(state, metadata: metadata,
                     uninterrupted: voiceChatCreationInput == CodexChatSpeed.physicalInputCounters(), at: Date()) {
+                    if let opening = modelBarLaunch.pending, let input = opening.input,
+                       let target = newVoiceDefaults.resolved(in: NewVoiceDefaults.catalog()) {
+                        newVoiceHandoff = .init(call: call, input: input, deadline: opening.sent.addingTimeInterval(30),
+                                                preferences: newVoiceDefaults, target: target)
+                        if !ModelBarVoiceSpeed.configuredAvailable {
+                            newVoiceHandoff?.delegateUnattempted()
+                            modelBarLaunch.cancel()
+                            lastEvent = "Voice setup needs the startup skill or an updated Model Bar."
+                        }
+                    } else {
+                        modelBarLaunch.cancel()
+                        lastEvent = "Couldn’t confirm the model and reasoning for this Voice chat."
+                    }
                     UserDefaults.standard.set(thread.uuidString.lowercased(), forKey: VoiceChatReuseSettings.rememberedKey)
                     Diagnostics.shared.record("voice.reuse.remembered", info: ["thread": thread.uuidString.lowercased()])
                 }
@@ -5662,7 +5655,6 @@ extension GateModel {
         setZoomDetector.audio(level: level, seconds: seconds, at: audioTime)
         outputVolumeDetector.audio(level: level, seconds: seconds, at: audioTime)
         youtubeVolumeDetector.audio(level: level, seconds: seconds, at: audioTime)
-        dotPhraseDetectors.audio(level: level, seconds: seconds, at: audioTime)
         speakerOutputDetector.audio(level: level, seconds: seconds, at: audioTime)
         appCommandDetector.audio(level: level, seconds: seconds, at: audioTime)
         endPhrase.audio(level: level, seconds: seconds, at: audioTime)
@@ -5945,7 +5937,6 @@ extension GateModel {
         setZoomDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         outputVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         youtubeVolumeDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
-        dotPhraseDetectors.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         speakerOutputDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         appCommandDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, occurrenceTimings: occurrenceTimings)
         endPhrase.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
@@ -5977,8 +5968,6 @@ extension GateModel {
         case .showVoicePhrase: return showVoiceDetector.permitsFixedRepeat(in: range)
         case .showTranscriptionPhrase: return showTranscriptionDetector.permitsFixedRepeat(in: range)
         case .agentFlowPhrase: return agentFlowDetector.permitsFixedRepeat(in: range)
-        case .callDotPhrase: return dotPhraseDetectors.permitsRepeat(.start, in: range)
-        case .hangUpDotPhrase: return dotPhraseDetectors.permitsRepeat(.hangUp, in: range)
         case .switchInputPhrase: return switchInputNamedDetector.permitsFixedRepeat(in: range)
         // Voice audio and app requests carry their own admission checks.
         // Values have a separate revision owner. Bare input and chat titles
@@ -6078,7 +6067,7 @@ extension GateModel {
         // here in the same order (detector state only), but each accepted occurrence's
         // reservation and handler entry is added to one frame queue and run in shared word order
         // (SpokenStartQueue). This orders reservation and handler entry only: asynchronous
-        // handlers (the Voice audio task, Show Chat, apps, Dot, speaker output) still finish on
+        // handlers (the Voice audio task, Show Chat, apps, speaker output) still finish on
         // their own executors, so a later synchronous media key can reach the system before an
         // earlier audio shortcut. End and the wake keep their own lifecycle priority outside the
         // queue; busy/lifecycle, expiry, targets and senders are unchanged and no wait is added.
@@ -6153,7 +6142,6 @@ extension GateModel {
             setZoomDetector.cancelPending(prefixes: patterns(for: .setZoomPhrase), endPatterns: endPatterns)
             outputVolumeDetector.cancelPending(prefixes: patterns(for: .outputVolumePhrase), endPatterns: endPatterns)
             youtubeVolumeDetector.cancelPending(prefixes: patterns(for: .youtubeVolumePhrase), endPatterns: endPatterns)
-            dotPhraseDetectors.cancelPending(aliases: dotPatterns, endPatterns: endPatterns)
             speakerOutputDetector.cancelPending(patterns: activeSpeakerCommands.map(\.pattern), endPatterns: endPatterns)
             appCommandDetector.consumeAll(switchPrefixes: patterns(for: .switchAppPhrase), openPrefixes: patterns(for: .openAppPhrase))
             cancelStartupSpeech()
@@ -6231,17 +6219,6 @@ extension GateModel {
                 if let index = occurrence.patternIndex, music.indices.contains(index) {
                     let slot = music[index].slot, words = occurrence.words
                     starts.add(covering: words) { [self] in requestMusic(slot, range: words) }
-                }
-            }
-        }
-        for command in dotPhraseDetectors.poll(at: Diagnostics.now, aliases: dotPatterns, directOnly: true, utteranceEnded: utteranceEnded,
-            onDecision: { _, decision in Diagnostics.shared.record("dot.phrase.evaluated", info: ["decision": decision]) }) {
-            let slot: PhraseSlot = command.command == .start ? .callDotPhrase : .hangUpDotPhrase
-            standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: patterns(for: slot))
-            starts.add(covering: command.range) { [self] in
-                if let id = reserveSpeech(slot.rawValue, range: command.range,
-                    repeatAction: { [weak self] id in self?.requestDot(command.command, receipt: id) }) {
-                    requestDot(command.command, receipt: id)
                 }
             }
         }
@@ -7086,7 +7063,6 @@ extension GateModel {
             ("listening", listeningTask), ("automaticStart", automaticStartTask),
             ("input", inputTask), ("phraseUpdate", phraseUpdateTask)]
         var live = tasks.compactMap { name, task in task == nil ? nil : name }
-        if dotTail != nil || !dotTasks.isEmpty { live.append("dot") }
         if repetitions.hasPendingWork { live.append("repetitions") }
         if desktopCommands.nameLookupPending { live.append("nameLookup") }
         // Awaited, not just cancelled and nilled: these finish on their own, and the closed
@@ -7096,12 +7072,10 @@ extension GateModel {
         commandSummaryTask = nil
         cancelSpokenAudio()
         for (_, task) in tasks { task?.cancel() }
-        dotTail?.cancel(); dotTasks.values.forEach { $0.cancel() }
         voiceStatusTask = nil; speedTail = nil; speechModelSwitchTask = nil; inputNoiseReductionTask = nil
         showChatTask = nil; showVoiceTask = nil; modelBarLaunchTask = nil; modelBarLaunchExpiry = nil
         speakerOutputTask = nil; desktopTask = nil; permissionRecoveryTask = nil; voiceTask = nil
         listeningTask = nil; automaticStartTask = nil; inputTask = nil; phraseUpdateTask = nil
-        dotTail = nil; dotTasks.removeAll()
         inputGeneration = UUID()
         repetitions.cancelPending()
         listener.stop()
@@ -7399,8 +7373,6 @@ extension GateModel {
         let pendingModelBar = modelBarLaunchTask
         modelBarLaunch.cancel(); pendingModelBar?.cancel(); modelBarLaunchExpiry?.cancel()
         voiceChatCreation.cancel(); voiceChatCreationInput = nil; reusedStartup = nil; postLaunchID = nil
-        let pendingDot = Array(dotTasks.values)
-        pendingDot.forEach { $0.cancel() }
         voiceStatusTask?.cancel(); voiceStatusTask = nil
         voiceCalls.stop()
         voicePeerMailbox.stop()
@@ -7414,7 +7386,6 @@ extension GateModel {
         await pendingSpokenAudio?.value
         await pendingModelBar?.value
         await pendingSpeed?.value
-        for operation in pendingDot { _ = await operation.value }
         do { try await CodexVoiceSpeed.shared.shutdown() }
         catch { Diagnostics.shared.failure("voice.defaults.restore_failed", error) }
         await speakerOutputTask?.value // Let the helper finish microphone recovery before exit.

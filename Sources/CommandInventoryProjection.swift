@@ -274,8 +274,6 @@ private extension PhraseSlot {
         case .silentPhrase, .silencePhrase: return ["shortcut.silenceSpeakers"]
         case .unsilencePhrase: return ["shortcut.unsilenceSpeakers"]
         case .showVoicePhrase: return ["voice.show"]
-        case .callDotPhrase: return ["shortcut.callDot"]
-        case .hangUpDotPhrase: return ["shortcut.hangUpDot"]
         case .switchAppPhrase, .openAppPhrase: return ["desktop.open"]
         case .switchInputPhrase: return ["input.selectConfigured"]
         case .zoomInPhrase, .zoomOutPhrase: return ["desktop.zoom"]

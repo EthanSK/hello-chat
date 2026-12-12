@@ -87,6 +87,14 @@ import Foundation
             let status = await Task.detached { VoicePeerControl.shortcutStatus() }.value
             return .init(status.status == .unknown ? .unknown : .confirmed, ["status": status.status.rawValue, "call": status.call?.token as Any? ?? NSNull()])
         }
+        add("voice.startup", "read", ["call": .text]) { [model] request in
+            let bound = try HControlCall(request)
+            return .init(.confirmed, model.voiceStartup(for: bound.call, claim: false))
+        }
+        add("voice.claimStartup", "action", ["call": .text]) { [model] request in
+            let bound = try HControlCall(request)
+            return .init(.confirmed, model.voiceStartup(for: bound.call, claim: true))
+        }
         add("agentFlow.status") { [model] request in
             await model.agentFlowStatus(before: request.expires)
         }
@@ -112,16 +120,11 @@ import Foundation
                     }.value
                     return .init(.sent, message: "End sent to the requested call.")
                 }
-                if shortcut == .callDot || shortcut == .hangUpDot {
-                    let result = await model.performDotShortcut(shortcut == .callDot ? .start : .hangUp, valid: { request.current(at: Date().timeIntervalSince1970) })
-                    let state: HControlOutcome.State = result.confirmed ? .confirmed : (result.submitted ? .sent : (result.beforeDispatch ? .unavailable : .unknown))
-                    return .init(state, message: result.message)
-                }
                 let message = try await model.performShortcut(shortcut, remoteGuard: guardCall, remoteStartRequest: shortcut == .start ? request.id : nil, beforeRemoteDispatch: request.checkExpiry)
                 switch shortcut {
                 case .start, .ultrafast: return .init(.confirmed, message: message)
                 case .status: return .init(message.contains("unknown") ? .unknown : .confirmed, message: message)
-                case .muteMicrophone, .unmuteMicrophone, .silenceSpeakers, .unsilenceSpeakers, .callDot, .hangUpDot: return .init(.sent, message: message)
+                case .muteMicrophone, .unmuteMicrophone, .silenceSpeakers, .unsilenceSpeakers: return .init(.sent, message: message)
                 case .end: throw HControlFailure.invalid("A current call identity is required.")
                 }
             }

@@ -146,7 +146,6 @@ import Foundation
         } else { check(false, "Journal begins mic receipts") }
         let home = HomeCommand.all.compactMap { $0.slots.first?.action }
         check(HomeCommand.all.prefix(3).flatMap(\.slots) == [.wakePhrase, .sleepPhrase, .showVoicePhrase], "Start Voice Phrase is first, then End and Show Voice")
-        check(Array(home.suffix(2)) == [.callDot, .hangUpDot], "Dot's commands appear lower on Home")
         let homeSlots = HomeCommand.all.flatMap(\.slots)
         let activeSlots = PhraseSlot.allCases.filter { !$0.isRetiredWindowPreset }
         check(homeSlots.count == activeSlots.count && Set(homeSlots) == Set(activeSlots),

@@ -78,8 +78,15 @@ extension HAgentControl {
                 if let value = request.arguments["value"] as? Bool, model[keyPath: key] != value { model[keyPath: key] = value }
             }
         }
-        write("settings.ultrafastForNewVoiceChats", ["value": .bool]) { request in
-            if let value = request.arguments["value"] as? Bool { UserDefaults.standard.set(value, forKey: CodexVoiceSpeed.preferenceKey) }
+        write("settings.ultrafastForNewVoiceChats", ["value": .bool]) { [model] request in
+            if let value = request.arguments["value"] as? Bool { model.newVoiceDefaults.speed = value ? "ultrafast" : "preserve" }
+        }
+        write("settings.voiceDefaults", ["model": .text, "speed": .oneOf(["preserve", "standard", "fast", "ultrafast"]), "reasoning": .text]) { [model] request in
+            let choice = NewVoiceDefaults(model: request.string("model"), speed: request.string("speed"), reasoning: request.string("reasoning"))
+            guard choice.resolved(in: NewVoiceDefaults.catalog()) != nil else {
+                throw HControlFailure.invalid("Choose an available Voice model and a reasoning level it supports.")
+            }
+            model.newVoiceDefaults = choice
         }
         write("settings.soundEffectsVolume", ["value": .number(0...1)]) { [model] request in
             if let value = (request.arguments["value"] as? NSNumber)?.doubleValue { model.soundEffectsVolume = value }
@@ -377,7 +384,8 @@ extension HAgentControl {
             "notificationCancelReplySpellings": model.phraseDictionaries[NotificationReplyCore.Commands.cancelReplySpellingKey] ?? NotificationReplyCore.Commands.defaultCancelReplySpellings,
             "notificationOpenChatSpellings": model.phraseDictionaries[NotificationReplyCore.Commands.openChatSpellingKey] ?? NotificationReplyCore.Commands.defaultOpenChatSpellings,
             "notificationStopSpeakingSpellings": model.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey] ?? NotificationReplyCore.Commands.defaultStopSpeakingSpellings,
-            "ultrafastForNewVoiceChats": UserDefaults.standard.object(forKey: CodexVoiceSpeed.preferenceKey) as? Bool ?? true,
+            "ultrafastForNewVoiceChats": model.newVoiceDefaults.speed == "ultrafast",
+            "voiceDefaults": model.newVoiceDefaults.fields,
             "reuseLastCreatedVoiceChat": VoiceChatReuseSettings().enabled,
             "reuseVoiceChatOnlyIfPinned": VoiceChatReuseSettings().pinnedOnly,
             "lastHChatCreatedVoiceChat": VoiceChatReuseSettings().rememberedThread?.uuidString.lowercased() ?? "",

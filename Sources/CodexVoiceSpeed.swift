@@ -6,7 +6,6 @@ import Foundation
 
 actor CodexVoiceSpeed {
     static let shared = CodexVoiceSpeed()
-    static let preferenceKey = "ultrafastForNewVoiceChats"
     static let model = "gpt-6.2-sol"
     static let effort = "high"
     static let tier = "ultrafast"

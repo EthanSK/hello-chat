@@ -549,11 +549,13 @@ import Darwin
             guard instance.acquired else { return }
             try AppPaths.migrateLegacyData()
             AppPaths.removeRetiredPreferences()
-            // App startup owns this integration, including after an update.
+            // Refresh an owned installation. A missing skill is a Home choice.
             // A user-managed collision must not prevent listening or change it.
             do {
-                let result = try StartupSpeechSkillInstaller.installBundled()
-                Diagnostics.shared.record("voice.startup_skill.install", info: ["result": result.rawValue])
+                if StartupSpeechSkillInstaller.bundledState() == .update {
+                    let result = try StartupSpeechSkillInstaller.installBundled()
+                    Diagnostics.shared.record("voice.startup_skill.install", info: ["result": result.rawValue])
+                }
             } catch { Diagnostics.shared.failure("voice.startup_skill.install_failed", error) }
             withExtendedLifetime(instance) { HelloChatApp.main() }
         } catch {
@@ -792,6 +794,7 @@ struct MainView: View {
             ScrollViewReader { scroll in
             Form {
                 VoiceChatReuseExperimentBanner()
+                VoiceStartupSkillRow()
                 Section {
                     TranscriptPane(segments: model.transcript.isEmpty ? [] : [model.transcript], phrase: model.wakePhrase, endPhrase: model.sleepPhrase,
                                    similar: model.similarPhrases, enabled: model.enabled,
@@ -951,7 +954,6 @@ struct MainView: View {
                         Text("A custom command already uses a Show live transcription phrase. Change that phrase in its gear to use both commands.")
                             .foregroundStyle(.orange).accessibilityIdentifier("transcriptionPhraseConflict")
                     }
-                    PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.dotSlots).equatable()
                 }.id(GateModel.HomeSection.commands.rawValue)
                 CustomCommandsSection(model: model)
             }
@@ -1544,8 +1546,6 @@ private extension PhraseSlot {
         case .showTranscriptionPhrase: return "Brings H Chat to the front and scrolls Home to Live transcription. The transcript and your Voice call stay as they are."
         case .codexWidthHalfPhrase, .codexWidePhrase: return "Resizes the Codex window on your chosen display, aligned to its right edge. Half uses 50% of usable width; Wide uses your saved size. Height and vertical position stay the same when they fit."
         case .setSpeedPhrase: return "Sets Standard, Fast or Ultrafast in the current Codex Voice chat through Model Bar. Model and reasoning stay the same. Codex may remember this speed for future chats. Without a speed name, it does nothing."
-        case .callDotPhrase: return "Opens Your dot in ChatGPT and starts a call. It won’t start while Codex Voice is active or its status is unknown. A Dot call that’s already active or opening is left alone."
-        case .hangUpDotPhrase: return "Ends the Dot call shown in ChatGPT. If Dot call controls aren’t available, it does nothing."
         case .nextTrackPhrase: return "Sends one Next Track media-key press to the current media session."
         case .backPhrase: return "Say “Go back” to send the standard Back mouse button, like Agentic Mouse. The active app decides how to handle it."
         case .forwardPhrase: return "Say “Go forward” or “Go forth” to send the standard Forward mouse button, like Agentic Mouse. The active app decides how to handle it."
@@ -2431,7 +2431,6 @@ struct PhraseDictionaryEditor: View {
 }
 
 struct SettingsView: View {
-    @AppStorage(CodexVoiceSpeed.preferenceKey) private var ultrafastForNewVoiceChats = true
     @AppStorage(VoiceChatReuseSettings.enabledKey) private var reuseVoiceChat = VoiceChatReuseSettings.enabledDefault
     // Same fresh-install fallback as VoiceChatReuseSettings (off since 7 Dec 2026); a
     // saved value always wins. A separate literal here could disagree with the reader.
@@ -2491,9 +2490,7 @@ struct SettingsView: View {
                     Text(ultrafastResult.message).foregroundStyle(ultrafastResult.failed ? Color.red : Color.secondary)
                         .textSelection(.enabled).accessibilityIdentifier("setVoiceUltrafastResult")
                 }
-                Toggle("Set new Voice chats to Ultrafast", isOn: $ultrafastForNewVoiceChats)
-                    .accessibilityIdentifier("ultrafastForNewVoiceChats")
-                    .help("Set each new Voice chat H Chat starts to Ultrafast.")
+                NewVoiceChoices(choices: $model.newVoiceDefaults)
                 VoiceSpeedExplanation()
             }
             NotificationReplySettingsSection(settings: model.notificationReplies.settings,

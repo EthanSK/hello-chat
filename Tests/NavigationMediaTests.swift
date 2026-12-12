@@ -276,7 +276,7 @@ import Foundation
             let got = detector.poll(at: 1, aliases: sharedPatterns, directOnly: true).map(\.command)
             check(got.contains(.forward), "LITERAL: forward counts after a hesitation, quotation or negation: \(text)")
         }
-        let sequenceSlots: [PhraseSlot] = [.nextTrackPhrase, .showVoicePhrase, .showTranscriptionPhrase, .pauseMusicPhrase, .playMusicPhrase, .zoomInPhrase, .zoomOutPhrase, .rewindVideoPhrase, .callDotPhrase, .hangUpDotPhrase]
+        let sequenceSlots: [PhraseSlot] = [.nextTrackPhrase, .showVoicePhrase, .showTranscriptionPhrase, .pauseMusicPhrase, .playMusicPhrase, .zoomInPhrase, .zoomOutPhrase, .rewindVideoPhrase]
         let sequencePatterns = sequenceSlots.map { PhrasePattern(slot: $0, text: $0.defaultText, similar: false, dictionaries: .init()) } + navPatterns
         let customSequence: [PhraseSlot: [PhrasePattern]] = [
             .nextTrackPhrase: [.init(slot: .nextTrackPhrase, text: "Say next", similar: false, dictionaries: .init())],

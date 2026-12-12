@@ -234,17 +234,13 @@ import Foundation
         for name in ["Headphones", "Kitchen speakers", "EPOS", "This computer", "Scarlett 18i8", "Scarlet eighteen I eight", "I", "Room 2", ""] {
             check(PluralForms.namePlural(of: name) == nil, "\(name.debugDescription) stays as saved")
         }
-        // Command words stay a closed list; device nouns and Dot joined it. — Claude Opus 5.5
-        check(PluralForms.plural(of: "Switch input headset") == "Switch input headsets" && PluralForms.plural(of: "Call the dot") == "Call the dots",
-              "Device nouns and Dot are command nouns")
+        check(PluralForms.plural(of: "Switch input headset") == "Switch input headsets",
+              "Device nouns are command nouns")
         check(PluralForms.plural(of: "Headset") == nil && PluralForms.plural(of: "Mute Chat") == nil && PluralForms.plural(of: "Go back") == nil,
               "Command phrases keep the one-word, closed-list rule")
         func pattern(_ slot: PhraseSlot, _ text: String, _ dictionaries: PhraseDictionaries) -> PhrasePattern {
             PhrasePattern(slot: slot, text: text, similar: true, dictionaries: dictionaries)
         }
-        check(pattern(.callDotPhrase, PhraseSlot.callDotPhrase.defaultText, on).kind(for: "Call the dots") == .dictionary
-              && pattern(.callDotPhrase, PhraseSlot.callDotPhrase.defaultText, off).kind(for: "Call the dots") == nil,
-              "A Dot spelling's plural follows Plurals")
 
         // Speaker names, as in the incident: the prefix is heard, then the name with an “s”. — Claude Opus 5.5
         var speakers = SpeakerOutputSettings()

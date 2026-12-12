@@ -18,14 +18,39 @@ enum StartupSpeechSkillInstaller {
     }
     private static let owner = "com.ethansk.HeyChat.voice-startup"
 
-    static func installBundled() throws -> Result {
+    enum State { case missing, available, update, conflict }
+    private static func paths() throws -> (URL, URL) {
         guard let source = Bundle.main.url(forResource: "VoiceStartup", withExtension: "md") else {
             throw CocoaError(.fileNoSuchFile)
         }
         let configured = ProcessInfo.processInfo.environment["CODEX_HOME"]
         let codexHome = configured.flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
-        return try install(contract: source, skills: codexHome.appendingPathComponent("skills", isDirectory: true))
+        return (source, codexHome.appendingPathComponent("skills", isDirectory: true))
+    }
+
+    static func bundledState() -> State {
+        guard let (source, skills) = try? paths() else { return .conflict }
+        return state(contract: source, skills: skills)
+    }
+    static func state(contract: URL, skills: URL) -> State {
+        let destination = skills.appendingPathComponent(name, isDirectory: true)
+        var info = stat()
+        if lstat(destination.path, &info) != 0 { return errno == ENOENT ? .missing : .conflict }
+        guard isOwnedDirectory(skills), isOwnedDirectory(destination),
+              let content = try? Data(contentsOf: contract),
+              let current = try? ownedFile(destination.appendingPathComponent("SKILL.md")),
+              let metadata = try? ownedFile(destination.appendingPathComponent(".hellochat-owner.json")),
+              let receipt = try? JSONDecoder().decode(Receipt.self, from: metadata),
+              receipt.owner == owner, receipt.formatVersion == 1 else { return .conflict }
+        let digest = SHA256.hash(data: current).map { String(format: "%02x", $0) }.joined()
+        if current == content { return receipt.sha256 == digest ? .available : .update }
+        return receipt.sha256 == digest ? .update : .conflict
+    }
+
+    static func installBundled() throws -> Result {
+        let (source, skills) = try paths()
+        return try install(contract: source, skills: skills)
     }
 
     static func install(contract: URL, skills: URL) throws -> Result {

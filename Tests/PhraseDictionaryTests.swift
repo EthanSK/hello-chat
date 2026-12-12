@@ -411,7 +411,7 @@ import Foundation
         let shushForms = ["Shush"] + PhraseSlot.silentPhrase.stockSpellings(for: "Shush")
         let silenceIndex = HomeCommand.all.firstIndex { $0.slots == [.silentPhrase, .silencePhrase] }!
         check(HomeCommand.all[silenceIndex + 1].slots == [.unsilencePhrase], "Silence Voice is immediately above Unsilence Voice")
-        let oldOrder = PhraseSlot.settingsGroups(PhraseSlot.allCases.filter { !$0.controlsVideo && !$0.controlsMusic && !$0.controlsDesktop && !$0.controlsDot })
+        let oldOrder = PhraseSlot.settingsGroups(PhraseSlot.allCases.filter { !$0.controlsVideo && !$0.controlsMusic && !$0.controlsDesktop })
         check(PhraseSlot.settingsGroups(PhraseSlot.voiceSlots).filter { $0.first?.action != .silenceSpeakers }.elementsEqual(oldOrder.filter { $0.first?.action != .silenceSpeakers }, by: ==), "Other Voice rows retain their relative order")
         check(PhraseSlot.silentPhrase.action == .silenceSpeakers && VoiceAudioAction.silenceSpeakers.controlsSpeakers, "Shush keeps the speaker channel")
         func detectsShush(_ text: String, finalized: Bool = false) -> Bool {

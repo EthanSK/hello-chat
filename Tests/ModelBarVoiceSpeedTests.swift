@@ -25,7 +25,7 @@ import Foundation
             self.requests.append(r); self.onRequest?(r)
             if self.badReply == "no-receipt" { return nil }
             let beforeModel = self.model, beforeReasoning = self.reasoning, beforeSpeed = self.selected.relayValue
-            let resolved = r.modelPolicy == .preserve ? self.model : self.latest
+            let resolved = r.targetModel ?? (r.modelPolicy == .preserve ? self.model : self.latest)
             var outcome = r.phase == .inspect ? "inspected" : "verified"
             if r.phase == .apply {
                 guard r.expectedModel == self.model, r.expectedReasoning == self.reasoning,
@@ -36,7 +36,7 @@ import Foundation
                         selectedSpeed: beforeSpeed, displaySpeed: beforeSpeed, resolvedModel: resolved,
                         reason: "baseline-changed", effectiveFirstTurn: "unverified", nativeSpeedDefaultMayChange: false)
                 }
-                self.mutations += 1; self.model = resolved
+                self.mutations += 1; self.model = resolved; self.reasoning = r.targetReasoning ?? self.reasoning
                 if r.speed != "preserve" { self.selected = CodexSpeed.allCases.first { $0.relayValue == r.speed }! }
                 outcome = "applied"
             }
@@ -65,6 +65,52 @@ import Foundation
     @MainActor static func main() async {
         var checks = 0
         func check(_ condition: Bool, _ why: String) { precondition(condition, why); checks += 1 }
+        typealias Defaults = NewVoiceDefaults
+        let config = "voice-defaults-test-" + UUID().uuidString
+        let store = UserDefaults(suiteName: config)!
+        defer { store.removePersistentDomain(forName: config) }
+        let initial = Defaults.read(store)
+        check(initial.fields == ["model":"latest", "speed":"ultrafast", "reasoning":"high"], "Fresh settings")
+        store.set(false, forKey: Defaults.legacyKey)
+        check(Defaults.read(store).speed == "preserve", "Old explicit Off survives")
+        let target = Defaults(model: "gpt-6.3-astra", speed: "fast", reasoning: "high")
+        target.save(store)
+        check(Defaults.read(store) == target, "Independent settings survive legacy state")
+        func entry(_ id: String, _ tiers: [String], hidden: Bool = false) -> Defaults.Model {
+            .init(id: id, displayName: id, supportedEfforts: ["medium","high"], speedTiers: tiers, hidden: hidden)
+        }
+        let catalog = [entry("gpt-6.9-sol", ["Fast", "Ultrafast"]), entry("gpt-6.10-astra", ["Fast"]), entry("gpt-7-astra", [], hidden: true)]
+        check(initial.resolved(in: catalog) == Defaults(model: "gpt-6.10-astra", speed: "fast", reasoning: "high"), "Latest available, then lower tier")
+        check(initial.resolved(in: [entry("gpt-6-sol", [])])?.speed == "standard", "Standard is available")
+        check(initial.resolved(in: [catalog[0]])?.speed == "ultrafast", "Fastest available")
+        check(target.resolved(in: [entry(target.model, ["Ultrafast","Fast"])]) == target, "Fast never promoted")
+        check(target.resolved(in: [entry(target.model, ["Ultrafast"])])?.speed == "standard", "No Fast means Standard")
+        check(target.resolved(in: catalog) == nil, "Do not replace absent explicit models")
+        let user = Fixture()
+        let configured = await ModelBarVoiceSpeed.perform(call: user.call, speed: nil, modelPolicy: .configured, target: target, environment: user.environment)
+        check(configured.succeeded && user.model == target.model && user.reasoning == "high" && user.selected == .standard, "Set only the exact model and effort")
+        check(user.requests.map(\.phase) == [.inspect,.apply,.verify] && user.requests.allSatisfy { $0.speed == "preserve" }, "Read back actual tier without touching shared defaults")
+        let handoff = VoiceDefaultsHandoff(call: user.call, input: user.input, deadline: user.now.addingTimeInterval(30), preferences: target, target: target)
+        var pending = handoff
+        func take(_ item: inout VoiceDefaultsHandoff) -> [String:String]? {
+            item.take(for: user.call, input: user.input, at: user.now, preferences: target)
+        }
+        check(take(&pending) == nil, "No race during setup")
+        pending.finish(configured)
+        check(pending.take(for: Fixture().call, input: user.input, at: user.now, preferences: target) == nil, "Other call refused")
+        check(pending.take(for: user.call, input: [], at: user.now, preferences: target) == nil, "Newer manual input wins")
+        check(pending.take(for: user.call, input: user.input, at: pending.deadline, preferences: target) == nil, "Expiry")
+        check(pending.take(for: user.call, input: user.input, at: user.now, preferences: initial) == nil, "Preferences changed")
+        check(take(&pending) == ["speed":"fast"] && take(&pending) == nil, "Claim a single missing choice just once")
+        var delegated = handoff
+        delegated.delegateUnattempted()
+        check(take(&delegated) == target.fields, "A missing bar allows safe scoped alternatives")
+        var refused = handoff
+        refused.finish(.init(status: "modelBarUnconfirmed", thread: user.call.thread, speed: nil, model: nil))
+        check(take(&refused) == nil, "Never retry an ambiguous apply")
+        var complete = handoff
+        complete.finish(.init(status: "confirmed", thread: user.call.thread, speed: .fast, model: target.model))
+        check(take(&complete) == nil, "No redundant writes")
         let folder = URL(fileURLWithPath: "/fixture/Model Bar.app/Contents/MacOS", isDirectory: true)
         let absolute = folder.appendingPathComponent("CodexModelBar")
         let relative = URL(string: "CodexModelBar", relativeTo: folder)!

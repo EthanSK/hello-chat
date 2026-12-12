@@ -5,7 +5,7 @@ import Foundation
 
 enum ModelBarVoiceSpeed {
     enum Phase: String, Codable { case inspect, apply, verify }
-    enum ModelPolicy: String, Codable { case preserve, latestSupportedSol = "latest-supported-sol" }
+    enum ModelPolicy: String, Codable { case preserve, configured, latestSupportedSol = "latest-supported-sol" }
     struct Request: Encodable {
         let requestId: UUID
         let callToken: String
@@ -17,6 +17,8 @@ enum ModelBarVoiceSpeed {
         let expectedModel: String?
         let expectedReasoning: String?
         let expectedSpeed: String?
+        var targetModel: String? = nil
+        var targetReasoning: String? = nil
     }
     struct Receipt: Codable {
         let requestId: UUID
@@ -67,13 +69,15 @@ enum ModelBarVoiceSpeed {
     // Ethan requested normal native controls on the existing Voice chat, with no empty
     // draft, other chat or extra window. Codex's native speed setter can also remember the
     // speed for future chats; do not pretend that file-only restoration repairs warm state.
-    // Explicit Set speed preserves the model; new-call setup opts into latest Sol. — GPT-6.1 Sol
+    // Explicit Set speed preserves the model; new-call setup uses the saved Voice choices. — GPT-6.1 Sol
     @MainActor static func perform(call: VoicePeerCall, speed: CodexChatSpeed.Speed? = .ultrafast,
-                                   modelPolicy: ModelPolicy = .preserve, expiresAt: Date? = nil,
+                                   modelPolicy: ModelPolicy = .preserve, target: NewVoiceDefaults? = nil, expiresAt: Date? = nil,
                                    expectedInput: [UInt32]? = nil, keepManualSpeed: Bool = false,
                                    valid: @escaping () -> Bool = { true },
                                    environment: Environment? = nil) async -> CodexChatSpeed.Result {
         let e = environment ?? Environment()
+        let configured = modelPolicy == .configured
+        precondition(configured == (target != nil) && (!configured || speed == nil))
         let input = expectedInput ?? e.input()
         let expiry = min(expiresAt ?? e.now().addingTimeInterval(30), e.now().addingTimeInterval(30))
         let expiresAtMs = Int64(expiry.timeIntervalSince1970 * 1000)
@@ -95,7 +99,7 @@ enum ModelBarVoiceSpeed {
         guard await current() else { return failed(ownershipFailure) }
         // Check the bar before native navigation. Found by Claude Opus 5.5;
         // fixed by GPT-6.1 Sol in the prior speed-only endpoint. — GPT-6.1 Sol
-        guard e.available() else { return failed("modelBarUnavailable") }
+        guard e.available(), !configured || environment != nil || endpoint(minimum: 86) != nil else { return failed("modelBarUnavailable") }
         // Refuse ambiguous/missing catalogue ownership before borrowing focus, as the
         // existing chat-reuse preflight does. A title failure does not replace a call.
         // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
@@ -108,7 +112,8 @@ enum ModelBarVoiceSpeed {
         func request(_ phase: Phase, model: String? = nil, reasoning: String? = nil, baselineSpeed: String? = nil) -> Request {
             .init(requestId: UUID(), callToken: call.token, expiresAtMs: expiresAtMs, chatTitle: title,
                   phase: phase, modelPolicy: modelPolicy, speed: speed?.relayValue ?? "preserve",
-                  expectedModel: model, expectedReasoning: reasoning, expectedSpeed: baselineSpeed)
+                  expectedModel: model, expectedReasoning: reasoning, expectedSpeed: baselineSpeed,
+                  targetModel: target?.model, targetReasoning: target?.reasoning)
         }
         func send(_ request: Request) async -> Receipt? {
             guard await current(), e.available(), (try? e.title(call.thread)) == title else { return nil }
@@ -129,6 +134,7 @@ enum ModelBarVoiceSpeed {
               let originalModel = before.beforeModel, let reasoning = before.beforeReasoning,
               let resolvedModel = before.resolvedModel, !resolvedModel.isEmpty,
               modelPolicy != .preserve || resolvedModel == originalModel,
+              !configured || target?.model == resolvedModel,
               let originalSpeed = before.observedSpeed else { return failed() }
         // keepManualSpeed is set only when the startup setup continued after
         // Ethan clicked during a slow Voice start (ModelBarStartupInputSettle).
@@ -141,26 +147,29 @@ enum ModelBarVoiceSpeed {
             Diagnostics.shared.record("voice.model_bar.manual_speed_kept", info: ["speed": originalSpeed.relayValue])
             return .init(status: "manualSpeedKept", thread: call.thread, speed: originalSpeed, model: originalModel)
         }
-        let targetSpeed = speed ?? originalSpeed
+        let targetReasoning = target?.reasoning ?? reasoning
+        var targetSpeed = speed ?? originalSpeed
         var applied = before
-        if originalModel != resolvedModel || originalSpeed != targetSpeed {
+        if originalModel != resolvedModel || originalSpeed != targetSpeed || reasoning != targetReasoning {
             let mutation = request(.apply, model: originalModel, reasoning: reasoning, baselineSpeed: originalSpeed.relayValue)
             guard let receipt = await send(mutation), ["applied", "already-selected"].contains(receipt.result),
                   receipt.beforeModel == originalModel, receipt.beforeReasoning == reasoning,
                   receipt.beforeSpeed == originalSpeed.relayValue,
                   receipt.afterModel == resolvedModel, receipt.resolvedModel == resolvedModel,
-                  receipt.afterReasoning == reasoning, receipt.selectedSpeed == targetSpeed.relayValue,
-                  receipt.displaySpeed == targetSpeed.relayValue else { return failed() }
+                  receipt.afterReasoning == targetReasoning, let observed = receipt.observedSpeed,
+                  receipt.displaySpeed == observed.relayValue,
+                  configured ? !receipt.nativeSpeedDefaultMayChange : observed == targetSpeed else { return failed() }
+            targetSpeed = observed
             applied = receipt
         }
         // Verification never repeats a mutation, including an unknown/partial apply. It
         // receives the confirmed after-state, not the obsolete pre-model baseline. — GPT-6.1 Sol
-        let verification = request(.verify, model: resolvedModel, reasoning: reasoning, baselineSpeed: targetSpeed.relayValue)
+        let verification = request(.verify, model: resolvedModel, reasoning: targetReasoning, baselineSpeed: targetSpeed.relayValue)
         guard let receipt = await send(verification), receipt.result == "verified", receipt.isConsistentObservation,
               receipt.afterModel == resolvedModel, receipt.resolvedModel == resolvedModel,
-              receipt.afterReasoning == reasoning, receipt.selectedSpeed == targetSpeed.relayValue else { return failed() }
+              receipt.afterReasoning == targetReasoning, receipt.selectedSpeed == targetSpeed.relayValue else { return failed() }
         Diagnostics.shared.record("voice.model_bar.setup", info: ["model_policy": modelPolicy.rawValue,
-            "model": resolvedModel, "reasoning": reasoning, "selected": targetSpeed.relayValue,
+            "model": resolvedModel, "reasoning": targetReasoning, "selected": targetSpeed.relayValue,
             "native_speed_default_may_change": String(applied.nativeSpeedDefaultMayChange),
             "effective_first_turn": "unverified"])
         return .init(status: "confirmed", thread: call.thread, speed: targetSpeed, model: resolvedModel)
@@ -168,13 +177,14 @@ enum ModelBarVoiceSpeed {
 
     // The setup endpoint is a new capability. Old speed-only bars must not receive this
     // request or trigger navigation as an implicit fallback. — GPT-6.1 Sol
-    private static func endpoint() -> (app: NSRunningApplication, executable: URL)? {
+    static var configuredAvailable: Bool { endpoint(minimum: 86) != nil }
+    private static func endpoint(minimum: Int = 62) -> (app: NSRunningApplication, executable: URL)? {
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.ethansk.codex-model-bar")
             .filter { !$0.isTerminated }
         guard running.count == 1, let app = running.first, let bundleURL = app.bundleURL,
               let bundle = Bundle(url: bundleURL), bundle.bundleIdentifier == "com.ethansk.codex-model-bar",
               let version = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
-              let build = Int(version), build >= 62,
+              let build = Int(version), build >= minimum,
               let executable = bundle.executableURL, sameExecutable(app.executableURL, expected: executable) else { return nil }
         return (app, executable)
     }
