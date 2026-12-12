@@ -2515,7 +2515,13 @@ import XCTest
             XCTAssertEqual(probe.posts, tooNew ? [] : [.microphone, .speakers])
             XCTAssertEqual(entry.phase, tooNew ? .failedBeforeDispatch : .confirmed)
             XCTAssertEqual(row.boundary.chatAudioOutcomes.last?.outcome.reason, tooNew ? .tooNew : nil)
-            XCTAssertEqual(row.model.commandOutcomeHighlights.count, tooNew ? 1 : 0)
+            // Both outcomes now have a visible mark. The two established probes above
+            // still require the real effect and the newer-call refusal. — GPT-6.3 Astra
+            let marks = row.model.commandOutcomeHighlights
+            XCTAssertEqual(marks.count, 1)
+            let presented = PhraseHighlights.Cache().runs(in: row.model.transcript, patterns: row.model.phrasePatterns,
+                accepted: marks, commandPrefix: row.model.transcriptCommandPrefix)
+            XCTAssertEqual(presented.compactMap(\.outcome), [tooNew ? .skipped : .confirmed])
             if tooNew {
                 XCTAssertTrue(row.model.lastCommandMessage?.contains("the Voice call started after you spoke") == true)
             }
