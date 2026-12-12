@@ -22,7 +22,7 @@ struct VoiceSpeedExplanation: View {
 
 struct NewVoiceChoices: View {
     @Binding var choices: NewVoiceDefaults
-    @State private var models = NewVoiceDefaults.catalog()
+    @State private var models: [NewVoiceDefaults.Model] = []
     var body: some View {
         let model = choices.selected(in: models)
         let efforts = model?.supportedEfforts ?? Array(Set(models.flatMap(\.supportedEfforts))).sorted()
@@ -54,6 +54,7 @@ struct NewVoiceChoices: View {
                     .foregroundStyle(.orange)
             }
         }
+        .onAppear { models = NewVoiceDefaults.catalog() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             models = NewVoiceDefaults.catalog()
         }
@@ -61,7 +62,7 @@ struct NewVoiceChoices: View {
 }
 
 struct VoiceStartupSkillRow: View {
-    @State private var status = StartupSpeechSkillInstaller.bundledState()
+    @Binding var status: StartupSpeechSkillInstaller.State
     @State private var failed = false
     var body: some View {
         Group {
@@ -83,9 +84,6 @@ struct VoiceStartupSkillRow: View {
                     }
                 }
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            status = StartupSpeechSkillInstaller.bundledState()
         }
     }
 }

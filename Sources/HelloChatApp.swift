@@ -789,13 +789,14 @@ struct MainView: View {
     @State private var showingTranscriptLegend = false
     @State private var transcriptShowNewestRequest = 0
     @State private var homeRenderingVisible = true
+    @State private var startupSkill: StartupSpeechSkillInstaller.State = .available
     private var preparing: Bool { (model.busy && model.status == "Starting") || model.changingModel }
     var body: some View {
         GeometryReader { viewport in
             ScrollViewReader { scroll in
             Form {
                 VoiceChatReuseExperimentBanner()
-                VoiceStartupSkillRow()
+                VoiceStartupSkillRow(status: $startupSkill)
                 Section {
                     TranscriptPane(segments: model.transcript.isEmpty ? [] : [model.transcript], phrase: model.wakePhrase, endPhrase: model.sleepPhrase,
                                    similar: model.similarPhrases, enabled: model.enabled,
@@ -976,7 +977,15 @@ struct MainView: View {
             } message: { choice in
                 Text(SpeechModelText.downloadMessage(choice, bytes: model.speechModels.status(choice).bytes, running: model.runningSpeechModel))
             }
-            .onAppear { revealHome(using: scroll) }
+            .onAppear {
+                startupSkill = StartupSpeechSkillInstaller.bundledState()
+                revealHome(using: scroll)
+            }
+            // Recheck on activation, even when no row was last rendered. Avoid
+            // reading and hashing the two files on each live transcript change.
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                startupSkill = StartupSpeechSkillInstaller.bundledState()
+            }
             .onChange(of: model.homeRevealRequest) { _ in revealHome(using: scroll) }
             }
         }
