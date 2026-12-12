@@ -102,11 +102,11 @@ final class WarmSpeechIntegrationTests: XCTestCase {
         let server = Task.detached {
             defer { close(peer) }
             let (request, _) = try SpeechWorkerWire.decode(WarmSpeechChannel.receive(from: peer))
-            guard request.method == .setWordHints else { throw SpeechWorkerWire.Failure.invalidMessage }
+            guard request.method == .setWordHints, request.english == .american, request.phrases == [] else { throw SpeechWorkerWire.Failure.invalidMessage }
             var failed = SpeechWorkerWire.Response(id: request.id); failed.failed = true
             try WarmSpeechChannel.send(JSONEncoder().encode(failed), to: peer)
         }
-        await backend.setWordHints(["fixture"])
+        await backend.setWordHints([], english: .american)
         do { try await backend.ensureReady(); XCTFail("Failed hint exchange was reported ready") }
         catch SpeechWorkerWire.Failure.disconnected { }
         try await server.value

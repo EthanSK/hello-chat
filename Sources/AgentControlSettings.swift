@@ -37,6 +37,7 @@ extension HAgentControl {
         }
         var bools: [String: ReferenceWritableKeyPath<GateModel, Bool>] = [
             "commandTimingEnabled": \.commandTimingEnabled, "wordHintsEnabled": \.wordHintsEnabled,
+            "includeOtherPhrases": \.includeOtherPhrases,
             "soundEffects": \.soundEffects, "lowerSpotifyDuringChat": \.lowerSpotifyDuringChat, "saveTranscripts": \.saveTranscripts,
             "automaticListening": \.automaticListening, "similarPhrases": \.similarPhrases, "bringHomeForward": \.bringHomeForward,
             "showChatPinnedOnly": \.showChatPinnedOnly, "restoreVideoMusicState": \.restoreVideoMusicState,
@@ -98,6 +99,10 @@ extension HAgentControl {
         write("settings.notificationReplyIdleSeconds", ["value": .integer(10...180)]) { [model] request in model.notificationReplies.settings.idleSeconds = request.integer("value") }
         write("settings.notificationReplySeconds", ["value": .integer(10...180)]) { [model] request in model.notificationReplies.settings.replySeconds = request.integer("value") }
         write("settings.rewindVideoSeconds", ["value": .integer(VideoCommand.durationRange)]) { [model] request in model.rewindVideoSeconds = request.integer("value") }
+        write("settings.nemotronEnglish", ["value": .oneOf(NemotronEnglish.allCases.map(\.rawValue))]) { [model] request in
+            guard let english = NemotronEnglish(rawValue: request.string("value")) else { throw HControlFailure.invalid("Unknown English variant.") }
+            model.nemotronEnglish = english
+        }
         write("settings.speechModel", ["value": .oneOf(SpeechModel.allCases.map(\.rawValue))]) { [model] request in
             guard let selected = SpeechModel(rawValue: request.string("value")) else { throw HControlFailure.invalid("Unknown speech model.") }
             if let reason = model.speechModels.status(selected).unavailableReason { throw HControlFailure.unavailable(reason) }
@@ -390,6 +395,8 @@ extension HAgentControl {
             "reuseVoiceChatOnlyIfPinned": VoiceChatReuseSettings().pinnedOnly,
             "lastHChatCreatedVoiceChat": VoiceChatReuseSettings().rememberedThread?.uuidString.lowercased() ?? "",
             "speechModel": model.speechModel.rawValue, "wordHintsEnabled": model.wordHintsEnabled,
+            "nemotronEnglish": model.nemotronEnglish.rawValue, "includeOtherPhrases": model.includeOtherPhrases,
+            "wordHintCount": model.wordHintCount,
             "microphone": model.inputs.selectedUID,
             "inputNoiseReductionEnabled": model.inputNoiseReductionEnabled,
             // Include the same owner state in the revision so a newer priority edit cannot be

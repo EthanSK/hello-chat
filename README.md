@@ -325,7 +325,7 @@ Missing microphone and Voice audio bindings use Command–Control–Shift–M an
 | Model | Notes |
 | --- | --- |
 | Nemotron Speech EN 0.6B · 560 ms | Included. Start here for English commands. Works offline without word hints. |
-| Nemotron 3.5 Latin 0.6B (supports word hints) · 560 ms | A newer multilingual model set to British English. **Use word hints** starts on. It can help with unusual names in main command phrases. If similar words get mistaken for commands, try turning it off on Home. |
+| Nemotron 3.5 Latin 0.6B (supports word hints) · 560 ms | Choose British English or American English on Home. **Use word hints** starts on. It can help with unusual names in custom commands. If similar words trigger commands, try turning it off. |
 | Parakeet Realtime EOU 120M · 320 ms | Smaller English model. Checks for words more often than Nemotron but missed more short phrases in local synthetic tests. |
 | Parakeet Realtime EOU 120M · 160 ms | Checks for words twice as often as the 320 ms version. Missed more words in the same tests. |
 | Apple Speech · local | Requires macOS 26 or later and installed English speech files. H Chat prefers British English and gives Apple Speech command phrases for context. If the files are missing, Apple Speech is unavailable and H Chat keeps using a working model. |
@@ -334,9 +334,11 @@ The time in milliseconds is the amount of audio in one update. Recognising the w
 
 New installations start with the English Nemotron. Existing saved choices are preserved. [NVIDIA recommends its English model for English-only use](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b). Local synthetic comparisons found mixed results for 3.5 with hints. Try your own phrases, including similar words you don’t want to trigger commands.
 
-On Home, **Use word hints** appears below the speech model while a supported model is in use. It starts on and remembers your choice. Turn it off to clear hints without disabling any commands.
+On Home, **More…** beside Settings opens the same window as the toolbar gear. The gear beside Speech model goes straight to **Speech Models**.
 
-**Word hints** use only the main phrases of applicable enabled commands, including custom commands and notification controls. They exclude alternate phrases, spelling dictionaries and variable arguments. Hints affect recognition; the usual command matching and safety checks still apply afterward. The dropdown labels word-hint support only on the model that consumes it.
+While Nemotron 3.5 is in use, choose **British English** (the default) or **American English** beside **Use word hints**. Both guide the same local model. Changing English works even with hints off and needs no download.
+
+**Use word hints** starts on for main phrases, including custom commands and notification controls. **Include other phrases** adds the other ways you’ve chosen to say enabled commands. It starts off to keep the list small. Home shows how many phrases H Chat supplies. Alternate spellings, app and device names supplied as arguments, scripts and generated plurals stay out of this list. H Chat still checks phrases and spellings after transcription with either setting. Turning hints off clears the list without disabling commands. Your choices are saved.
 
 Only Nemotron Speech EN is included in the app, so listening works offline from the first launch. Choosing an optional Nemotron 3.5 or Parakeet model that isn't downloaded asks first, then downloads its files from Hugging Face at the exact revision this release pins in `Resources/SpeechModels.json`. Progress, Cancel and Try Again appear on Home and in **Settings → Speech Models**. Recognition keeps using the current model until every file's SHA-256 matches; the choice is saved and the switch happens only then, after any current action finishes. Offline, unreachable, full-disk and server errors are shown as such and leave the current model running. Downloads go to `~/Library/Application Support/HelloChat/SpeechModels/<model>/<revision>/`. **Remove…** deletes a downloaded model that isn't selected, waiting to be used or in use. The included English model can’t be removed. Apple Speech uses the English assets macOS already has and is never downloaded by H Chat.
 

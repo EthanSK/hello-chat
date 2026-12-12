@@ -53,8 +53,9 @@ actor WarmSpeechBackend: SpeechBackend {
         var request = SpeechWorkerWire.Request(id: 1, method: .finalizeNotificationCommand); request.through = time
         return try await channel.perform(request).update?.update()
     }
-    func setWordHints(_ phrases: [String]) async {
+    func setWordHints(_ phrases: [String], english: NemotronEnglish) async {
         var request = SpeechWorkerWire.Request(id: 1, method: .setWordHints); request.phrases = phrases
+        request.english = english
         do { _ = try await channel.perform(request) }
         catch { closed = true; channel.disconnect() }
     }
@@ -123,9 +124,10 @@ final class WarmSpeechRPC: @unchecked Sendable {
         do {
             return try await connection.perform { [self] fd in
                 sequence += 1
-                var actual = SpeechWorkerWire.Request(id: sequence, method: request.method)
-                actual.sampleRate = request.sampleRate; actual.frameCount = request.frameCount
-                actual.through = request.through; actual.phrases = request.phrases
+                // Change only the sequence. Rebuilding the fields individually
+                // dropped the English prompt on warmed updates. — GPT-6.3 Astra
+                var actual = request
+                actual.id = sequence
                 try WarmSpeechChannel.send(SpeechWorkerWire.encode(actual, pcm: pcm), to: fd)
                 let response = try JSONDecoder().decode(SpeechWorkerWire.Response.self, from: WarmSpeechChannel.receive(from: fd))
                 guard response.version == WarmSpeechProtocol.version, response.id == sequence else { throw SpeechWorkerWire.Failure.wrongResponse }
@@ -173,7 +175,7 @@ enum WarmSpeechServer {
                     response.update = try await backend.finalizeNotificationCommand(through: through).map(SpeechUpdateWire.init)
                 case .setWordHints:
                     guard let phrases = request.phrases else { throw SpeechWorkerWire.Failure.invalidMessage }
-                    await backend.setWordHints(phrases)
+                    await backend.setWordHints(phrases, english: request.english ?? .defaultChoice)
                 case .metrics:
                     var usage = rusage(); getrusage(RUSAGE_SELF, &usage)
                     let cpu = Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec)

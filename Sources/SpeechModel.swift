@@ -1,6 +1,15 @@
 import AVFoundation
 import Foundation
 
+// Ethan's British and American English choices are prompts for the same 3.5
+// model, independent of the word hint list. Preserve the original UK prompt
+// for existing installations and for older workers. — GPT-6.3 Astra
+enum NemotronEnglish: String, CaseIterable, Codable, Sendable {
+    case british = "en-GB", american = "en-US"
+    static let defaultChoice: Self = .british
+    var title: String { self == .british ? "British English" : "American English" }
+}
+
 // Stable persisted identities, matching SpeechModels.json's model IDs. Packaging,
 // downloads and live recognition share that catalog's layout.
 enum SpeechModel: String, CaseIterable, Identifiable, Sendable {
@@ -33,7 +42,9 @@ enum SpeechModel: String, CaseIterable, Identifiable, Sendable {
         case .appleLocal: return nil
         }
     }
-    var title: String { modelName + (supportsWordHints ? " (supports word hints)" : "") + (latencyMilliseconds.map { " · \($0) ms" } ?? " · local") }
+    private var latencyLabel: String { latencyMilliseconds.map { " · \($0) ms" } ?? " · local" }
+    var compactTitle: String { modelName + latencyLabel }
+    var title: String { modelName + (supportsWordHints ? " (supports word hints)" : "") + latencyLabel }
     // Decode-time hints can influence the first recognizable command words.
     // Unified's optional CTC segment correction happens later and is not this
     // capability. — GPT-6.1 Sol
@@ -115,12 +126,12 @@ protocol SpeechBackend: Actor {
     func resetForDiscontinuity() async throws
     func finalizeRecognition(through time: Double) async throws
     func finalizeNotificationCommand(through time: Double) async throws -> SpeechUpdate?
-    func setWordHints(_ phrases: [String]) async
+    func setWordHints(_ phrases: [String], english: NemotronEnglish) async
     func close() async
 }
 
 extension SpeechBackend {
-    func setWordHints(_ phrases: [String]) async { }
+    func setWordHints(_ phrases: [String], english: NemotronEnglish) async { }
     // Apple analyzer-prefix request. Neural notification Reply/End/Cancel share the
     // real final-decode hook; ordinary ambient command behavior is unchanged.
     func finalizeRecognition(through time: Double) async throws { }

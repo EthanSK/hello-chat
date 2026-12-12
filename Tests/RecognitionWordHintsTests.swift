@@ -10,7 +10,8 @@ import Foundation
         func hints(_ configuration: PhraseConfiguration = stock, enabled: Set<PhraseSlot> = enabled,
                    speaker: String? = "Switch audio", custom: [String] = [], notification: [String] = []) -> [String] {
             RecognitionWordHints.phrases(configuration: configuration, enabledSlots: enabled,
-                speakerPrefix: speaker, customMainPhrases: custom, notificationPhrases: notification)
+                speakerPrefixes: [speaker].compactMap { $0 }, customPhrases: custom.map { [$0] },
+                notificationPhrases: notification, includeOtherPhrases: false, reserved: { _ in false })
         }
         if CommandLine.arguments.contains("--stock-hints") {
             let notification = [NotificationReplyCore.Commands.replyPhrase, NotificationReplyCore.Commands.endReplyPhrase,
@@ -44,8 +45,14 @@ import Foundation
         precondition(changed.filter { PhraseList.key($0) == "opentorvane" }.count == 1)
         precondition(!changed.contains("!!!"))
         precondition(changed.filter { $0 == "Show current words" }.count == 1)
+        let expanded = RecognitionWordHints.phrases(configuration: PhraseConfiguration(rows: edited),
+            enabledSlots: [.showTranscriptionPhrase], speakerPrefixes: ["Switch audio", "Switch output"],
+            customPhrases: [["Open Torvane", "Find Torvane", "Reserved"], ["Reserved", "Launch Torvane"]],
+            notificationPhrases: ["Reply"], includeOtherPhrases: true, reserved: { $0 == "Reserved" })
+        precondition(expanded == ["Show current words", "Switch audio", "Open Torvane", "Reply",
+                                  "Show live transcription", "Switch output", "Find Torvane", "Launch Torvane"])
         precondition(stock.rows == rows, "Hint derivation must not change command settings")
         precondition(hints(PhraseConfiguration(rows: [:]), enabled: [], speaker: nil).isEmpty)
-        print("Recognition word hints: canonical ownership, enabled state, changes, deduplication and alternate exclusion passed")
+        print("Recognition word hints: canonical ownership, enabled state, changes, deduplication and optional command variations passed")
     }
 }

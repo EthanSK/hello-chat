@@ -15,7 +15,7 @@ enum SpeechModelText {
         case .nemotron560:
             return "Start here for English commands. This model comes with H Chat and works offline. It recognises English only and doesn’t use word hints."
         case .nemotron35Latin560:
-            return "This newer multilingual model is set to British English. Word hints can help with unusual names in your main command phrases. If similar words sound like commands, turn off Use word hints on Home."
+            return "Choose British English or American English on Home. Word hints can help with unusual names in custom commands. If similar words trigger commands, turn off Use word hints."
         case .parakeet320:
             return "A smaller English model that checks for words more often than Nemotron. Try it if you want earlier results. It can miss short commands, especially names."
         case .parakeet160:
@@ -91,6 +91,9 @@ struct SpeechModelPicker: View {
     @ObservedObject var library: SpeechModelLibrary
     let selection: SpeechModelSelection
     @Binding var wordHintsEnabled: Bool
+    @Binding var english: NemotronEnglish
+    @Binding var includeOtherPhrases: Bool
+    let hintCount: Int
     let switchWaiting: Bool
     let disabled: Bool
     let request: (SpeechModel) -> Void
@@ -114,26 +117,60 @@ struct SpeechModelPicker: View {
                 CommandSettingsButton(title: "Speech models", open: openLibrary)
                     .accessibilityIdentifier("speechModelSettings")
             }
-            // The version, word-hint support and latency must remain readable;
-            // the former title/picker/gear single line clipped the selected model. — GPT-6.1 Sol
-            Picker(selection: Binding(get: { selection.pending ?? selection.saved }, set: request)) {
-                ForEach(SpeechModel.allCases) { choice in
-                    Text(SpeechModelText.menuTitle(choice, library.status(choice))).tag(choice)
-                        .disabled(library.status(choice).unavailableReason != nil)
-                }
-            } label: { Text("Speech model") }
-            .labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
+            // Keep hint support and download status in the open menu. The closed
+            // choice needs room for the model and latency at 380 pt. — GPT-6.3 Astra
+            let shown = selection.pending ?? selection.saved
+            Menu {
+                Picker("Speech model", selection: Binding(get: { selection.pending ?? selection.saved }, set: request)) {
+                    ForEach(SpeechModel.allCases) { choice in
+                        Text(SpeechModelText.menuTitle(choice, library.status(choice))).tag(choice)
+                            .disabled(library.status(choice).unavailableReason != nil)
+                    }
+                }.pickerStyle(.inline).labelsHidden()
+            } label: { Text(shown.compactTitle) }
+            .accessibilityLabel("Speech model").accessibilityValue(shown.title)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .disabled(disabled).accessibilityIdentifier("speechModelPicker")
             .help("Speech model that turns command microphone audio into text on this Mac.")
             if let target { notice(for: target) }
             if selection.running.supportsWordHints {
-                Toggle("Use word hints", isOn: $wordHintsEnabled)
-                    .toggleStyle(.checkbox)
-                    .accessibilityIdentifier("wordHintsEnabled")
-                Text("Give more weight to enabled commands’ main phrases. H Chat checks alternate spellings afterwards.")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { hintToggle; Spacer(minLength: 0); englishPicker }
+                    VStack(alignment: .leading, spacing: 6) { englishPicker; hintToggle }
+                }
+                if wordHintsEnabled {
+                    HStack {
+                        Toggle("Include other phrases", isOn: $includeOtherPhrases)
+                            .toggleStyle(.checkbox).accessibilityIdentifier("includeOtherPhrases")
+                        Spacer(minLength: 4)
+                        Text(hintCount == 1 ? "1 hint" : "\(hintCount) hints")
+                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    }.padding(.leading, 18)
+                }
+                Text(hintExplanation)
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private var hintExplanation: String {
+        guard wordHintsEnabled else { return "H Chat still checks command phrases and alternate spellings after transcription." }
+        return includeOtherPhrases
+            ? "H Chat gives all enabled command phrases more weight. Alternate spellings are checked afterwards."
+            : "H Chat gives the main phrase for each enabled command more weight. Alternate spellings are checked afterwards."
+    }
+
+    private var hintToggle: some View {
+        Toggle("Use word hints", isOn: $wordHintsEnabled)
+            .toggleStyle(.checkbox).fixedSize().accessibilityIdentifier("wordHintsEnabled")
+    }
+
+    private var englishPicker: some View {
+        Picker("English", selection: $english) {
+            ForEach(NemotronEnglish.allCases, id: \.self) { Text($0.title).tag($0) }
+        }
+        .labelsHidden().fixedSize().accessibilityLabel("English for speech recognition")
+        .accessibilityIdentifier("nemotronEnglish")
     }
 
     @ViewBuilder private func notice(for model: SpeechModel) -> some View {
@@ -389,7 +426,8 @@ struct SpeechModelsPreviewApp: App {
     }
 
     private func picker(_ library: SpeechModelLibrary, _ selection: SpeechModelSelection) -> some View {
-        SpeechModelPicker(library: library, selection: selection, wordHintsEnabled: .constant(true), switchWaiting: false, disabled: false,
+        SpeechModelPicker(library: library, selection: selection, wordHintsEnabled: .constant(true),
+                          english: .constant(.british), includeOtherPhrases: .constant(false), hintCount: 42, switchWaiting: false, disabled: false,
                           request: { _ in }, askToDownload: { _ in }, retry: { _ in }, cancel: { _ in }, openLibrary: {})
     }
 }

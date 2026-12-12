@@ -1698,6 +1698,21 @@ extension GateModel {
             updateRecognitionWordHints()
         }
     }
+    @Published var nemotronEnglish = NemotronEnglish(rawValue: UserDefaults.standard.string(forKey: "nemotronEnglish") ?? "") ?? .defaultChoice {
+        didSet {
+            guard oldValue != nemotronEnglish else { return }
+            UserDefaults.standard.set(nemotronEnglish.rawValue, forKey: "nemotronEnglish")
+            listener.nemotronEnglish = nemotronEnglish
+        }
+    }
+    @Published var includeOtherPhrases = UserDefaults.standard.bool(forKey: "includeOtherPhrases") {
+        didSet {
+            guard oldValue != includeOtherPhrases else { return }
+            UserDefaults.standard.set(includeOtherPhrases, forKey: "includeOtherPhrases")
+            updateRecognitionWordHints()
+        }
+    }
+    var wordHintCount: Int { listener.recognitionWordHints.count }
     @Published private(set) var speechModelSwitchWaiting = false
     private var speechModelSwitchTask: Task<Void, Never>?
     private var speechModelSwitchObservations: [AnyCancellable] = []
@@ -4820,22 +4835,20 @@ extension GateModel {
         }
     }
     private func updateRecognitionWordHints() {
+        listener.nemotronEnglish = nemotronEnglish
         guard wordHintsEnabled else {
             // An empty vocabulary clears existing hints on the next recognition frame.
             listener.recognitionWordHints = []
             return
-        }
-        let mainCustomPhrases = (customScriptPhrases?.entries ?? []).compactMap { command -> String? in
-            guard let main = command.phrases.first, !reservesCustomPhrase(main) else { return nil }
-            return main
         }
         let notificationPhrases = notificationReplies.settings.enabled
             ? [NotificationReplyCore.Commands.replyPhrase, NotificationReplyCore.Commands.endReplyPhrase,
                NotificationReplyCore.Commands.cancelReplyPhrase, NotificationReplyCore.Commands.stopSpeakingPhrase, NotificationReplyCore.Commands.openChatPhrase] : []
         listener.recognitionWordHints = RecognitionWordHints.phrases(configuration: phraseConfiguration,
             enabledSlots: Set(PhraseSlot.allCases.filter { commandAvailability.isEnabled($0) }),
-            speakerPrefix: activeSpeakerCommands.isEmpty ? nil : SpeakerOutputSettings.lines(speakerOutputSettings.prefixes).first,
-            customMainPhrases: mainCustomPhrases, notificationPhrases: notificationPhrases)
+            speakerPrefixes: activeSpeakerCommands.isEmpty ? [] : SpeakerOutputSettings.lines(speakerOutputSettings.prefixes),
+            customPhrases: (customScriptPhrases?.entries ?? []).map(\.phrases), notificationPhrases: notificationPhrases,
+            includeOtherPhrases: includeOtherPhrases, reserved: { reservesCustomPhrase($0) })
     }
     func refreshPermissions() {
         refreshShortcutNotice() // A Codex restart can apply the saved keys while H Chat stays running.
@@ -7033,6 +7046,7 @@ extension GateModel {
         readOutputVolumeDevice = { throw BridgeError.message("The fixture has no output device.") }
         return true
     }
+    var englishPromptFixture: NemotronEnglish { listener.nemotronEnglish }
     var recognitionWordHintsFixture: [String] { listener.recognitionWordHints }
     var inputNoiseReductionFixtureApplied: Bool { listener.inputNoiseReductionEnabled }
     var commandFixtureOrphanedOutputVolumeRequests: Int { outputVolumeRequests.values.filter { $0.root == nil }.count }

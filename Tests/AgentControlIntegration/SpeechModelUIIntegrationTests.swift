@@ -44,7 +44,7 @@ import XCTest
             }
         }
         let hints = SpeechModelText.guidance(.nemotron35Latin560)
-        XCTAssertTrue(hints.contains("British English") && hints.contains("Use word hints") && hints.contains("similar"))
+        XCTAssertTrue(hints.contains("American English") && hints.contains("British English") && hints.contains("Use word hints") && hints.contains("similar"))
     }
 
     func testFreshMissingDownloadingFailedAndUnsupportedModelStatesRenderWithoutEffects() async throws {
@@ -59,7 +59,7 @@ import XCTest
             .parakeet320: .init(availability: .notDownloaded, bytes: 224_238_533),
             .parakeet160: .init(availability: .notDownloaded, bytes: 224_047_838),
             .appleLocal: .init(availability: .system)]
-        for state in ["fresh", "missing-saved", "downloading", "failed", "downloaded-hints", "downloaded-hints-off", "unsupported"] {
+        for state in ["fresh", "missing-saved", "downloading", "failed", "downloaded-hints", "downloaded-hints-off", "downloaded-hints-extra", "unsupported"] {
             var statuses = fresh
             if state == "downloading" { statuses[.nemotron35Latin560]?.transfer = .downloading(received: 120_000_000, total: 610_993_681) }
             if state == "failed" { statuses[.nemotron35Latin560]?.transfer = .failed("You're offline. Connect to the internet, then try again.") }
@@ -72,11 +72,16 @@ import XCTest
             if state == "downloading" || state == "failed" { selection.awaitDownload(.nemotron35Latin560) }
             if state == "missing-saved" || state == "unsupported" { XCTAssertEqual(selection.running, .nemotron560) }
             let picker = SpeechModelPicker(library: library, selection: selection,
-                wordHintsEnabled: .constant(state != "downloaded-hints-off"), switchWaiting: false, disabled: false,
+                wordHintsEnabled: .constant(state != "downloaded-hints-off"),
+                english: .constant(state == "downloaded-hints" ? .british : .american),
+                includeOtherPhrases: .constant(state == "downloaded-hints-extra"), hintCount: 42, switchWaiting: false, disabled: false,
                 request: { _ in XCTFail("Rendering cannot select") }, askToDownload: { _ in XCTFail("Rendering cannot download") },
                 retry: { _ in XCTFail("Rendering cannot retry") }, cancel: { _ in XCTFail("Rendering cannot cancel") },
                 openLibrary: { XCTFail("Rendering cannot open Settings") })
-            try await render(Form { picker }.formStyle(.grouped), name: "model-home-" + state, width: 480, height: 200)
+            try await render(Form { picker }.formStyle(.grouped), name: "model-home-" + state, width: 480, height: 270)
+            if supportsHints {
+                try await render(Form { picker }.formStyle(.grouped), name: "model-narrow-" + state, width: 380, height: 300)
+            }
             let section = SpeechModelLibrarySection(library: library, selection: selection, error: nil,
                 download: { _ in XCTFail("Rendering cannot download") }, cancel: { _ in XCTFail("Rendering cannot cancel") },
                 remove: { _ in XCTFail("Rendering cannot remove") }, chooseOnHome: { XCTFail("Rendering cannot navigate") })

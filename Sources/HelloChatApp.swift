@@ -894,7 +894,7 @@ struct MainView: View {
                             .accessibilityIdentifier("errorMessage")
                     }
                 }
-                Section("Settings") {
+                Section {
                     Toggle(isOn: Binding(get: { model.listeningToggleOn }, set: { _ in model.toggle() })) {
                         HStack(spacing: 6) {
                             Text("Listening enabled")
@@ -954,7 +954,8 @@ struct MainView: View {
             }
                     // The only speech model selector. Its gear opens Settings → Speech Models.
                     SpeechModelPicker(library: model.speechModels, selection: model.speechSelection,
-                                      wordHintsEnabled: $model.wordHintsEnabled,
+                                      wordHintsEnabled: $model.wordHintsEnabled, english: $model.nemotronEnglish,
+                                      includeOtherPhrases: $model.includeOtherPhrases, hintCount: model.wordHintCount,
                                       switchWaiting: model.speechModelSwitchWaiting,
                                       disabled: model.busy || model.checkingSpeech || model.changingModel,
                                       request: { choice in
@@ -967,6 +968,14 @@ struct MainView: View {
                                           model.speechModels.revealRequest = UUID()
                                           openWindow(id: "settings")
                                       }).id(GateModel.HomeSection.speechModel.rawValue)
+                } header: {
+                    HStack {
+                        Text("Settings")
+                        Spacer()
+                        Button("More…", action: openAppSettings)
+                            .buttonStyle(.borderless).help("Open Settings")
+                            .accessibilityLabel("More settings").accessibilityIdentifier("moreSettings")
+                    }
                 }
                 Section("Commands") {
                     // Rows take value snapshots, so live transcript updates don't rebuild every command row.
@@ -1031,7 +1040,7 @@ struct MainView: View {
         .modifier(CommandSettingsHost(model: model, origin: .home))
         .toolbar {
             ToolbarItemGroup {
-                Button { openWindow(id: "settings") } label: { Label("Settings", systemImage: "gearshape") }
+                Button(action: openAppSettings) { Label("Settings", systemImage: "gearshape") }
                     .help("Open Settings")
             }
         }
@@ -1040,6 +1049,10 @@ struct MainView: View {
             Task { await model.speechModels.checkInstalledAppleSpeech() }
         }
     }
+    // Ethan's “More…” and the toolbar gear both open general Settings. Only
+    // the model gear asks the window to reveal Speech Models. — GPT-6.3 Astra
+    private func openAppSettings() { openWindow(id: "settings") }
+
     private func revealHome(using scroll: ScrollViewProxy) {
         guard let request = model.homeRevealRequest else { return }
         scroll.scrollTo(request.section.rawValue, anchor: .top)

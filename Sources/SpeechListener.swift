@@ -45,6 +45,9 @@ import CoreAudio
     var recognitionWordHints: [String] = [] {
         didSet { if oldValue != recognitionWordHints { wordHintsRevision &+= 1 } }
     }
+    var nemotronEnglish: NemotronEnglish = .defaultChoice {
+        didSet { if oldValue != nemotronEnglish { wordHintsRevision &+= 1 } }
+    }
     private var wordHintsRevision: UInt64 = 0
     var inputDevice: (() throws -> AudioDeviceID)?
     var onConfigurationChange: (() -> Void)?
@@ -437,7 +440,7 @@ import CoreAudio
             if selectedModel.supportsWordHints {
                 let phrases = recognitionWordHints
                 appliedWordHintsRevision = wordHintsRevision
-                await worker.setWordHints(phrases)
+                await worker.setWordHints(phrases, english: self.nemotronEnglish)
                 guard session == token else { throw CancellationError() }
                 // SpeechBackend's hint API is nonthrowing. A failed remote
                 // exchange must still fail readiness before capture/logging.
@@ -582,7 +585,7 @@ import CoreAudio
                     if boundaryReset || gap, let noiseProcessor { await noiseProcessor.reset() }
                     if selectedModel.supportsWordHints, appliedWordHintsRevision != self.wordHintsRevision {
                         let phrases = self.recognitionWordHints, revision = self.wordHintsRevision
-                        await worker.setWordHints(phrases)
+                        await worker.setWordHints(phrases, english: self.nemotronEnglish)
                         if let warmed = worker as? WarmSpeechBackend { try await warmed.ensureReady() }
                         guard self.session == token else { break }
                         guard self.contextBoundary.accepts(sequence: frame.sequence, capturedAt: frame.capturedAt) else { continue }

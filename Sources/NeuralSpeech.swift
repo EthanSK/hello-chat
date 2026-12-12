@@ -125,7 +125,7 @@ actor NeuralSpeech: SpeechBackend {
         if let nemotron { try await nemotron.loadModels(from: directory) }
         if let multilingual {
             try await multilingual.loadModels(from: directory)
-            await multilingual.setLanguage("en-GB")
+            await multilingual.setLanguage(NemotronEnglish.defaultChoice.rawValue)
         }
         try Task.checkCancellation()
         try await prime()
@@ -349,8 +349,9 @@ actor NeuralSpeech: SpeechBackend {
         if let nemotron { return await nemotron.getPartialTranscript() }
         return ""
     }
-    func setWordHints(_ phrases: [String]) async {
+    func setWordHints(_ phrases: [String], english: NemotronEnglish) async {
         guard let multilingual else { return }
+        await multilingual.setLanguage(english.rawValue)
         await multilingual.setCustomVocabulary(phrases.map { CustomVocabularyTerm(text: $0) })
     }
 }

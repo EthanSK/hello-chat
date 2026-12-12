@@ -68,16 +68,17 @@ enum SpeechWorkerWire {
     }
     struct Request: Codable {
         let version: Int
-        let id: UInt64
+        var id: UInt64
         let method: Method
         var sampleRate: Double?
         var frameCount: UInt32?
         var through: Double?
         var phrases: [String]?
+        var english: NemotronEnglish?
 
         init(id: UInt64, method: Method) { version = WarmSpeechProtocol.version; self.id = id; self.method = method }
         func validate(pcmBytes: Int) throws {
-            guard version == WarmSpeechProtocol.version, id > 0 else { throw Failure.invalidMessage }
+            guard version == WarmSpeechProtocol.version, id > 0, method == .setWordHints || english == nil else { throw Failure.invalidMessage }
             switch method {
             case .consume:
                 guard let sampleRate, sampleRate.isFinite, (8_000...192_000).contains(sampleRate),

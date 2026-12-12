@@ -124,10 +124,12 @@ final class AgentControlIntegrationTests: XCTestCase {
     @MainActor func testWordHintsClearAndFollowEditsOnlyWhenEnabled() async throws {
         try requireIsolatedHome()
         let defaults = UserDefaults.standard
-        let keys = ["wordHintsEnabled", "pauseVideoPhrase"]
+        let keys = ["wordHintsEnabled", "pauseVideoPhrase", "nemotronEnglish", "includeOtherPhrases"]
         let previous = keys.map { defaults.object(forKey: $0) }
         defer { for (key, value) in zip(keys, previous) { defaults.set(value, forKey: key) } }
         defaults.removeObject(forKey: "wordHintsEnabled")
+        defaults.removeObject(forKey: "includeOtherPhrases")
+        defaults.set("invalid", forKey: "nemotronEnglish")
         let model = GateModel(enableSpotifyControl: false)
         let controller = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
         func perform(_ operation: String, _ arguments: [String: Any] = [:]) async throws -> HControlOutcome {
@@ -136,6 +138,9 @@ final class AgentControlIntegrationTests: XCTestCase {
         }
         let original = model.recognitionWordHintsFixture
         XCTAssertTrue(model.wordHintsEnabled)
+        XCTAssertEqual(model.englishPromptFixture, .british)
+        XCTAssertFalse(model.includeOtherPhrases)
+        XCTAssertEqual(model.wordHintCount, original.count)
         XCTAssertTrue(original.contains(model.pauseVideoPhrase))
         let before = try await perform("settings.read")
         let revision = try XCTUnwrap((before.result as? [String: Any])?["revision"] as? String)
@@ -151,7 +156,16 @@ final class AgentControlIntegrationTests: XCTestCase {
             _ = try await perform("settings.wordHintsEnabled", ["value": true, "revision": revision])
             XCTFail("Stale request restored hints")
         } catch HControlFailure.conflict {}
+        let language = try await perform("settings.nemotronEnglish", ["value": "en-US", "revision": try XCTUnwrap(result["revision"])])
+        XCTAssertEqual(language.state, .confirmed)
+        XCTAssertEqual(model.englishPromptFixture, .american)
+        XCTAssertTrue(model.recognitionWordHintsFixture.isEmpty)
+        let latest = try XCTUnwrap((language.result as? [String: Any])?["revision"])
+        let extras = try await perform("settings.includeOtherPhrases", ["value": true, "revision": latest])
+        XCTAssertEqual(extras.state, .confirmed)
         let reloaded = GateModel(enableSpotifyControl: false)
+        XCTAssertEqual(reloaded.englishPromptFixture, .american)
+        XCTAssertTrue(reloaded.includeOtherPhrases)
         XCTAssertFalse(reloaded.wordHintsEnabled)
         XCTAssertTrue(reloaded.recognitionWordHintsFixture.isEmpty)
         let previousPhrase = reloaded.pauseVideoPhrase
@@ -160,6 +174,11 @@ final class AgentControlIntegrationTests: XCTestCase {
         reloaded.wordHintsEnabled = true
         XCTAssertTrue(reloaded.recognitionWordHintsFixture.contains(reloaded.pauseVideoPhrase))
         XCTAssertFalse(reloaded.recognitionWordHintsFixture.contains(previousPhrase))
+        let expanded = reloaded.recognitionWordHintsFixture
+        reloaded.includeOtherPhrases = false
+        XCTAssertTrue(Set(expanded).isSuperset(of: reloaded.recognitionWordHintsFixture))
+        XCTAssertGreaterThan(expanded.count, reloaded.wordHintCount)
+        XCTAssertEqual(reloaded.englishPromptFixture, .american)
         XCTAssertTrue(defaults.bool(forKey: "wordHintsEnabled"))
         await model.notificationReplies.shutdown()
         await reloaded.notificationReplies.shutdown()
@@ -664,7 +683,7 @@ extension AgentControlIntegrationTests {
         let catalog = try await read([:], "capabilities")
         let operations = try XCTUnwrap(catalog["operations"] as? [String: Object])
         XCTAssertEqual(operations["commands.list"]?["kind"] as? String, "read")
-        XCTAssertEqual(operations.count, 127)
+        XCTAssertEqual(operations.count, 129)
         XCTAssertNil(operations["shortcut.callDot"])
         XCTAssertNil(operations["shortcut.hangUpDot"])
         XCTAssertEqual(operations["settings.voiceDefaults"]?["kind"] as? String, "settings")
@@ -677,6 +696,8 @@ extension AgentControlIntegrationTests {
         XCTAssertEqual(operations["video.playback"]?["kind"] as? String, "read")
         XCTAssertEqual(operations["settings.commandTiming"]?["kind"] as? String, "settings")
         XCTAssertEqual(operations["settings.wordHintsEnabled"]?["kind"] as? String, "settings")
+        XCTAssertEqual(operations["settings.nemotronEnglish"]?["kind"] as? String, "settings")
+        XCTAssertEqual(operations["settings.includeOtherPhrases"]?["kind"] as? String, "settings")
         XCTAssertEqual(operations["settings.commandTimingEnabled"]?["kind"] as? String, "settings")
         XCTAssertEqual(operations["settings.commandRejectionWords"]?["kind"] as? String, "settings")
         XCTAssertEqual(operations["shortcut.muteChat"]?["kind"] as? String, "action")
