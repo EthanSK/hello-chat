@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate website references, PNG assets and content-derived cache keys.
 
-Run after editing README's command/settings tables or website assets. --check
+Run after editing README's command, settings or model tables or website assets. --check
 runs without writes after generation in the Website workflow, so published
 references cannot silently drift from README. Resources/AppIcon.svg owns the art. — GPT-6.1 Sol
 """
@@ -31,7 +31,7 @@ def inline_markdown(text: str) -> str:
     parts.append(html.escape(text[end:]))
     return "".join(parts)
 
-def reference_table(readme: str, header: str) -> str:
+def reference_rows(readme: str, header: str) -> list[list[str]]:
     lines = readme.splitlines()
     if lines.count(header) != 1:
         raise ValueError(f"Expected one README table headed {header}")
@@ -48,6 +48,16 @@ def reference_table(readme: str, header: str) -> str:
         rows.append(cells)
     if len(rows) < 3:
         raise ValueError("README reference table is empty")
+    return rows
+
+def reference_models(readme: str) -> str:
+    """Keep the compact website descriptions in sync with the model guide. — GPT-6.3 Astra"""
+    rows = reference_rows(readme, "| Model | Notes |")
+    return "\n".join(f"            <dt>{inline_markdown(title)}</dt>\n            <dd>{inline_markdown(notes)}</dd>"
+                     for title, notes in rows[2:])
+
+def reference_table(readme: str, header: str) -> str:
+    rows = reference_rows(readme, header)
     heading = "".join(f'<th scope="col">{inline_markdown(cell)}</th>' for cell in rows[0])
     body = "\n".join("<tr>" + "".join(f"<td>{inline_markdown(cell)}</td>" for cell in row) + "</tr>" for row in rows[2:])
     return f'<div class="reference-scroll"><table class="reference-table"><thead><tr>{heading}</tr></thead><tbody>\n{body}\n</tbody></table></div>'
@@ -85,6 +95,7 @@ def main() -> None:
         updated = text
         if source.name == "index.html":
             blocks = {name: reference_table(readme, header) for name, header in references.items()}
+            blocks["models"] = reference_models(readme)
             blocks["tagline"] = reference_tagline(readme)
             for name, content in blocks.items():
                 marker = re.compile(rf"(<!-- README:{name}:start -->)\n.*?\n(<!-- README:{name}:end -->)", re.DOTALL)

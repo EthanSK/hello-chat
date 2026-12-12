@@ -3396,6 +3396,10 @@ extension GateModel {
         }
         dock.onWake = { [weak self] in self?.retrySpeechAfterEnvironmentChange() }
         speechModels.onEvent = { name, numbers, info in Diagnostics.shared.record(name, numbers: numbers, info: info) }
+        speechModels.onAvailabilityChanged = { [weak self] model in
+            guard let self, self.speechModel == model else { return }
+            self.applyRunningSpeechModel(immediately: false)
+        }
         speechModels.onInstalled = { [weak self] in self?.speechModelInstalled($0) }
         speechModelSwitchObservations = [
             objectWillChange.sink { [weak self] _ in

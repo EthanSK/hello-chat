@@ -1,5 +1,28 @@
 import Combine
 import Foundation
+import Speech
+
+// The OS version alone cannot tell us whether the user has an English model.
+// Use the same local-only check in the picker and when starting recognition.
+// Found and fixed by GPT-6.3 Astra.
+enum AppleSpeechAssets: Equatable {
+    case ready(Locale)
+    case missing(String)
+
+    static func english(in locales: [Locale]) -> Self {
+        let english = locales.filter { $0.language.languageCode?.identifier == "en" }
+        guard let locale = english.first(where: { $0.region?.identifier == "GB" }) ?? english.first else {
+            return .missing("Install English speech files in macOS to use Apple Speech.")
+        }
+        return .ready(locale)
+    }
+
+    @available(macOS 26.0, *)
+    static func installed() async -> Self {
+        guard SpeechTranscriber.isAvailable else { return .missing("Apple Speech is unavailable on this Mac.") }
+        return english(in: await SpeechTranscriber.installedLocales)
+    }
+}
 
 // Ethan, 28 Nov 2026: “ship with the default model” and let the others be downloaded,
 // with a Settings page to download or uninstall them. Only the bundled default must
@@ -79,11 +102,14 @@ struct SpeechModelSelection: Equatable {
     @Published private(set) var statuses: [SpeechModel: Status] = [:]
     // Home's gear asks Settings to show its Speech Models section.
     @Published var revealRequest: UUID?
+    var onAvailabilityChanged: ((SpeechModel) -> Void)?
     var onInstalled: ((SpeechModel) -> Void)?
     var onEvent: ((String, [String: Double], [String: String]) -> Void)?
     let store: SpeechModelStore?
     private let downloader: SpeechModelDownloader
     private let appleSpeechSupported: Bool
+    private var checkingAppleSpeech = false
+    private var appleAvailability: Availability = .unsupported("Checking for English speech files…")
     private var tasks: [SpeechModel: Task<Void, Never>] = [:]
     private var tokens: [SpeechModel: UUID] = [:]
     private var startupCleanup: Task<Void, Never>?
@@ -103,13 +129,33 @@ struct SpeechModelSelection: Equatable {
 
     // Display-only fixtures: no store, downloader, network or file access.
     init(preview: [SpeechModel: Status]) {
-        store = nil; appleSpeechSupported = true
+        store = nil; appleSpeechSupported = false
         downloader = SpeechModelDownloader(transport: UnavailableTransport())
         statuses = preview
     }
 
     func status(_ model: SpeechModel) -> Status { statuses[model] ?? Status(availability: .unsupported("Unknown model.")) }
-    // Apple Speech belongs to macOS. Its English assets are checked when it starts, as before.
+    // Recheck when returning from System Settings. Never request an asset download.
+    func checkAppleSpeech(using probe: () async -> AppleSpeechAssets) async {
+        guard appleSpeechSupported, !checkingAppleSpeech else { return }
+        checkingAppleSpeech = true
+        defer { checkingAppleSpeech = false }
+        let result = await probe()
+        guard !Task.isCancelled else { return }
+        let wasReady = canRun(.appleLocal)
+        switch result {
+        case .ready: appleAvailability = .system
+        case .missing(let reason): appleAvailability = .unsupported(reason)
+        }
+        guard status(.appleLocal).availability != appleAvailability else { return }
+        statuses[.appleLocal] = Status(availability: appleAvailability)
+        if wasReady != canRun(.appleLocal) { onAvailabilityChanged?(.appleLocal) }
+    }
+
+    func checkInstalledAppleSpeech() async {
+        if #available(macOS 26.0, *) { await checkAppleSpeech { await AppleSpeechAssets.installed() } }
+    }
+
     func canRun(_ model: SpeechModel) -> Bool { status(model).usable }
     var isTransferring: Bool { statuses.values.contains { $0.transfer.active } }
     var downloadedBytes: Int64? {
@@ -125,7 +171,7 @@ struct SpeechModelSelection: Equatable {
             var status = statuses[model] ?? Status(availability: .notDownloaded)
             status.bytes = store?.catalog.assets[model.rawValue]?.totalBytes
             if model == .appleLocal {
-                status.availability = appleSpeechSupported ? .system : .unsupported("Needs macOS 26 or later.")
+                status.availability = appleSpeechSupported ? appleAvailability : .unsupported("Needs macOS 26 or later.")
             } else if let store, store.catalog.assets[model.rawValue] != nil {
                 switch store.location(for: model.rawValue)?.source {
                 case .bundled: status.availability = .bundled

@@ -517,6 +517,29 @@ private func succeeded(_ result: Result<URL, Error>) -> Bool {
             let selection = SpeechModelSelection(saved: .appleLocal, canRun: library.canRun)
             check(selection.saved == .appleLocal && selection.running == .defaultModel, "Preserve the saved choice while using the bundled fallback")
         }
+        do {
+            let french = Locale(identifier: "fr-FR"), us = Locale(identifier: "en-US"), uk = Locale(identifier: "en_GB")
+            check(AppleSpeechAssets.english(in: [french, us, uk]) == .ready(uk), "Prefer installed British English")
+            check(AppleSpeechAssets.english(in: [french, us]) == .ready(us), "Allow other installed English")
+            let workspace = Workspace(base), store = workspace.store(catalog)
+            let library = SpeechModelLibrary(store: store, appleSpeechSupported: true, cleanUp: false)
+            var selection = SpeechModelSelection(saved: .appleLocal, canRun: library.canRun)
+            check(!library.canRun(.appleLocal) && selection.running == .defaultModel, "A version check cannot establish English availability")
+            var updates = [SpeechModel]()
+            library.onAvailabilityChanged = { updates.append($0) }
+            await library.checkAppleSpeech { .english(in: [french]) }
+            library.refresh()
+            check(!library.canRun(.appleLocal) && !library.needsDownload(.appleLocal), "No English assets after a library refresh")
+            check(library.status(.appleLocal).unavailableReason?.contains("English") == true, "Explain the missing files")
+            await library.checkAppleSpeech { .english(in: [uk]) }
+            await library.checkAppleSpeech { .english(in: [uk]) }
+            library.refresh()
+            check(updates == [.appleLocal] && selection.resolveRunning(canRun: library.canRun) && selection.running == .appleLocal,
+                  "Recheck installed languages without duplicate switches")
+            await library.checkAppleSpeech { .english(in: []) }
+            check(updates == [.appleLocal, .appleLocal] && selection.resolveRunning(canRun: library.canRun) &&
+                  selection.running == .defaultModel && selection.saved == .appleLocal, "Removing English falls back without losing the choice")
+        }
         func settle(_ library: SpeechModelLibrary, _ model: SpeechModel) async {
             for _ in 0..<5_000 where library.status(model).transfer.active { try? await Task.sleep(nanoseconds: 1_000_000) }
             check(!library.status(model).transfer.active, "\(model.rawValue) transfer settled")
@@ -548,7 +571,8 @@ private func succeeded(_ result: Result<URL, Error>) -> Bool {
         do { // Download, install, then removal of an unprotected model.
             let workspace = Workspace(base), store = workspace.store(catalog)
             let transport = MockTransport.pinned(catalog)
-            let library = SpeechModelLibrary(store: store, downloader: SpeechModelDownloader(transport: transport, rangeBytes: 8), cleanUp: false)
+            let library = SpeechModelLibrary(store: store, downloader: SpeechModelDownloader(transport: transport, rangeBytes: 8), appleSpeechSupported: true, cleanUp: false)
+            await library.checkAppleSpeech { .ready(Locale(identifier: "en-GB")) }
             var installed: [SpeechModel] = []
             library.onInstalled = { installed.append($0) }
             check(library.status(.nemotron560).availability == .bundled && library.canRun(.nemotron560), "The default is included")

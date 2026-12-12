@@ -8,6 +8,28 @@ import SwiftUI
 // until every file is checked. Views take value snapshots and closures, so the
 // display-only preview needs no GateModel, store or network. — Claude Opus 5.5
 enum SpeechModelText {
+    // Ethan's per-model advice belongs beside the choice, including before a download.
+    // Keep it the same on Home, in Settings and in the confirmation. — GPT-6.3 Astra
+    static func guidance(_ model: SpeechModel) -> String {
+        switch model {
+        case .nemotron560:
+            return "Start here for English commands. This model comes with H Chat and works offline. It recognises English only and doesn’t use word hints."
+        case .nemotron35Latin560:
+            return "This newer multilingual model is set to British English. Word hints can help with unusual names in your main command phrases. If similar words sound like commands, turn off Use word hints on Home."
+        case .parakeet320:
+            return "A smaller English model that checks for words more often than Nemotron. Try it if you want earlier results. It can miss short commands, especially names."
+        case .parakeet160:
+            return "This English model checks for words twice as often as the 320 ms version. It can miss more words. Try the 320 ms version or Nemotron Speech EN if you have to repeat yourself."
+        case .appleLocal:
+            return "Uses the English speech files on your Mac, with British English preferred. Requires macOS 26 or later. H Chat gives Apple Speech command phrases for context. Apple controls when text appears."
+        }
+    }
+
+    static func info(_ model: SpeechModel) -> String {
+        let timing = model.latencyMilliseconds == nil ? "" : " The time in ms is how much audio the model reads at once. A command can take longer."
+        return guidance(model) + timing + "\n\n" + model.detail
+    }
+
     static func size(_ bytes: Int64) -> String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
 
     static func menuTitle(_ model: SpeechModel, _ status: SpeechModelLibrary.Status) -> String {
@@ -36,8 +58,8 @@ enum SpeechModelText {
 
     static func downloadMessage(_ model: SpeechModel, bytes: Int64?, running: SpeechModel) -> String {
         let amount = bytes.map { "about \(size($0))" } ?? "this model"
-        return "Downloads \(amount) from Hugging Face, at the exact version this release of H Chat pins, and checks every file before using it. "
-            + "Until it's ready, H Chat keeps using \(running.title). Speech is still recognized only on this Mac."
+        return guidance(model) + "\n\nH Chat downloads \(amount) from Hugging Face and checks every file. "
+            + "It keeps using \(running.title) until the download is ready. Speech recognition stays on this Mac."
     }
 
     static func caption(_ model: SpeechModel, _ status: SpeechModelLibrary.Status, _ selection: SpeechModelSelection) -> String {
@@ -84,9 +106,9 @@ struct SpeechModelPicker: View {
             HStack {
                 HStack(spacing: 6) {
                     Text("Speech model")
-                    CommandInfoButton(title: "Speech model", detail: "Turns command microphone audio into text on this Mac. \(selection.running.detail) "
-                        + "\(SpeechModel.defaultModel.modelName) is included. Other models download only when you choose them; the gear opens Speech Models in Settings. "
-                        + "You can turn word hints on or off for supported models. Alternate phrases are checked after recognition.")
+                    CommandInfoButton(title: "Speech model", detail: "In use: \(selection.running.title)\n\n"
+                        + SpeechModelText.info(selection.running)
+                        + "\n\nOpen Speech Models with the gear to compare the options.")
                 }
                 Spacer(minLength: 12)
                 CommandSettingsButton(title: "Speech models", open: openLibrary)
@@ -108,7 +130,7 @@ struct SpeechModelPicker: View {
                 Toggle("Use word hints", isOn: $wordHintsEnabled)
                     .toggleStyle(.checkbox)
                     .accessibilityIdentifier("wordHintsEnabled")
-                Text("Use enabled commands’ main phrases to help recognize them.")
+                Text("Give more weight to enabled commands’ main phrases. H Chat checks alternate spellings afterwards.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -178,7 +200,7 @@ struct SpeechModelLibrarySection: View {
 
     var body: some View {
         Section {
-            Text("\(SpeechModel.defaultModel.modelName) is included, so listening works offline from the start. Other models download from Hugging Face only when you ask, and recognition always runs on this Mac.")
+            Text("\(SpeechModel.defaultModel.modelName) comes with H Chat. Speech recognition runs on this Mac. Click the info button beside a model to see when to use it.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ForEach(SpeechModel.allCases) { row($0) }
             if let used = library.downloadedBytes, used > 0 {
@@ -210,7 +232,11 @@ struct SpeechModelLibrarySection: View {
             VStack(alignment: .leading, spacing: 3) {
                 // Keep version, hints and latency readable in narrow or zoomed Settings.
                 // Found and fixed by GPT-6.1 Sol.
-                Text(model.title).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    Text(model.title).fixedSize(horizontal: false, vertical: true)
+                    CommandInfoButton(title: model.title, detail: SpeechModelText.info(model))
+                        .fixedSize().accessibilityIdentifier("speechModelInfo-\(model.rawValue)")
+                }
                 Text(SpeechModelText.caption(model, status, selection))
                     .font(.caption).foregroundStyle(failed ? Color.red : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
