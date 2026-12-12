@@ -157,7 +157,7 @@ struct SpeechModelPicker: View {
         guard wordHintsEnabled else { return "H Chat still checks command phrases and alternate spellings after transcription." }
         return includeOtherPhrases
             ? "H Chat gives all enabled command phrases more weight. Alternate spellings are checked afterwards."
-            : "H Chat gives the main phrase for each enabled command more weight. Alternate spellings are checked afterwards."
+            : "Alternate spellings are checked afterwards."
     }
 
     private var hintToggle: some View {

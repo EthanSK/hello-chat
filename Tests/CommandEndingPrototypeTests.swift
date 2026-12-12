@@ -27,11 +27,11 @@ import Foundation
     static let registry = [pause,zoom,volume,named,speaker,open,chat]
     static func sequence(_ text: String, _ clock: [Span], extra: [Range<Int>] = [], patterns: [PhrasePattern] = registry,
                          keys: Set<String> = Set(registry.map(\.endKey)), deny: Bool = false,
-                         leading: Bool = false, start: Int? = nil, counts: Set<String> = [zoom.endKey]) -> DirectCommandSequence {
+                         start: Int? = nil, counts: Set<String> = [zoom.endKey]) -> DirectCommandSequence {
         let args = ValueArgumentEvidence.arguments(in: text, timings: clock, patterns: patterns)
         return .init(text: text, timings: clock, patterns: patterns, arguments: args,
                      refusing: deny ? args : [], timing: keys, additional: extra, counts: counts,
-                     requiresBeginning: leading, utteranceStart: start)
+                     utteranceStart: start)
     }
     struct Fixed {
         var owner = StandaloneWake()
@@ -52,18 +52,18 @@ import Foundation
         var literal = Fixed()
         check(literal.feed(text, a, sequence(text,a,keys:[])) == [1..<3], "literal default")
         var continuedBefore = Fixed()
-        check(continuedBefore.feed(text,a,sequence(text,a,leading:true,start:0),q:0.31).isEmpty,
-              "an ending pause cannot turn continued preceding speech into a command")
+        check(continuedBefore.feed(text,a,sequence(text,a,start:0),q:0.31) == [1..<3],
+              "a trailing gap is enough after continuous preceding speech")
         var gappedBefore = Fixed()
         let before = spans(text,gapAt:1,gap:0.3)
-        check(gappedBefore.feed(text,before,sequence(text,before,leading:true,start:0),q:0.31) == [1..<3],
+        check(gappedBefore.feed(text,before,sequence(text,before,start:0),q:0.31) == [1..<3],
               "measured gaps before and after admit the complete command")
         var justBefore = Fixed()
         let shortBefore = spans(text,gapAt:1,gap:0.299)
-        check(justBefore.feed(text,shortBefore,sequence(text,shortBefore,leading:true,start:0),q:0.31).isEmpty,
-              "299ms preceding gap stays below threshold")
+        check(justBefore.feed(text,shortBefore,sequence(text,shortBefore,start:0),q:0.31) == [1..<3],
+              "a 299ms preceding gap is irrelevant")
         let chainWithJoiner = "Pause music and Zoom in", chainClock = spans(chainWithJoiner)
-        let chainSequence = sequence(chainWithJoiner,chainClock,leading:true,start:0)
+        let chainSequence = sequence(chainWithJoiner,chainClock,start:0)
         var firstInChain = Fixed(), lastInChain = Fixed(zoom)
         check(firstInChain.feed(chainWithJoiner,chainClock,chainSequence) == [0..<2],
               "a complete next command ends its predecessor without an intervening pause")
@@ -74,58 +74,58 @@ import Foundation
         let music = form(.playMusicPhrase, "Play music")
         let audioChain = "Switch audio fixture play music", audioClock = spans(audioChain)
         let audioSequence = sequence(audioChain,audioClock,patterns:[speaker,music],
-                                     keys:[speaker.endKey,music.endKey],leading:true,start:0)
+                                     keys:[speaker.endKey,music.endKey],start:0)
         var audioRoute = Fixed(speaker), audioTail = Fixed(music)
         check(audioRoute.feed(audioChain,audioClock,audioSequence) == [0..<3], "complete Play music closes Switch audio")
         check(audioTail.feed(audioChain,audioClock,audioSequence) == [3..<5], "adjacent Play music runs immediately without quiet")
         let farClock = spans(audioChain,gapAt:3,gap:10)
         var distantTail = Fixed(music)
         check(distantTail.feed(audioChain,farClock,sequence(audioChain,farClock,patterns:[speaker,music],
-                 keys:[speaker.endKey,music.endKey],leading:true,start:0)).isEmpty, "a command ten seconds later is not part of the chain")
+                 keys:[speaker.endKey,music.endKey],start:0)).isEmpty, "a command ten seconds later is not part of the chain")
         let proseTail = audioChain + " trivia", proseClock = spans(proseTail)
         var completeTail = Fixed(music)
         check(completeTail.feed(proseTail,proseClock,sequence(proseTail,proseClock,patterns:[speaker,music],
-                 keys:[speaker.endKey,music.endKey],leading:true,start:0)) == [3..<5], "later prose cannot undo an already-complete chain")
+                 keys:[speaker.endKey,music.endKey],start:0)) == [3..<5], "later prose cannot undo an already-complete chain")
         let soloWithProse = "Play music trivia", soloClock = spans(soloWithProse)
         var solo = Fixed(music)
         check(solo.feed(soloWithProse,soloClock,sequence(soloWithProse,soloClock,patterns:[music],
-                 keys:[music.endKey],leading:true,start:0)).isEmpty, "standalone speech still needs its own ending")
+                 keys:[music.endKey],start:0)).isEmpty, "standalone speech still needs its own ending")
         let embeddedChain = "discuss " + audioChain, embeddedClock = spans(embeddedChain)
         var embeddedTail = Fixed(music)
         check(embeddedTail.feed(embeddedChain,embeddedClock,sequence(embeddedChain,embeddedClock,patterns:[speaker,music],
-                 keys:[speaker.endKey,music.endKey],leading:true,start:0)) == [4..<6], "a complete chain needs no leading gap")
+                 keys:[speaker.endKey,music.endKey],start:0)) == [4..<6], "a complete chain needs no leading gap")
         let falseChainClock = spans(embeddedChain,gapAt:4,gap:0.4)
         var standaloneAfterMention = Fixed(music)
         check(standaloneAfterMention.feed(embeddedChain,falseChainClock,sequence(embeddedChain,falseChainClock,
-                 patterns:[speaker,music],keys:[speaker.endKey,music.endKey],leading:true,start:0)) == [4..<6],
+                 patterns:[speaker,music],keys:[speaker.endKey,music.endKey],start:0)) == [4..<6],
               "a complete adjacent pair remains a chain with a measured internal gap")
         let countedChain = "Zoom in three times Pause music", countedClock = spans(countedChain)
-        let countedSequence = sequence(countedChain,countedClock,leading:true,start:0)
+        let countedSequence = sequence(countedChain,countedClock,start:0)
         var countedTail = Fixed()
         check(countedTail.feed(countedChain,countedClock,countedSequence) == [4..<6], "valid enabled repeat words belong to the adjacent predecessor")
         let signedCount = "Zoom in -three times Pause music", signedClock = spans(signedCount)
         var unrelatedTail = Fixed()
-        check(unrelatedTail.feed(signedCount,signedClock,sequence(signedCount,signedClock,leading:true,start:0)).isEmpty,
+        check(unrelatedTail.feed(signedCount,signedClock,sequence(signedCount,signedClock,start:0)).isEmpty,
               "a signed invalid repeat cannot establish chain ownership")
         var repeatDisabled = Fixed()
-        check(repeatDisabled.feed(countedChain,countedClock,sequence(countedChain,countedClock,leading:true,start:0,counts:[])).isEmpty,
+        check(repeatDisabled.feed(countedChain,countedClock,sequence(countedChain,countedClock,start:0,counts:[])).isEmpty,
               "disabled repetitions cannot supply a link through count words")
         let invalidNext = "Pause music Play music zero times", invalidNextClock = spans(invalidNext)
         var refusedNext = Fixed()
         check(refusedNext.feed(invalidNext,invalidNextClock,sequence(invalidNext,invalidNextClock,patterns:[pause,music],
-                 keys:[pause.endKey,music.endKey],leading:true,start:0,counts:[music.endKey])).isEmpty,
+                 keys:[pause.endKey,music.endKey],start:0,counts:[music.endKey])).isEmpty,
               "a next command refused by the repeat owner cannot end the predecessor")
         let rewind = form(.rewindVideoPhrase, "Rewind video"), playVideo = form(.playVideoPhrase, "Play video")
         let rewindChain = "Rewind video twenty Play video", rewindClock = spans(rewindChain)
         let rewindSequence = sequence(rewindChain,rewindClock,patterns:[rewind,playVideo],
-                                      keys:[rewind.endKey,playVideo.endKey],leading:true,start:0)
+                                      keys:[rewind.endKey,playVideo.endKey],start:0)
         var rewindHead = Fixed(rewind), rewindTail = Fixed(playVideo)
         check(rewindHead.feed(rewindChain,rewindClock,rewindSequence) == [0..<3], "known Play video closes the unitless twenty-second rewind")
         check(rewindTail.feed(rewindChain,rewindClock,rewindSequence) == [3..<5], "completed rewind can establish its adjacent chain tail")
         var unknownBeginning = Fixed()
         check(unknownBeginning.feed("Pause music",spans("Pause music"),
-              sequence("Pause music",spans("Pause music"),leading:true),q:0.31).isEmpty,
-              "a decoder reset with unknown utterance start cannot fabricate a leading boundary")
+              sequence("Pause music",spans("Pause music")),q:0.31) == [0..<2],
+              "only the measured ending is required after a reset")
         var independent = Fixed()
         check(independent.feed(text, a, sequence(text,a,keys:[volume.endKey])) == [1..<3], "independent option")
         var tail = Fixed()
@@ -171,7 +171,7 @@ import Foundation
         var counted = Fixed(zoom); let count = "Zoom in three Pause music"
         check(counted.feed(count,spans(count),sequence(count,spans(count))) == [0..<2],"percentage stays with its zoom owner")
         var percentTail = Fixed()
-        check(percentTail.feed(count,spans(count),sequence(count,spans(count),leading:true,start:0)) == [3..<5],
+        check(percentTail.feed(count,spans(count),sequence(count,spans(count),start:0)) == [3..<5],
               "the following command connects across a valid percentage without treating it as a repeat")
         for command in [named, speaker] {
             let speech = "Pause music " + command.text, spans = spans(speech), seq = sequence(speech,spans)
@@ -338,7 +338,7 @@ import Foundation
         check(reads.count == 1, "one complete occurrence requests one playback read")
         check(playbackEvidence.observe([playbackCandidate], scope: scope, words: PhraseMatcher.words(playbackText), clock: .init(spans: playbackClock), now: 1100).isEmpty, "unchanged frames do not poll playback")
         check(playbackEvidence.complete(reads[0], playing: true, now: 1100), "real positive is scoped to this original read")
-        var playbackEnding = sequence(playbackText,playbackClock,leading:true,start:0).ending
+        var playbackEnding = sequence(playbackText,playbackClock,start:0).ending
         playbackEnding.playback = playbackEvidence
         check(playbackEnding.decision(pause.endKey,range:1..<3,valueCountWords:nil,clock:.init(spans:playbackClock),logical:playbackClock,progress:playbackClock.last!.end,quiet:0,checkedAt:1100) == .literal, "playing video bypasses both gaps in continuing speech")
         check(!playbackEnding.decision(pause.endKey,range:1..<3,valueCountWords:nil,clock:.init(spans:playbackClock),logical:playbackClock,progress:playbackClock.last!.end,quiet:0,checkedAt:3501).allows, "original playback proof expires without reanchoring")
@@ -474,7 +474,7 @@ import Foundation
             var owner = StandaloneWake(), admitted: [Range<Int>] = [], reasons: [String] = []
             owner.audio(level: 0.2, seconds: 0.1, at: end)
             owner.update(text, at: 10, timings: clock,
-                         commandSequence: decoded(sequence(text, clock, leading: true, start: 0), decodedOn))
+                         commandSequence: decoded(sequence(text, clock, start: 0), decodedOn))
             _ = owner.poll(at: 10, phrase: pause.text, similar: false, patterns: [pause], collectOccurrences: true,
                            onDecision: { reason, _, _ in reasons.append(reason) })
             admitted += owner.occurrences.map(\.words)
@@ -494,8 +494,8 @@ import Foundation
               "measured quiet still closes the ending without a decoder clock")
         check(run("Pause music", decodedOn: true, past: 0.29).admitted.isEmpty, "290 ms of decoded progress is not the 300 ms boundary")
         let leading = run("conversation Pause music", decodedOn: true, past: 0.5)
-        check(leading.admitted.isEmpty, "decoded progress never supplies the missing leading gap")
-        check(leading.reasons.first == "waiting_for_leading_gap", "a missing leading gap is named, not collapsed into a pause wait")
+        check(leading.admitted == [1..<3], "decoded progress closes a mid-sentence command")
+        check(leading.reasons.first == "waiting_for_ending", "only the trailing boundary is pending")
         let trailing = run("Pause music conversation", decodedOn: true, past: 0.5)
         check(trailing.admitted.isEmpty, "a measured following word with no gap still continues the sentence")
         check(trailing.reasons.first == "waiting_for_trailing_gap", "continued speech is named")

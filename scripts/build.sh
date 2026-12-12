@@ -70,7 +70,7 @@ install -m 644 "$build_dir/checkouts/Sparkle/LICENSE" "$app/Contents/Resources/S
 # reused build folder cannot leave older optional models behind. The app downloads
 # the others on request from the same catalog, which it reads from its Resources.
 python3 scripts/fetch-speech-models.py --output "$build_dir/models" \
-  --models "${HELLOCHAT_BUNDLED_SPEECH_MODELS:-bundled}" --bundle "$app/Contents/Resources/LocalSpeech"
+  --models bundled --bundle "$app/Contents/Resources/LocalSpeech"
 install -m 644 Resources/SpeechModels.json "$app/Contents/Resources/SpeechModels.json"
 # FluidAudio 0.18.4's ASR-only configuration has no SDK resource bundle. Remove
 # the old 0.17.7 bundle from reused app folders; copying it fails on a clean

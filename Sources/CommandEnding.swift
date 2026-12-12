@@ -19,7 +19,15 @@ struct CommandEnding {
     var repeatBoundaries = Set<Int>()
     var invalidCounts = Set<Int>()
     var fullClock: SpeechOccurrenceTimings?
-    var requiresBeginning = false
+    // One measured tail is shared by the detectors for this recognition update.
+    // Only the owning model can open it for a single synchronous admission pass.
+    final class TailPause {
+        let candidate: CommandTimingCandidate
+        var elapsed = false
+        init(_ candidate: CommandTimingCandidate) { self.candidate = candidate }
+    }
+    var tailPause: TailPause?
+    var shortRestore: CommandTimingCandidate?
     var utteranceStart: Int?
     var utteranceStarts: Set<Int> = []
     var playback: CommandPlaybackEvidence?
@@ -44,15 +52,15 @@ struct CommandEnding {
     // to it (Apple) can still return words for that audio, so it keeps the measured-quiet
     // requirement. Synthetic noisy-room cases reproduce a hold with the same delayed-then-expired
     // pattern as the live reports; those reports did not retain exact word frames or RMS values.
-    // No timer, poll or wider deadline. — Claude Opus 5.5; GPT-6.1 Sol
+    // Normal decoded progress can win before the one-shot ending check. — Claude Opus 5.5; GPT-6.1 Sol
     var hasDecodedProgress = false
     var rejected: [String: [Range<Int>]] = [:]
     enum Decision: Equatable {
-        case literal, nextCommand, chainedTail, measuredGap, quietTail, pending, continued, precedingSpeech, rejectionWord
+        case literal, nextCommand, chainedTail, measuredGap, quietTail, pending, continued, rejectionWord
         var allows: Bool {
             switch self {
             case .literal, .nextCommand, .chainedTail, .measuredGap, .quietTail: return true
-            case .pending, .continued, .precedingSpeech, .rejectionWord: return false
+            case .pending, .continued, .rejectionWord: return false
             }
         }
     }
@@ -77,25 +85,26 @@ struct CommandEnding {
         // network classification, timer or action is created here. — GPT-6.1 Sol
         if let match = rejectionMatch(key, range: range, valueCountWords: valueCountWords),
            match.sentenceMode != .trial { return .rejectionWord }
+        let elapsed = tailPause?.elapsed == true &&
+            tailPause?.candidate == CommandTimingCandidate(key: key, range: range.lowerBound..<end)
         if rejectionWords?.needsFollowingContext(key, words: words, end: end, starts: utteranceStarts,
-                                                 breaks: sentenceBreaks) == true, !finalized {
+                                                 breaks: sentenceBreaks) == true, !finalized, !elapsed {
             guard trailingSpeechGap(after: words.count, logical: logical, progress: progress, quiet: quiet) else { return .pending }
         }
         guard enabled.contains(key) else { return .literal }
         let clock = fullClock ?? clock
         if playback?.permits(key, range: range, words: words, clock: clock, now: checkedAt) == true { return .literal }
-        // Complete chains have no timing requirement, including a leading gap. Requiring one
-        // was an agent interpretation, not Ethan's chain exception. Standalone commands still
-        // need both gaps. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
+        // Ethan's sentence timing only checks the pause AFTER the complete command.
+        // Complete neighboring commands still need no pause. — GPT-6.3 Astra
         let candidate = CommandTimingCandidate(key: key, range: range)
         if let chain = adjoiningChain(candidate, clock: clock) { return chain }
-        if requiresBeginning && !hasBeginning(before: range.lowerBound, clock: clock) { return .precedingSpeech }
         guard clock.spans.map(\.word) == words, clock.hasMeasuredWords(in: (end - 1)..<end) else { return .pending }
         if end < words.count {
             guard clock.hasMeasuredWords(in: end..<(end + 1)) else { return .pending }
             let pause = clock.spans[end].start - clock.spans[end - 1].end
             return pause + 1e-9 >= Self.threshold ? .measuredGap : .continued
         }
+        if elapsed { return .quietTail }
         guard trailingSpeechGap(after: end, logical: logical, progress: progress, quiet: quiet) else { return .pending }
         return .quietTail
     }
@@ -141,23 +150,20 @@ struct CommandEnding {
         return nil
     }
 
-    // A standalone command needs a genuine beginning. A complete chain has already passed its
-    // separate no-gap rule above. Real word times establish this boundary; a decoder reset
-    // cannot invent one. — GPT-6.1 Sol; GPT-6.2 Sol
-    private func hasBeginning(before first: Int, clock: SpeechOccurrenceTimings) -> Bool {
-        guard clock.spans.map(\.word) == words else { return false }
-        var start = first
-        while start >= 0 && start < words.count {
-            guard clock.hasMeasuredWords(in: start..<(start + 1)) else { return false }
-            if utteranceStart == start || utteranceStarts.contains(start) { return true }
-            if start > 0, clock.hasMeasuredWords(in: (start - 1)..<start),
-               clock.spans[start].start - clock.spans[start - 1].end + 1e-9 >= Self.threshold { return true }
-            guard let current = completed.first(where: { $0.range.lowerBound == start }),
-                  let prior = completed.filter({ connected($0, to: current, clock: clock) })
-                    .max(by: { $0.range.upperBound < $1.range.upperBound }) else { return false }
-            start = prior.range.lowerBound
+    // Include count/percentage words in the same measured tail. Never arm a
+    // prefix with a missing argument, an unknown time or an invalid count.
+    func measuredTail(clock: SpeechOccurrenceTimings) -> CommandTimingCandidate? {
+        guard !words.isEmpty, !enabled.isEmpty, clock.spans.map(\.word) == words else { return nil }
+        if let shortRestore, enabled.contains(shortRestore.key), shortRestore.range.upperBound == words.count,
+           clock.hasMeasuredWords(in: shortRestore.range) { return shortRestore }
+        for candidate in completed.reversed() where enabled.contains(candidate.key) {
+            let range = candidate.range.lowerBound..<words.count
+            if clock.hasMeasuredWords(in: range), attachedEnd(candidate, before: words.count, clock: clock) == words.count,
+               adjoiningChain(candidate, clock: clock) == nil {
+                return .init(key: candidate.key, range: range)
+            }
         }
-        return false
+        return nil
     }
 
     func connected(_ prior: CommandTimingCandidate, to next: CommandTimingCandidate, clock: SpeechOccurrenceTimings) -> Bool {
@@ -237,7 +243,7 @@ struct FinalEndingProof {
               zip(clock.spans[proof.range], proof.measured).allSatisfy({ $0 == $1 })
         else { return nil }
         switch decision {
-        case .pending, .continued, .precedingSpeech, .rejectionWord: slot = proof; return nil
+        case .pending, .continued, .rejectionWord: slot = proof; return nil
         case .literal, .nextCommand, .chainedTail, .measuredGap, .quietTail: return proof.range
         }
     }

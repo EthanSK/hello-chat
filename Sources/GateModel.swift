@@ -821,11 +821,7 @@ extension GateModel {
                   !commandContext.claimedByCustom(in: range) else { return false }
             let decision = ending.decision(key, range: range, valueCountWords: nil, clock: clock, logical: spans,
                 progress: progress, quiet: standaloneWake.quietSeconds)
-            if decision == .continued || (expired && decision == .pending) { return true }
-            // A lost/missing leading clock is unavailable evidence, not a proved short gap.
-            return decision == .precedingSpeech && range.lowerBound > 0
-                && clock.hasMeasuredWords(in: (range.lowerBound - 1)..<(range.lowerBound + 1))
-                && clock.spans[range.lowerBound].start - clock.spans[range.lowerBound - 1].end + 1e-9 < CommandEnding.threshold
+            return decision == .continued || (expired && decision == .pending)
         }
         let titleStart = showChatDetector.protectedPrefix?.lowerBound
         for candidate in candidates where titleStart.map({ candidate.range.lowerBound < $0 || candidate.key == PhraseSlot.showChatPhrase.rawValue }) ?? true {
@@ -1883,6 +1879,15 @@ extension GateModel {
     @Published private(set) var sentenceTrials = SentenceTrialHistory()
     private var timingConfigurationGeneration: UInt64 = 0
     private var commandPlayback = CommandPlaybackEvidence()
+    private struct PendingPause {
+        let identity: CommandPlaybackEvidence.Identity
+        let scope: CommandPlaybackEvidence.Scope
+        let pause: CommandEnding.TailPause
+        let task: Task<Void, Never>
+    }
+    private var pendingPause: PendingPause? {
+        didSet { oldValue?.task.cancel() }
+    }
     private struct PendingTimedCustom {
         let utterance: CustomCommandUtterance
         let proof: FinalEndingProof
@@ -2014,12 +2019,21 @@ extension GateModel {
     func customTimingKey(_ command: CustomScriptPhrases.Command) -> String? {
         (try? command.soundIdentity.key()).map { "custom:" + $0 }
     }
-    func setCommandPlurals(_ value: Bool, command: HomeCommand) {
-        guard CommandPlurals.applies(to: command), commandPlurals.isEnabled(command) != value else { return }
+    var commandPluralsEnabled: Bool {
+        get { commandPlurals.defaultEnabled }
+        set {
+            guard commandPlurals.defaultEnabled != newValue else { return }
+            commandPlurals.defaultEnabled = newValue
+            commandPlurals.save()
+            updatePhrases()
+        }
+    }
+    func setCommandPlurals(_ value: Bool?, command: HomeCommand) {
+        guard CommandPlurals.applies(to: command), commandPlurals.choice(for: command) != value else { return }
         commandPlurals.setEnabled(value, for: command)
         commandPlurals.save()
         updatePhrases(cancelPendingApps: command.slots.contains(.switchAppPhrase))
-        Diagnostics.shared.record("command.plurals", info: ["command": command.id, "enabled": String(value)])
+        Diagnostics.shared.record("command.plurals", info: ["command": command.id, "enabled": value.map(String.init) ?? "home"])
     }
     @Published var setSpeedPhrase = PhraseSlot.setSpeedPhrase.savedValue() {
         didSet { UserDefaults.standard.set(setSpeedPhrase, forKey: "setSpeedPhrase"); updatePhrases() }
@@ -4739,6 +4753,7 @@ extension GateModel {
     }
 
     private func resetAudioPhrases() {
+        pendingPause = nil
         commandContext = CommandRecognitionContext()
         repetitions.boundary()
         spotifyVolumeRequests.removeAll()
@@ -5772,6 +5787,57 @@ extension GateModel {
             }
         }
     }
+    // A recognizer can stop delivering events after its last word. Reconsider only
+    // that measured tail once. A revision, new word, call, configuration or capture
+    // invalidates the check. The detector still owns all matching and dispatch.
+    private func trailingPause(_ ending: CommandEnding, scope: CommandPlaybackEvidence.Scope,
+                               clock: SpeechOccurrenceTimings) -> CommandEnding.TailPause? {
+        guard let candidate = ending.measuredTail(clock: clock),
+              let identity = CommandPlaybackEvidence.identity(candidate, words: ending.words, clock: clock) else {
+            pendingPause = nil
+            return nil
+        }
+        if let pendingPause, pendingPause.scope == scope, pendingPause.identity == identity { return pendingPause.pause }
+        pendingPause = nil
+        guard let deadline = listener.liveFrameDeadline, deadline.isFinite, deadline > Diagnostics.now,
+              let capturedAt = listener.resultCapturedAt, capturedAt.isFinite else { return nil }
+        let call = receiptSession, input = listener.resultInputAudioTime, decoded = ending.hasDecodedProgress
+        let pause = CommandEnding.TailPause(candidate)
+        let task = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: UInt64(CommandEnding.threshold * 1_000_000_000)) }
+            catch { return }
+            guard let self, !Task.isCancelled, self.pendingPause?.pause === pause,
+                  self.commandContext.sequence?.ending.tailPause === pause,
+                  !self.quitting, self.enabled, self.detectionRunning, !self.notificationReplies.interceptsSpeech,
+                  !self.commandContext.needsFreshWords, self.receiptSession == call,
+                  self.listener.commandCaptureGeneration == scope.capture,
+                  self.commandContext.customGroup == scope.group, self.timingConfigurationGeneration == scope.settings,
+                  Diagnostics.now <= deadline,
+                  !self.commandContext.claimedByBuiltIn(in: candidate.range),
+                  !self.commandContext.claimedByCustom(in: candidate.range) else { return }
+            @MainActor func checkEnding() {
+                pause.elapsed = true
+                defer { pause.elapsed = false }
+                self.checkStandaloneWake(acceptsChainedCustoms: true)
+            }
+            #if DEBUG
+            if self.hasCommandFixtureHome {
+                self.listener.commandFixtureClock(capturedAt: capturedAt, deadline: deadline,
+                    inputAudioTime: input, perform: checkEnding)
+                return
+            }
+            #endif
+            // Don't run ahead of audio waiting to be transcribed.
+            guard self.listener.canHandoffCurrentCapture else { return }
+            // If fresh audio has arrived since this timer started, a decoder may
+            // still be holding the next word. Only decoded progress can close it.
+            if decoded && self.listener.resultCapturedAt != capturedAt { return }
+            checkEnding()
+        }
+        pendingPause = PendingPause(identity: identity, scope: scope, pause: pause, task: task)
+        return pause
+    }
+
     private func updateCommandOwners() {
         let text = commandContext.text, timings = commandContext.spans
         let words = PhraseMatcher.words(text), timing = timedCommandKeys
@@ -5790,7 +5856,7 @@ extension GateModel {
         var commandSequence = DirectCommandSequence(text: text, timings: timings,
             patterns: registered, arguments: completeArguments, refusing: commandContext.contestedVolumeArguments(completeArguments),
             timing: timing, counts: Set(commandTimingKeys.filter { CommandRepetition.enabled($0) }),
-            requiresBeginning: true, utteranceStart: commandContext.sentenceBeginning, rejectionWords: commandRejectionWords,
+            utteranceStart: commandContext.sentenceBeginning, rejectionWords: commandRejectionWords,
             utteranceEnded: commandContext.finalized)
         commandContext.sequence = commandSequence
         let fullClock = commandContext.occurrenceTimings
@@ -5916,6 +5982,7 @@ extension GateModel {
             ending.completed.append(rewind)
             ending.starts.insert(rewind.range.lowerBound)
         }
+        ending.tailPause = trailingPause(ending, scope: playbackScope, clock: fullClock)
         let reads = commandPlayback.observe(candidates.filter { timing.contains($0.key) }, scope: playbackScope,
             words: words, clock: fullClock, now: Int(Date().timeIntervalSince1970 * 1000))
         ending.playback = commandPlayback
@@ -6068,7 +6135,7 @@ extension GateModel {
             for candidate in ending.completed where candidate.key.hasPrefix("custom:") && ending.enabled.contains(candidate.key) {
                 let range = candidate.range
                 guard range.lowerBound >= 0, range.upperBound <= words.count,
-                      ending.chainBoundary(candidate, clock: clock) != nil || ending.hasDecodedProgress,
+                      ending.chainBoundary(candidate, clock: clock) != nil || ending.hasDecodedProgress || ending.tailPause?.elapsed == true,
                       commandBoundaryAllows(candidate.key, range: range) else { continue }
                 let utterance = CustomCommandUtterance(words[range].joined(separator: " "), wordRange: range)
                 if !customDeliveries.contains(where: { $0.utterance == utterance }) {

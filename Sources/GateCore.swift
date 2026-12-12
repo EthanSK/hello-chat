@@ -541,16 +541,27 @@ struct CommandAvailability: Equatable {
 
 // Ethan, 4 December 2026: “anything should allow the plural … check box on by default … in the
 // settings of each phrase”. Plurals are on for every command except Start and End Voice Phrase.
-// Only the off choices are stored, like CommandAvailability, so missing and future commands
-// get plurals without rewriting phrases, spellings or other settings. — Claude Opus 5.5
+// Ethan, 12 December: one Home default and explicit per-command choices.
+// Keep old opt-outs without freezing inherited values. Command availability
+// stays independent of these derived forms. — GPT-6.3 Astra
 struct CommandPlurals: Equatable {
     static let preferenceKey = "singularOnlyCommands"
+    static let defaultKey = "commandPluralsEnabled"
+    static let enabledKey = "explicitPluralCommands"
+    var defaultEnabled = true
+    private(set) var enabledIDs: Set<String> = []
     private(set) var disabledIDs: Set<String>
     init(disabledIDs: Set<String> = []) { self.disabledIDs = disabledIDs }
     static func load(from defaults: UserDefaults = .standard) -> Self {
-        .init(disabledIDs: Set(defaults.stringArray(forKey: preferenceKey) ?? []))
+        var settings = Self(disabledIDs: Set(defaults.stringArray(forKey: preferenceKey) ?? []))
+        settings.defaultEnabled = defaults.object(forKey: defaultKey) as? Bool ?? true
+        settings.enabledIDs = Set(defaults.stringArray(forKey: enabledKey) ?? []).subtracting(settings.disabledIDs)
+        return settings
     }
     func save(to defaults: UserDefaults = .standard) {
+        defaults.set(defaultEnabled, forKey: Self.defaultKey)
+        if enabledIDs.isEmpty { defaults.removeObject(forKey: Self.enabledKey) }
+        else { defaults.set(enabledIDs.sorted(), forKey: Self.enabledKey) }
         if disabledIDs.isEmpty { defaults.removeObject(forKey: Self.preferenceKey) }
         else { defaults.set(disabledIDs.sorted(), forKey: Self.preferenceKey) }
     }
@@ -559,31 +570,50 @@ struct CommandPlurals: Equatable {
         !command.slots.contains { $0.action == .wake || $0.action == .end }
     }
     static var eligible: [HomeCommand] { HomeCommand.all.filter(applies) }
-    func isEnabled(_ command: HomeCommand) -> Bool { Self.applies(to: command) && !disabledIDs.contains(command.id) }
+    func choice(for command: HomeCommand) -> Bool? {
+        if disabledIDs.contains(command.id) { return false }
+        return enabledIDs.contains(command.id) ? true : nil
+    }
+    func isEnabled(_ command: HomeCommand) -> Bool { Self.applies(to: command) && (choice(for: command) ?? defaultEnabled) }
     func isEnabled(_ slot: PhraseSlot) -> Bool { !slot.isRetiredWindowPreset && (HomeCommand.containing(slot).map(isEnabled) ?? false) }
-    mutating func setEnabled(_ value: Bool, for command: HomeCommand) {
+    mutating func setEnabled(_ value: Bool?, for command: HomeCommand) {
         guard Self.applies(to: command) else { return }
-        if value { disabledIDs.remove(command.id) } else { disabledIDs.insert(command.id) }
+        enabledIDs.remove(command.id)
+        disabledIDs.remove(command.id)
+        if value == true { enabledIDs.insert(command.id) }
+        if value == false { disabledIDs.insert(command.id) }
     }
 }
 
 // The plural rules, shared by phrase rows, their spellings, Switch audio prefixes, Switch input
 // names' prefixes and (namePlural) the speaker and microphone names themselves.
-// Command phrases: when a phrase of two or more words ends in a listed countable command noun,
-// its plural adds a regular “s” to that last word: “Switch output” → “Switch outputs”. A
-// singular determiner keeps its noun singular (“Pause this video”), and a one-word phrase is
-// never inflected, so ordinary words don't become commands. Command words are a closed list on
-// purpose: an open rule would also make “Mute Chats” or “Go backs”, and Chat words stay out
-// for H Chat / B Chat discussion safety. App names stay exactly as saved. — Claude Opus 5.5
+// Ethan's “unmutes” also applies to a channel-qualified action. Inflect
+// the command verb without changing the channel, app name or saved phrase.
 enum PluralForms {
     // “headset”, “earbud” and “earphone” join the audio-device nouns for phrase rows such as
     // the retired “Switch input headset”.
     static let nouns: Set<String> = ["app", "application", "device", "earbud", "earphone", "headphone", "headset", "input",
                                      "mic", "microphone", "output", "song", "speaker", "tab", "track", "transcription", "vid", "video", "window"]
     private static let singularDeterminers: Set<String> = ["a", "an", "another", "each", "every", "one", "that", "this"]
+    static func variants(of text: String) -> [String] {
+        var forms = [plural(of: text)].compactMap { $0 }
+        let words = PhraseMatcher.words(text)
+        if words.count > 1, let first = words.first,
+           ["unmute", "mute", "unsilence", "silence"].contains(first) {
+            let form = ([first + "s"] + words.dropFirst()).joined(separator: " ")
+            if form.count <= 120 { forms.append(form) }
+        }
+        return forms
+    }
     static func plural(of text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let words = PhraseMatcher.words(trimmed)
+        if words.count == 1 {
+            // Repeated-h hushing noises are spelling variants, not hundreds of
+            // new command words. Keep lexical “Shush” and “Unshush” available.
+            guard !words[0].hasSuffix("hh") else { return nil }
+            return namePlural(of: trimmed)
+        }
         guard words.count >= 2, let last = words.last, nouns.contains(last),
               !singularDeterminers.contains(words[words.count - 2]) else { return nil }
         return appending("s", to: trimmed, replacingLast: false)
@@ -1400,7 +1430,7 @@ struct PhraseDictionaries: Equatable {
         var candidates: [(slot: PhraseSlot, destination: String, existing: [String], added: [String])] = []
         for base in bases {
             var seen = Set(base.forms.map(PhraseList.key)), added: [String] = []
-            for plural in base.forms.compactMap(PluralForms.plural(of:)) {
+            for plural in base.forms.flatMap(PluralForms.variants(of:)) {
                 let key = PhraseList.key(plural)
                 // Words some phrase or spelling already has stay with their current owner.
                 guard seen.insert(key).inserted, claims[key] == nil, !PluralForms.appears(plural, inAny: literalPhrases) else { continue }
@@ -1546,7 +1576,7 @@ struct PhrasePattern: Equatable {
     func isBareSpeakerRestore(_ words: ArraySlice<String>) -> Bool {
         guard slot == .unsilencePhrase else { return false }
         let spoken = words.joined()
-        return spoken == "unmute" || spoken == "unsilence"
+        return ["unmute", "unsilence", "unmutes", "unsilences"].contains(spoken)
     }
     func matches(in tokens: [String], timings: [(word: String, start: Double, end: Double)]? = nil, forReservation: Bool = false,
                  commandContinuation: (Range<Int>) -> Bool = { _ in false }, startingAt: Int = 0) -> [(start: Int, end: Int)] {

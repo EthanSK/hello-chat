@@ -48,7 +48,7 @@ struct DirectCommandSequence {
     // parser's real owner. GateModel supplies only typed arguments. — Claude Opus 5.5
     init(text: String, timings: [(word: String, start: Double, end: Double)]? = nil, patterns: [PhrasePattern],
          completeArguments: [Range<Int>] = [], arguments: [Argument] = [], refusing: [Argument] = [], timing: Set<String> = [], additional: [Range<Int>] = [], counts: Set<String> = [],
-         requiresBeginning: Bool = false, utteranceStart: Int? = nil, rejectionWords: CommandRejectionWords? = nil, utteranceEnded: Bool = false) {
+         utteranceStart: Int? = nil, rejectionWords: CommandRejectionWords? = nil, utteranceEnded: Bool = false) {
         let words = StandaloneWake.tokenize(text).0
         var delimiters: [Range<Int>: Set<String>] = [:]
         var matches: [Int: Int] = [:]
@@ -69,6 +69,7 @@ struct DirectCommandSequence {
         }
         var followingCommandCandidates: [Range<Int>: Set<String>] = [:]
         var savedRewinds: [Range<Int>: Set<String>] = [:]
+        var shortRestores: [Range<Int>: String] = [:]
         let gaps = Set(DesktopSpeechBoundaries.indices(words: words, timings: timings, gap: DesktopSpeechBoundaries.commandGapSeconds))
         for pattern in patterns where pattern.separatesDirectCommands {
             if pattern.isWidthPreset {
@@ -111,6 +112,10 @@ struct DirectCommandSequence {
                     }
                 }
                 matches[match.start] = max(matches[match.start] ?? 0, match.end)
+                if range.upperBound == words.count, timing.contains(pattern.endKey), pattern.isBareSpeakerRestore(words[range]) {
+                    shortRestores[range] = pattern.ownerKey
+                    rememberTimingOwner(pattern, range: range)
+                }
                 if (!timing.isEmpty || rejectionWords != nil), pattern.registeredSlot != .switchInputPhrase,
                    !pattern.isBareSpeakerRestore(words[match.start..<match.end]),
                    !(pattern.isRewindCommand && RewindDuration.invalidPunctuation(text, words: words,
@@ -172,7 +177,7 @@ struct DirectCommandSequence {
             guard literal else { return nil }
             return candidate.range
         })
-        ending = CommandEnding(enabled: timing, counts: counts, words: words, requiresBeginning: requiresBeginning,
+        ending = CommandEnding(enabled: timing, counts: counts, words: words,
                                utteranceStart: utteranceStart, rejectionWords: rejectionWords)
         if !timing.isEmpty || rejectionWords != nil {
             for item in typedArguments { delimiters[item.range, default: []].insert(item.owner) }
@@ -209,7 +214,14 @@ struct DirectCommandSequence {
             ending = CommandEnding(enabled: timing, counts: counts, words: repetitionText.words,
                 starts: Set(full.map { $0.range.lowerBound }), completed: full,
                 repeatBoundaries: repetitionText.boundaries.union(repeatBoundaries), invalidCounts: repetitionText.invalidCounts,
-                requiresBeginning: requiresBeginning, utteranceStart: utteranceStart, rejectionWords: rejectionWords)
+                utteranceStart: utteranceStart, rejectionWords: rejectionWords)
+            // A bare “Unmute” or “Unmutes” can be a complete speaker command,
+            // but must not close another command or steal “Unmutes Chat”.
+            ending.shortRestore = candidates.compactMap { candidate -> CommandTimingCandidate? in
+                guard case .won = candidate.state, shortRestores[candidate.range] == candidate.owner,
+                      let key = timingOwners[candidate.range]?[candidate.owner]?.key else { return nil }
+                return CommandTimingCandidate(key: key, range: candidate.range)
+            }.first
         }
     }
     func awaitsLongerPhrase(over range: Range<Int>) -> Bool { unfinishedLongerRanges.contains(range) }
@@ -765,7 +777,11 @@ struct StandaloneWake {
                     continue
                 }
             }
-            if !utteranceEnded, commandSequence.awaitsLongerPhrase(over: range), decodedWait(after: context.count) == nil {
+            let endedRestore = pattern.map { pattern in
+                commandSequence.ending.shortRestore == CommandTimingCandidate(key: pattern.endKey, range: range)
+                    && endingDecision(pattern.endKey, range: range, valueCountWords: nil) == .quietTail
+            } ?? false
+            if !utteranceEnded, !endedRestore, commandSequence.awaitsLongerPhrase(over: range), decodedWait(after: context.count) == nil {
                 pendingEntry.longerPending = true
                 if pendingEntry.longerSince == nil, measured, let audioTime, audioTime.isFinite {
                     pendingEntry.longerSince = audioTime
@@ -963,7 +979,6 @@ struct StandaloneWake {
     // Diagnostic vocabulary for a held sentence-timing decision. No words, ranges or IDs.
     static func waitReason(_ decision: CommandEnding.Decision) -> String {
         switch decision {
-        case .precedingSpeech: return "waiting_for_leading_gap"
         case .continued: return "waiting_for_trailing_gap"
         case .rejectionWord: return "held_by_rejection_word"
         case .pending, .literal, .nextCommand, .chainedTail, .measuredGap, .quietTail: return "waiting_for_ending"

@@ -1,4 +1,4 @@
-// Ethan's 9 December sentence-timing policy: short gaps before and after commands outside
+// Ethan's 12 December sentence-timing policy: a short pause after a complete command outside
 // actual video playback, with one override in each command's gear. This never restores the
 // rejected sentence/opener classifier or extends a dispatch deadline. — GPT-6.1 Sol
 import Foundation

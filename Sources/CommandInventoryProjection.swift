@@ -65,7 +65,7 @@ import Foundation
                     // Take only alternatives accepted by the compiled owner. A generated plural
                     // cannot also be a configured spelling of this trigger (GateCore.addPlurals).
                     let configured = Set(form.configuredSpellings.map(PhraseList.key))
-                    let generatedKeys = Set(([text] + form.configuredSpellings).compactMap(PluralForms.plural(of:)).map(PhraseList.key))
+                    let generatedKeys = Set(([text] + form.configuredSpellings).flatMap(PluralForms.variants(of:)).map(PhraseList.key))
                     let alternatives = PhraseMatcher.knownSpellings(for: pattern.text, similar: pattern.similar,
                         ending: pattern.ending, dictionaries: pattern.dictionaries).dropFirst()
                     for spelling in alternatives {

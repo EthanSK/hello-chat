@@ -36,6 +36,7 @@ extension HAgentControl {
             }
         }
         var bools: [String: ReferenceWritableKeyPath<GateModel, Bool>] = [
+            "commandPluralsEnabled": \.commandPluralsEnabled,
             "commandTimingEnabled": \.commandTimingEnabled, "wordHintsEnabled": \.wordHintsEnabled,
             "includeOtherPhrases": \.includeOtherPhrases,
             "soundEffects": \.soundEffects, "lowerSpotifyDuringChat": \.lowerSpotifyDuringChat, "saveTranscripts": \.saveTranscripts,
@@ -195,6 +196,12 @@ extension HAgentControl {
             guard let command = CommandPlurals.eligible.first(where: { $0.id == request.string("command") }),
                   let enabled = request.arguments["enabled"] as? Bool else { throw HControlFailure.invalid("Choose a command and whether plurals are on.") }
             model.setCommandPlurals(enabled, command: command)
+        }
+        write("settings.inheritCommandPlurals", ["command": .oneOf(CommandPlurals.eligible.map(\.id))]) { [model] request in
+            guard let command = CommandPlurals.eligible.first(where: { $0.id == request.string("command") }) else {
+                throw HControlFailure.invalid("Choose a command.")
+            }
+            model.setCommandPlurals(nil, command: command)
         }
         // A complete Switch input device phrase pairing list: each entry's spoken names, one
         // chosen microphone and its ordered fallbacks. The owner, validation and save are the
@@ -370,6 +377,10 @@ extension HAgentControl {
             },
             "switchInputNamedIssue": model.switchInputNamedIssue as Any? ?? NSNull(),
             "commands": Dictionary(uniqueKeysWithValues: HomeCommand.all.map { ($0.id, model.commandAvailability.isEnabled($0)) }),
+            "commandPluralsEnabled": model.commandPluralsEnabled,
+            "pluralOverrides": Dictionary<String, Bool>(uniqueKeysWithValues: CommandPlurals.eligible.compactMap { command in
+                model.commandPlurals.choice(for: command).map { (command.id, $0) }
+            }),
             "commandTimingEnabled": model.commandTimingEnabled,
             "commandTimingModes": Dictionary(uniqueKeysWithValues: model.commandTimingKeys.map { ($0, model.commandTiming.mode(for: $0).rawValue) }),
             "commandSentenceRulesValid": model.commandRejectionWords.loadValid,

@@ -19,6 +19,8 @@ grep -q 'flags=.*runtime' "$build_dir/signature.txt"
 [[ "$(lipo -archs "$app/Contents/MacOS/HelloChat")" == arm64 ]]
 codesign -d --entitlements :- "$app" > "$build_dir/entitlements.plist" 2>/dev/null
 [[ "$(/usr/libexec/PlistBuddy -c 'Print com.apple.security.device.audio-input' "$build_dir/entitlements.plist")" == true ]]
+cmp Resources/SpeechModels.json "$app/Contents/Resources/SpeechModels.json"
+python3 scripts/fetch-speech-models.py --check-bundle --output "$app/Contents/Resources/LocalSpeech"
 zip_path="$build_dir/HelloChat-macOS-arm64.zip"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$zip_path"
 # Use the explicit hosted Keychain; local callers retain their configured profile. — GPT-6.1 Sol

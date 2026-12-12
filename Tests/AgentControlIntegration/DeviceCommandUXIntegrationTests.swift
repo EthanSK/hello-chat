@@ -70,7 +70,7 @@ import XCTest
     func testPluralControlsShowEnabledDisabledAndGlobalOffContext() async throws {
         try requireHome()
         for (name, enabled, alternate) in [("plurals-on", true, true), ("plurals-off", false, true), ("plurals-global-off", true, false)] {
-            try await paint(CommandPluralsToggle(command: .speakerOutput, isOn: .constant(enabled),
+            try await paint(CommandPluralsToggle(command: .speakerOutput, choice: .constant(enabled ? nil : false), homeEnabled: true,
                 example: alternate ? "Switch outputs" : nil, hasAlternateSpellings: alternate).padding(),
                 name: name, width: 440, height: 180)
         }

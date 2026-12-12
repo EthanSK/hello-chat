@@ -12,7 +12,7 @@ import Foundation
         check(PluralForms.plural(of: "Switch output") == "Switch outputs", "A trailing command noun takes a regular s")
         check(PluralForms.plural(of: "SWITCH OUTPUT") == "SWITCH OUTPUTS", "Upper case stays upper case")
         check(PluralForms.plural(of: "Switch output.") == "Switch outputs.", "Trailing punctuation stays after the s")
-        check(PluralForms.plural(of: "Output") == nil, "A one-word phrase is never inflected")
+        check(PluralForms.plural(of: "Unmute") == "Unmutes", "A single-word command takes a regular s")
         check(PluralForms.plural(of: "Pause this video") == nil && PluralForms.plural(of: "Open an app") == nil
               && PluralForms.plural(of: "Close every window") == nil, "A singular determiner keeps its noun singular")
         check(PluralForms.plural(of: "Pause music") == nil && PluralForms.plural(of: "Hello Chat") == nil
@@ -22,7 +22,7 @@ import Foundation
         check(PluralForms.appears("Switch inputs", inAny: ["please switch inputs now"]) && !PluralForms.appears("Switch inputs", inAny: ["switch input"]),
               "Literal containment compares whole words in order")
 
-        // Preference storage: only opt-outs are saved, and Wake and End never take plurals.
+        // Preference storage: inherited choices stay unset, and Wake and End never take plurals.
         let suite = "HChat.PluralTests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -37,7 +37,22 @@ import Foundation
         check(defaults.stringArray(forKey: CommandPlurals.preferenceKey) == [input.id] && !CommandPlurals.load(from: defaults).isEnabled(input),
               "An opt-out persists")
         stored.setEnabled(true, for: input); stored.save(to: defaults)
-        check(defaults.object(forKey: CommandPlurals.preferenceKey) == nil, "Turning it back on stores nothing")
+        check(defaults.object(forKey: CommandPlurals.preferenceKey) == nil, "Turning it back on clears the old opt-out")
+        stored.defaultEnabled = false
+        stored.save(to: defaults)
+        stored = .load(from: defaults)
+        check(stored.isEnabled(input) && !stored.isEnabled(video), "Explicit on survives a Home change")
+        var available = CommandAvailability.load(from: defaults)
+        available.setEnabled(false, for: input)
+        available.save(to: defaults)
+        check(CommandPlurals.load(from: defaults) == stored, "Disabling a command cannot overwrite plural choices")
+        stored.setEnabled(nil, for: input)
+        stored.setEnabled(false, for: video)
+        stored.defaultEnabled = true
+        stored.save(to: defaults)
+        stored = .load(from: defaults)
+        check(stored.choice(for: input) == nil && stored.isEnabled(input) && !stored.isEnabled(video), "Home inheritance and saved off")
+        stored.setEnabled(nil, for: video)
         stored.setEnabled(false, for: wake)
         check(stored.disabledIDs.isEmpty, "Wake has no plural choice to store")
 
@@ -56,6 +71,10 @@ import Foundation
             PhrasePattern(slot: slot, text: text ?? slot.defaultText, similar: similar, dictionaries: dictionaries)
         }
         let on = dictionaries(), off = dictionaries(plurals: nil)
+        check(pattern(.unsilencePhrase, "Unmute", on).kind(for: "Unmutes") == .dictionary, "Unmutes restores speaker sound")
+        check(pattern(.unsilencePhrase, "Unmute", off).kind(for: "Unmutes") == nil, "Opting out removes generated forms")
+        check(pattern(.unmuteChatPhrase, "Unmute Chat", on).kind(for: "Unmutes Chat") == .dictionary, "Unmutes chat is a combined action")
+        check(pattern(.unsilencePhrase, "Unmute", dictionaries(literals: ["unmutes"])).kind(for: "unmutes") == nil, "Custom phrase reserves unmutes")
         for (slot, singular, plural) in [(PhraseSlot.switchInputPhrase, "Switch input", "Switch inputs"), (.pauseVideoPhrase, "Pause video", "Pause videos"),
                                          (.playVideoPhrase, "Play video", "Play videos"), (.nextTrackPhrase, "Next track", "Next tracks"),
                                          (.showTranscriptionPhrase, "Show live transcription", "Show live transcriptions")] {
@@ -81,7 +100,7 @@ import Foundation
         for slot in slots {
             for phrase in stock.phrases(for: slot) {
                 let forms = PhraseMatcher.knownSpellings(for: phrase, similar: true, ending: slot.ending, dictionaries: pattern(slot, phrase, on).dictionaries)
-                for plural in ([phrase] + forms).compactMap(PluralForms.plural(of:)) where pattern(slot, phrase, on).kind(for: plural) != nil {
+                for plural in ([phrase] + forms).flatMap(PluralForms.variants(of:)) where pattern(slot, phrase, on).kind(for: plural) != nil {
                     for other in slots where other.action != slot.action {
                         check(!(patternsOn[other] ?? []).contains { $0.kind(for: plural) != nil }, "\(plural) belongs to one action only")
                     }
@@ -236,8 +255,8 @@ import Foundation
         }
         check(PluralForms.plural(of: "Switch input headset") == "Switch input headsets",
               "Device nouns are command nouns")
-        check(PluralForms.plural(of: "Headset") == nil && PluralForms.plural(of: "Mute Chat") == nil && PluralForms.plural(of: "Go back") == nil,
-              "Command phrases keep the one-word, closed-list rule")
+        check(PluralForms.plural(of: "Headset") == "Headsets" && PluralForms.plural(of: "Mute Chat") == nil && PluralForms.plural(of: "Go back") == nil,
+              "One-word forms do not loosen multiword noun limits")
         func pattern(_ slot: PhraseSlot, _ text: String, _ dictionaries: PhraseDictionaries) -> PhrasePattern {
             PhrasePattern(slot: slot, text: text, similar: true, dictionaries: dictionaries)
         }

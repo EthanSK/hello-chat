@@ -911,6 +911,9 @@ struct MainView: View {
                     }
                     .accessibilityIdentifier("commandTimingEnabled")
                     .help(CommandTimingCopy.title)
+                    Toggle("Plurals", isOn: $model.commandPluralsEnabled)
+                        .accessibilityIdentifier("commandPluralsEnabled")
+                        .help(CommandPluralsToggle.help)
                     // Preserve Ethan's removal of redundant always-visible status/instruction rows.
                     // Explain only preparation, dock waiting or interrupted capture on Home.
                     if preparing || model.status.hasPrefix("Waiting") || model.status == "Needs attention"
@@ -1216,7 +1219,7 @@ struct SpeakerOutputEditor: View {
     @State private var repeatDraft: Bool
     @State private var enabledDraft: Bool
     // Plurals is saved by Done too, like Repeat count. — Claude Opus 5.5
-    @State private var pluralsDraft: Bool
+    @State private var pluralsDraft: Bool?
     @State private var timingDraft: CommandTimingSettings.Mode
     @State private var rejectionDraft: CommandRejectionWords.Entry
     @State private var rejectionValid = true
@@ -1230,9 +1233,10 @@ struct SpeakerOutputEditor: View {
     private let initial: SpeakerOutputSettings
     private let initialRepeat: Bool
     private let initialSound: String
-    private let initialPlurals: Bool
+    private let initialPlurals: Bool?
+    private let pluralsEnabled: Bool
     let saveEnabled: (Bool) -> Void
-    let savePlurals: (Bool) -> Void
+    let savePlurals: (Bool?) -> Void
     @State private var spellingPrefix: String?
     @AppStorage("similarPhrases") private var alternateSpellings = true
     @AppStorage(FeedbackSounds.preferenceKey("speakerOutput")) private var savedSound = "default"
@@ -1252,7 +1256,7 @@ struct SpeakerOutputEditor: View {
     @State private var loadingDevices = true
     @State private var hasReconnectHelper = true // Former hasOutputHelper; connected routing is now bundled.
     init(initial: SpeakerOutputSettings, otherPatterns: [PhrasePattern], literalPhrases: [String] = [], initialEnabled: Bool = true,
-         saveEnabled: @escaping (Bool) -> Void = { _ in }, initialPlurals: Bool = true, savePlurals: @escaping (Bool) -> Void = { _ in },
+         saveEnabled: @escaping (Bool) -> Void = { _ in }, initialPlurals: Bool? = nil, pluralsEnabled: Bool = true, savePlurals: @escaping (Bool?) -> Void = { _ in },
          initialTiming: CommandTimingSettings.Mode = .inherited, timingEnabled: Bool = CommandTimingSettings.defaultEnabled,
          timingValid: Bool = true,
          saveTiming: @escaping (CommandTimingSettings.Mode) -> Void = { _ in },
@@ -1268,7 +1272,7 @@ struct SpeakerOutputEditor: View {
         self.initialRejection = initialRejection; self.rejectionLoadValid = rejectionLoadValid; self.saveRejection = saveRejection
         initialRepeat = CommandRepetition.enabled(RepeatCountToggle.speakerOutput)
         initialSound = UserDefaults.standard.string(forKey: FeedbackSounds.preferenceKey("speakerOutput")) ?? "default"
-        self.initialPlurals = initialPlurals
+        self.initialPlurals = initialPlurals; self.pluralsEnabled = pluralsEnabled
         _enabledDraft = State(initialValue: initialEnabled)
         _validation = State(initialValue: Self.validate(initial, avoiding: otherPatterns, literalPhrases: literalPhrases))
         _repeatDraft = State(initialValue: initialRepeat)
@@ -1326,7 +1330,7 @@ struct SpeakerOutputEditor: View {
                 CommandTimingPicker(mode: $timingDraft, homeEnabled: timingEnabled, isValid: timingValid)
                 CommandRejectionWordsEditor(entry: $rejectionDraft, isValid: rejectionLoadValid, validation: { rejectionValid = $0 })
                 RepeatCountToggle(command: RepeatCountToggle.speakerOutput, example: "Switch audio to Kitchen", draft: $repeatDraft)
-                CommandPluralsToggle(command: .speakerOutput, isOn: $pluralsDraft,
+                CommandPluralsToggle(command: .speakerOutput, choice: $pluralsDraft, homeEnabled: pluralsEnabled,
                                      example: alternateSpellings ? validation.pluralExample : nil, hasAlternateSpellings: alternateSpellings)
                 if !alternateSpellings { AlternateSpellingsOffNote() }
                 if !loadingDevices && devices.isEmpty {
@@ -1933,9 +1937,9 @@ struct CommandPhrasesView: View {
                 RepeatCountToggle(command: first.rawValue, example: repeatExample(first))
             }
             if let first = slots.first, let command = HomeCommand.containing(first), CommandPlurals.applies(to: command) {
-                CommandPluralsToggle(command: command, isOn: Binding(
-                    get: { model.commandPlurals.isEnabled(command) },
-                    set: { model.setCommandPlurals($0, command: command) }), example: pluralExample(command), hasAlternateSpellings: model.similarPhrases)
+                CommandPluralsToggle(command: command, choice: Binding(
+                    get: { model.commandPlurals.choice(for: command) },
+                    set: { model.setCommandPlurals($0, command: command) }), homeEnabled: model.commandPluralsEnabled, example: pluralExample(command), hasAlternateSpellings: model.similarPhrases)
             }
             if slots.contains(.spotifyVolumePhrase) {
                 GroupBox("Spotify volume during Voice") { SpotifyVolumeSettings(model: model).padding(4) }

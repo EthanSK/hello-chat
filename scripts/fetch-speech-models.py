@@ -232,8 +232,26 @@ def model_directory(output, manifest, name, legacy_layout=False):
     return output if legacy_layout and name == manifest['id'] else output / name
 
 
+def require_default_bundle(manifest, names):
+    if len(names) != 1 or names != manifest['bundled']:
+        raise SystemExit('App bundles must contain only the default speech model.')
+
+
+def check_bundle(manifest, root):
+    """Reject stray models, including empty directories left from earlier builds."""
+    names = select(manifest, 'bundled')
+    require_default_bundle(manifest, names)
+    root = pathlib.Path(root)
+    pinned = {pathlib.Path(name) / path for name in names for path in entries(manifest)[name]['files']}
+    expected = pinned | {parent for path in pinned for parent in path.parents if parent != pathlib.Path('.')}
+    actual = {path.relative_to(root) for path in root.rglob('*')}
+    if root.is_symlink() or actual != expected or any((root / path).is_symlink() for path in actual):
+        raise SystemExit('LocalSpeech must match the default model file list exactly.')
+
+
 def bundle(manifest, names, cache, destination):
     """Replace the app's LocalSpeech folder with exactly the selected pinned files."""
+    require_default_bundle(manifest, names)
     destination = pathlib.Path(destination)
     if destination.name != 'LocalSpeech' or destination.parent.name != 'Resources':
         raise SystemExit('Refusing to replace a folder other than an app bundle Resources/LocalSpeech.')
@@ -248,6 +266,7 @@ def bundle(manifest, names, cache, destination):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
             os.chmod(target, 0o644)
+    check_bundle(manifest, destination)
 
 
 def with_sizes(manifest, measured):
@@ -273,6 +292,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=pathlib.Path, help='Verified model cache, one folder per model ID')
     parser.add_argument('--models', default='bundled', help="'bundled' (default), 'all' or comma-separated model IDs")
+    parser.add_argument('--check-bundle', action='store_true', help='Check the packaged model file list without downloading')
     parser.add_argument('--bundle', type=pathlib.Path, help="Replace this app's Resources/LocalSpeech with exactly the selected files")
     parser.add_argument('--verify-only', action='store_true', help='Never download; fail unless every selected file already matches its pin')
     parser.add_argument('--legacy-layout', action='store_true', help="Read an older app's LocalSpeech layout (requires --verify-only)")
@@ -283,6 +303,13 @@ def main(argv=None):
     manifest = json.loads(MANIFEST_PATH.read_text())
     names = select(manifest, args.models)
     models = entries(manifest)
+    if args.bundle or args.check_bundle:
+        require_default_bundle(manifest, names)
+    if args.check_bundle:
+        if args.bundle or args.record_sizes or args.legacy_layout:
+            raise SystemExit('Check a finished app bundle separately.')
+        check_bundle(manifest, args.output)
+        args.verify_only = True
     for name in names:
         fetch(models[name], model_directory(args.output, manifest, name, args.legacy_layout), download_missing=not args.verify_only)
     if args.bundle:

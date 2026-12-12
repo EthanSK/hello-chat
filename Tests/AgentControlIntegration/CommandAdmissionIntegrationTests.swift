@@ -229,7 +229,7 @@ import XCTest
         }
         await model.notificationReplies.shutdown()
     }
-    func testSentenceTimingWaitsForBothGapsAndRunsOneOccurrence() async throws {
+    func testSentenceTimingWaitsForTrailingGapAndRunsOneOccurrence() async throws {
         let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
         let spans: [SpeechOccurrenceTimings.Span] = [("pause",1,1.1),("music",1.1,1.2)]
         XCTAssertTrue(model.commandFixtureFrame("Pause music", reset: true, timings: spans, capturedAt: now,
@@ -313,11 +313,36 @@ import XCTest
         XCTAssertEqual(model.commandFixtureListenerStarts, 0)
         _ = await model.commandFixtureTeardown()
     }
-    // A synthetic leading-gap refusal can remain pending without a recognizer final.
-    // A streaming leading-gap refusal stays unmarked while it could still change, then turns
-    // orange once its original admission horizon (frame horizon + 2 s) has passed. It never runs.
-    // Synthetic shape. — Claude Opus 5.5
-    func testSentenceTimingLapsedLeadingGapRefusalShowsWithoutAFinal() async throws {
+    func testTrailingTimingAndPluralChannelOwnership() async throws {
+        for (text, expected) in [("please switch audio computer", ["speakerOutput"]),
+                                 ("unmutes", ["unsilenceSpeakers"]),
+                                 ("unmutes chat", ["unmuteChatPhrase"]),
+                                 ("unmutes mic", ["unmuteMicrophone"]),
+                                 ("unmutes chat mute chat", ["unmuteChatPhrase", "muteChatPhrase"])] {
+            let effects = Effects(), model = try model(effects, timing: true)
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            _ = try XCTUnwrap(model.armCommandFixtureIsolation())
+            model.soundEffects = false
+            model.commandFixtureRunningModel(.nemotron560)
+            var settings = SpeakerOutputSettings()
+            settings.destinations = [.init(names: "Computer", output: "Absent fixture output")]
+            XCTAssertTrue(model.saveSpeakerOutputSettings(settings))
+            let spans = PhraseMatcher.words(text).enumerated().map { index, word -> SpeechOccurrenceTimings.Span in
+                let start = 1 + Double(index) * 0.14
+                return (word, start, start + 0.11)
+            }
+            let now = Diagnostics.now
+            XCTAssertTrue(model.commandFixtureFrame(text, reset: true, timings: spans, capturedAt: now,
+                inputAudioTime: spans.last?.end, liveDeadline: now + 3))
+            if expected.count == 2 { XCTAssertEqual(runs, expected, "Chained commands run immediately") }
+            else { XCTAssertEqual(runs, [], text) }
+            try await Task.sleep(nanoseconds: 440_000_000)
+            XCTAssertEqual(runs, expected, text)
+            _ = await model.commandFixtureTeardown()
+        }
+    }
+    func testShortPluralCannotStealAnExtendedChannelRequest() async throws {
         let effects = Effects(), model = try model(effects, timing: true)
         var runs: [String] = []
         XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
@@ -325,17 +350,44 @@ import XCTest
         model.soundEffects = false
         model.commandFixtureRunningModel(.nemotron560)
         let now = Diagnostics.now
+        let start: [SpeechOccurrenceTimings.Span] = [("unmutes",1,1.12)]
+        XCTAssertTrue(model.commandFixtureFrame("unmutes", reset: true, timings: start, capturedAt: now,
+            inputAudioTime: 1.12, liveDeadline: now + 3))
+        XCTAssertTrue(runs.isEmpty)
+        XCTAssertTrue(model.commandFixtureFrame("unmutes chat", timings: start + [("chat",1.14,1.28)],
+            capturedAt: now, inputAudioTime: 1.28, liveDeadline: now + 3))
+        try await Task.sleep(nanoseconds: 430_000_000)
+        XCTAssertEqual(runs, ["unmuteChatPhrase"])
+        _ = await model.commandFixtureTeardown()
+    }
+    func testSentenceTimingAfterOnlyWithNoFurtherFrame() async throws {
+        let effects = Effects(), model = try model(effects, timing: true)
+        var runs: [String] = []
+        XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+        _ = try XCTUnwrap(model.armCommandFixtureIsolation())
+        model.soundEffects = false
+        model.commandFixtureRunningModel(.nemotron560)
         let spans: [SpeechOccurrenceTimings.Span] = [("ordinary",1,1.1),("play",1.1,1.2),("music",1.2,1.3)]
-        XCTAssertTrue(model.commandFixtureFrame("ordinary play music", reset: true, timings: spans, capturedAt: now,
-            inputAudioTime: 1.3, liveDeadline: now + 3))
-        model.commandFixtureQuiet(seconds: 0.5, capturedAt: now, inputTime: 1.8, deadline: now + 3)
-        XCTAssertTrue(runs.isEmpty, "No genuine leading boundary")
-        XCTAssertFalse(timingRuns(model).contains(where: \.skipped), "A streaming refusal inside its horizon is not marked")
-        let later = spans + [("later", 7.0, 7.1)] // 5.8 s after “music”: past 3 s + 2 s.
-        XCTAssertTrue(model.commandFixtureFrame("ordinary play music later", timings: later, capturedAt: now,
-            inputAudioTime: 7.1, liveDeadline: now + 3))
-        XCTAssertTrue(runs.isEmpty, "A measured trailing gap cannot override the missing leading gap")
-        XCTAssertEqual(timingRuns(model).filter(\.skipped).map(\.text).joined(), "play music")
+        for mode in ["continued", "expired", "revised", "settings", "no-more-events"] {
+            let now = Diagnostics.now
+            XCTAssertTrue(model.commandFixtureFrame("ordinary play music", reset: true, timings: spans, capturedAt: now,
+                inputAudioTime: 1.3, liveDeadline: now + (mode == "expired" ? 0.15 : 3)))
+            XCTAssertTrue(runs.isEmpty)
+            if mode == "continued" {
+                XCTAssertTrue(model.commandFixtureFrame("ordinary play music later", timings: spans + [("later",1.4,1.5)],
+                    capturedAt: now, inputAudioTime: 1.5, liveDeadline: now + 3))
+            } else if mode == "revised" {
+                XCTAssertTrue(model.commandFixtureFrame("ordinary music", timings: [spans[0],spans[2]],
+                    capturedAt: now, inputAudioTime: 1.3, liveDeadline: now + 3))
+            } else if mode == "settings" {
+                model.commandPluralsEnabled.toggle()
+                model.commandPluralsEnabled.toggle()
+            }
+            try await Task.sleep(nanoseconds: 430_000_000)
+            XCTAssertEqual(runs, mode == "no-more-events" ? ["playMusicPhrase"] : [], mode)
+        }
+        model.commandFixtureQuiet(seconds: 0.5, capturedAt: Diagnostics.now, inputTime: 1.8, deadline: Diagnostics.now + 3)
+        XCTAssertEqual(runs, ["playMusicPhrase"], "A real quiet frame cannot replay an elapsed command")
         XCTAssertEqual(model.commandFixtureListenerStarts, 0)
         _ = await model.commandFixtureTeardown()
     }
@@ -351,7 +403,7 @@ import XCTest
         }
         let rows: [Row] = [
             .init(text: "Fixture width standard", runs: 1),
-            .init(text: "ordinary Fixture width standard", runs: 0),
+            .init(text: "ordinary Fixture width standard", runs: 1),
             .init(text: "Fixture width standard ordinary", runs: 0),
             .init(text: "Fixture width standard", runs: 0, longer: true),
             .init(text: "Fixture width standard", runs: 0, lag: 3)
@@ -410,7 +462,7 @@ import XCTest
             accepted: model.customTranscriptHighlights + model.commandOutcomeHighlights,
             commandPrefix: model.transcriptCommandPrefix)
     }
-    func testSentenceTimingRejectsContinuingSpeechOnEitherSide() async throws {
+    func testSentenceTimingRejectsOnlyContinuingSpeechAfterTheCommand() async throws {
         for text in ["ordinary Pause music", "Pause music ordinary"] {
             let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
             let spans = PhraseMatcher.words(text).enumerated().map { (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1) }
@@ -420,13 +472,14 @@ import XCTest
             XCTAssertTrue(model.commandFixtureFrame(text, timings: spans, finalized: true, capturedAt: now,
                 inputAudioTime: 1.3, liveDeadline: now + 3))
             model.commandFixtureQuiet(seconds: 0.5, capturedAt: now, inputTime: 1.8, deadline: now + 3)
-            XCTAssertEqual(effects.mediaPairs, 0, text)
-            XCTAssertEqual(timingRuns(model).filter(\.skipped).map(\.text).joined(), "Pause music", text)
-            XCTAssertTrue(effects.cues.isEmpty, "A presentation mark is not an admitted command")
+            let continued = text.hasSuffix("ordinary")
+            XCTAssertEqual(effects.mediaPairs, continued ? 0 : 1, text)
+            XCTAssertEqual(timingRuns(model).filter(\.skipped).map(\.text).joined(), continued ? "Pause music" : "", text)
+            XCTAssertEqual(effects.cues.count, continued ? 0 : 1, "Only the admitted command gets a cue")
             await model.notificationReplies.shutdown()
         }
     }
-    func testPlayingVideoBypassesBothGapsOnlyOnARealListenerFrame() async throws {
+    func testPlayingVideoBypassesTrailingPauseOnlyOnARealListenerFrame() async throws {
         let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
         let text = "ordinary Pause music continuing"
         let spans = PhraseMatcher.words(text).enumerated().map { (word: $0.element, start: 1 + Double($0.offset)*0.1, end: 1.1 + Double($0.offset)*0.1) }
@@ -626,7 +679,7 @@ import XCTest
         let captured = Diagnostics.now
         XCTAssertTrue(embeddedModel.commandFixtureFrame(sentence, reset: true, timings: sentenceSpans,
             capturedAt: captured, inputAudioTime: 1.7, liveDeadline: captured + 3))
-        XCTAssertEqual(embedded.mediaPairs, 2, "A complete chain bypasses both timing gaps, even after ordinary speech")
+        XCTAssertEqual(embedded.mediaPairs, 2, "A complete chain needs no pause, even after ordinary speech")
         XCTAssertTrue(embeddedModel.commandFixtureFrame(sentence, timings: sentenceSpans,
             capturedAt: captured, inputAudioTime: 1.7, liveDeadline: captured + 3))
         XCTAssertEqual(embedded.mediaPairs, 2, "The same chained occurrences cannot run twice")

@@ -26,6 +26,29 @@ import XCTest
         return (try XCTUnwrap(result["revision"] as? String), try XCTUnwrap(result["settings"] as? [String: Any]))
     }
 
+    func testPluralsHomeAndExplicitOverrides() async throws {
+        try requireIsolatedHome()
+        let defaults = UserDefaults.standard
+        let saved = [CommandPlurals.preferenceKey, CommandPlurals.defaultKey, CommandPlurals.enabledKey].map { ($0, defaults.object(forKey: $0)) }
+        defer { for (key, value) in saved { defaults.set(value, forKey: key) } }
+        for (key, _) in saved { defaults.removeObject(forKey: key) }
+        let model = GateModel(enableSpotifyControl: false)
+        let control = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
+        let key = HomeCommand.speakerOutput.id
+        let first = try await snapshot(control)
+        XCTAssertEqual(first.settings["commandPluralsEnabled"] as? Bool, true)
+        _ = try await send(control, "settings.commandPlurals", ["command": key, "enabled": true, "revision": first.revision])
+        let second = try await snapshot(control)
+        XCTAssertEqual((second.settings["pluralOverrides"] as? [String: Bool])?[key], true)
+        _ = try await send(control, "settings.commandPluralsEnabled", ["value": false, "revision": second.revision])
+        let third = try await snapshot(control)
+        XCTAssertTrue(CommandPlurals.load().isEnabled(.speakerOutput))
+        XCTAssertFalse(CommandPlurals.load().isEnabled(.switchInputPhrase))
+        _ = try await send(control, "settings.inheritCommandPlurals", ["command": key, "revision": third.revision])
+        XCTAssertFalse(CommandPlurals.load().isEnabled(.speakerOutput))
+        XCTAssertNil(CommandPlurals.load().choice(for: .speakerOutput))
+        await model.notificationReplies.shutdown()
+    }
     func testCommandPluralsUseTheSharedChoiceAndRevision() async throws {
         try requireIsolatedHome()
         let saved = UserDefaults.standard.object(forKey: CommandPlurals.preferenceKey)

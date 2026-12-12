@@ -25,7 +25,7 @@ struct CommandSettingsHost: ViewModifier {
                         literalPhrases: (model.customCommands ?? []).flatMap(\.phrases),
                         initialEnabled: model.commandAvailability.isEnabled(.speakerOutput),
                         saveEnabled: { model.setCommandEnabled($0, command: .speakerOutput) },
-                        initialPlurals: model.commandPlurals.isEnabled(.speakerOutput),
+                        initialPlurals: model.commandPlurals.choice(for: .speakerOutput), pluralsEnabled: model.commandPluralsEnabled,
                         savePlurals: { model.setCommandPlurals($0, command: .speakerOutput) },
                         initialTiming: model.commandTiming.mode(for: HomeCommand.speakerOutput.id),
                         timingEnabled: model.commandTimingEnabled,
@@ -194,7 +194,7 @@ enum CommandTimingCopy {
     static let loadFailure = "Command timing settings couldn’t be read. Saved choices have been kept."
     static var detail: String {
         let gap = CommandEnding.threshold.formatted(.number.precision(.fractionLength(1)))
-        return "Use \(gap)-second speech gaps before and after a standalone command and its volume, duration or name. Complete chained commands need no gaps before, between or after them.\n\nNeither gap is needed while Agent Flow Bridge confirms a video is playing. If playback can’t be read, keep the normal gaps. Each command’s gear can follow the Home setting or choose On or Off."
+        return "Pause for \(gap) seconds after a command and its volume, duration or name. You can start a command mid-sentence. If you keep talking before the pause ends, H Chat skips it.\n\nComplete commands spoken together need no pause. Neither do commands spoken while Agent Flow Bridge confirms a video is playing. If playback is unknown, the pause still applies. Each command’s gear can follow Home or choose On or Off."
     }
 }
 
@@ -222,15 +222,28 @@ struct CommandEnabledToggle: View {
 // — Claude Opus 5.5
 struct CommandPluralsToggle: View {
     let command: HomeCommand
-    @Binding var isOn: Bool
+    static let help = "Also listen for plurals, including single words such as “Unmutes”. Each command’s gear can override this setting. App names stay as saved."
+    @Binding var choice: Bool?
+    let homeEnabled: Bool
     let example: String?
     var hasAlternateSpellings = true
+    private var isOn: Bool { choice ?? homeEnabled }
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Toggle("Plurals", isOn: $isOn)
-                .toggleStyle(.checkbox)
-                .help("When a phrase ends in a word such as output, input, speaker, mic, app, video or track, also hear it with an “s”. Speaker and microphone names also work as plurals, such as “Headsets”. App names stay exactly as saved.")
-                .accessibilityIdentifier(command.id + "Plurals")
+            HStack {
+                Toggle("Plurals", isOn: Binding(get: { isOn }, set: { choice = $0 }))
+                    .toggleStyle(.checkbox)
+                    .help(Self.help)
+                    .accessibilityIdentifier(command.id + "Plurals")
+                if choice == nil {
+                    Text("Follows Home").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Button("Use Home setting") { choice = nil }
+                        .controlSize(.small)
+                        .help("Use the Plurals setting on Home for this command.")
+                        .accessibilityIdentifier(command.id + "InheritPlurals")
+                }
+            }
             Text(caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier(command.id + "PluralsExplanation")
         }
@@ -239,12 +252,12 @@ struct CommandPluralsToggle: View {
         guard isOn else { return "Adds no extra plurals. Saved phrases and spellings stay available." }
         guard hasAlternateSpellings else { return "Turn on Recognize alternate spellings in Settings to use added plurals." }
         if let example { return "Also hears “\(example)”." }
-        return "Applies when a phrase ends in a word such as output, app or video."
+        return "Includes single words and phrases such as “Switch outputs”."
     }
     // The first saved phrase whose plural this command's own recognizer accepts. — Claude Opus 5.5
     static func example(phrases: [String], recognizes: (String, String) -> Bool) -> String? {
         for phrase in phrases {
-            if let plural = PluralForms.plural(of: phrase), recognizes(phrase, plural) { return plural }
+            if let plural = PluralForms.variants(of: phrase).first(where: { recognizes(phrase, $0) }) { return plural }
         }
         return nil
     }

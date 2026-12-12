@@ -272,6 +272,16 @@ class Catalog(unittest.TestCase):
         self.assertEqual(models.select(manifest, 'bundled'), ['nemotron560'])
         self.assertEqual(set(models.select(manifest, 'all')), set(names))
 
+    def test_optional_models_cannot_be_packaged_or_downloaded_by_a_build_override(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            folder = root / 'Resources/LocalSpeech'
+            for selection in ['all', 'nemotron35Latin560', 'parakeet160', 'parakeet320']:
+                with patch.object(models, 'fetch') as fetch, self.assertRaisesRegex(SystemExit, 'only the default'):
+                    models.main(['--output', temp, '--models', selection, '--bundle', str(folder)])
+                fetch.assert_not_called()
+            self.assertFalse(folder.exists())
+
     def test_invalid_catalogs_are_rejected(self):
         bad_files = [{'../weight.bin': DIGEST}, {'/weight.bin': DIGEST}, {'a//b': DIGEST}, {'a\\b': DIGEST},
                      {'./a': DIGEST}, {'a': 'A' * 64}, {'a': DIGEST[:-1]}]
@@ -298,6 +308,10 @@ class Catalog(unittest.TestCase):
             self.assertEqual(sorted(str(path.relative_to(destination)) for path in destination.rglob('*') if path.is_file()),
                              ['second/encoder/weight.bin'])
             self.assertEqual((destination / 'second/encoder/weight.bin').read_bytes(), GOOD)
+            models.check_bundle(manifest, destination)
+            (destination / 'first').mkdir()
+            with self.assertRaisesRegex(SystemExit, 'exactly'):
+                models.check_bundle(manifest, destination)
             with self.assertRaises(SystemExit): models.bundle(manifest, ['second'], cache, root / 'Other')
 
     def test_recorded_sizes_follow_files_and_keep_unmeasured_entries(self):
