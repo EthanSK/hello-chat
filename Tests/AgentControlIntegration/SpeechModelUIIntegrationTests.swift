@@ -29,6 +29,24 @@ import XCTest
         XCTAssertFalse(window.isVisible)
     }
 
+    func testModelAdviceBeforeChoosingOrDownloading() {
+        let models = SpeechModel.allCases
+        XCTAssertEqual(Set(models.map(SpeechModelText.guidance)).count, models.count)
+        for model in models {
+            let advice = SpeechModelText.guidance(model)
+            XCTAssertFalse(advice.isEmpty)
+            let info = SpeechModelText.info(model)
+            XCTAssertTrue(info.contains(advice) && info.contains(model.detail))
+            XCTAssertEqual(info.contains("ms"), model.latencyMilliseconds != nil)
+            if model != .appleLocal && model != .defaultModel {
+                let message = SpeechModelText.downloadMessage(model, bytes: 1000, running: .defaultModel)
+                XCTAssertTrue(message.contains(advice) && message.contains(SpeechModel.defaultModel.title))
+            }
+        }
+        let hints = SpeechModelText.guidance(.nemotron35Latin560)
+        XCTAssertTrue(hints.contains("British English") && hints.contains("Use word hints") && hints.contains("similar"))
+    }
+
     func testFreshMissingDownloadingFailedAndUnsupportedModelStatesRenderWithoutEffects() async throws {
         // First text layout registers AppKit line-break defaults in a fresh test process.
         // Initialise it before comparing the full defaults snapshot. Found and fixed by GPT-6.3 Astra.
@@ -63,6 +81,9 @@ import XCTest
                 download: { _ in XCTFail("Rendering cannot download") }, cancel: { _ in XCTFail("Rendering cannot cancel") },
                 remove: { _ in XCTFail("Rendering cannot remove") }, chooseOnHome: { XCTFail("Rendering cannot navigate") })
             try await render(Form { section }.formStyle(.grouped), name: "model-library-" + state, height: 650)
+            if state == "fresh" {
+                try await render(Form { section }.formStyle(.grouped), name: "model-library-narrow", width: 380, height: 750)
+            }
             XCTAssertFalse(library.isTransferring && state != "downloading")
         }
         // Report only changed keys, never dump a whole profile into test output.

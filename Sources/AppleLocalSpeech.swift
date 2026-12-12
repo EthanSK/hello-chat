@@ -34,10 +34,10 @@ actor AppleLocalSpeech: SpeechBackend {
         }
     }
     private func load() async throws {
-        guard SpeechTranscriber.isAvailable else { throw BridgeError.message("Apple local speech isn't available.") }
-        let locales = await SpeechTranscriber.installedLocales
-        guard let locale = locales.first(where: { $0.identifier.replacingOccurrences(of: "_", with: "-").lowercased() == "en-gb" }) ?? locales.first(where: { $0.language.languageCode?.identifier == "en" }) else {
-            throw BridgeError.message("Apple's English speech model isn't installed. Install it in macOS before selecting Apple Speech.")
+        let locale: Locale
+        switch await AppleSpeechAssets.installed() {
+        case .ready(let installed): locale = installed
+        case .missing(let reason): throw BridgeError.message(reason)
         }
         try Task.checkCancellation()
         let transcriber = SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)

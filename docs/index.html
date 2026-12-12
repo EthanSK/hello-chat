@@ -135,12 +135,12 @@
         <li>
           <span class="step-num">4</span>
           <p class="step-title">Choose your microphone</p>
-          <p class="step-text">Choose Microphone on Home. Codex Voice keeps its own input setting.</p>
+          <p class="step-text">On Home, choose your <strong>Command microphone</strong>. Codex Voice keeps its own input setting.</p>
         </li>
         <li>
           <span class="step-num">5</span>
-          <p class="step-title">Turn on Listen for wake phrase</p>
-          <p class="step-text">Hello Chat prepares the local model, then shows the live microphone level. Listening status is also in the menu bar. Transcripts are saved on your Mac by default; turn off Save transcripts in Settings → Transcript Archive to stop saving.</p>
+          <p class="step-title">Start listening</p>
+          <p class="step-text">Leave <strong>Speech model</strong> on Nemotron Speech EN to get started. It’s included and works offline. Turn on <strong>Listening enabled</strong> and check the microphone level. Listening status is also in the menu bar. Transcripts are saved on your Mac by default; turn off Save transcripts in Settings → Transcript Archive to stop saving.</p>
         </li>
         <li>
           <span class="step-num">6</span>
@@ -204,7 +204,7 @@
 <tr><td>Notification Replies</td><td>Optional spoken or typed replies after Codex notifications. <strong>Enabled</strong> uses the existing speech model and microphone for speech, or the floating <strong>Type reply</strong> editor. <strong>Reply</strong>, <strong>End reply</strong>, <strong>Cancel reply</strong> and <strong>Shut up</strong> each have an info button and a gear for their alternate spellings, like commands on Home.</td></tr>
 <tr><td>Automatic Listening</td><td><strong>Listen automatically when docked</strong>, off by default. Starts listening 2 minutes after connecting power and an external display. Unplug either to stop automatic listening. Turning listening on yourself works with any display setup and stays on across restarts.</td></tr>
 <tr><td>Recognition</td><td><strong>Alternate spellings for default phrases</strong> and <strong>Check speech recognition</strong>. Phrase and microphone editors are on Home.</td></tr>
-<tr><td>Speech Models</td><td>Each model&#x27;s state, size once recorded and progress. <strong>Download</strong>, <strong>Cancel</strong>, <strong>Try Again</strong> and <strong>Remove…</strong> apply to optional Nemotron 3.5 and Parakeet models. The English Nemotron default is included and can&#x27;t be removed; a model that&#x27;s selected, waiting to be used or in use can&#x27;t be removed either. Apple Speech belongs to macOS. Choose the model on Home.</td></tr>
+<tr><td>Speech Models</td><td>Click the info button beside each model for advice before downloading. See its availability, size and download progress. <strong>Download</strong>, <strong>Cancel</strong>, <strong>Try Again</strong> and <strong>Remove…</strong> apply to optional Nemotron 3.5 and Parakeet models. The English Nemotron default is included and can&#x27;t be removed; a model that&#x27;s selected, waiting to be used or in use can&#x27;t be removed either. Apple Speech belongs to macOS. Choose the model on Home.</td></tr>
 <tr><td>Disabled Commands</td><td>Turn a Home command off with <strong>Enabled</strong> in its gear. It stops matching and leaves Home. Open the same gear here to turn it back on; phrases, spellings, sounds, repeat choices and values are kept. Commands are enabled by default. Menu actions, buttons and Shortcuts remain available.</td></tr>
 <tr><td>Resources</td><td>Hello Chat&#x27;s own CPU and memory, and Core ML&#x27;s estimated encoder placement.</td></tr>
 <tr><td>Sounds</td><td><strong>Sound effects</strong> (on by default), <strong>Volume</strong>, and a preview button for each phrase&#x27;s short sound. Volume changes only H Chat&#x27;s cues.</td></tr>
@@ -275,18 +275,20 @@
       <details class="more">
         <summary>Speech Models</summary>
         <div class="more-body">
-          <p>Choose one with Speech model on Home. All five choices run on your Mac. The English Nemotron default is included, so listening works offline from the first launch. Nemotron 3.5 and Parakeet download from Hugging Face only when requested; Settings → Speech Models shows their sizes and can remove downloaded models.</p>
+          <p>Choose the speech model on Home. Compare all five using the info buttons in Settings → Speech Models. Recognition runs on this Mac. Optional Nemotron 3.5 and Parakeet downloads come from Hugging Face. The time in milliseconds is how much audio the model reads at once. A command can take longer.</p>
           <dl class="models">
+<!-- README:models:start -->
             <dt>Nemotron Speech EN 0.6B · 560 ms</dt>
-            <dd>The included default: NVIDIA’s original English streaming model, run locally through Core ML and FluidAudio 0.18.4.</dd>
+            <dd>Included. Start here for English commands. Works offline without word hints.</dd>
             <dt>Nemotron 3.5 Latin 0.6B (supports word hints) · 560 ms</dt>
-            <dd>Optional English recognition. Turn <strong>Use word hints</strong> on or off below the speech model on Home. It starts on and uses enabled commands’ main phrases. Alternate phrases and spelling dictionaries are checked afterward. Local synthetic checks found no overall command-accuracy gain over the English default, so the default stays unchanged.</dd>
-            <dt>Parakeet EOU · 320 ms</dt>
-            <dd>NVIDIA’s Parakeet Realtime EOU 120M, converted to Core ML by Fluid Inference.</dd>
-            <dt>Parakeet EOU · 160 ms</dt>
-            <dd>Lower latency. It missed more words in earlier recorded checks.</dd>
+            <dd>A newer multilingual model set to British English. <strong>Use word hints</strong> starts on. It can help with unusual names in main command phrases. If similar words get mistaken for commands, try turning it off on Home.</dd>
+            <dt>Parakeet Realtime EOU 120M · 320 ms</dt>
+            <dd>Smaller English model. Checks for words more often than Nemotron but missed more short phrases in local synthetic tests.</dd>
+            <dt>Parakeet Realtime EOU 120M · 160 ms</dt>
+            <dd>Checks for words twice as often as the 320 ms version. Missed more words in the same tests.</dd>
             <dt>Apple Speech · local</dt>
-            <dd>macOS 26 only, using English speech assets already installed on your Mac. Apple doesn’t expose where it runs, so Neural Engine use is unverified. If the assets are missing, Hello Chat shows an error instead of downloading them.</dd>
+            <dd>Requires macOS 26 or later and installed English speech files. H Chat prefers British English and gives Apple Speech command phrases for context. If the files are missing, Apple Speech is unavailable and H Chat keeps using a working model.</dd>
+<!-- README:models:end -->
           </dl>
           <p class="fine">The Core ML models need a Neural Engine. Before listening, Hello Chat checks that Core ML’s compute plan puts most of the encoder there. That’s an estimate, not measured use, and the CPU still does part of the work.</p>
         </div>

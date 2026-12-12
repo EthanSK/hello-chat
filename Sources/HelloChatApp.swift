@@ -596,6 +596,7 @@ struct HelloChatApp: App {
         _ = InstalledBuildRecord.atLaunch
         initialHomeFrame = UserDefaults.standard.string(forKey: "NSWindow Frame main")
         let model = GateModel()
+        Task { await model.speechModels.checkInstalledAppleSpeech() }
         let zoom = InterfaceZoom()
         let updater = AppUpdater()
         _model = StateObject(wrappedValue: model)
@@ -989,6 +990,7 @@ struct MainView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshPermissions(); model.refreshVideoBridge() // A status check only; no playback change.
+            Task { await model.speechModels.checkInstalledAppleSpeech() }
         }
     }
     private func revealHome(using scroll: ScrollViewProxy) {

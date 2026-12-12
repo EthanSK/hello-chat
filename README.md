@@ -63,7 +63,7 @@ Speech recognition runs on your Mac, by default with the bundled Nemotron model 
 ## Requirements
 
 - A Mac with Apple Silicon. The Core ML speech models need a Neural Engine.
-- macOS 15 or later. The optional Apple Speech model needs macOS 26.
+- macOS 15 or later. Optional Apple Speech needs macOS 26 or later and installed English speech files.
 - The Codex desktop app, signed in, with Voice available on your account. Hello Chat finds Codex by its bundle identifier, so both `Codex.app` and older installs named `ChatGPT.app` work.
 - Internet for Codex Voice. Hello Chat's own detection doesn't need it.
 - To build: Xcode 26 or later (Swift 6.2 toolchain) and Python 3. The first build downloads the pinned default speech model, so it needs internet too.
@@ -74,7 +74,7 @@ Speech recognition runs on your Mac, by default with the bundled Nemotron model 
 2. [Download Hello Chat](https://github.com/EthanSK/hello-chat/releases/latest), unzip it and move `HelloChat.app` to `/Applications`.
 3. Open Hello Chat. It fills unset **Voice chat hotkey** (Command-Control-Shift-V) and **End voice chat** (Control-Option-Shift-V), preserving existing choices and leaving **Toggle voice chat** alone. If Codex is already running, restart it once to apply new shortcuts. If a default shortcut is already used, resolve the conflict in Codex settings. Allow **Microphone** for local listening and **Accessibility** for Codex's Voice shortcut and End Voice control. If macOS doesn't ask for Accessibility, add Hello Chat in System Settings → Privacy & Security → Accessibility.
 4. Choose your microphone on Home. **System default** follows macOS's default input. The gear beside **Command microphone** opens an optional **Priority order**: add microphones, move them up or down, and turn it on to use the first connected one. If none listed is connected, H Chat follows the system default. Turning priority order off restores your saved single choice. Codex Voice keeps its own input setting.
-5. Turn on **Listening enabled**. Hello Chat prepares the local model, then shows the live microphone level. Listening status is also in the menu bar.
+5. Leave **Speech model** on **Nemotron Speech EN 0.6B** to get started. It’s included and needs no separate download or API key. Turn on **Listening enabled**. Hello Chat prepares the local model, then shows the live microphone level. Listening status is also in the menu bar. Transcripts are saved on this Mac by default. To stop saving, turn off **Save transcripts** in **Settings → Transcript Archive**.
 6. Say **Hello Chat**. When you're done, say **Bye Chat**.
 
 If Microphone access was denied, use **Microphone settings…** on Home. After allowing access in macOS, return to H Chat: it resumes the retained Listening On choice once. Turning Listening Off cancels that recovery. Click the **H Chat** version row at the top of the menu to open Home; the separate Voice item keeps your configured start or end phrase.
@@ -201,7 +201,7 @@ The menu bar has **Start listening** / **Stop listening** and the same Voice con
 | Notification Replies | Optional spoken or typed replies after Codex notifications. **Enabled** uses the existing speech model and microphone for speech, or the floating **Type reply** editor. **Reply**, **End reply**, **Cancel reply** and **Shut up** each have an info button and a gear for their alternate spellings, like commands on Home. |
 | Automatic Listening | **Listen automatically when docked**, off by default. Starts listening 2 minutes after connecting power and an external display. Unplug either to stop automatic listening. Turning listening on yourself works with any display setup and stays on across restarts. |
 | Recognition | **Alternate spellings for default phrases** and **Check speech recognition**. Phrase and microphone editors are on Home. |
-| Speech Models | Each model's state, size once recorded and progress. **Download**, **Cancel**, **Try Again** and **Remove…** apply to optional Nemotron 3.5 and Parakeet models. The English Nemotron default is included and can't be removed; a model that's selected, waiting to be used or in use can't be removed either. Apple Speech belongs to macOS. Choose the model on Home. |
+| Speech Models | Click the info button beside each model for advice before downloading. See its availability, size and download progress. **Download**, **Cancel**, **Try Again** and **Remove…** apply to optional Nemotron 3.5 and Parakeet models. The English Nemotron default is included and can't be removed; a model that's selected, waiting to be used or in use can't be removed either. Apple Speech belongs to macOS. Choose the model on Home. |
 | Disabled Commands | Turn a Home command off with **Enabled** in its gear. It stops matching and leaves Home. Open the same gear here to turn it back on; phrases, spellings, sounds, repeat choices and values are kept. Commands are enabled by default. Menu actions, buttons and Shortcuts remain available. |
 | Resources | Hello Chat's own CPU and memory, and Core ML's estimated encoder placement. |
 | Sounds | **Sound effects** (on by default), **Volume**, and a preview button for each phrase's short sound. Volume changes only H Chat's cues. |
@@ -324,19 +324,21 @@ Missing microphone and Voice audio bindings use Command–Control–Shift–M an
 
 | Model | Notes |
 | --- | --- |
-| Nemotron Speech EN 0.6B · 560 ms | Included default. NVIDIA’s original English streaming model. |
-| Nemotron 3.5 Latin 0.6B (supports word hints) · 560 ms | Optional multilingual Core ML model, used in English. Supports optional word hints from enabled commands’ main phrases. |
-| Parakeet EOU · 320 ms | NVIDIA's Parakeet Realtime EOU 120M, converted to Core ML by Fluid Inference. |
-| Parakeet EOU · 160 ms | Lower latency, with more recognition mistakes in recorded checks, including a false wake on a phrase mention and a missed end phrase. Prefer 320 ms or Nemotron for reliability. |
-| Apple Speech · local | macOS 26 only, using English speech assets already installed on your Mac. If they're missing, Hello Chat shows an error instead of downloading them. |
+| Nemotron Speech EN 0.6B · 560 ms | Included. Start here for English commands. Works offline without word hints. |
+| Nemotron 3.5 Latin 0.6B (supports word hints) · 560 ms | A newer multilingual model set to British English. **Use word hints** starts on. It can help with unusual names in main command phrases. If similar words get mistaken for commands, try turning it off on Home. |
+| Parakeet Realtime EOU 120M · 320 ms | Smaller English model. Checks for words more often than Nemotron but missed more short phrases in local synthetic tests. |
+| Parakeet Realtime EOU 120M · 160 ms | Checks for words twice as often as the 320 ms version. Missed more words in the same tests. |
+| Apple Speech · local | Requires macOS 26 or later and installed English speech files. H Chat prefers British English and gives Apple Speech command phrases for context. If the files are missing, Apple Speech is unavailable and H Chat keeps using a working model. |
 
-New installations select the original English Nemotron first. Existing saved model choices are preserved. A local comparison of 21 synthetic clips found no overall command-accuracy gain from 3.5 or Unified over that default; it is not a physical-microphone accuracy benchmark. Nemotron 3.5 is offered for its recognition-time word hints. Unified is not exposed in this release.
+The time in milliseconds is the amount of audio in one update. Recognising the words, waiting for a pause and carrying out a command can take longer. Click the info button beside each model in **Settings → Speech Models** to compare them. The info button on Home describes the model in use.
+
+New installations start with the English Nemotron. Existing saved choices are preserved. [NVIDIA recommends its English model for English-only use](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b). Local synthetic comparisons found mixed results for 3.5 with hints. Try your own phrases, including similar words you don’t want to trigger commands.
 
 On Home, **Use word hints** appears below the speech model while a supported model is in use. It starts on and remembers your choice. Turn it off to clear hints without disabling any commands.
 
 **Word hints** use only the main phrases of applicable enabled commands, including custom commands and notification controls. They exclude alternate phrases, spelling dictionaries and variable arguments. Hints affect recognition; the usual command matching and safety checks still apply afterward. The dropdown labels word-hint support only on the model that consumes it.
 
-Only Nemotron is included in the app, so listening works offline from the first launch. Choosing an optional Nemotron 3.5 or Parakeet model that isn't downloaded asks first, then downloads its files from Hugging Face at the exact revision this release pins in `Resources/SpeechModels.json`. Progress, Cancel and Try Again appear on Home and in **Settings → Speech Models**. Recognition keeps using the current model until every file's SHA-256 matches; the choice is saved and the switch happens only then, after any current action finishes. A wrong, damaged, linked or incomplete file is never used. Offline, unreachable, full-disk and server errors are shown as such and leave the current model running. Downloads go to `~/Library/Application Support/HelloChat/SpeechModels/<model>/<revision>/`. **Remove…** deletes a downloaded model that isn't selected, waiting to be used or in use; Nemotron can't be removed. Apple Speech uses the English assets macOS already has and is never downloaded by H Chat.
+Only Nemotron Speech EN is included in the app, so listening works offline from the first launch. Choosing an optional Nemotron 3.5 or Parakeet model that isn't downloaded asks first, then downloads its files from Hugging Face at the exact revision this release pins in `Resources/SpeechModels.json`. Progress, Cancel and Try Again appear on Home and in **Settings → Speech Models**. Recognition keeps using the current model until every file's SHA-256 matches; the choice is saved and the switch happens only then, after any current action finishes. Offline, unreachable, full-disk and server errors are shown as such and leave the current model running. Downloads go to `~/Library/Application Support/HelloChat/SpeechModels/<model>/<revision>/`. **Remove…** deletes a downloaded model that isn't selected, waiting to be used or in use. The included English model can’t be removed. Apple Speech uses the English assets macOS already has and is never downloaded by H Chat.
 
 After updating from a version that bundled every model, a saved Parakeet choice stays saved. H Chat uses Nemotron and says so on Home until you download the saved model; it never downloads one without being asked.
 
