@@ -145,3 +145,36 @@ extension NativeOutputRouting.Hardware {
         }
     }
 }
+
+// A trip away and back invalidates the logical Previous speaker even if the
+// current CoreAudio IDs look identical. Listen only while a return is possible.
+extension NativeOutputRouting {
+    private final class SelectionWatch: @unchecked Sendable {
+        private let lock = NSLock()
+        private var changed = false
+        private var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        private let system = AudioObjectID(kAudioObjectSystemObject)
+        private let queue = DispatchQueue(label: "HChat.speaker.selection")
+        private var listener: AudioObjectPropertyListenerBlock?
+        init?() {
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                guard let self else { return }
+                self.lock.lock(); self.changed = true; self.lock.unlock()
+            }
+            guard AudioObjectAddPropertyListenerBlock(system, &address, queue, block) == noErr else { return nil }
+            listener = block
+        }
+        var unchanged: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return !changed
+        }
+        deinit {
+            if let listener { AudioObjectRemovePropertyListenerBlock(system, &address, queue, listener) }
+        }
+    }
+    static func watchSelection() -> () -> Bool {
+        let selection = SelectionWatch()
+        return { selection?.unchanged == true }
+    }
+}

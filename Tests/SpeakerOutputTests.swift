@@ -462,6 +462,98 @@ import Foundation
             }
         }
         func json(_ text: String, status: Int32 = 0) -> BoundedCommand.Result { .exited(status: status, output: Data(text.utf8)) }
+        // Real selection order, fake output inventory, helper and relay. No audio.
+        let liveRelay = #"{"ok":true,"state":"running","running":true,"busy":false,"ownsMonitorMute":true,"muteMonitors":true,"sourceUID":"source","destinationUID":"usb"}"#
+        let clean = #"{"ok":true,"state":"stopped","running":false,"busy":false,"ownsMonitorMute":false,"targetOutputUID":"usb"}"#
+        let check = SpeakerDestinationCommand(executable: "/fixture/speaker", arguments: ["preflight"], expectedState: "reachable", thenSelectOutput: true)
+        let back = SpeakerDestinationCommand(executable: "/fixture/speaker", arguments: ["restore"], expectedState: "restored", thenSelectOutput: false)
+        let source = NativeOutputRouting.Identity(id: 1, uid: "source")
+        let remote = NativeOutputRouting.Identity(id: 2, uid: "remote")
+        let bedroom = NativeOutputRouting.Device(id: 2, uid: "remote", name: "Bedroom")
+        let baseDevices: [NativeOutputRouting.Device] = [.init(id: 1, uid: "source", name: "Computer"), .init(id: 3, uid: "usb", name: "EPOS")]
+        let resume = ["start", "--mute-monitors"]
+        for scenario in ["missing", "offline", "duplicate", "vanished", "late", "lateNewOutput", "lateNoUSB", "lateChangedRelay",
+                         "previous", "manual", "previousMissing", "plain", "sameSource", "stopFailed", "wrongRestore", "differentHelper", "startFailed"] {
+            var devices = baseDevices
+            if scenario != "missing" { devices.append(bedroom) }
+            if scenario == "duplicate" { devices.append(bedroom) }
+            var selected = source, current = true
+            var steps: [String] = []
+            var answers: [BoundedCommand.Result] = [json(liveRelay), json(stopped)]
+            if scenario == "plain" { answers = [json(stopped)] }
+            if scenario == "stopFailed" { answers[1] = .timedOut }
+            if scenario == "late" { answers += [json(clean), json(liveRelay)] }
+            if scenario == "lateChangedRelay" { answers += [json(stopped)] }
+            if ["previous", "manual", "plain", "wrongRestore", "differentHelper", "startFailed"].contains(scenario) {
+                answers += [json(stopped)]
+                if scenario == "previous" || scenario == "startFailed" {
+                    answers += [json(clean), scenario == "startFailed" ? .timedOut : json(liveRelay)]
+                }
+            }
+            let port = Recorder(answers)
+            let hardware = NativeOutputRouting.Hardware(devices: { devices }, snapshot: {
+                .init(output: selected, input: nil, alerts: nil)
+            }, setOutput: { _ in fatalError("No direct route writes") })
+            let handoff = SpeakerRouteHandoff(hardware: hardware, favourite: { _ in false }, watch: { { current } }, run: { command, gate in
+                precondition(gate.admit()); gate.started()
+                steps.append(command.arguments[0])
+                if command.arguments == ["restore"] {
+                    selected = scenario == "wrongRestore" ? .init(id: 4, uid: "other") : source
+                } else {
+                    precondition(port.calls.isEmpty, "Preflight must precede Stop")
+                    if scenario == "offline" { return .failure("Offline") }
+                    if scenario == "vanished" { devices = baseDevices }
+                }
+                return .init(phase: .confirmed, message: "Checked")
+            })
+            func selectFixture(_ output: String, _ command: SpeakerDestinationCommand?) -> SpeakerSwitchOutcome {
+                handoff.select(output, command: command, leaving: modes, authority: .init(deadline: nil), transport: port.transport) { name, gate in
+                    precondition(gate.admit()); gate.started()
+                    precondition(scenario == "plain" || port.calls.last == ["stop"])
+                    steps.append(name)
+                    if scenario.hasPrefix("late") {
+                        if scenario == "lateNewOutput" { selected = .init(id: 4, uid: "other") }
+                        if scenario == "lateNoUSB" { devices.removeAll { $0.uid == "usb" } }
+                        return .failure("Device vanished")
+                    }
+                    if name == "Bedroom" { selected = remote }
+                    return .init(phase: .confirmed, message: "Selected")
+                }
+            }
+            let result = scenario == "sameSource" ? selectFixture("Computer", nil) : selectFixture("Bedroom", check)
+            switch scenario {
+            case "missing", "duplicate":
+                precondition(!result.verified && steps.isEmpty && port.calls.isEmpty)
+            case "offline", "vanished":
+                precondition(!result.verified && steps == ["preflight"] && !port.calls.contains(["stop"]))
+            case "late":
+                precondition(!result.verified && result.message.contains("Restored Headset") && port.calls == [["status"], ["stop"], ["status"], resume])
+            case "lateNewOutput", "lateNoUSB", "lateChangedRelay":
+                precondition(!result.verified && !port.calls.contains(resume))
+            case "sameSource":
+                precondition(result.verified && port.calls == [["status"], ["stop"]] && steps == ["Computer"])
+            case "stopFailed":
+                precondition(!result.verified && steps == ["preflight"] && port.calls == [["status"], ["stop"]])
+            default:
+                precondition(result.verified && selected == remote && steps == ["preflight", "Bedroom"])
+                if scenario == "previousMissing" {
+                    devices.removeAll { $0.uid == "usb" }
+                    let missing = selectFixture("Previous", back)
+                    precondition(!missing.verified && selected == remote && !steps.contains("restore"))
+                    continue
+                }
+                if scenario == "manual" { current = false }
+                var restore = back
+                if scenario == "differentHelper" { restore.executable = "/fixture/other" }
+                let returned = selectFixture("Previous", restore)
+                precondition(steps == ["preflight", "Bedroom", "restore"])
+                precondition(returned.verified == !["wrongRestore", "startFailed"].contains(scenario))
+                precondition(port.calls.filter { $0 == resume }.count == (["previous", "startFailed"].contains(scenario) ? 1 : 0))
+                precondition(port.answers.isEmpty)
+            }
+        }
+        print("Speaker handoff checks passed")
+
         var routed: [String] = []
         func route(_ output: String, _ gate: SpeakerLaunchGate) -> SpeakerSwitchOutcome {
             guard fakeWrite(gate) else { return .failure("The speaker request expired.", beforeDispatch: true) }

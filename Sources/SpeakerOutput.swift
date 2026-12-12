@@ -414,12 +414,17 @@ enum SpeakerModeDeparture {
     // JSON type; a missing field stays nil and is never treated as false. — Claude Opus 5.5
     struct Report {
         let ok: Bool?, state: String?, running: Bool?, busy: Bool?, ownsMonitorMute: Bool?, message: String?
+        let sourceUID: String?, destinationUID: String?, targetOutputUID: String?, muteMonitors: Bool?
         init?(_ data: Data) {
             guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
             func flag(_ key: String) -> Bool? {
                 guard let number = object[key] as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
                 return number.boolValue
             }
+            sourceUID = object["sourceUID"] as? String
+            destinationUID = object["destinationUID"] as? String
+            targetOutputUID = object["targetOutputUID"] as? String
+            muteMonitors = flag("muteMonitors")
             ok = flag("ok"); running = flag("running"); busy = flag("busy"); ownsMonitorMute = flag("ownsMonitorMute")
             state = object["state"] as? String
             message = object["message"] as? String
@@ -451,7 +456,8 @@ enum SpeakerModeDeparture {
     // launch first asks `authority` for a live ticket (review r2): a cancelled or expired request
     // never starts status, Stop or anything after them.
     static func leave(_ endpoints: [SpeakerModeEndpoint], keeping own: SpeakerModeEndpoint?, authority: SpeakerDispatchAuthority,
-                      transport: SpeakerModeTransport) -> Result {
+                      transport: SpeakerModeTransport,
+                      beforeStop: (SpeakerModeEndpoint, Report) -> String? = { _, _ in nil }) -> Result {
         var seen = Set<String>(), stopped: [SpeakerModeEndpoint] = []
         for endpoint in endpoints where endpoint.key != own?.key && seen.insert(endpoint.key).inserted {
             let title = endpoint.provider.title
@@ -494,6 +500,7 @@ enum SpeakerModeDeparture {
             // The gate records the participants the moment Stop launches (inside the transport),
             // so a join admitted during a long Stop shares it even if the original age runs out
             // while H Chat waits for the answer.
+            if let reason = beforeStop(endpoint, report) { return refuse(reason, after: stopped) }
             guard let stopGate = authority.gate(effect: true) else { return ended(after: stopped, authority) }
             let result = transport.run(endpoint, SpeakerModeProvider.stopArguments, stopGate, stopTimeout)
             let unconfirmed = SpeakerSwitchText.stopUnconfirmed(title)
@@ -1023,6 +1030,177 @@ struct SpeakerSwitchOutcome {
     }
 }
 
+// Ethan's Headset is a logical speaker. The Mac still reports the relay's source as
+// its output. BedroomAudio owns the physical Previous output. Remember only the
+// matching relay session, and only while that same Bedroom selection lasts.
+// Both speech and agent controls serialize this instance in GateModel.
+final class SpeakerRouteHandoff: @unchecked Sendable {
+    private struct Session {
+        let endpoint: SpeakerModeEndpoint
+        let source: String
+        let destination: String
+        let mute: Bool
+    }
+    private struct Return {
+        let session: Session
+        let helper: SpeakerDestinationCommand
+        let selected: NativeOutputRouting.Identity
+        let unchanged: () -> Bool
+    }
+    private var previous: Return?
+    private let hardware: NativeOutputRouting.Hardware
+    private let favourite: (String) -> Bool
+    private let watch: () -> (() -> Bool)
+    private let run: (SpeakerDestinationCommand, SpeakerLaunchGate) -> SpeakerSwitchOutcome
+
+    init(hardware: NativeOutputRouting.Hardware = .native,
+         favourite: @escaping (String) -> Bool = { SpeakerOutput.helper.installed && SpeakerOutput.helper.favourites().contains($0) },
+         watch: @escaping () -> (() -> Bool) = NativeOutputRouting.watchSelection,
+         run: @escaping (SpeakerDestinationCommand, SpeakerLaunchGate) -> SpeakerSwitchOutcome = { $0.run(gate: $1) }) {
+        self.hardware = hardware
+        self.favourite = favourite
+        self.watch = watch
+        self.run = run
+    }
+
+    func select(_ output: String, command: SpeakerDestinationCommand?, leaving modes: [SpeakerModeEndpoint],
+                authority: SpeakerDispatchAuthority, transport: SpeakerModeTransport = .process,
+                route: (String, SpeakerLaunchGate) -> SpeakerSwitchOutcome = { SpeakerOutput.switchTo($0, gate: $1) }) -> SpeakerSwitchOutcome {
+        let enabled = command.flatMap { $0.isEnabled ? $0 : nil }
+        let preflight = enabled?.provider == nil && enabled?.arguments == ["preflight"]
+            && enabled?.expectedState == "reachable" && enabled?.thenSelectOutput == true
+        let restore = enabled?.provider == nil && enabled?.arguments == ["restore"]
+            && enabled?.expectedState == "restored" && enabled?.thenSelectOutput != true
+        // Do not move arbitrary scripts ahead of cleanup. Some create their own output.
+        guard !modes.isEmpty, enabled == nil || preflight || restore else {
+            previous = nil
+            return SpeakerOutput.select(output, command: command, leaving: modes, authority: authority, transport: transport, route: route)
+        }
+        guard let before = try? hardware.snapshot() else {
+            return .failure("Couldn't check the current speaker. Audio wasn't switched.", beforeDispatch: true)
+        }
+        if previous?.selected != before.output || previous?.unchanged() != true { previous = nil }
+        if let saved = previous, restore, let enabled,
+           saved.helper.executable == enabled.executable, saved.helper.workingDirectory == enabled.workingDirectory,
+           modes.contains(saved.session.endpoint),
+           (try? hardware.devices().filter({ $0.uid == saved.session.destination }).count) != 1 {
+            return .failure("Couldn't find Headset. Audio wasn't switched.", beforeDispatch: true)
+        }
+        let changed = "Audio devices changed. Audio wasn't switched."
+        let unavailable = "Couldn't find \(output). Audio wasn't switched."
+        var target: NativeOutputRouting.Device?
+        func ready() -> Bool {
+            guard (try? hardware.snapshot()) == before else { return false }
+            if let target { return (try? hardware.devices().filter { $0.name == output }) == [target] }
+            return true
+        }
+        if !restore {
+            guard let matches = try? hardware.devices().filter({ $0.name == output }), matches.count <= 1 else {
+                return .failure("Couldn't identify a single output for \(output). Audio wasn't switched.", beforeDispatch: true)
+            }
+            target = matches.first
+            guard target != nil || (!preflight && favourite(output)) else {
+                return .failure(unavailable, beforeDispatch: true)
+            }
+            if preflight, let enabled {
+                // The configured reachability check is read-only. It cannot retire
+                // speech expiry, and must never run a second time after Stop.
+                guard let gate = authority.gate(effect: false) else { return ended(authority) }
+                let result = run(enabled, gate)
+                if gate.refused { return ended(authority) }
+                guard result.verified else {
+                    return .failure("Couldn't confirm \(output) was reachable. Audio wasn't switched. " + result.message, beforeDispatch: true)
+                }
+            }
+        }
+        var active: Session?
+        let departure = SpeakerOutput.depart(output, command: nil, leaving: modes, authority: authority, transport: transport) { endpoint, report in
+            guard ready() else { return changed }
+            guard report.isRunning else { return nil }
+            guard !restore else { return "Headset is already active. Audio wasn't switched." }
+            guard modes.count == 1, active == nil, let source = report.sourceUID, source == before.output.uid,
+                  let destination = report.destinationUID, !destination.isEmpty, let mute = report.muteMonitors else {
+                return "Couldn't verify the Headset route. Audio wasn't switched."
+            }
+            active = Session(endpoint: endpoint, source: source, destination: destination, mute: mute)
+            return nil
+        }
+        let arrival: SpeakerOutput.Arrival
+        switch departure {
+        case .done(let outcome): return outcome
+        case .arrive(let next): arrival = next
+        }
+        guard let gate = authority.gate(effect: true) else { return arrival.ended(expired: authority.expired) }
+        let result: SpeakerSwitchOutcome
+        if !ready() {
+            result = .failure(changed, beforeDispatch: true)
+        } else if restore, let enabled {
+            let saved = previous.flatMap { $0.unchanged() ? $0 : nil }
+            result = run(enabled, gate)
+            if !gate.refused { previous = nil }
+            if result.verified, let saved, saved.helper.executable == enabled.executable,
+               saved.helper.workingDirectory == enabled.workingDirectory, modes.contains(saved.session.endpoint) {
+                guard let after = try? hardware.snapshot(), after.output.uid == saved.session.source,
+                      after.input == before.input, after.alerts == before.alerts,
+                      resume(saved.session, at: after, authority: authority, transport: transport) else {
+                    return .failure("Previous output restored, but couldn't confirm Headset restarted. Check the speaker and monitors.")
+                }
+                return .init(phase: .confirmed, message: "Restored Headset and its monitor setting.")
+            }
+        } else {
+            result = route(output, gate)
+        }
+        if gate.refused { return arrival.ended(expired: authority.expired) }
+        if let active, arrival.stopped.contains(active.endpoint) {
+            guard result.verified else {
+                // Compensate only our acknowledged Stop, with the original Mac
+                // routes intact. Never reselect a device or retry the failed switch.
+                if resume(active, at: before, authority: authority, transport: transport) {
+                    return .failure("Couldn't switch to \(output). Restored Headset and its monitor setting. " + result.message)
+                }
+                return .failure("Couldn't confirm \(output) or restore Headset. Check the speaker and monitors. " + result.message)
+            }
+            if preflight, let enabled, let target {
+                let unchanged = watch()
+                if let after = try? hardware.snapshot(), after.output == .init(id: target.id, uid: target.uid),
+                   after.input == before.input, after.alerts == before.alerts, unchanged() {
+                    previous = Return(session: active, helper: enabled, selected: after.output, unchanged: unchanged)
+                } else {
+                    previous = nil
+                    return .failure("Couldn't confirm the new output and Previous speaker. Check Sound settings.")
+                }
+            }
+        }
+        if result.verified && !preflight { previous = nil }
+        return arrival.finish(result)
+    }
+
+    private func ended(_ authority: SpeakerDispatchAuthority) -> SpeakerSwitchOutcome {
+        .failure(authority.expired ? SpeakerSwitchText.expired : SpeakerSwitchText.ended, beforeDispatch: true)
+    }
+
+    private func resume(_ session: Session, at original: NativeOutputRouting.Snapshot,
+                        authority: SpeakerDispatchAuthority, transport: SpeakerModeTransport) -> Bool {
+        func sameRoute() -> Bool {
+            guard (try? hardware.snapshot()) == original, original.output.uid == session.source,
+                  let devices = try? hardware.devices() else { return false }
+            return devices.filter { $0.uid == session.destination }.count == 1
+        }
+        guard sameRoute(), let status = authority.gate(effect: false),
+              case .exited(0, let bytes) = transport.run(session.endpoint, ["status"], status, SpeakerModeDeparture.statusTimeout),
+              let report = SpeakerModeDeparture.Report(bytes), report.isCleanlyStopped,
+              report.targetOutputUID == session.destination, sameRoute(),
+              let start = authority.gate(effect: true) else { return false }
+        // Never use --prepare-source here. It could undo a newer output selection.
+        let arguments = ["start", session.mute ? "--mute-monitors" : "--no-mute-monitors"]
+        guard case .exited(0, let data) = transport.run(session.endpoint, arguments, start, 30),
+              let live = SpeakerModeDeparture.Report(data), live.isRunning,
+              live.sourceUID == session.source, live.destinationUID == session.destination,
+              live.muteMonitors == session.mute, sameRoute() else { return false }
+        return true
+    }
+}
+
 enum SpeakerOutput {
     // `modes` are the configured audio modes (see SpeakerModeDeparture) to leave before this
     // destination's own action. With none configured this is exactly the previous behavior and
@@ -1076,7 +1254,8 @@ enum SpeakerOutput {
     }
 
     static func depart(_ output: String, command: SpeakerDestinationCommand?, leaving modes: [SpeakerModeEndpoint],
-                       authority: SpeakerDispatchAuthority, transport: SpeakerModeTransport) -> Departure {
+                       authority: SpeakerDispatchAuthority, transport: SpeakerModeTransport,
+                       beforeStop: (SpeakerModeEndpoint, SpeakerModeDeparture.Report) -> String? = { _, _ in nil }) -> Departure {
         // Selecting the Headset again keeps its own relay: its Start is idempotent, so it never
         // stops itself first.
         let own = SpeakerModeEndpoint(command)
@@ -1093,7 +1272,7 @@ enum SpeakerOutput {
         var leaving = modes
         if ownIsTypedStop, let own, !modes.contains(where: { $0.key == own.key }) { leaving.append(own) }
         let stopped: [SpeakerModeEndpoint]
-        switch SpeakerModeDeparture.leave(leaving, keeping: ownIsTypedStop ? nil : own, authority: authority, transport: transport) {
+        switch SpeakerModeDeparture.leave(leaving, keeping: ownIsTypedStop ? nil : own, authority: authority, transport: transport, beforeStop: beforeStop) {
         case .refused(let outcome): return .done(outcome)
         case .clear(let ended): stopped = ended
         }

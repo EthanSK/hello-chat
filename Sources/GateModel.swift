@@ -2045,6 +2045,7 @@ extension GateModel {
             UserDefaults.standard.set(appNameSpellings.exclusionOverrides, forKey: AppNameSpellings.exclusionsDefaultsKey)
         }
     }
+    private let speakerHandoff = SpeakerRouteHandoff()
     @Published private(set) var speakerOutputSettings = SpeakerOutputSettings.load()
     @Published private(set) var speakerOutputStatus: String?
     private var showVoiceDetector = StandaloneWake()
@@ -3984,11 +3985,12 @@ extension GateModel {
             }
         }
 #endif
+        let handoff = speakerHandoff
         return await Task.detached {
             if requireKnownOutput, command?.isEnabled != true, !SpeakerOutput.available().contains(output) {
                 return .failure("Unknown speaker output.", beforeDispatch: true)
             }
-            return SpeakerOutput.select(output, command: command, leaving: modes, authority: authority)
+            return handoff.select(output, command: command, leaving: modes, authority: authority)
         }.value
     }
     // Agent actions and speech share the existing output transaction indicator;
