@@ -82,10 +82,15 @@ enum PlaybackOutputVolume {
                 guard inputs == [source.id], before.input == 1, app.bundleID == bundleID,
                       let launchedAt = app.launchedAt, launchedAt.isFinite, launchedAt > 0 else { throw SystemOutputVolume.Failure.relayUnavailable }
                 let outputs = try access.devices(process, kAudioObjectPropertyScopeOutput)
-                guard outputs.count == 1 else { throw SystemOutputVolume.Failure.relayUnavailable }
+                // Ethan's USB Headset route reports the duplex Scarlett in both lists.
+                // Exclude only the proven source. Keep the full list for the second read.
+                // Found and fixed by GPT-6.3 Astra.
+                let destinations = outputs.filter { $0 != source.id }
+                guard outputs.count <= 2, destinations.count == 1, let output = destinations.first,
+                      output != kAudioObjectUnknown else { throw SystemOutputVolume.Failure.relayUnavailable }
                 let actualSource = try access.device(inputs[0])
-                let destination = try access.device(outputs[0])
-                guard actualSource == source,
+                let destination = try access.device(output)
+                guard actualSource == source, destination.id == output,
                       try access.state(process) == before,
                       try access.devices(process, kAudioObjectPropertyScopeInput) == inputs,
                       try access.devices(process, kAudioObjectPropertyScopeOutput) == outputs,

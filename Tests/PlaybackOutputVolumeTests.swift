@@ -128,6 +128,7 @@ import Foundation
             var inputs: [AudioObjectID] = [10], outputs: [AudioObjectID] = [20]
             var object: AudioObjectID = 90
             var changedApp = false, changedState = false
+            var laterOutputs: [AudioObjectID]?
             var states = 0, outputQueries = 0, lifetimeQueries = 0
             var access: PlaybackOutputVolume.Access {
                 .init(applications: { _ in [.init(pid: 100, bundleID: self.f.provider, launchedAt: self.birth, terminated: false)] },
@@ -137,7 +138,8 @@ import Foundation
                         output: self.changedState && self.states > 1 ? 0 : self.output) },
                     devices: { _, scope in
                         if scope == kAudioObjectPropertyScopeInput { return self.inputs }
-                        self.outputQueries += 1; return self.outputs
+                        self.outputQueries += 1
+                        return self.outputQueries > 1 ? self.laterOutputs ?? self.outputs : self.outputs
                     }, device: { id in id == 10 ? self.f.source : self.f.headset })
             }
             func read() throws -> [PlaybackOutputVolume.Relay] {
@@ -147,6 +149,40 @@ import Foundation
         let native = NativeFixture(), nativeRoute = try native.read()
         check(nativeRoute.count == 1 && nativeRoute.first?.source == native.f.source && nativeRoute.first?.destination == native.f.headset,
               "Actual native-reader workflow binds the scoped source and destination")
+        // A duplex Scarlett can appear in both device lists alongside the actual USB headset.
+        for devices: [AudioObjectID] in [[10, 20], [20, 10]] {
+            let n = NativeFixture()
+            n.outputs = devices
+            let control = SystemOutputVolume(hardware: PlaybackOutputVolume.hardware(
+                base: n.f.base(), providers: { n.f.configured }, relays: { _, _ in try n.read() }))
+            let snapshot: SystemOutputVolume.Snapshot
+            do { snapshot = try control.read() }
+            catch {
+                print("Duplex relay rejected:", error)
+                exit(1)
+            }
+            check(snapshot.percent == 60 && snapshot.device.id == 20 && snapshot.device.relay?.sourceID == 10,
+                  "Headset volume reads the sole non-source output")
+            let result = try control.set(40, on: snapshot.device)
+            check(result.percent == 40 && n.f.writes.count == 1 && n.f.writes[0].0 == 20,
+                  "Only the USB headset gets a volume write")
+            n.outputs = [10, 20, 30]
+            do { _ = try control.set(70, on: snapshot.device); preconditionFailure() }
+            catch let failure as SystemOutputVolume.OperationFailure {
+                check(failure.beforeDispatch && n.f.writes.count == 1, "A second destination invalidates a pending write")
+            }
+        }
+        for invalid: [AudioObjectID] in [[], [10], [10, 20, 30], [10, 20, 20], [10, 10, 20]] {
+            let n = NativeFixture()
+            n.outputs = invalid
+            do { _ = try n.read(); preconditionFailure() }
+            catch SystemOutputVolume.Failure.relayUnavailable { check(true, "Ambiguous or missing headset") }
+        }
+        let changed = NativeFixture()
+        changed.outputs = [10, 20]
+        changed.laterOutputs = [20]
+        do { _ = try changed.read(); preconditionFailure() }
+        catch SystemOutputVolume.Failure.relayUnavailable { check(true, "Recheck the original full output list") }
         for absent in ["stopped-without-date", "no-process", "unrelated-source"] {
             let n = NativeFixture(); n.birth = nil
             switch absent { case "stopped-without-date": n.output = 0; case "no-process": n.object = 0; default: n.inputs = [30] }
