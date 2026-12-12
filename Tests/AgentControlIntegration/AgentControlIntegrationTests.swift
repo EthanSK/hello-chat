@@ -664,13 +664,14 @@ extension AgentControlIntegrationTests {
         let catalog = try await read([:], "capabilities")
         let operations = try XCTUnwrap(catalog["operations"] as? [String: Object])
         XCTAssertEqual(operations["commands.list"]?["kind"] as? String, "read")
-        XCTAssertEqual(operations.count, 126)
+        XCTAssertEqual(operations.count, 127)
         XCTAssertNil(operations["shortcut.callDot"])
         XCTAssertNil(operations["shortcut.hangUpDot"])
         XCTAssertEqual(operations["settings.voiceDefaults"]?["kind"] as? String, "settings")
         XCTAssertEqual(operations["voice.startup"]?["kind"] as? String, "read")
         XCTAssertEqual(operations["voice.claimStartup"]?["kind"] as? String, "action")
-        XCTAssertEqual(settings["voiceDefaults"] as? [String: String], model.newVoiceDefaults.fields)
+        let persisted = try XCTUnwrap(settings["settings"] as? Object)
+        XCTAssertEqual(persisted["voiceDefaults"] as? [String: String], model.newVoiceDefaults.fields)
         XCTAssertEqual(operations["settings.commandSentenceDetection"]?["kind"] as? String, "settings")
         XCTAssertEqual(operations["commands.sentenceTrials"]?["kind"] as? String, "read")
         XCTAssertEqual(operations["video.playback"]?["kind"] as? String, "read")
@@ -685,6 +686,7 @@ extension AgentControlIntegrationTests {
             XCTAssertNil(operations[retired])
         }
         XCTAssertEqual(operations["agentFlow.status"]?["kind"] as? String, "read")
+        XCTAssertEqual(operations["agentFlow.stop"]?["kind"] as? String, "action")
         XCTAssertEqual(operations["agentFlow.start"]?["kind"] as? String, "action")
         for bad: Object in [["profile": "Shareable"], ["profile": NSNull()], ["profile": 1], ["view": NSNull()],
                             ["view": "html"], ["extra": true], ["profile": "shareable", "view": "voice"],

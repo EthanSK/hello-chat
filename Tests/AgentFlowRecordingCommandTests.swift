@@ -10,22 +10,33 @@ import Foundation
         var sent: [AgentFlowRecording.Action] = []
         var launches = 0, attempts = 0
         var expiryWasOriginal = false
+        var supportsStop = false, recording = false, droppingStop = false, stopping = false
         lazy var client: AgentFlowRecording = {
             var access = AgentFlowRecording.Access()
             access.dependency = { self.dependency }; access.target = { self.current }
             access.launch = { self.launches += 1; self.current = .init(pid: 1234, launchedAt: Date(timeIntervalSince1970: 50)); return true }
             access.send = { id, action, sentAt, expiresAt in
-                if action == .startRecording { self.expiryWasOriginal = expiresAt != nil && expiresAt! - sentAt < 0.21 }
+                if action != .recordingStatus { self.expiryWasOriginal = expiresAt != nil && expiresAt! - sentAt < 0.21 }
                 self.sent.append(action)
                 if self.changeIdentity { self.current = .init(pid: 1234, launchedAt: Date(timeIntervalSince1970: 51)) }
                 if action == .startRecording && self.omitStartReply { return }
+                if action == .stopRecording {
+                    if self.droppingStop { return }
+                    self.recording = false
+                }
                 self.client.receive(object: id.uuidString, fields: self.fields(action, phase: action == .recordingStatus && self.failStatus ? "failed" : "ready"))
             }
             return .init(access: access, observeNative: false)
         }()
         func fields(_ action: AgentFlowRecording.Action, phase: String = "ready") -> [AnyHashable: Any] {
-            ["version": 1, "action": action.rawValue, "recordingStartOnlyProtocol": 1,
-             "providerPid": 1234, "phase": phase, "recording": action == .startRecording, "starting": false]
+            var values: [AnyHashable: Any] = ["version": 1, "action": action.rawValue, "recordingStartOnlyProtocol": 1,
+             "providerPid": 1234, "phase": phase, "recording": recording || action == .startRecording, "starting": false]
+            if supportsStop { values["recordingStopProtocol"] = 1; values["stopping"] = stopping }
+            return values
+        }
+        func stop() async -> AgentFlowRecording.Outcome {
+            await client.control(stop: true, before: ProcessInfo.processInfo.systemUptime + 0.1,
+                valid: { self.allowed }, willAttempt: { self.attempts += 1; return self.allowed })
         }
         func run(seconds: Double = 0.2) async -> AgentFlowRecording.Outcome {
             await client.start(before: ProcessInfo.processInfo.systemUptime + seconds,
@@ -44,6 +55,22 @@ import Foundation
             check(AgentFlowRecording.Reply(object: id.uuidString, fields: bad) == nil, "Malformed/old/toggle replies never authorize recording")
         }
         check(AgentFlowRecording.Reply(object: "unknown", fields: fields) == nil, "Reply needs the exact UUID identity")
+        let live = Fixture(); live.recording = true
+        check(await live.run() == .recording && live.sent == [.recordingStatus] && live.attempts == 0, "Start during mouse recording sends no action")
+        check(await live.stop() == .stopUnavailable && live.attempts == 0, "Old protocol cannot stop")
+        live.supportsStop = true; live.sent = []
+        check(await live.stop() == .stopped && live.sent == [.recordingStatus,.stopRecording] && live.expiryWasOriginal, "Stop the shared recording once")
+        check(await live.stop() == .idle && live.attempts == 1, "Stop at idle has no effect")
+        live.stopping = true
+        check(await live.run() == .failed && live.attempts == 1, "Start cannot reopen during Stop")
+        live.stopping = false; live.recording = true; live.droppingStop = true
+        check(await live.stop() == .uncertain && live.attempts == 2, "Lost Stop acknowledgement is never retried")
+        live.current = nil
+        check(await live.stop() == .stopUnavailable && live.launches == 0, "No Stop cold launch")
+        var malformed = f.fields(.recordingStatus)
+        malformed["recordingStopProtocol"] = true; malformed["stopping"] = false
+        check(AgentFlowRecording.Reply(object: id.uuidString, fields: malformed) == nil, "No boolean protocol marker")
+        live.client.cancel()
         let result = await f.run()
         check(result == .recording && f.sent == [.recordingStatus, .startRecording] && f.attempts == 1 && f.expiryWasOriginal,
               "Read-only dependency proof precedes exactly one directional Start")

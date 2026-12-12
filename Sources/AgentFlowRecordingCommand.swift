@@ -1,4 +1,4 @@
-// Ethan's Agent Flow command starts recording, never toggles an existing capture. It reuses
+// Ethan’s Start and Stop Agent Flow control the one current dictation, regardless of its origin. It reuses
 // Agent Flow's app-owned NewChatRecording wire with its explicit recording-only action.
 // No chat, keyboard shortcut, paste destination or second recognizer is created. — Codex
 import AppKit
@@ -9,16 +9,20 @@ import CoreFoundation
     static let requestName = Notification.Name("com.ethansk.AgentFlow.newChatRecording.v1")
     static let replyName = Notification.Name("com.ethansk.AgentFlow.newChatRecording.result.v1")
     static let installURL = URL(string: "https://github.com/EthanSK/AgentFlow/releases/latest")!
-    enum Action: String { case recordingStatus, startRecording }
+    enum Action: String { case recordingStatus, startRecording, stopRecording }
     enum Outcome: Equatable {
-        case recording, starting, unavailable, expired, failed, uncertain
+        case recording, starting, stopping, stopped, idle, stopUnavailable, unavailable, expired, failed, uncertain
         var message: String {
             switch self {
             case .recording: return "Agent Flow is recording."
             case .starting: return "Sent the recording request to Agent Flow. Recording is starting."
+            case .stopping: return "Agent Flow is stopping the recording."
+            case .stopped: return "Agent Flow stopped recording."
+            case .idle: return "Agent Flow isn’t recording."
+            case .stopUnavailable: return "Couldn’t confirm Stop support. Check that Agent Flow is running and up to date."
             case .unavailable: return "Agent Flow recording is unavailable. Install or update Agent Flow."
             case .expired: return "The recording request expired."
-            case .failed: return "Agent Flow couldn’t start recording."
+            case .failed: return "Agent Flow declined the recording request."
             case .uncertain: return "Sent the recording request. Recording couldn’t be confirmed."
             }
         }
@@ -32,6 +36,8 @@ import CoreFoundation
         let phase: String
         let recording: Bool
         let starting: Bool
+        let canStop: Bool
+        let stopping: Bool
         init?(object: Any?, fields: [AnyHashable: Any]?) {
             func integer(_ v: Any?) -> Int? {
                 guard let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
@@ -51,6 +57,16 @@ import CoreFoundation
                   let phase = fields["phase"] as? String, ["creating", "ready", "failed"].contains(phase),
                   let recording = boolean(fields["recording"]), let starting = boolean(fields["starting"]),
                   !(recording && starting) else { return nil }
+            if fields["recordingStopProtocol"] != nil || fields["stopping"] != nil {
+                guard integer(fields["recordingStopProtocol"]) == 1, let stopping = boolean(fields["stopping"]),
+                      !stopping || (!recording && !starting) else { return nil }
+                self.stopping = stopping
+                self.canStop = true
+            } else {
+                guard action != .stopRecording else { return nil }
+                self.stopping = false
+                self.canStop = false
+            }
             self.id = id; self.action = action; self.pid = Int32(pid); self.phase = phase
             self.recording = recording; self.starting = starting
         }
@@ -100,24 +116,42 @@ import CoreFoundation
             before: min(deadline, access.now() + 0.75), valid: valid)
     }
 
-    // Called only for an already-admitted spoken occurrence. The original H Chat permit must
-    // still be current after launch and the read-only protocol probe, and before the single Start.
     func start(before deadline: Double, valid: @escaping () -> Bool,
                willAttempt: () -> Bool) async -> Outcome {
+        await control(stop: false, before: deadline, valid: valid, willAttempt: willAttempt)
+    }
+
+    // Inspect the existing recorder before making a request. Repeated Start never
+    // adopts an existing recording. Stop never launches an app or sends a toggle.
+    func control(stop: Bool, before deadline: Double, valid: @escaping () -> Bool,
+                 willAttempt: () -> Bool) async -> Outcome {
         guard deadline.isFinite, valid(), access.now() < deadline else { return .expired }
         guard dependency == .available else { return .unavailable }
         if access.target() == nil {
+            guard !stop else { return .stopUnavailable }
             guard await access.launch() else { return .unavailable }
         }
         guard valid(), access.now() < deadline, let target = access.target() else { return .expired }
-        guard let status = await request(.recordingStatus, target: target, before: min(deadline, access.now() + 0.75), valid: valid),
-              status.phase == "ready" else {
-            return .unavailable
+        guard let state = await request(.recordingStatus, target: target, before: min(deadline, access.now() + 0.75), valid: valid),
+              state.phase == "ready" else { return .unavailable }
+        guard valid(), access.now() < deadline, access.target() == target else { return .expired }
+        if stop {
+            guard state.canStop else { return .stopUnavailable }
+            if state.stopping { return .stopping }
+            if !state.recording && !state.starting { return .idle }
+        } else {
+            if state.stopping { return .failed }
+            if state.recording { return .recording }
+            if state.starting { return .starting }
         }
-        guard valid(), access.now() < deadline, access.target() == target, willAttempt() else { return .expired }
-        // Mark attempt before sending. A missing/uncertain result never authorizes a retry.
-        guard let reply = await request(.startRecording, target: target, before: deadline, valid: valid) else { return .uncertain }
+        guard willAttempt() else { return .expired }
+        let action: Action = stop ? .stopRecording : .startRecording
+        guard let reply = await request(action, target: target, before: deadline, valid: valid) else { return .uncertain }
         guard reply.phase == "ready" else { return .failed }
+        if stop {
+            if reply.stopping { return .stopping }
+            return !reply.recording && !reply.starting ? .stopped : .uncertain
+        }
         if reply.recording { return .recording }
         return reply.starting ? .starting : .uncertain
     }
@@ -141,7 +175,7 @@ import CoreFoundation
             }
             pending[id] = .init(target: target, action: action, deadline: deadline, valid: valid, continuation: continuation, timeout: timeout)
             let uptime = access.now(), sentAt = access.wall()
-            access.send(id, action, sentAt, action == .startRecording ? sentAt + min(5, max(0, deadline - uptime)) : nil)
+            access.send(id, action, sentAt, action != .recordingStatus ? sentAt + min(5, max(0, deadline - uptime)) : nil)
         }
     }
     private func finish(_ id: UUID, _ reply: Reply?) {
@@ -150,9 +184,10 @@ import CoreFoundation
     }
     func cancel() { for id in Array(pending.keys) { finish(id, nil) } }
 
-    static func dependency() -> Dependency {
+    static func dependency() -> Dependency { dependency(stop: false) }
+    static func dependency(stop: Bool) -> Dependency {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID), let bundle = Bundle(url: url) else { return .missing }
-        guard let value = bundle.object(forInfoDictionaryKey: "HChatRecordingStartProtocol") as? NSNumber,
+        guard let value = bundle.object(forInfoDictionaryKey: stop ? "HChatRecordingStopProtocol" : "HChatRecordingStartProtocol") as? NSNumber,
               CFGetTypeID(value) != CFBooleanGetTypeID(), value.doubleValue == 1 else { return .updateRequired }
         return .available
     }

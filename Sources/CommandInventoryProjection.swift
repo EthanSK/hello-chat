@@ -265,6 +265,8 @@ private extension PhraseSlot {
     // Audio phrases now share the direct configured-toggle policy; state is unverified. — GPT-6.1 Sol
     var inventoryOperations: [String] {
         switch self {
+        case .agentFlowPhrase: return ["agentFlow.start"]
+        case .stopAgentFlowPhrase: return ["agentFlow.stop"]
         case .wakePhrase: return ["shortcut.start"]
         case .sleepPhrase: return ["shortcut.end"]
         case .mutePhrase: return ["shortcut.muteMicrophone"]

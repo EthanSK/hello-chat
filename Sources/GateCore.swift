@@ -99,7 +99,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     // below Zoom out (Home's Mac group follows this case order). Only its own position is new: every
     // other slot keeps its relative order, saved key, sound and matching priority. — Claude Opus 5.5
     case switchAppPhrase, openAppPhrase, switchInputPhrase, zoomInPhrase, zoomOutPhrase, setZoomPhrase, showVoicePhrase, backPhrase, forwardPhrase, setSpeedPhrase, showTranscriptionPhrase, codexWidthHalfPhrase, codexWidePhrase, showChatPhrase
-    case agentFlowPhrase
+    case agentFlowPhrase, stopAgentFlowPhrase
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -133,7 +133,8 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .showVoicePhrase: return "Show Voice phrase"
         case .showChatPhrase: return "Show chat phrase"
         case .showTranscriptionPhrase: return "Show live transcription phrase"
-        case .agentFlowPhrase: return "Agent Flow phrase"
+        case .agentFlowPhrase: return "Start Agent Flow phrase"
+        case .stopAgentFlowPhrase: return "Stop Agent Flow phrase"
         case .codexWidthHalfPhrase: return "Codex width half phrase"
         case .codexWidePhrase: return "Codex wide phrase"
         case .setSpeedPhrase: return "Set speed phrase"
@@ -193,7 +194,8 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .showVoicePhrase: return "Show voice"
         case .showChatPhrase: return "Show chat"
         case .showTranscriptionPhrase: return "Show live transcription"
-        case .agentFlowPhrase: return "Agent Flow"
+        case .agentFlowPhrase: return "Start Agent Flow"
+        case .stopAgentFlowPhrase: return "Stop Agent Flow"
         case .codexWidthHalfPhrase: return "Codex width half"
         case .codexWidePhrase: return "Codex wide"
         case .setSpeedPhrase: return "Set speed"
@@ -231,7 +233,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     }
     var controlsMusic: Bool { [.pauseMusicPhrase, .playMusicPhrase, .spotifyVolumePhrase, .nextTrackPhrase].contains(self) }
     // Desktop phrases act on Mac apps and never reach Codex Voice either.
-    var controlsDesktop: Bool { [.switchAppPhrase, .openAppPhrase, .switchInputPhrase, .zoomInPhrase, .zoomOutPhrase, .setZoomPhrase, .showVoicePhrase, .outputVolumePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .agentFlowPhrase].contains(self) }
+    var controlsDesktop: Bool { [.switchAppPhrase, .openAppPhrase, .switchInputPhrase, .zoomInPhrase, .zoomOutPhrase, .setZoomPhrase, .showVoicePhrase, .outputVolumePhrase, .backPhrase, .forwardPhrase, .setSpeedPhrase, .showTranscriptionPhrase, .codexWidthHalfPhrase, .codexWidePhrase, .showChatPhrase, .agentFlowPhrase, .stopAgentFlowPhrase].contains(self) }
     // Ethan's later “Actually, no … above unsilence” replaces Silence-first: the pair
     // follows the microphone rows, preserving every other row's relative order. — GPT-6.1 Sol
     static let voiceSlots = allCases.filter { !$0.controlsVideo && !$0.controlsMusic && !$0.controlsDesktop }
@@ -244,7 +246,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         + voiceSlots.filter { $0 != .wakePhrase && $0 != .sleepPhrase }
     // The Mac group's own order: Switch input, then Switch/Open app. Home lists it after
     // Voice, video and music, directly below Switch audio (see HomeCommand.all). — Claude Opus 5.5
-    static let homeAppSlots: [PhraseSlot] = [.switchInputPhrase, .switchAppPhrase, .openAppPhrase, .agentFlowPhrase]
+    static let homeAppSlots: [PhraseSlot] = [.switchInputPhrase, .switchAppPhrase, .openAppPhrase, .agentFlowPhrase, .stopAgentFlowPhrase]
     // Ethan requested personal window scripts, not built-in commands. Keep stored keys
     // readable, but remove their Home rows and automatic command ownership.
     // Found by Ethan. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
@@ -359,7 +361,8 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
                                               "Sho voice"]],
             .showChatPhrase: ["Show chat": ["Show the chat"]],
             .showTranscriptionPhrase: ["Show live transcription": ["Show the live transcription", "Show life transcription", "Show the life transcription"]],
-            .agentFlowPhrase: ["Agent Flow": ["Agents flow", "Agentflow", "Agent flo", "Asian flow", "Start Agent Flow"]],
+            .agentFlowPhrase: ["Start Agent Flow": ["Start Agents flow", "Start Agentflow", "Start Agent flo", "Start Asian flow"]],
+            .stopAgentFlowPhrase: ["Stop Agent Flow": ["Stop Agents flow", "Stop Agentflow", "Stop Agent flo", "Stop Asian flow"]],
             // The prefix's spellings also extend every named-microphone phrase. The retired
             // stock text keeps its forms for anyone who re-adds it as a row. — Claude Opus 5.5
             .switchInputPhrase: ["Switch input": ["Switch the input", "Switch microphone", "Switch the microphone", "Switch mic", "Switch the mic", "Change input", "Change the input"],
@@ -425,6 +428,7 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
         case .showChatPhrase: return .showChat
         case .showTranscriptionPhrase: return .showTranscription
         case .agentFlowPhrase: return .agentFlow
+        case .stopAgentFlowPhrase: return .stopAgentFlow
         case .codexWidthHalfPhrase, .codexWidePhrase: return .codexWidth
         case .setSpeedPhrase: return .setSpeed
         }
@@ -439,7 +443,7 @@ enum CodexWidthPreset: String, CaseIterable {
 
 enum PhraseAction: String, CaseIterable {
     case wake, end, muteMicrophone, unmuteMicrophone, silenceSpeakers, unsilenceSpeakers, pauseVideo, playVideo, rewind, rewindFive, rewindTen, mediaPlayPause, spotifyVolume, outputVolume, youtubeVolume, nextTrack, back, forward, app, switchInput, zoomIn, zoomOut, showVoice, setSpeed, showTranscription, codexWidth, showChat
-    case agentFlow
+    case agentFlow, stopAgentFlow
     case setZoom // OI-178/OI-186 absolute Chrome zoom (“Set zoom 150”). — Claude Opus 5.5
     case muteChat, unmuteChat // OI-187 combined microphone and speaker commands. — Claude Opus 5.5
     // Former “brackets Codex” scope stays on the microphone/speed rows. Ethan's
@@ -476,7 +480,8 @@ enum PhraseAction: String, CaseIterable {
         case .showVoice: return "Show Voice"
         case .showChat: return "Show chat"
         case .showTranscription: return "Show live transcription"
-        case .agentFlow: return "Agent Flow"
+        case .agentFlow: return "Start Agent Flow"
+        case .stopAgentFlow: return "Stop Agent Flow"
         case .codexWidth: return "Codex width"
         case .setSpeed: return "Set speed (Codex Voice)"
         }
@@ -649,11 +654,38 @@ enum PhraseList {
     static let editableShortFormsKey = "appShortFormsAreEditable"
     static let outputVolumeShortPhraseDefaultsKey = "outputVolumeShortPhrase20261207"
     static let outputVolumePrimaryDefaultsKey = "outputVolumePrimary20261208"
+    // Ethan: saying the name in conversation must not start a recording.
+    // Only the formerly shipped bare forms are retired. A saved empty dictionary
+    // still means no alternatives. Never rewrite a different app or command.
+    static func upgradeAgentFlow(in defaults: UserDefaults) {
+        let slot = PhraseSlot.agentFlowPhrase
+        let bare = Set(["Agent Flow", "Agents flow", "Agentflow", "Agent flo", "Asian flow"].map(key))
+        let old = defaults.string(forKey: slot.rawValue)
+        if let old, bare.contains(key(old)) { defaults.set(slot.defaultText, forKey: slot.rawValue) }
+        if var aliases = defaults.object(forKey: defaultsKey) as? [String: [String]],
+           let rows = aliases[slot.rawValue] {
+            let primary = key(slot.savedValue(in: defaults))
+            let kept = rows.filter { !bare.contains(key($0)) && key($0) != primary }
+            if kept != rows {
+                aliases[slot.rawValue] = kept
+                defaults.set(aliases, forKey: defaultsKey)
+            }
+        }
+        guard var dictionaries = defaults.dictionary(forKey: "phraseDictionaries") as? [String: [String]] else { return }
+        let original = dictionaries
+        let previous = slot.rawValue + ":" + key(slot.defaultText)
+        if let chosen = dictionaries.removeValue(forKey: previous) { dictionaries[slot.rawValue] = chosen }
+        for name in Array(dictionaries.keys) where name == slot.rawValue || name.hasPrefix(slot.rawValue + ":") {
+            dictionaries[name] = dictionaries[name]?.filter { !bare.contains(key($0)) && (name != slot.rawValue || !slot.isDefault($0)) }
+        }
+        if original != dictionaries { defaults.set(dictionaries, forKey: "phraseDictionaries") }
+    }
     // Store each batch once. A deleted row stays deleted when a later version adds defaults.
     // Returns the Chat audio split's refused pairs (OI-187) so the caller can log them;
     // existing callers ignore it. — Claude Opus 5.5
     @discardableResult
     static func seedDefaults(in defaults: UserDefaults, customPhrases: [String]? = [], conflictsWithSpeaker: (PhrasePattern) -> Bool = { _ in false }) -> [String] {
+        upgradeAgentFlow(in: defaults)
         upgradeOutputVolumePrimary(in: defaults, customPhrases: customPhrases, conflictsWithSpeaker: conflictsWithSpeaker)
         // First, while saved microphone values still carry the previous build's meaning.
         let refused = upgradeChatAudioCommands(in: defaults, customPhrases: customPhrases, conflictsWithSpeaker: conflictsWithSpeaker)

@@ -15,7 +15,7 @@ Hello Chat is a native macOS app that listens for both phrases with a local spee
 > [!NOTE]
 > [Download Hello Chat for Apple Silicon](https://github.com/EthanSK/hello-chat/releases/latest). Release builds are signed and notarised, with automatic updates and **Check for Updates…** in the app menu and Settings. You can also [build from source](#build-from-source).
 
-Say **Agent Flow** to start voice recording in the installed Agent Flow app. An existing recording keeps running. Its Home row owns phrases, alternate spellings, sound and the install/update link; this command never stops recording or creates a chat.
+Say **Start Agent Flow** or **Stop Agent Flow** to control the current dictation, including one started with the mouse. Saying the app name alone does nothing. Start leaves an existing recording alone. Stop needs a compatible running Agent Flow and never starts a recording. Edit each phrase and its spellings on Home.
 
 ## How It Works
 

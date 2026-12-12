@@ -99,7 +99,10 @@ import Foundation
             await model.agentFlowStatus(before: request.expires)
         }
         add("agentFlow.start", "action") { [model] request in
-            await model.startAgentFlowRecording(before: request.expires)
+            await model.controlAgentFlowRecording(stop: false, before: request.expires)
+        }
+        add("agentFlow.stop", "action") { [model] request in
+            await model.controlAgentFlowRecording(stop: true, before: request.expires)
         }
         add("voice.cancelStart", "action", ["startRequestId": .uuid]) { [unowned self] request in
             try request.checkExpiry()

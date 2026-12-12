@@ -469,7 +469,7 @@ extension PhraseSlot {
         case .showChatPhrase: return .showChat
         case .switchInputPhrase: return .switchInput
         case .showTranscriptionPhrase: return .showTranscription
-        case .agentFlowPhrase: return .agentFlow
+        case .agentFlowPhrase, .stopAgentFlowPhrase: return .agentFlow
         case .codexWidthHalfPhrase: return .codexWidthHalf
         case .codexWidePhrase: return .codexWide
         }

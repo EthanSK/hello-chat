@@ -4382,9 +4382,9 @@
       "id": "AF-01",
       "slot": "agentFlowPhrase",
       "polarity": "positive",
-      "text": "Agent Flow",
+      "text": "Start Agent Flow",
       "highlight": [
-        "Agent Flow"
+        "Start Agent Flow"
       ],
       "expect": {
         "owner": "integration",
@@ -4392,7 +4392,7 @@
           "agentFlowPhrase"
         ],
         "ranges": [
-          "0..<2"
+          "0..<3"
         ]
       }
     },
@@ -4400,7 +4400,37 @@
       "id": "AF-N1",
       "slot": "agentFlowPhrase",
       "polarity": "negative",
-      "text": "Agent",
+      "text": "Agent Flow",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "ranges": [],
+        "refusal": "incomplete phrase"
+      }
+    },
+    {
+      "id": "AF-02",
+      "slot": "stopAgentFlowPhrase",
+      "polarity": "positive",
+      "text": "Stop Agent Flow",
+      "highlight": [
+        "Stop Agent Flow"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "stopAgentFlowPhrase"
+        ],
+        "ranges": [
+          "0..<3"
+        ]
+      }
+    },
+    {
+      "id": "AF-N2",
+      "slot": "stopAgentFlowPhrase",
+      "polarity": "negative",
+      "text": "I was discussing Agent Flow",
       "expect": {
         "owner": "integration",
         "dispatch": [],

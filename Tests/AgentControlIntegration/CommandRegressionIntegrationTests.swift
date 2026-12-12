@@ -4478,9 +4478,12 @@ extension CommandRegressionIntegrationTests {
     func testAgentFlowRecordingUsesTheRealTypedOwnerAndPreservesOverlaps() async throws {
         guard let profile = try regressionProfile() else { return }
         let phrases = ["Agent Flow", "Agents flow", "Agentflow", "Agent flo", "Asian flow", "Start Agent Flow",
+                       "Start Agents flow", "Start Agentflow", "Stop Agent Flow", "Stop Agentflow",
+                       "I was talking about Agent Flow in H Chat", "Start Agent Flow three times",
                        "Agent Flow three times", "Open Agent Flow", "Show chat Agent Flow", "Agent"]
         for text in phrases {
-            var recording = false, captureStarts = 0, starts = 0, probes = 0
+            let stop = text.hasPrefix("Stop ")
+            var recording = stop, captureStarts = 0, starts = 0, stops = 0, probes = 0
             var client: AgentFlowRecording!
             let target = AgentFlowRecording.Target(pid: 42, launchedAt: Date(timeIntervalSince1970: 100))
             var access = AgentFlowRecording.Access()
@@ -4491,8 +4494,12 @@ extension CommandRegressionIntegrationTests {
                     starts += 1
                     XCTAssertNotNil(expires, "Original action deadline crosses the existing native wire")
                     if !recording { recording = true; captureStarts += 1 }
+                } else if action == .stopRecording {
+                    XCTAssertNotNil(expires)
+                    stops += 1
+                    recording = false
                 } else { probes += 1 }
-                client.receive(object: id.uuidString, fields: ["version": 1, "recordingStartOnlyProtocol": 1,
+                client.receive(object: id.uuidString, fields: ["version": 1, "recordingStartOnlyProtocol": 1, "recordingStopProtocol": 1, "stopping": false,
                     "action": action.rawValue, "providerPid": 42, "phase": "ready", "recording": recording, "starting": false])
             }
             client = AgentFlowRecording(access: access, observeNative: false)
@@ -4503,17 +4510,19 @@ extension CommandRegressionIntegrationTests {
             XCTAssertTrue(row.model.commandFixtureFrame(text, reset: true, timings: times,
                 capturedAt: now, inputAudioTime: times.last!.end, liveDeadline: now + 5))
             for _ in 0..<1000 where row.engine.hasPendingWork { await Task.yield() }
-            let expected = text == "Agent Flow three times" ? 3 : ["Open Agent Flow", "Show chat Agent Flow", "Agent"].contains(text) ? 0 : 1
+            let expected = text.hasPrefix("Start ") ? 1 : 0
             XCTAssertEqual(starts, expected, text)
-            XCTAssertEqual(probes, expected, text)
-            XCTAssertEqual(captureStarts, expected == 0 ? 0 : 1, "Repeated Start never toggles or replaces capture: " + text)
-            if expected > 0 {
+            XCTAssertEqual(stops, stop ? 1 : 0, text)
+            XCTAssertEqual(probes, text == "Start Agent Flow three times" ? 3 : expected + (stop ? 1 : 0), text)
+            XCTAssertEqual(captureStarts, expected, "Repeated Start never toggles or replaces capture: " + text)
+            if expected > 0 || stop {
                 XCTAssertEqual(row.boundary.lifecycle.filter { $0.event == "start" }.count, 1, "One cue/start for the occurrence, including repeats")
                 XCTAssertTrue(sinks.isEmpty)
                 XCTAssertTrue(row.model.commandFixtureFrame(text, timings: times,
                     capturedAt: now + 0.05, inputAudioTime: times.last!.end, liveDeadline: now + 5))
                 for _ in 0..<200 where row.engine.hasPendingWork { await Task.yield() }
                 XCTAssertEqual(starts, expected, "Same recorded occurrence cannot dispatch twice")
+                XCTAssertEqual(stops, stop ? 1 : 0, "Never send Stop twice")
             }
             _ = await row.model.commandFixtureTeardown()
             XCTAssertTrue(row.ledger.denied.isEmpty)
@@ -4536,7 +4545,7 @@ extension CommandRegressionIntegrationTests {
             client = AgentFlowRecording(access: access, observeNative: false)
             let row = try makeRow("agent-flow-failure-" + UUID().uuidString, profile: profile,
                 execution: .agentFlowOwner(client: client)) { _, _, _ in XCTFail("Real owner cannot use the generic sink") }
-            let now = Diagnostics.now, text = "Agent Flow", times = Self.spans(text)
+            let now = Diagnostics.now, text = "Start Agent Flow", times = Self.spans(text)
             XCTAssertTrue(row.model.commandFixtureFrame(text, reset: true, timings: times,
                 capturedAt: now, inputAudioTime: times.last!.end, liveDeadline: now + 5))
             for _ in 0..<1000 where row.engine.hasPendingWork { await Task.yield() }

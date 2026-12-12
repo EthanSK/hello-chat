@@ -204,7 +204,15 @@ import SwiftUI
         for _ in 0..<30 { try await Task.sleep(nanoseconds: 10_000_000); view.layoutSubtreeIfNeeded(); if model.homeRevealRequest == nil { break } }
         XCTAssertNil(model.homeRevealRequest)
         XCTAssertLessThan(scroll.contentView.bounds.minY, before)
-        XCTAssertLessThanOrEqual(scroll.contentView.bounds.minY, 50, "Live transcription is at the top")
+        // A missing or edited startup skill adds a section before Live transcription.
+        // Check the anchored region again after visiting both lower destinations.
+        let transcriptY = scroll.contentView.bounds.minY
+        if StartupSpeechSkillInstaller.bundledState() == .available {
+            XCTAssertLessThanOrEqual(transcriptY, 50, "Installed skill leaves Live transcription at the top")
+        } else {
+            XCTAssertGreaterThan(transcriptY, 50, "Reveal scrolls past the startup section")
+            XCTAssertLessThan(transcriptY, 300, "Only the startup section precedes Live transcription")
+        }
         // Exercise the real Home anchors from the same retained request used by Settings.
         // No physical window is shown and no model or command is selected. — GPT-6.1 Sol
         var targetPositions: [CGFloat] = []
@@ -217,12 +225,13 @@ import SwiftUI
             }
             XCTAssertNil(model.homeRevealRequest)
             XCTAssertLessThan(scroll.contentView.bounds.minY, before - 100, "Settings must reveal \(section), not retain the bottom position")
-            XCTAssertGreaterThan(scroll.contentView.bounds.minY, 50, "The requested lower section must not silently use Live transcription")
+            XCTAssertGreaterThan(scroll.contentView.bounds.minY, transcriptY + 50, "The requested lower section must not silently use Live transcription")
             targetPositions.append(scroll.contentView.bounds.minY)
         }
         XCTAssertGreaterThan(targetPositions[1], targetPositions[0], "Commands and Speech model are distinct destinations")
         XCTAssertTrue(model.revealLiveTranscription())
         for _ in 0..<30 { try await Task.sleep(nanoseconds: 10_000_000); view.layoutSubtreeIfNeeded(); if model.homeRevealRequest == nil { break } }
+        XCTAssertEqual(scroll.contentView.bounds.minY, transcriptY, accuracy: 3, "Return to the same transcription anchor")
         if let directory = ProcessInfo.processInfo.environment["HCHAT_COMMAND_SETTINGS_CAPTURE_DIR"] {
             let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
             view.cacheDisplay(in: view.bounds, to: bitmap)

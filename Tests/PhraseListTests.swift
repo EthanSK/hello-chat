@@ -109,8 +109,21 @@ private final class RecordingPhraseDefaults: UserDefaults {
         let afterCustomization = PhraseList.decode(savedDefaults.object(forKey: PhraseList.defaultsKey))
         check([PhraseSlot.wakePhrase, .sleepPhrase, .switchAppPhrase, .mutePhrase, .silentPhrase, .silencePhrase, .unsilencePhrase].allSatisfy { afterCustomization[$0] == nil }, "Custom primary phrases don't silently gain the new defaults")
         check(savedDefaults.string(forKey: "wakePhrase") == "Listen Lantern" && savedDefaults.string(forKey: "switchAppPhrase") == "Jump to", "Custom main text is untouched")
+        do {
+            let name = "HelloChat.FlowUpgrade." + UUID().uuidString
+            let saved = UserDefaults(suiteName: name)!
+            defer { saved.removePersistentDomain(forName: name) }
+            saved.set("Agent Flow", forKey: "agentFlowPhrase")
+            saved.set(["agentFlowPhrase":["Agentflow","Record note"],"unrelated":["Agent Flow"]], forKey: PhraseList.defaultsKey)
+            saved.set(["agentFlowPhrase":["Asian flow","Record dictation"],"unrelated":["Agent Flow"]], forKey:"phraseDictionaries")
+            PhraseList.upgradeAgentFlow(in: saved)
+            PhraseList.upgradeAgentFlow(in: saved)
+            check(PhraseSlot.agentFlowPhrase.savedValue(in:saved) == "Start Agent Flow", "Bare Agent Flow becomes explicit Start")
+            check(PhraseList.decode(saved.object(forKey: PhraseList.defaultsKey))[.agentFlowPhrase] == ["Record note"], "Keep independent aliases")
+            check(saved.dictionary(forKey:"phraseDictionaries") as? [String:[String]] == ["agentFlowPhrase":["Record dictation"],"unrelated":["Agent Flow"]], "Keep unrelated spellings")
+        }
         let groups = PhraseSlot.settingsGroups(PhraseSlot.desktopSlots)
-        check(groups == [[.outputVolumePhrase], [.switchAppPhrase, .openAppPhrase], [.switchInputPhrase], [.zoomInPhrase], [.zoomOutPhrase], [.setZoomPhrase], [.showVoicePhrase], [.backPhrase], [.forwardPhrase], [.setSpeedPhrase], [.showTranscriptionPhrase], [.codexWidthHalfPhrase, .codexWidePhrase], [.showChatPhrase], [.agentFlowPhrase]], "App and Width keep their shared panels; Switch input, Show chat and Agent Flow have their own")
+        check(groups == [[.outputVolumePhrase], [.switchAppPhrase, .openAppPhrase], [.switchInputPhrase], [.zoomInPhrase], [.zoomOutPhrase], [.setZoomPhrase], [.showVoicePhrase], [.backPhrase], [.forwardPhrase], [.setSpeedPhrase], [.showTranscriptionPhrase], [.codexWidthHalfPhrase, .codexWidePhrase], [.showChatPhrase], [.agentFlowPhrase], [.stopAgentFlowPhrase]], "App and Width keep their shared panels; Switch input, Show chat and Agent Flow have their own")
         let settingsGroups = PhraseSlot.settingsGroups(PhraseSlot.allCases)
         check(Set(settingsGroups.flatMap { $0 }) == Set(PhraseSlot.allCases)
               && settingsGroups.flatMap { $0 }.count == PhraseSlot.allCases.count,
