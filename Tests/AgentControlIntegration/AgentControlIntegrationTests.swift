@@ -209,7 +209,7 @@ final class AgentControlIntegrationTests: XCTestCase {
         let disabled = try await perform("settings.commandTimingEnabled", ["value": false, "revision": next])
         XCTAssertEqual(disabled.state, .confirmed)
         XCTAssertFalse(model.commandTimingEnabled)
-        XCTAssertEqual(model.commandTiming.mode(for: key), .literal, "The Home choice does not overwrite per-command overrides")
+        XCTAssertEqual(model.commandTiming.mode(for: key), .literal, "The app setting does not overwrite per-command overrides")
         let reloaded = GateModel(enableSpotifyControl: false)
         XCTAssertFalse(reloaded.commandTimingEnabled)
         XCTAssertEqual(reloaded.commandTiming.mode(for: key), .literal)

@@ -26,7 +26,7 @@ import XCTest
         return (try XCTUnwrap(result["revision"] as? String), try XCTUnwrap(result["settings"] as? [String: Any]))
     }
 
-    func testPluralsHomeAndExplicitOverrides() async throws {
+    func testPluralsAppSettingAndExplicitOverrides() async throws {
         try requireIsolatedHome()
         let defaults = UserDefaults.standard
         let saved = [CommandPlurals.preferenceKey, CommandPlurals.defaultKey, CommandPlurals.enabledKey].map { ($0, defaults.object(forKey: $0)) }

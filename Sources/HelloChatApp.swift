@@ -903,17 +903,6 @@ struct MainView: View {
                     }.disabled(model.busy && !preparing && !model.enabled)
                         .accessibilityIdentifier("listeningToggle")
                         .help("Listen for the phrases below with the command microphone.")
-                    Toggle(isOn: $model.commandTimingEnabled) {
-                        HStack(spacing: 6) {
-                            Text(CommandTimingCopy.title)
-                            CommandInfoButton(title: CommandTimingCopy.title, detail: CommandTimingCopy.detail)
-                        }
-                    }
-                    .accessibilityIdentifier("commandTimingEnabled")
-                    .help(CommandTimingCopy.title)
-                    Toggle("Plurals", isOn: $model.commandPluralsEnabled)
-                        .accessibilityIdentifier("commandPluralsEnabled")
-                        .help(CommandPluralsToggle.help)
                     // Preserve Ethan's removal of redundant always-visible status/instruction rows.
                     // Explain only preparation, dock waiting or interrupted capture on Home.
                     if preparing || model.status.hasPrefix("Waiting") || model.status == "Needs attention"
@@ -1327,10 +1316,10 @@ struct SpeakerOutputEditor: View {
                 Text("Say a phrase, then a speaker name, such as “Switch audio to Kitchen”.")
                     .foregroundStyle(.secondary)
                 CommandEnabledToggle(command: .speakerOutput, isOn: $enabledDraft)
-                CommandTimingPicker(mode: $timingDraft, homeEnabled: timingEnabled, isValid: timingValid)
+                CommandTimingPicker(mode: $timingDraft, appEnabled: timingEnabled, isValid: timingValid)
                 CommandRejectionWordsEditor(entry: $rejectionDraft, isValid: rejectionLoadValid, validation: { rejectionValid = $0 })
                 RepeatCountToggle(command: RepeatCountToggle.speakerOutput, example: "Switch audio to Kitchen", draft: $repeatDraft)
-                CommandPluralsToggle(command: .speakerOutput, choice: $pluralsDraft, homeEnabled: pluralsEnabled,
+                CommandPluralsToggle(command: .speakerOutput, choice: $pluralsDraft, appEnabled: pluralsEnabled,
                                      example: alternateSpellings ? validation.pluralExample : nil, hasAlternateSpellings: alternateSpellings)
                 if !alternateSpellings { AlternateSpellingsOffNote() }
                 if !loadingDevices && devices.isEmpty {
@@ -1899,7 +1888,7 @@ struct CommandPhrasesView: View {
                     set: { model.setCommandEnabled($0, command: command) }))
                 CommandTimingPicker(mode: Binding(
                     get: { model.commandTiming.mode(for: command.id) },
-                    set: { model.setCommandTimingMode($0, key: command.id) }), homeEnabled: model.commandTimingEnabled,
+                    set: { model.setCommandTimingMode($0, key: command.id) }), appEnabled: model.commandTimingEnabled,
                     isValid: model.commandTiming.loadValid)
                 CommandRejectionWordsEditor(entry: Binding(
                     get: { model.commandRejectionWords.entry(for: command.id) },
@@ -1939,7 +1928,7 @@ struct CommandPhrasesView: View {
             if let first = slots.first, let command = HomeCommand.containing(first), CommandPlurals.applies(to: command) {
                 CommandPluralsToggle(command: command, choice: Binding(
                     get: { model.commandPlurals.choice(for: command) },
-                    set: { model.setCommandPlurals($0, command: command) }), homeEnabled: model.commandPluralsEnabled, example: pluralExample(command), hasAlternateSpellings: model.similarPhrases)
+                    set: { model.setCommandPlurals($0, command: command) }), appEnabled: model.commandPluralsEnabled, example: pluralExample(command), hasAlternateSpellings: model.similarPhrases)
             }
             if slots.contains(.spotifyVolumePhrase) {
                 GroupBox("Spotify volume during Voice") { SpotifyVolumeSettings(model: model).padding(4) }
@@ -2588,6 +2577,18 @@ struct SettingsView: View {
             // Home owns phrases, spellings, the microphone and each command's sound. Settings keeps
             // only app-wide choices, with one way back to Home.
             Section("Recognition") {
+                // Ethan rarely changes Sentence timing or Plurals. Keep both app settings off Home.
+                Toggle(isOn: $model.commandTimingEnabled) {
+                    HStack(spacing: 6) {
+                        Text(CommandTimingCopy.title)
+                        CommandInfoButton(title: CommandTimingCopy.title, detail: CommandTimingCopy.detail)
+                    }
+                }
+                .accessibilityIdentifier("commandTimingEnabled")
+                .help(CommandTimingCopy.title)
+                Toggle("Plurals", isOn: $model.commandPluralsEnabled)
+                    .accessibilityIdentifier("commandPluralsEnabled")
+                    .help(CommandPluralsToggle.help)
                 Toggle("Recognize alternate spellings", isOn: $model.similarPhrases)
                     .accessibilityIdentifier("similarPhrases")
                     .help("Also match each phrase’s alternate spellings. Off: phrases must match exactly.")

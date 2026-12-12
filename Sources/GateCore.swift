@@ -541,7 +541,7 @@ struct CommandAvailability: Equatable {
 
 // Ethan, 4 December 2026: “anything should allow the plural … check box on by default … in the
 // settings of each phrase”. Plurals are on for every command except Start and End Voice Phrase.
-// Ethan, 12 December: one Home default and explicit per-command choices.
+// Ethan, 12 December: one app default and explicit per-command choices.
 // Keep old opt-outs without freezing inherited values. Command availability
 // stays independent of these derived forms. — GPT-6.3 Astra
 struct CommandPlurals: Equatable {

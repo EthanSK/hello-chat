@@ -256,7 +256,7 @@ struct CustomCommandEditor: View {
                 }
                 scriptSection
                 if saveTiming != nil {
-                    Section { CommandTimingPicker(mode: $timingDraft, homeEnabled: timingEnabled, isValid: timingValid) }
+                    Section { CommandTimingPicker(mode: $timingDraft, appEnabled: timingEnabled, isValid: timingValid) }
                 }
                 if saveRejection != nil {
                     Section { CommandRejectionWordsEditor(entry: $rejectionDraft, isValid: rejectionLoadValid, validation: { rejectionValid = $0 }) }

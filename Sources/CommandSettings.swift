@@ -47,12 +47,12 @@ struct CommandSettingsHost: ViewModifier {
 // one settings owner; this view does not keep a second preference. — GPT-6.1 Sol
 struct CommandTimingPicker: View {
     @Binding var mode: CommandTimingSettings.Mode
-    let homeEnabled: Bool
+    let appEnabled: Bool
     var isValid = true
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Picker(selection: $mode) {
-                Text("Use Home setting (\(homeEnabled ? "On" : "Off"))").tag(CommandTimingSettings.Mode.inherited)
+                Text("Use app setting (\(appEnabled ? "On" : "Off"))").tag(CommandTimingSettings.Mode.inherited)
                 Text("On").tag(CommandTimingSettings.Mode.timed)
                 Text("Off").tag(CommandTimingSettings.Mode.literal)
             } label: {
@@ -194,7 +194,7 @@ enum CommandTimingCopy {
     static let loadFailure = "Command timing settings couldn’t be read. Saved choices have been kept."
     static var detail: String {
         let gap = CommandEnding.threshold.formatted(.number.precision(.fractionLength(1)))
-        return "Pause for \(gap) seconds after a command and its volume, duration or name. You can start a command mid-sentence. If you keep talking before the pause ends, H Chat skips it.\n\nComplete commands spoken together need no pause. Neither do commands spoken while Agent Flow Bridge confirms a video is playing. If playback is unknown, the pause still applies. Each command’s gear can follow Home or choose On or Off."
+        return "Pause for \(gap) seconds after a command and its volume, duration or name. You can start a command mid-sentence. If you keep talking before the pause ends, H Chat skips it.\n\nComplete commands spoken together need no pause. Neither do commands spoken while Agent Flow Bridge confirms a video is playing. If playback is unknown, the pause still applies. Each command’s gear can follow the app setting or choose On or Off."
     }
 }
 
@@ -224,10 +224,10 @@ struct CommandPluralsToggle: View {
     let command: HomeCommand
     static let help = "Also listen for plurals, including single words such as “Unmutes”. Each command’s gear can override this setting. App names stay as saved."
     @Binding var choice: Bool?
-    let homeEnabled: Bool
+    let appEnabled: Bool
     let example: String?
     var hasAlternateSpellings = true
-    private var isOn: Bool { choice ?? homeEnabled }
+    private var isOn: Bool { choice ?? appEnabled }
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -236,11 +236,11 @@ struct CommandPluralsToggle: View {
                     .help(Self.help)
                     .accessibilityIdentifier(command.id + "Plurals")
                 if choice == nil {
-                    Text("Follows Home").font(.caption).foregroundStyle(.secondary)
+                    Text("Follows app setting").font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Button("Use Home setting") { choice = nil }
+                    Button("Use app setting") { choice = nil }
                         .controlSize(.small)
-                        .help("Use the Plurals setting on Home for this command.")
+                        .help("Use the app’s Plurals setting for this command.")
                         .accessibilityIdentifier(command.id + "InheritPlurals")
                 }
             }
