@@ -60,6 +60,7 @@ struct HomeExtensions: View {
             DisclosureGroup(isExpanded: $expanded) {
                 if expanded {
                     MicLightRow(light: model.micLight, model: model)
+                    MusicLightingRow(bridge: model.lumaBeat)
                     IntegrationRows(model: model)
                     ReplyExtensionRow(settings: model.notificationReplies.settings, open: settings)
                 }
@@ -216,5 +217,56 @@ struct MicLightRow: View {
                 }
             }
         }.padding(.vertical, 6)
+    }
+}
+
+// Music and reply lighting remain settings of the separate LumaBeat app.
+private struct MusicLightingRow: View {
+    @ObservedObject var bridge: LumaBeatBridge
+    @State private var open = false
+    private func setting(_ key: String, value: Bool) -> Binding<Bool> {
+        Binding(get: { value }, set: { wanted in
+            Task { await bridge.send("set", arguments: [key:wanted]) }
+        })
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                ExtensionLabel(symbol: "music.note.house", title: "LumaBeat", detail: "Music lights · " + bridge.detail)
+                Toggle("Music lights", isOn: setting("music", value: bridge.report?.music == true))
+                    .toggleStyle(.switch).labelsHidden()
+                    .disabled(bridge.busy || (!bridge.canEnable && bridge.report?.music != true))
+                    .help("Let LumaBeat match Hue lights to Spotify. H Chat doesn’t play or record the music.")
+                    .accessibilityIdentifier("musicLights")
+                CommandSettingsButton(title: "LumaBeat") {
+                    open.toggle()
+                    if open { Task { await bridge.send("status") } }
+                }
+            }
+            if open {
+                Text("Open LumaBeat and connect your Hue Bridge there. Turn off Mic Light before starting a separate light effect.")
+                    .fixedSize(horizontal: false, vertical: true)
+                Toggle("Use a different colour for Voice replies", isOn: setting("replies", value: bridge.report?.replies == true))
+                    .disabled(bridge.busy || (!bridge.canEnable && bridge.report?.replies != true))
+                    .help("LumaBeat checks for Codex audio during a confirmed Voice call.")
+                Button("Check LumaBeat") { Task { await bridge.send("status") } }
+                    .disabled(bridge.busy)
+                    .help("Check whether LumaBeat is open and ready to control the lights.")
+            }
+        }
+        .padding(.vertical, 5)
+        .task {
+            if Bundle.main.bundleIdentifier == "com.ethansk.HeyChat" { await bridge.send("status") }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { note in
+            if (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == LumaBeatBridge.identifier {
+                bridge.disconnected()
+            }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { note in
+            if (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == LumaBeatBridge.identifier {
+                Task { await bridge.send("status") }
+            }
+        }
     }
 }

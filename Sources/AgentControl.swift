@@ -95,6 +95,43 @@ import Foundation
             let bound = try HControlCall(request)
             return .init(.confirmed, model.voiceStartup(for: bound.call, claim: true))
         }
+        for verb in ["status","rooms","stop"] {
+            add("lumaBeat." + verb, verb == "stop" ? "action" : "read") { [model] request in
+                await model.lumaBeat.send(verb, before: request.expires)
+            }
+        }
+        operations["lumaBeat.set"] = Operation(kind: "action", fields: [:], optionalFields: [
+            "music": .bool, "replies": .bool, "mic": .bool, "room": .text, "leadMs": .integer(0...400)
+        ]) { [model] request in
+            await model.lumaBeat.send("set", arguments: request.arguments, before: request.expires)
+        }
+        add("micLight.status") { [model] _ in
+            .init(.confirmed, model.micLight.summary)
+        }
+        add("micLight.rooms") { [model] _ in
+            let light = model.micLight
+            guard !light.busy else { return .init(.conflict, message: "Mic Light is still changing.") }
+            guard await light.refresh() else { return .init(.unavailable, light.summary, message: light.status) }
+            var result = light.summary
+            result["rooms"] = try HControlField.json(light.rooms)
+            return .init(.confirmed, result)
+        }
+        add("micLight.set", "action", ["room": .text]) { [model] request in
+            let light = model.micLight
+            let target: MicLightAction.Target
+            switch request.string("room") {
+            case "off": target = .off
+            case "all": target = .all
+            case let id:
+                guard let room = UUID(uuidString: id) else { throw HControlFailure.invalid("Use a room ID, all or off.") }
+                target = .room(room)
+            }
+            guard !light.busy else { return .init(.conflict, message: "Mic Light is still changing.") }
+            if target == .off && !light.enabled { return .init(.confirmed, light.summary) }
+            guard light.installed else { return .init(.unavailable, light.summary, message: light.status) }
+            let ok = await light.apply(target, before: request.expires)
+            return .init(ok ? .confirmed : .unknown, light.summary, message: light.status)
+        }
         add("agentFlow.status") { [model] request in
             await model.agentFlowStatus(before: request.expires)
         }

@@ -723,7 +723,13 @@ extension AgentControlIntegrationTests {
         let catalog = try await read([:], "capabilities")
         let operations = try XCTUnwrap(catalog["operations"] as? [String: Object])
         XCTAssertEqual(operations["commands.list"]?["kind"] as? String, "read")
-        XCTAssertEqual(operations.count, 132)
+        XCTAssertEqual(operations.count, 139)
+        for operation in ["lumaBeat.status","lumaBeat.rooms","micLight.status","micLight.rooms"] {
+            XCTAssertEqual(operations[operation]?["kind"] as? String, "read")
+        }
+        for operation in ["lumaBeat.set","lumaBeat.stop","micLight.set"] {
+            XCTAssertEqual(operations[operation]?["kind"] as? String, "action")
+        }
         XCTAssertEqual(operations["settings.darkTheme"]?["kind"] as? String, "settings")
         XCTAssertNil(operations["shortcut.callDot"])
         XCTAssertNil(operations["shortcut.hangUpDot"])

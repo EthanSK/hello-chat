@@ -275,11 +275,17 @@ struct MicLightHelper {
         await apply(selected)
     }
 
-    func refresh() async {
-        guard !busy else { return }
+    var summary: [String:Any] {
+        var result: [String:Any] = ["installed":installed, "active":enabled, "busy":busy, "status":status]
+        if case .room(let id) = selected { result["room"] = id.uuidString.lowercased() }
+        else { result["room"] = "all" }
+        return result
+    }
+    @discardableResult func refresh() async -> Bool {
+        guard !busy else { return false }
         helper = .installed()
         installed = helper != nil
-        guard let helper else { status = "Set up Philips Hue"; return }
+        guard let helper else { status = "Set up Philips Hue"; return false }
         busy = true
         defer { busy = false }
         do {
@@ -287,11 +293,13 @@ struct MicLightHelper {
             if let current = try helper.session(), current != active { observe(current) }
             if rooms != updated { rooms = updated; onCommandsChanged?() }
             status = enabled ? "On · " + label(selected) : "Off"
+            return true
         } catch MicLightHelper.Failure.missing {
             status = "Connect your Hue Bridge"
         } catch {
             status = "Can’t read Hue rooms. Check the bridge and connection."
         }
+        return false
     }
 
     func label(_ value: MicLightAction.Target) -> String {
@@ -345,7 +353,7 @@ struct MicLightHelper {
         watcher.resume()
         onCommandsChanged?()
     }
-    @discardableResult func apply(_ target: MicLightAction.Target) async -> Bool {
+    @discardableResult func apply(_ target: MicLightAction.Target, before deadline: Double = .infinity) async -> Bool {
         guard !busy, let helper, let meter else { return false }
         busy = true
         defer { busy = false }
@@ -359,6 +367,10 @@ struct MicLightHelper {
                 guard active == original, try helper.session() == original else { throw MicLightHelper.Failure.changed }
                 if rooms != current { rooms = current; onCommandsChanged?() }
                 guard canUse(target) else { status = "No available light in this room."; return false }
+            }
+            guard !Task.isCancelled, Date().timeIntervalSince1970 < deadline else {
+                status = "The request expired before changing the lights."
+                return false
             }
             if let previous = original {
                 status = "Restoring the lights…"

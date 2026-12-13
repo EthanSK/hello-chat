@@ -1624,6 +1624,7 @@ extension GateModel {
     @Published private(set) var microphone: MicrophoneState? = .muted
     let meter = AudioMeter()
     let micLight = MicLight()
+    let lumaBeat = LumaBeatBridge()
     private var lightDetector = StandaloneWake()
     private var lightActions: [MicLightAction] = []
     private var lightPatterns: [PhrasePattern] = []
@@ -6979,6 +6980,7 @@ extension GateModel {
     private func observeReceiptCall(_ presence: VoiceCallPresence, call: String?) {
         observedVoicePresence = presence
         receiptSession = presence == .active ? call?.lowercased() : nil
+        lumaBeat.observe(call: receiptSession)
         // F2 (GPT-6.2 Astra review r3): the call scope below deliberately keeps permits through an
         // UNKNOWN read. A joined raw speaker key was admitted only for its verified active call, so
         // anything other than that same active call revokes its exact permit, even mid-preparation.

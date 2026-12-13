@@ -1,6 +1,6 @@
 ---
 name: hello-chat-voice-startup
-description: Recover opening words and finish the requested settings for a new H Chat Voice thread when a new actual local Codex Voice call starts, including a new call in its remembered Voice chat, after normal chat pinning. Do not use for text chats, dictation, maintenance, subagents, or an already-running Voice call.
+description: Recover opening words and finish the requested settings for a new H Chat Voice thread when a new actual local Codex Voice call starts, including a new call in its remembered Voice chat, after normal chat pinning. Also points to H Chat controls for explicit Mic Light or LumaBeat requests. Do not run startup steps for text chats, dictation, maintenance, subagents or an already-running call.
 ---
 
 # H Chat startup speech
@@ -12,6 +12,10 @@ H Chat owns this skill and installs it from its bundled `VoiceStartup.md`. Keep 
 ## Skill usage announcement
 
 Follow the host's skill-use announcement rules.
+
+## Mic Light and LumaBeat
+
+For an explicit request about these lights, use the installed H Chat MCP guide and capabilities. Start with `micLight.status` or `lumaBeat.status` as applicable. They are separate controllers. Follow the guide for room discovery, setting changes and restoration. Never switch lights as part of Voice startup. For a lighting request outside startup, stop here.
 
 ## New Voice startup
 

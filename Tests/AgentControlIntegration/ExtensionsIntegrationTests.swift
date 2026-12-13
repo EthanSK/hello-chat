@@ -116,6 +116,65 @@ import XCTest
         await model.notificationReplies.shutdown()
     }
 
+    func testLumaBeatAbsentAndRefusedCommandsNeverActivateLights() async throws {
+        var calls = 0
+        let client = LumaBeatBridge { _,_ in calls += 1; throw LumaBeatBridge.Failure.unavailable }
+        let expired = await client.send("set", arguments: ["music":true], before: 0)
+        XCTAssertEqual(expired.state,.invalid)
+        let malformed = await client.send("set", arguments: ["room":"all the lights"])
+        XCTAssertEqual(malformed.state,.invalid)
+        let empty = await client.send("set")
+        XCTAssertEqual(empty.state,.invalid)
+        XCTAssertEqual(calls,0)
+        let missing = await client.send("status")
+        XCTAssertEqual(missing.state,.unavailable)
+        XCTAssertFalse(client.canEnable)
+        client.observe(call:"call")
+        await Task.yield()
+        XCTAssertEqual(calls,1)
+    }
+
+    func testLumaBeatMusicSwitchAndCallTransitionsAreIndependent() async throws {
+        var issued = [[String:Any]]()
+        var response: [String:Any] = ["ok":true,"version":1,"room":"all","status":"Waiting for music","mic":false,
+            "music":true,"replies":true,"active":false,"callActive":false,"musicActive":false,"source":"idle",
+            "speaking":false,"leadMs":120,"available":true]
+        let client = LumaBeatBridge { bytes,_ in
+            issued.append(try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String:Any]))
+            return try JSONSerialization.data(withJSONObject: response)
+        }
+        client.observe(call:"never exported")
+        let music = await client.send("set", arguments: ["music":true])
+        XCTAssertEqual(music.state,.confirmed)
+        XCTAssertEqual(issued.first?["music"] as? Bool,true)
+        XCTAssertNil(issued.first?["mic"])
+        XCTAssertNil(issued.first?["replies"])
+        for _ in 0..<8 { await Task.yield() }
+        client.observe(call:"never exported")
+        client.observe(call:nil)
+        for _ in 0..<8 { await Task.yield() }
+        XCTAssertEqual(issued.compactMap { $0["active"] as? Bool },[true,false])
+        XCTAssertTrue(issued.dropFirst().allSatisfy { Set($0.keys) == ["op","active"] })
+        response["available"] = false
+        let busy = await client.send("status")
+        XCTAssertEqual(busy.state,.confirmed)
+        XCTAssertFalse(client.canEnable)
+        response["speaking"] = true
+        let unproved = await client.send("status")
+        XCTAssertEqual(unproved.state,.unknown)
+        response["speaking"] = false
+        let disagreement = await client.send("set", arguments:["music":false])
+        XCTAssertEqual(disagreement.state,.unknown)
+        XCTAssertNil(client.report)
+        let missingRooms = await client.send("rooms")
+        XCTAssertEqual(missingRooms.state,.unknown)
+        response["rooms"] = [["id":UUID().uuidString,"name":"My room","available":true,"protected":false]]
+        let rooms = await client.send("rooms")
+        XCTAssertEqual(rooms.state,.confirmed)
+        client.disconnected()
+        XCTAssertFalse(client.canEnable)
+    }
+
     func testLightAndDarkRoomSettingsFitSmallHome() async throws {
         let model = try fixture()
         let active = model.micLight

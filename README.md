@@ -226,6 +226,10 @@ While it’s on, say **Set mic light** followed by a room name, **Set mic light 
 
 Only a numeric sound level goes to the bundled controller on this Mac. It sends light settings to the local bridge. The light shows that the mic picked up sound. It can’t show whether a phrase was recognised or someone heard you.
 
+### LumaBeat
+
+LumaBeat is an optional standalone app. Open it and set up its Hue connection there. In H Chat’s Extensions, use the LumaBeat switch for music lighting or open its settings to check availability and select a separate colour for replies. LumaBeat owns its audio and lighting. H Chat can tell it that a Voice call started or ended without sharing a conversation ID or audio. LumaBeat must independently confirm the call and isolate Codex audio. Mic Light and LumaBeat cannot write to the same lighting session at once.
+
 ## Custom commands
 
 A custom command is a phrase you say that runs a script. Add and edit them under **Custom Commands** on Home: **Add**, or the gear beside a command. Its editor lists the main phrase first, then any other phrases for the same command, then the script.
