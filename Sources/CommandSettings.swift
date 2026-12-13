@@ -294,7 +294,7 @@ struct SpeakerOutputCommandRow: View {
 struct DisabledCommandsSection: View {
     @ObservedObject var model: GateModel
     var body: some View {
-        Section("Disabled Commands") {
+        Section("Disabled Commands", symbol: "pause.circle.fill") {
             if model.disabledCommands.isEmpty {
                 Text("None. Turn a command off from its gear on Home.").foregroundStyle(.secondary)
                     .accessibilityIdentifier("disabledCommandsEmpty")

@@ -47,7 +47,7 @@ struct MicrophonePriorityList<LastRow: View>: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .hchatForm()
     }
     private func priorityRow(_ entry: MicrophonePriority.Entry, index: Int, count: Int) -> some View {
         let connected = devices.first { $0.uid == entry.uid }

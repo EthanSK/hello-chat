@@ -237,7 +237,7 @@ struct SwitchInputFallbackEditor: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Fallbacks for \(title)").font(.headline).accessibilityAddTraits(.isHeader)
+                    HChatSectionTitle(title: "Fallbacks for \(title)", symbol: "mic.fill")
                     Spacer()
                     Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("switchInputFallbackDone")
@@ -265,6 +265,7 @@ struct SwitchInputFallbackEditor: View {
             }
         }
         .frame(minWidth: 440, idealWidth: 520, maxWidth: 640, minHeight: 300, idealHeight: 420, maxHeight: 640)
+        .hchatSheet()
         .onAppear { inputs.refresh() }
     }
     private func chosenName(_ entry: SwitchInputMicrophone?) -> String {

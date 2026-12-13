@@ -302,7 +302,7 @@ struct VoiceClaritySettingsSection: View {
 
     var body: some View {
         if clarity.isAvailable {
-            Section("Voice Clarity") {
+            Section("Voice Clarity", symbol: "ear") {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Text("Improve Codex Voice clarity")

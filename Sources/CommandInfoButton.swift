@@ -18,9 +18,9 @@ struct CommandInfoButton: View {
             .accessibilityLabel("About " + title)
             .popover(isPresented: $showing) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                    HChatSectionTitle(title: title, symbol: "info.circle.fill")
                     Text(detail).fixedSize(horizontal: false, vertical: true)
-                }.padding().frame(width: 270, alignment: .leading)
+                }.padding().frame(width: 270, alignment: .leading).hchatSheet()
             }
     }
 }

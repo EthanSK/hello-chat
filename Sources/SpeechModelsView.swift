@@ -252,7 +252,7 @@ struct SpeechModelLibrarySection: View {
     }
 
     @ViewBuilder private var heading: some View {
-        let text = Text("Speech Models").id(Self.anchor)
+        let text = HChatSectionTitle(title: "Speech Models", symbol: "waveform.circle.fill").id(Self.anchor)
             .background(GeometryReader { geometry in
                 Color.clear.preference(key: SpeechModelRevealFrames.self,
                                        value: .init(heading: geometry.frame(in: .named(Self.viewportSpace))))
@@ -418,7 +418,7 @@ struct SpeechModelsPreviewApp: App {
                     selection: Self.selection(saved: .nemotron560, pending: .parakeet320, usable: [.nemotron560, .parakeet160, .appleLocal]),
                     error: nil, download: { _ in }, cancel: { _ in }, remove: { _ in }, chooseOnHome: {})
             }
-            .formStyle(.grouped)
+            .hchatForm()
             .frame(minWidth: 480, idealWidth: 560, minHeight: 640)
             .background(InitialWindowPlacement())
         }

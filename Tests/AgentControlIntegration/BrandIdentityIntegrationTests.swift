@@ -1,0 +1,119 @@
+// Paint the real H Chat views in the disposable native profile. No window is
+// ordered in, no live speech source is enabled and no command is dispatched.
+import AppKit
+import SwiftUI
+import XCTest
+@testable import HelloChat
+
+@MainActor final class BrandIdentityIntegrationTests: XCTestCase {
+    func testAccentAndRibbonTextContrast() throws {
+        func luminance(_ color: Color) throws -> Double {
+            let value = try XCTUnwrap(NSColor(color).usingColorSpace(.sRGB))
+            func channel(_ component: CGFloat) -> Double {
+                component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * channel(value.redComponent) + 0.7152 * channel(value.greenComponent)
+                 + 0.0722 * channel(value.blueComponent)
+        }
+        func check(_ ink: Color, _ background: Color, minimum: Double = 4.5) throws {
+            let a = try luminance(ink), b = try luminance(background)
+            XCTAssertGreaterThanOrEqual((max(a, b) + 0.05) / (min(a, b) + 0.05), minimum)
+        }
+        try check(.white, HChatInk.deep)
+        try check(.white, HChatInk.cobalt)
+        try check(HChatInk.accent(.light, .standard), HChatInk.paper)
+        try check(HChatInk.accent(.dark, .standard), HChatInk.night)
+        try check(HChatInk.accent(.light, .increased), HChatInk.paper, minimum: 7)
+        try check(HChatInk.accent(.dark, .increased), HChatInk.night, minimum: 7)
+    }
+
+    func testWindowsSheetsAndReplyInBothAppearances() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let root = env["HCHAT_CONTROL_FIXTURE_HOME"], root == env["CFFIXED_USER_HOME"],
+              FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: root).resolvingSymlinksInPath().path,
+              FileManager.default.fileExists(atPath: root + "/control-fixture-owner")
+        else { throw XCTSkip("Use the isolated control profile.") }
+        _ = NSApplication.shared
+        let model = GateModel(enableSpotifyControl: false, speechModels: SpeechModelLibrary(preview: [.nemotron560: .init(availability: .bundled)]))
+        defer { XCTAssertFalse(model.enabled) }
+        let original = NSApp.appearance
+        defer { NSApp.appearance = original }
+        for dark in [false, true] {
+            NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            let scheme: ColorScheme = dark ? .dark : .light
+            let name = dark ? "dark" : "light"
+            func render<V: View>(_ root: V, _ id: String, _ width: CGFloat, _ height: CGFloat, scroll: Bool = false) async throws {
+                let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: width, height: height),
+                                      styleMask: [.borderless], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                defer { window.close() }
+                window.appearance = NSApp.appearance
+                let view = NSHostingView(rootView: root.environment(\.colorScheme, scheme))
+                window.contentView = view
+                func settle() async throws {
+                    for _ in 0..<7 {
+                        view.layoutSubtreeIfNeeded()
+                        try await Task.sleep(nanoseconds: 12_000_000)
+                    }
+                }
+                func paint(_ suffix: String) throws {
+                    XCTAssertFalse(window.isVisible)
+                    let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                    view.cacheDisplay(in: view.bounds, to: bitmap)
+                    XCTAssertGreaterThanOrEqual(bitmap.pixelsWide, Int(width) - 1)
+                    let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                    XCTAssertGreaterThan(png.count, 1500)
+                    if let folder = env["HCHAT_COMMAND_SETTINGS_CAPTURE_DIR"] {
+                        try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("identity-\(name)-\(id)\(suffix).png"))
+                    }
+                }
+                try await settle()
+                try paint("")
+                guard scroll else { return }
+                func scrollViews(_ node: NSView) -> [NSScrollView] {
+                    (node as? NSScrollView).map { [$0] } ?? node.subviews.flatMap { scrollViews($0) }
+                }
+                if let container = scrollViews(view).max(by: { $0.bounds.height < $1.bounds.height }),
+                   let document = container.documentView, document.bounds.height > container.contentView.bounds.height {
+                    let distance = document.bounds.height - container.contentView.bounds.height
+                    for portion in [0.46, 1.0] {
+                        container.contentView.scroll(to: CGPoint(x: 0, y: distance * portion))
+                        container.reflectScrolledClipView(container.contentView)
+                        try await settle()
+                        try paint(portion == 1 ? "-end" : "-middle")
+                    }
+                }
+            }
+            try await render(MainView(model: model, zoom: InterfaceZoom(), updater: AppUpdater()), "home", 474, 650, scroll: true)
+            try await render(MainView(model: model, zoom: InterfaceZoom(), updater: AppUpdater()), "compact", 380, 480)
+            try await render(SettingsView(model: model, zoom: InterfaceZoom(), updater: AppUpdater()), "settings", 560, 680, scroll: true)
+            try await render(CommandPhrasesView(model: model, slots: [.playVideoPhrase]), "command", 530, 580)
+            try await render(TranscriptionRibbon(playing: true) {
+                HStack {
+                    Button("Legend") { XCTFail("Unexpected action") }
+                    Button { XCTFail("Unexpected action") } label: { Image(systemName: "arrow.clockwise") }
+                }.buttonStyle(.borderless)
+            }.frame(width: 320), "header", 320, 105)
+            try await render(Form {
+                Section {
+                    TranscriptPane(segments: ["Show Voice and then play video"], phrase: "Hello Chat",
+                        endPhrase: "Bye Chat", similar: true, enabled: true, viewportHeight: 240, scale: 1)
+                    LastCommandRow(message: "Play video", detail: nil, openHistory: { XCTFail("Display only") })
+                } header: {
+                    TranscriptionRibbon(playing: true) {
+                        Button("Legend") { XCTFail("Unexpected action") }.buttonStyle(.borderless)
+                    }
+                }
+            }.hchatForm(), "speech", 474, 260)
+            try await render(TranscriptLegend(trials: []), "legend", 360, 260)
+            var message = NotificationReplyCoordinator.Presentation(event: UUID(), phase: .announcing,
+                reason: "", spokenText: "The export is ready for review.", replyText: "", replyAccepted: false)
+            message.canOpenChat = true
+            message.canSayStopSpeaking = true
+            try await render(NotificationReplyHUDContent(presentation: message, referenceHeight: 42,
+                dismiss: { XCTFail("Display only") }, openChat: { XCTFail("Display only") })
+                .padding(12).frame(width: 390).hchatPanel(), "reply", 390, 200)
+        }
+        await model.notificationReplies.shutdown()
+    }
+}

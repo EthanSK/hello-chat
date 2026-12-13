@@ -67,7 +67,7 @@ struct VoiceStartupSkillRow: View {
     var body: some View {
         Group {
             if status != .available {
-                Section("Voice startup skill") {
+                Section("Voice startup skill", symbol: "sparkles") {
                     Text("Passes your opening words to Codex. If H Chat couldn’t apply your model, speed or reasoning, the agent can finish setup when it has the controls.")
                     if status == .conflict {
                         Text("There’s an edited or unrecognised copy in your Codex skills folder. H Chat left it alone.")

@@ -89,7 +89,7 @@ struct NotificationReplySettingsSection: View {
     // Ethan asked for settings gears here, like Home: a title with its info button, the phrase
     // underneath and a gear for each control. The spelling count moved into each gear. — Claude Opus 5.5
     var body: some View {
-        Section("Notification Replies") {
+        Section("Notification Replies", symbol: "bubble.left.and.bubble.right.fill") {
             Toggle(isOn: $settings.enabled) {
                 HStack(spacing: 6) {
                     Text("Enabled")
@@ -177,7 +177,7 @@ struct NotificationReplyControlEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(control.title).font(.headline).accessibilityAddTraits(.isHeader)
+                HChatSectionTitle(title: control.title, symbol: "bubble.left.fill")
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier(control.settingsIdentifier + "Done")
@@ -198,6 +198,7 @@ struct NotificationReplyControlEditor: View {
             Spacer(minLength: 0)
         }
         .padding(20).frame(minWidth: 420, idealWidth: 460, minHeight: 280, idealHeight: 310, alignment: .topLeading)
+        .hchatSheet()
         .sheet(isPresented: $showingDictionary) {
             PhraseDictionaryEditor(slot: nil, phrase: control.phrase, dictionary: $dictionary,
                 builtIn: control.builtIn, similar: similar, validate: validate)
@@ -516,7 +517,7 @@ struct NotificationReplyControlEditor: View {
                 submitTyped: { [weak self] in self?.submitTyped() },
                 claimFocus: { [weak self] in self?.claimFocus(id) },
                 attachEditor: { [weak self] in self?.attach($0, on: id) }, openChat: openChat)
-                .padding(12).frame(width: width, alignment: .topLeading))
+                .padding(12).frame(width: width, alignment: .topLeading).hchatPanel())
             let existing = panels[id]
             let panel = existing ?? Panel(content: view)
             panel.host.rootView = view
@@ -913,7 +914,7 @@ struct NotificationReplyHUDContent: View {
                     if !editing && (presentation.confirmingReply || (presentation.phase == .composing && presentation.confirmingFinish != nil))
                         || [.preparing, .announcing, .releasing].contains(presentation.phase) { ProgressView().controlSize(.small) }
                     else { Image(systemName: symbol) }
-                    Text((isPreview ? "Preview · " : "") + title).font(.system(size: 15, weight: .semibold))
+                    Text((isPreview ? "Preview · " : "") + title).font(.system(size: 15, weight: .semibold, design: .rounded))
                     Spacer(minLength: 0)
                 }.overlay(NotificationReplyDragArea())
                 if let dismiss {
@@ -928,7 +929,7 @@ struct NotificationReplyHUDContent: View {
             // Ethan types into the same draft the panel shows, labelled like the Notification below it.
             // It takes over the live words' place, so nothing shows the draft twice. — Claude Opus 5.5
             if editing {
-                Text("Reply").font(.system(size: 11)).foregroundStyle(.secondary)
+                Text("Reply").font(.system(size: 11, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
                 NotificationReplyEditor(text: presentation.replyText, changed: { typedTextChanged?($0) },
                     submit: { submitTyped?() }, claim: { claimFocus?() }, attach: { attachEditor?($0) })
                     .frame(height: editorHeight)
@@ -969,7 +970,7 @@ struct NotificationReplyHUDContent: View {
             }
             if !presentation.spokenText.isEmpty {
                 Divider()
-                Text("Notification").font(.system(size: 11)).foregroundStyle(.secondary)
+                Text("Notification").font(.system(size: 11, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
                 ScrollView {
                     Text(presentation.spokenText).font(.system(size: 13)).frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true).padding(.trailing, 6)

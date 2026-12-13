@@ -780,7 +780,7 @@ struct TranscriptLegend: View {
                 Text("Trial matches don’t block commands.").font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding(14).frame(width: 360).fixedSize(horizontal: false, vertical: true)
+        .padding(14).frame(width: 360).fixedSize(horizontal: false, vertical: true).hchatSheet()
     }
 }
 
@@ -789,15 +789,25 @@ struct LiveTranscriptionHeader<Controls: View>: View {
     @ObservedObject var bridge: VideoBridge
     @ViewBuilder let controls: () -> Controls
 
+    var body: some View {
+        TranscriptionRibbon(playing: bridge.showsVideoPlaying, controls: controls)
+    }
+}
+
+struct TranscriptionRibbon<Controls: View>: View {
+    let playing: Bool
+    @ViewBuilder let controls: () -> Controls
+
     private var title: some View {
         HStack(spacing: 6) {
-            Text("Live transcription").accessibilityIdentifier("liveTranscriptionTitle")
-            if bridge.showsVideoPlaying {
+            MenuBarIcon(enabled: true).accessibilityHidden(true)
+            Text("Live transcription").font(.system(.headline, design: .rounded)).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("liveTranscriptionTitle")
+            if playing {
                 Label("Video playing", systemImage: "play.fill")
                     .font(.caption.weight(.medium))
                     .labelStyle(.titleAndIcon)
                     .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(.tint.opacity(0.14), in: Capsule())
+                    .background(.black.opacity(0.20), in: Capsule())
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Video playing")
                     .accessibilityIdentifier("videoPlayingBadge")
@@ -818,6 +828,7 @@ struct LiveTranscriptionHeader<Controls: View>: View {
             }
         }
         .textCase(nil)
+        .hchatRibbon()
     }
 }
 
@@ -859,7 +870,7 @@ struct MainView: View {
                         }
                         .buttonStyle(.borderless).accessibilityIdentifier("transcriptLegend")
                         .popover(isPresented: $showingTranscriptLegend) {
-                            TranscriptLegend(trials: model.sentenceTrials.recent)
+                            TranscriptLegend(trials: model.sentenceTrials.recent).foregroundStyle(Color.primary)
                         }
                         // Ethan, 3 December 2026: "the refresh button should reset it and scrol to
                         // bottom". Refresh first returns the transcript to its newest words, a view
@@ -902,7 +913,7 @@ struct MainView: View {
                 Section {
                     Toggle(isOn: Binding(get: { model.listeningToggleOn }, set: { _ in model.toggle() })) {
                         HStack(spacing: 6) {
-                            Text("Listening enabled")
+                            Text("Listening enabled").fontWeight(.medium)
                             CommandInfoButton(title: "Listening enabled", detail: "When on, H Chat listens for the phrases below with the command microphone. Speech is recognized on this Mac.")
                         }
                     }.disabled(model.busy && !preparing && !model.enabled)
@@ -967,14 +978,14 @@ struct MainView: View {
                                       }).id(GateModel.HomeSection.speechModel.rawValue)
                 } header: {
                     HStack {
-                        Text("Settings")
+                        HChatSectionTitle(title: "Settings", symbol: "slider.horizontal.3")
                         Spacer()
                         Button("More…", action: openAppSettings)
                             .buttonStyle(.borderless).help("Open Settings")
                             .accessibilityLabel("More settings").accessibilityIdentifier("moreSettings")
                     }
                 }
-                Section("Commands") {
+                Section("Commands", symbol: "waveform") {
                     // Rows take value snapshots, so live transcript updates don't rebuild every command row.
                     // Same order as HomeCommand.all, which owns the decision: Voice first (Start
                     // Voice Phrase at the top), video, music, then the Mac group from Switch audio. — Claude Opus 5.5
@@ -999,7 +1010,7 @@ struct MainView: View {
                 }.id(GateModel.HomeSection.commands.rawValue)
                 CustomCommandsSection(model: model)
             }
-            .formStyle(.grouped)
+            .hchatForm()
             .font(.system(size: 13 * zoom.scale))
             .controlSize(zoom.scale >= 1.3 ? .large : .regular)
             .coordinateSpace(name: TranscriptPane.coordinateSpace)
@@ -1067,7 +1078,7 @@ struct LastCommandRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Last command").font(.caption).foregroundStyle(.secondary)
+                Text("Last command").font(.system(.caption, design: .rounded, weight: .semibold)).foregroundStyle(.secondary)
                 Text(message ?? "None yet")
                     .foregroundStyle(message == nil ? .secondary : .primary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1124,7 +1135,7 @@ struct PhraseHighlightPreviewApp: App {
                                     phrase: "Start Lantern", endPhrase: "End Lantern", similar: true, enabled: true)
                 }
             }
-            .formStyle(.grouped).textSelection(.enabled)
+            .hchatForm().textSelection(.enabled)
             .frame(minWidth: 380, minHeight: 220)
             .background(InitialWindowPlacement())
         }
@@ -1157,13 +1168,13 @@ private struct MicrophonePriorityPreviewApp: App {
     var body: some Scene {
         Window("Command microphone preview", id: "microphone-preview") {
             Form {
-                Section("Commands") {
+                Section("Commands", symbol: "waveform") {
                     MicrophoneSettings(inputs: preview.inputs, setupURL: MicrophoneSettings.recommendedSetupURL) { editing = true }
                     Button(preview.unplugged ? "Plug in USB microphone" : "Unplug USB microphone") { preview.toggleUSB() }
                         .accessibilityIdentifier("microphonePreviewToggleUSB")
                 }
             }
-            .formStyle(.grouped)
+            .hchatForm()
             .frame(minWidth: 380, minHeight: 220)
             .sheet(isPresented: $editing) { MicrophonePriorityEditor(inputs: preview.inputs) }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in preview.discard() }
@@ -1311,7 +1322,7 @@ struct SpeakerOutputEditor: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text(HomeCommand.speakerOutput.title).font(.headline).accessibilityAddTraits(.isHeader)
+                    HChatSectionTitle(title: HomeCommand.speakerOutput.title, symbol: "speaker.wave.2.fill")
                     Spacer()
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                     Button("Done") { finish() }
@@ -1346,7 +1357,7 @@ struct SpeakerOutputEditor: View {
             // One scroll container. A Form inside a ScrollView clipped the last speaker and
             // showed field titles as a label column.
             Form {
-                Section("Phrases") {
+                Section("Phrases", symbol: "quote.bubble.fill") {
                     SpeakerPhraseRows(text: $draft.prefixes, field: "Phrase", add: "Add phrase") { prefix in
                         let key = PhraseList.key(prefix)
                         if !key.isEmpty {
@@ -1407,9 +1418,10 @@ struct SpeakerOutputEditor: View {
                     }
                 }
             }
-            .formStyle(.grouped)
+            .hchatForm()
         }
         .frame(minWidth: 520, idealWidth: 600, minHeight: 440, idealHeight: 580)
+        .hchatSheet()
         .onAppear { soundDraft = savedSound }
         .onChange(of: draft) { _, settings in
             validation = Self.validate(settings, avoiding: otherPatterns, literalPhrases: literalPhrases)
@@ -1621,7 +1633,9 @@ struct CommandSettingsButton: View {
     let title: String
     let open: () -> Void
     var body: some View {
-        Button(action: open) { Image(systemName: "gearshape").frame(width: 22, height: 22) }
+        Button(action: open) {
+            Image(systemName: "gearshape").foregroundStyle(.tint).frame(width: 22, height: 22)
+        }
             .help("Configure " + title).accessibilityLabel("Configure " + title)
     }
 }
@@ -1882,7 +1896,7 @@ struct CommandPhrasesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(slots.first?.settingsTitle ?? "Phrases").font(.headline).accessibilityAddTraits(.isHeader)
+                HChatSectionTitle(title: slots.first?.settingsTitle ?? "Phrases", symbol: "waveform")
                 Spacer()
                 // Rows save as you type, so Done only closes. Escape does the same.
                 Button("Done") { commitFocused(); dismiss() }.keyboardShortcut(.cancelAction)
@@ -1924,7 +1938,7 @@ struct CommandPhrasesView: View {
                                 CommandSoundPicker(control: FeedbackSounds.Cue.microphoneDetected.rawValue, title: "Microphone command heard",
                                                    defaultCue: .microphoneDetected, preview: model.previewSound)
                             }
-                        }.padding().frame(minWidth: 300)
+                        }.padding().frame(minWidth: 300).hchatSheet()
                     }
             }
             if let first = slots.first {
@@ -1996,6 +2010,7 @@ struct CommandPhrasesView: View {
             }
         }
         .padding(20).frame(minWidth: 440, idealWidth: 570, maxWidth: 640, minHeight: 360, idealHeight: 560, maxHeight: 640)
+        .hchatSheet()
         .sheet(isPresented: $showingAppSpellings) { AppSpellingsView(model: model) }
     }
     private func phraseRows(for slot: PhraseSlot) -> some View {
@@ -2131,7 +2146,7 @@ private struct AppSpellingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("App spellings").font(.headline).accessibilityAddTraits(.isHeader)
+                HChatSectionTitle(title: "App spellings", symbol: "app.dashed")
                 Spacer()
                 Button("Done") { dismiss() }.disabled(editing)
                     .accessibilityIdentifier("appSpellingsClose")
@@ -2158,6 +2173,7 @@ private struct AppSpellingsView: View {
                 }
             }
         }.padding(16).frame(minWidth: 570, idealWidth: 600, minHeight: 440, idealHeight: 480)
+        .hchatSheet()
             .interactiveDismissDisabled(editing)
             .onExitCommand { if editing { editing = false } else { dismiss() } }
             .onReceive(model.$appNameSpellings) { names = $0 }
@@ -2432,7 +2448,7 @@ struct PhraseDictionaryEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Alternate spellings").font(.headline).accessibilityAddTraits(.isHeader)
+                    HChatSectionTitle(title: "Alternate spellings", symbol: "character.book.closed.fill")
                     Text("For “\(phrase)”").font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -2462,6 +2478,7 @@ struct PhraseDictionaryEditor: View {
             }
         }
         .padding(20).frame(minWidth: 520, idealWidth: 540, minHeight: 420, idealHeight: 460).interactiveDismissDisabled()
+        .hchatSheet()
         .onAppear { draft = (dictionary ?? builtIn).joined(separator: "\n") }
         .onChange(of: draft) { error = nil }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText]) { result in
@@ -2534,16 +2551,21 @@ struct SettingsView: View {
     private var settingsForm: some View {
         ScrollViewReader { scroll in
         Form {
-            Section("About") {
+            Section {
                 LabeledContent("Version", value: AppVersion.display).accessibilityIdentifier("appVersion")
                 // Ethan: "after the build number, show a 'Last updated' label followed by the
                 // date and time". The version row above stays byte-identical. — Claude Opus 5.5
                 LabeledContent("Last updated", value: InstalledBuildRecord.atLaunchText)
                     .accessibilityIdentifier("appLastUpdated")
                     .help("When this build was installed on this Mac. Unavailable if H Chat could not confirm the minute it was installed.")
+            } header: {
+                HStack(spacing: 6) {
+                    MenuBarIcon(enabled: true).accessibilityHidden(true)
+                    Text("About").font(.system(.headline, design: .rounded))
+                }.textCase(nil).hchatRibbon()
             }
             VoiceClaritySettingsSection(clarity: model.voiceClarity)
-            Section("Voice chats") {
+            Section("Voice chats", symbol: "phone.fill") {
                 VoiceChatReuseSettingsRows(enabled: $reuseVoiceChat, pinnedOnly: $reuseVoiceChatOnlyIfPinned)
                 Button(settingUltrafast ? "Setting Ultrafast…" : "Set Voice to Ultrafast") { setUltrafast() }
                     .disabled(model.busy || settingUltrafast).accessibilityIdentifier("setVoiceUltrafast")
@@ -2571,7 +2593,7 @@ struct SettingsView: View {
                     set: { model.setCommandRejectionWords($0, key: control.spellingKey) }) },
                 rejectionLoadValid: model.commandRejectionWords.loadValid)
             // Custom commands, including their file and recovery controls, are edited only on Home.
-            Section("Automatic Listening") {
+            Section("Automatic Listening", symbol: "mic.fill") {
                 Toggle("Listen automatically when docked", isOn: $model.automaticListening)
                     .accessibilityIdentifier("automaticListening")
                     .help("Start listening 2 minutes after power and an external display connect.")
@@ -2581,7 +2603,7 @@ struct SettingsView: View {
             }
             // Home owns phrases, spellings, the microphone and each command's sound. Settings keeps
             // only app-wide choices, with one way back to Home.
-            Section("Recognition") {
+            Section("Recognition", symbol: "waveform") {
                 // Ethan rarely changes Sentence timing or Plurals. Keep both app settings off Home.
                 Toggle(isOn: $model.commandTimingEnabled) {
                     HStack(spacing: 6) {
@@ -2610,9 +2632,9 @@ struct SettingsView: View {
                         .help("About Repeat count")
                         .popover(isPresented: $showRepeatHelp) {
                             VStack(alignment: .leading, spacing: 12) {
-                                Text("Repeat count").font(.headline)
+                                HChatSectionTitle(title: "Repeat count", symbol: "repeat")
                                 Text(RepeatCountToggle.guide).textSelection(.enabled)
-                            }.padding().frame(width: 350)
+                            }.padding().frame(width: 350).hchatSheet()
                         }
                 }.accessibilityIdentifier("repeatCountHelp")
                 Button("Edit phrases on Home") { model.revealHome(.commands) }
@@ -2635,14 +2657,14 @@ struct SettingsView: View {
                 remove: { speechModelRemovalError = nil; removingSpeechModel = $0 },
                 chooseOnHome: { model.revealHome(.speechModel) }, headingFocus: $speechModelsFocused)
             DisabledCommandsSection(model: model)
-            Section("Resources") {
+            Section("Resources", symbol: "cpu") {
                 ResourceStatus(workerResources: model.speechWorkerResources)
                 Text(model.computeText)
                 Text(model.computeDetail).foregroundStyle(.secondary)
                 Text("CPU includes audio capture, conversion, decoding and app controls. Neural Engine utilization is not measured.")
                     .foregroundStyle(.secondary)
             }
-            Section("Sounds") {
+            Section("Sounds", symbol: "speaker.wave.2.fill") {
                 Toggle("Sound effects", isOn: $model.soundEffects).accessibilityIdentifier("soundEffects").help("Play the sounds configured for commands. Highlighting alone doesn't mean an action completed.")
                 LabeledContent("Volume") {
                     HStack {
@@ -2654,8 +2676,8 @@ struct SettingsView: View {
                 }.disabled(!model.soundEffects)
                 Text("Choose each command’s sound from its gear on Home.").foregroundStyle(.secondary)
             }
-            Section("Spotify") { SpotifyVolumeSettings(model: model) }
-            Section("Transcript Archive") {
+            Section("Spotify", symbol: "music.note") { SpotifyVolumeSettings(model: model) }
+            Section("Transcript Archive", symbol: "archivebox.fill") {
                 Toggle("Save transcripts", isOn: $model.saveTranscripts).accessibilityIdentifier("saveTranscripts").help("Save what H Chat hears as local JSON files. Audio isn’t saved.")
                 Text("Saves local recognition as JSON with rough phrase timestamps. May include background speech. Audio isn't saved.").foregroundStyle(.secondary)
                 Text(TranscriptArchive.directory.path).textSelection(.enabled).accessibilityIdentifier("transcriptArchivePath")
@@ -2663,7 +2685,7 @@ struct SettingsView: View {
                     .accessibilityIdentifier("transcriptBackupStatus")
                 if let error = model.archiveError { Text(error).foregroundStyle(.red).accessibilityIdentifier("transcriptArchiveError") }
             }
-            Section("Updates") {
+            Section("Updates", symbol: "arrow.down.circle.fill") {
                 if !updater.configured { Text("Updates aren't available in this build.").foregroundStyle(.secondary) }
                 Button("Check for Updates…") { updater.checkForUpdates() }
                     .disabled(!updater.canCheck)
@@ -2676,8 +2698,8 @@ struct SettingsView: View {
                     .disabled(!updater.configured || !updater.automaticChecks)
                     .help("Download new versions in the background.")
             }
-            Section("Diagnostics") { DiagnosticsView() }
-            Section("Appearance") {
+            Section("Diagnostics", symbol: "stethoscope") { DiagnosticsView() }
+            Section("Appearance", symbol: "paintpalette.fill") {
                 WindowDisplaySettings()
                 Toggle("Bring Home forward when a phrase is heard", isOn: $model.bringHomeForward)
                     .accessibilityIdentifier("bringHomeForward")
@@ -2693,7 +2715,7 @@ struct SettingsView: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .hchatForm()
         .font(.system(size: 13 * zoom.scale))
         .controlSize(zoom.scale >= 1.3 ? .large : .regular)
         .frame(minWidth: 440, idealWidth: 560, maxWidth: .infinity,
@@ -2970,7 +2992,7 @@ struct MicrophonePriorityEditor: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                    HChatSectionTitle(title: title, symbol: "mic.fill")
                     Spacer()
                     Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("microphonePriorityDone")
@@ -2993,6 +3015,7 @@ struct MicrophonePriorityEditor: View {
             }
         }
         .frame(minWidth: 440, idealWidth: 520, maxWidth: 640, minHeight: 300, idealHeight: 420, maxHeight: 640)
+        .hchatSheet()
     }
     private var systemDefaultRow: some View {
         let systemName = inputs.devices.first { $0.id == inputs.systemDefault }?.name
@@ -3040,7 +3063,9 @@ struct MenuView: View {
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         // Menu identity uses the same runtime bundle version as Home and Settings. — GPT-6.1 Sol
-        Button("H Chat \(AppVersion.display)", action: showHome)
+        Button(action: showHome) {
+            Label { Text("H Chat \(AppVersion.display)") } icon: { MenuBarIcon(enabled: true).accessibilityHidden(true) }
+        }
             .accessibilityIdentifier("menuAppIdentity")
         Text("Last updated: \(InstalledBuildRecord.atLaunchText)")
             .accessibilityIdentifier("menuLastUpdated")

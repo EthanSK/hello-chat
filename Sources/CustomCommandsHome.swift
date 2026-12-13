@@ -60,7 +60,7 @@ struct CustomCommandsSection: View {
             }
         } header: {
             HStack {
-                Text("Custom Commands")
+                HChatSectionTitle(title: "Custom Commands", symbol: "terminal.fill")
                 Spacer()
                 if model.customCommands != nil {
                     Menu {
@@ -220,7 +220,7 @@ struct CustomCommandEditor: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                    HChatSectionTitle(title: title, symbol: "terminal.fill")
                     Spacer()
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("customCommandCancel")
@@ -295,9 +295,10 @@ struct CustomCommandEditor: View {
                     }
                 }
             }
-            .formStyle(.grouped)
+            .hchatForm()
         }
         .frame(minWidth: 480, idealWidth: 540, minHeight: 480, idealHeight: 640)
+        .hchatSheet()
         // Checks read only the chosen path's file type and first line. They never run it.
         .onAppear { checkScript(); checkFolder() }
         .onChange(of: draft.executable) { _, _ in checkScript() }
