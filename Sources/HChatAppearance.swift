@@ -216,6 +216,7 @@ private struct Pillars: View {
 }
 
 struct HChatWindowHeader: View {
+    @Environment(\.colorScheme) private var scheme
     let title: String
     var settings: (() -> Void)?
     var body: some View {
@@ -230,6 +231,14 @@ struct HChatWindowHeader: View {
         }
         .padding(.leading, 78).padding(.trailing, 52)
         .frame(height: 42)
+        // Inactive AppKit traffic lights blend with the window background.
+        // Leave the real controls on a matching surface even in Dark Mode.
+        .background(alignment: .topLeading) {
+            UnevenRoundedRectangle(bottomTrailingRadius: 16)
+                .fill(scheme == .dark ? HChatInk.night : HChatInk.edge)
+                .frame(width: 72, height: 30)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
         .background(HChatInk.paper).contentShape(Rectangle())
         .gesture(WindowDragGesture())
         .overlay(alignment: .trailing) {
