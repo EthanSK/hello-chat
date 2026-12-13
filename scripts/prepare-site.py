@@ -71,6 +71,15 @@ def reference_tagline(readme: str) -> str:
         raise ValueError("Expected one nonempty single-line README tagline")
     return f'<p class="tagline">{html.escape(matches[0].strip())}</p>'
 
+def artwork_revision(root: Path) -> str:
+    # Pages deploys on docs changes. Keep the generated CSS tied to the app's
+    # artwork even when someone updates only the native colours or wave path.
+    digest = hashlib.sha256()
+    for path in ("Sources/HChatAppearance.swift", "scripts/render-site-image.swift", "Resources/AppIcon.svg"):
+        digest.update((root / path).read_bytes())
+    return f"/* Native artwork: {digest.hexdigest()} */"
+
+
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
     docs = root / "docs"
@@ -101,6 +110,9 @@ def main() -> None:
     for source in [docs / "styles.css", docs / "site.webmanifest", *docs.glob("*.html")]:
         text = source.read_text()
         updated = text
+        if source.name == "styles.css":
+            body = re.sub(r"^/\* Native artwork: [0-9a-f]{64} \*/\n", "", updated)
+            updated = artwork_revision(root) + "\n" + body
         if source.name == "index.html":
             blocks = {name: reference_table(readme, header) for name, header in references.items()}
             blocks["models"] = reference_models(readme)

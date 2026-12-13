@@ -4,11 +4,11 @@
 Run directly or through scripts/test.sh. Malformed source must fail instead of
 quietly publishing an empty reference, and Markdown text must stay escaped.
 """
+import hashlib
 import importlib.util
 from pathlib import Path
 import re
 import struct
-import hashlib
 import unittest
 
 spec = importlib.util.spec_from_file_location("prepare_site", Path(__file__).with_name("prepare-site.py"))
@@ -63,6 +63,10 @@ class ReferenceTests(unittest.TestCase):
 
 class WebsiteArtworkTests(unittest.TestCase):
     docs = Path(__file__).resolve().parents[1] / "docs"
+
+    def test_website_uses_current_native_artwork(self):
+        self.assertEqual((self.docs / "styles.css").read_text().splitlines()[0],
+                         site.artwork_revision(self.docs.parent), "Run scripts/prepare-site.py")
 
     def test_native_waves_and_preview(self):
         page = (self.docs / "index.html").read_text()
