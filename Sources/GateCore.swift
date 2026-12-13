@@ -301,8 +301,10 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
             // PhraseList.upgradeChatAudioCommands moves saved rows the same way. — Claude Opus 5.5
             // Ethan's optional “the” is a finite spelling of the command words only. Never
             // strip it from app names, chat titles, custom phrases or the recognizer's text.
-            .mutePhrase: ["Mute mic": ["Mute Mike", "Mute the mic", "Mute microphone", "Mute the microphone"]],
-            .unmutePhrase: ["Unmute mic": ["Unmute Mike", "Unmute the mic", "Unmute microphone", "Unmute the microphone"]],
+            // Ethan's mute targets: “voice” means the mic, “speaker” playback,
+            // and “Chat” both. “Silence Voice” is still its own playback command.
+            .mutePhrase: ["Mute mic": ["Mute Mike", "Mute the mic", "Mute microphone", "Mute the microphone", "Mute voice", "Mute the voice"]],
+            .unmutePhrase: ["Unmute mic": ["Unmute Mike", "Unmute the mic", "Unmute microphone", "Unmute the microphone", "Unmute voice", "Unmute the voice"]],
             .muteChatPhrase: ["Mute Chat": ["Mute Chatt", "Mute the Chat"]],
             .unmuteChatPhrase: ["Unmute Chat": ["Unmute Chatt", "Unmute the Chat"]],
             .silentPhrase: ["Silence Voice": ["Silence the Voice"], "Silent Chat": ["Silent Chatt", "Silent the Chat"], "Mute speakers": ["Mute the speakers", "Mute speaker", "Mute the speaker"],

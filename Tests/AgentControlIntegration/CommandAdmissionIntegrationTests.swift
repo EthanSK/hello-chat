@@ -342,6 +342,50 @@ import XCTest
             _ = await model.commandFixtureTeardown()
         }
     }
+    // A live "Unmute Chat" was refused after the shorter speaker command had
+    // already sent a shortcut. Model progress can lead an editable partial.
+    // Deliberately simulated spans, not timestamps inferred from the archive.
+    func testLaggingChannelSuffixStillBelongsToTheFullCommand() async throws {
+        let effects = Effects(), model = try model(effects, timing: true)
+        var runs: [String] = []
+        XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+        _ = try XCTUnwrap(model.armCommandFixtureIsolation())
+        model.soundEffects = false
+        model.commandFixtureRunningModel(.nemotron560)
+        for (first, second, action) in [("unmute", "chat", "unmuteChatPhrase"),
+                                        ("unmutes", "chat", "unmuteChatPhrase"),
+                                        ("unmute", "mic", "unmuteMicrophone"),
+                                        ("mute", "chat", "muteChatPhrase"),
+                                        ("mute", "mic", "muteMicrophone"),
+                                        ("unmute", "voice", "unmuteMicrophone"),
+                                        ("mute", "voice", "muteMicrophone"),
+                                        ("unmute", "speaker", "unsilenceSpeakers"),
+                                        ("mute", "speaker", "silenceSpeakers")] {
+            runs.removeAll()
+            let start: [SpeechOccurrenceTimings.Span] = [(first, 1, 1.12)]
+            let now = Diagnostics.now
+            XCTAssertTrue(model.commandFixtureFrame(first, reset: true, timings: start, capturedAt: now,
+                inputAudioTime: 1.52, liveDeadline: now + 3, nativeCustomGrouping: true, audioTime: 1.52))
+            model.commandFixtureQuiet(seconds: 0.02, capturedAt: now, inputTime: 1.54, deadline: now + 3, level: 0.05)
+            XCTAssertTrue(runs.isEmpty, "A late first partial cannot spend the prefix: \(first)")
+            let full = start + [(second, 1.15, 1.39)]
+            for _ in 0..<2 {
+                XCTAssertTrue(model.commandFixtureFrame(first + " " + second, timings: full,
+                    capturedAt: now, inputAudioTime: 1.74, liveDeadline: now + 3, nativeCustomGrouping: true, audioTime: 1.74))
+            }
+            try await Task.sleep(nanoseconds: 420_000_000)
+            XCTAssertEqual(runs, [action], "The longer command owns both words exactly once")
+        }
+        runs.removeAll()
+        let now = Diagnostics.now
+        XCTAssertTrue(model.commandFixtureFrame("unmute", reset: true, timings: [("unmute", 1, 1.12)],
+            capturedAt: now, inputAudioTime: 1.63, liveDeadline: now + 3, nativeCustomGrouping: true, audioTime: 1.63))
+        XCTAssertTrue(runs.isEmpty)
+        try await Task.sleep(nanoseconds: 440_000_000)
+        XCTAssertEqual(runs, ["unsilenceSpeakers"], "A genuine standalone restore needs no further text")
+        _ = await model.commandFixtureTeardown()
+    }
+
     func testShortPluralCannotStealAnExtendedChannelRequest() async throws {
         let effects = Effects(), model = try model(effects, timing: true)
         var runs: [String] = []

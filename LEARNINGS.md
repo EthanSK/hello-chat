@@ -1,5 +1,9 @@
 # Hello Chat engineering notes
 
+## 13 December 2026 — A late channel name can change the command
+
+A speaker-only submission followed by a combined Chat refusal for the same words exposed an ambiguity. A simulated streaming update reproduced it when the first editable “Unmute” was already behind decoder progress by more than a pause. A competing target needs time to arrive. Count stability of the observed prefix, actual quiet or the existing measured-tail check for that specific timed short form. Keep the original deadline and once-only claim. Replaying a combined toggle after a speaker send would toggle the speaker twice. The historical partial word timings were not recorded.
+
 ## 13 December 2026 — Exercise the actual theme
 
 A test can loop through two system appearances while a view or window forces Light in both. Apply the saved setting to the application, let the windows inherit it, then sample the rendered backdrop and the corner under the traffic lights in both themes. Keep the main window open through a change. The native test profile also checks that a fresh install stays light even on a dark Mac. Verified by GPT-6.3 Astra.

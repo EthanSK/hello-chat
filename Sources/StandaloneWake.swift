@@ -777,8 +777,18 @@ struct StandaloneWake {
                     continue
                 }
             }
+            // "Unmute" alone means speakers. An editable first partial can already
+            // trail decoder progress by a whole pause and still become "Unmute Chat"
+            // or "Unmute voice". Require this prefix to stay unchanged for the gap,
+            // real quiet, or the existing one-shot tail check. Never spend both toggles.
+            // This extra proof only matters when a different command can still win.
             let endedRestore = pattern.map { pattern in
-                commandSequence.ending.shortRestore == CommandTimingCandidate(key: pattern.endKey, range: range)
+                let candidate = CommandTimingCandidate(key: pattern.endKey, range: range)
+                let tail = commandSequence.ending.tailPause
+                return commandSequence.ending.shortRestore == candidate
+                    && (time - changedAt + 1e-9 >= CommandEnding.threshold
+                        || quiet + 1e-9 >= CommandEnding.threshold
+                        || (tail?.candidate == candidate && tail?.elapsed == true))
                     && endingDecision(pattern.endKey, range: range, valueCountWords: nil) == .quietTail
             } ?? false
             if !utteranceEnded, !endedRestore, commandSequence.awaitsLongerPhrase(over: range), decodedWait(after: context.count) == nil {
