@@ -42,6 +42,7 @@ private struct InkSweep: View {
             LinearGradient(colors: [HChatInk.deep, HChatInk.cobalt, HChatInk.deep],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             if contrast != .increased {
+                Pillars().scaleEffect(x: -1, y: 1).opacity(0.45)
                 SpeechTail().fill(HChatInk.sky.opacity(0.32)).offset(y: -7)
                 SpeechTail().fill(HChatInk.sky.opacity(0.46)).offset(y: -3)
                 SpeechTail().fill(HChatInk.deep.opacity(0.72))
@@ -78,34 +79,52 @@ extension Section where Parent == HChatSectionTitle, Footer == EmptyView {
 private struct HChatSurface: ViewModifier {
     enum Kind { case canvas, sheet, panel }
     let kind: Kind
-    @Environment(\.colorScheme) var scheme
     @Environment(\.colorSchemeContrast) var contrast
     @Environment(\.accessibilityReduceTransparency) var solid
 
+    private var colonnade: some View {
+        let compact = kind != .canvas
+        let simplified = contrast == .increased || solid
+        return ZStack(alignment: .bottomLeading) {
+            if !simplified {
+                Pillars().opacity(0.055)
+            }
+            // Recede towards the reading area, then stop at the row inset.
+            Pillars()
+                .frame(width: compact ? 18 : 38)
+                .opacity(simplified ? 1 : 0.92)
+                .mask(LinearGradient(stops: [
+                    .init(color: .white, location: 0.16),
+                    .init(color: .white.opacity(0.82), location: 0.31),
+                    .init(color: .clear, location: compact ? 0.58 : 0.54)
+                ], startPoint: .leading, endPoint: .trailing))
+                .frame(maxHeight: compact ? 138 : 286)
+                .scaleEffect(x: 1, y: -1)
+        }
+        .frame(maxWidth: compact ? 112 : 154, maxHeight: .infinity, alignment: .bottomLeading)
+    }
+
     func body(content: Content) -> some View {
-        let dark = scheme == .dark
-        let base = dark ? HChatInk.night : HChatInk.paper
-        let accent = HChatInk.accent(scheme, contrast)
+        let accent = HChatInk.accent(.light, contrast)
         let strong = contrast == .increased
         content.tint(accent)
             .background {
-                ZStack(alignment: .topTrailing) {
-                    base
+                // Ethan's white hall continues behind the scrolling form. Only the
+                // outer margins carry saturated colour. Type stays on light paper.
+                ZStack {
+                    HChatInk.paper
                     if !strong && !solid {
-                        LinearGradient(colors: [HChatInk.sky.opacity(dark ? 0.10 : 0.07), .clear,
-                                                (dark ? HChatInk.deep : HChatInk.edge).opacity(dark ? 0.09 : 0.55)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                        LinearGradient(colors: [.white, HChatInk.paper, HChatInk.sky.opacity(0.075)],
+                                       startPoint: .top, endPoint: .bottom)
                     }
-                    if kind != .canvas {
-                        // Pick up the full ribbon's bend without placing a second
-                        // bright surface behind sheet actions or editable text.
-                        if !solid && !strong {
-                            SpeechTail().fill(accent.opacity(dark ? 0.09 : 0.055))
-                                .rotationEffect(.degrees(180)).frame(height: 60).clipped()
+                    HStack(spacing: 0) {
+                        colonnade
+                        Spacer(minLength: 0)
+                        if kind != .panel {
+                            colonnade.scaleEffect(x: -1, y: 1)
                         }
-                        InkSweep().frame(height: kind == .panel ? 5 : 4)
                     }
-                }.accessibilityHidden(true).allowsHitTesting(false)
+                }.clipped().accessibilityHidden(true).allowsHitTesting(false)
             }
             .overlay {
                 if kind == .panel {
@@ -114,6 +133,8 @@ private struct HChatSurface: ViewModifier {
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
+            .environment(\.colorScheme, .light)
+            .preferredColorScheme(.light)
     }
 }
 
@@ -216,7 +237,6 @@ private struct Pillars: View {
 }
 
 struct HChatWindowHeader: View {
-    @Environment(\.colorScheme) private var scheme
     let title: String
     var settings: (() -> Void)?
     var body: some View {
@@ -231,14 +251,8 @@ struct HChatWindowHeader: View {
         }
         .padding(.leading, 78).padding(.trailing, 52)
         .frame(height: 42)
-        // Inactive AppKit traffic lights blend with the window background.
-        // Leave the real controls on a matching surface even in Dark Mode.
-        .background(alignment: .topLeading) {
-            UnevenRoundedRectangle(bottomTrailingRadius: 16)
-                .fill(scheme == .dark ? HChatInk.night : HChatInk.edge)
-                .frame(width: 72, height: 30)
-                .allowsHitTesting(false).accessibilityHidden(true)
-        }
+        // Leave the paper unbroken under the native traffic lights. The
+        // window inherits this light presentation, including inactive buttons.
         .background(HChatInk.paper).contentShape(Rectangle())
         .gesture(WindowDragGesture())
         .overlay(alignment: .trailing) {

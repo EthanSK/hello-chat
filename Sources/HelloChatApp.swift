@@ -3107,7 +3107,12 @@ struct InitialWindowPlacement: NSViewRepresentable {
         private var placed = false
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let window { windowFound?(window) }
+            if let window {
+                // Native inactive traffic lights need the same light backdrop
+                // as H Chat's white header. Leave macOS and other apps alone.
+                window.appearance = NSAppearance(named: .aqua)
+                windowFound?(window)
+            }
             guard let window, !placed, let screen = WindowDisplay.preferredScreen else { return }
             placed = true
             DispatchQueue.main.async {

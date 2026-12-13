@@ -225,6 +225,7 @@ struct NotificationReplyControlEditor: View {
         init(content: AnyView) {
             host = FirstMouseHost(rootView: content)
             super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            appearance = NSAppearance(named: .aqua)
             isFloatingPanel = true; hidesOnDeactivate = false; isReleasedWhenClosed = false
             becomesKeyOnlyIfNeeded = true; level = .statusBar
             collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]

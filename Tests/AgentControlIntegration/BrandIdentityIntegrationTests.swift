@@ -61,6 +61,21 @@ import XCTest
                     let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
                     view.cacheDisplay(in: view.bounds, to: bitmap)
                     XCTAssertGreaterThanOrEqual(bitmap.pixelsWide, Int(width) - 1)
+                    // The native buttons sit above this spot. A dark or beige
+                    // corner in either system appearance would recreate the cutout.
+                    if id.hasPrefix("title-") {
+                        let paper = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide * 12 / Int(width),
+                            y: bitmap.pixelsHigh / 3)?.usingColorSpace(.sRGB))
+                        XCTAssertGreaterThan(paper.redComponent, 0.97)
+                        XCTAssertGreaterThan(paper.greenComponent, 0.96)
+                        XCTAssertGreaterThan(paper.blueComponent, 0.94)
+                    }
+                    if ["home", "settings", "legend", "reply", "command", "compact"].contains(id) {
+                        // Sample the surface in the gutter, avoiding labels, icons and controls.
+                        let edge = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide * 8 / Int(width),
+                            y: bitmap.pixelsHigh / 4)?.usingColorSpace(.sRGB))
+                        XCTAssertGreaterThan(edge.greenComponent, 0.85, id + " " + name)
+                    }
                     let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
                     XCTAssertGreaterThan(png.count, 1500)
                     if let folder = env["HCHAT_COMMAND_SETTINGS_CAPTURE_DIR"] {
