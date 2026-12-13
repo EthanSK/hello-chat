@@ -8,7 +8,8 @@ enum HChatInk {
     static let cobalt = Color(red: 46/255, green: 70/255, blue: 238/255)
     static let deep = Color(red: 26/255, green: 39/255, blue: 181/255)
     static let paper = Color(red: 1, green: 253/255, blue: 247/255)
-    static let edge = Color(red: 237/255, green: 229/255, blue: 214/255)
+    static let midnight = Color(red: 14/255, green: 23/255, blue: 77/255)
+    static let slate = Color(red: 72/255, green: 83/255, blue: 120/255)
     static let night = Color(red: 0.055, green: 0.067, blue: 0.14)
     static func accent(_ scheme: ColorScheme, _ contrast: ColorSchemeContrast) -> Color {
         if scheme == .light { return contrast == .increased ? deep : cobalt }
@@ -16,37 +17,110 @@ enum HChatInk {
     }
 }
 
-// Draw one continuous curve in the available space. It never participates in
-// layout, event delivery or accessibility, even when the title wraps.
-private struct SpeechTail: Shape {
-    func path(in r: CGRect) -> Path {
-        let w = r.width, h = r.height
-        var path = Path()
-        path.move(to: CGPoint(x: 0, y: h))
-        path.addCurve(to: CGPoint(x: w * 0.68, y: h * 0.48),
-                      control1: CGPoint(x: w * 0.48, y: h * 1.21),
-                      control2: CGPoint(x: w * 0.55, y: h * 0.92))
-        path.addCurve(to: CGPoint(x: w, y: -0.2 * h),
-                      control1: CGPoint(x: w * 0.82, y: 0),
-                      control2: CGPoint(x: w * 0.89, y: -0.1 * h))
-        path.addLine(to: CGPoint(x: w, y: h))
-        path.closeSubpath()
-        return path
+// A quiet, static voice wave, not a second microphone meter. The website
+// and sharing artwork render these same paths and the icon's ink stops.
+struct VoiceWave: View {
+    enum Shape { case voice, echo, tail }
+    var shape: Shape = .voice
+    var monochrome = false
+
+    var body: some View {
+        Canvas { context, size in
+            // Asymmetric attack, breath, second syllable, then decay. Each
+            // stroke turns into the same tapered foot as the H in the icon.
+            let levels: [CGFloat]
+            switch shape {
+            case .voice: levels = [6, 10, 18, 29, 40, 33, 18, 12, 23, 40, 69, 92, 81, 50, 28, 19, 28, 42, 35, 21, 13, 8, 5]
+            case .echo:  levels = [8, 17, 31, 62, 85, 69, 39, 22, 30, 45, 34, 19, 9]
+            case .tail:  levels = [14, 32, 66, 95, 74, 38, 24, 29, 21, 10]
+            }
+            let pitch = size.width / CGFloat(levels.count)
+            let w = min(size.height * 0.19, pitch * 0.69)
+            let ink = Gradient(stops: [.init(color: HChatInk.sky, location: 0),
+                                       .init(color: HChatInk.cobalt, location: 0.55),
+                                       .init(color: HChatInk.deep, location: 1)])
+            for (i, level) in levels.enumerated() {
+                let t = CGFloat(i) / CGFloat(levels.count - 1)
+                let h = max(w * 0.88, size.height * level / 100)
+                let x = (CGFloat(i) + 0.5) * pitch - w / 2
+                let mid = size.height * (0.51 + 0.075 * sin(2 * .pi * (t + 0.08)))
+                let y = mid - h / 2
+                let r = min(w * 0.5, h * 0.38)
+                var path = Path()
+                path.move(to: CGPoint(x: x, y: y + h))
+                path.addLine(to: CGPoint(x: x, y: y + r))
+                path.addCurve(to: CGPoint(x: x + w, y: y + r),
+                              control1: CGPoint(x: x, y: y - r * 0.33),
+                              control2: CGPoint(x: x + w, y: y - r * 0.33))
+                path.addLine(to: CGPoint(x: x + w, y: y + h - r * 1.45))
+                path.addQuadCurve(to: CGPoint(x: x, y: y + h),
+                                  control: CGPoint(x: x + w, y: y + h - r * 0.10))
+                path.closeSubpath()
+                var stroke = context
+                stroke.opacity = min(1, 0.15 + level / 67)
+                if monochrome {
+                    stroke.fill(path, with: .color(.white))
+                } else {
+                    stroke.translateBy(x: 0, y: min(h * 0.048, w * 0.32))
+                    stroke.fill(path, with: .color(HChatInk.deep.opacity(0.16)))
+                    stroke.translateBy(x: 0, y: -min(h * 0.048, w * 0.32))
+                    stroke.fill(path, with: .linearGradient(ink,
+                        startPoint: CGPoint(x: x, y: y), endPoint: CGPoint(x: x + w, y: y + h)))
+                }
+            }
+        }
+        .clipped().allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
-private struct InkSweep: View {
+// Scatter small replies down the edges at different intervals. No timer,
+// random regeneration on repaint, or animation attached to speech input.
+struct VoiceMargin: View {
+    let trailing: Bool
+    var travel: CGFloat = 0
+    static let period: CGFloat = 878
+
+    var body: some View {
+        GeometryReader { frame in
+            let phase = travel.truncatingRemainder(dividingBy: Self.period)
+            let repeats = max(0, Int(ceil(frame.size.height / Self.period)))
+            ZStack(alignment: .topLeading) {
+                ForEach(-1...repeats, id: \.self) { n in
+                    let top = CGFloat(n) * Self.period - phase
+                    if trailing {
+                        phrase(.tail,  y: top + 135, height: 54,  scale: 0.70)
+                        phrase(.voice, y: top + 384, height: 146, scale: 1.0)
+                        phrase(.echo,  y: top + 728, height: 58,  scale: 0.68)
+                    } else {
+                        phrase(.echo,  y: top + 24,  height: 98,  scale: 1.0)
+                        phrase(.tail,  y: top + 301, height: 58,  scale: 0.58)
+                        phrase(.voice, y: top + 591, height: 127, scale: 0.88)
+                    }
+                }
+            }
+        }
+        .clipped().allowsHitTesting(false).accessibilityHidden(true)
+    }
+
+    private func phrase(_ shape: VoiceWave.Shape, y: CGFloat, height: CGFloat, scale: CGFloat) -> some View {
+        VoiceWave(shape: shape)
+            .frame(width: height, height: 30 * scale)
+            .rotationEffect(.degrees(trailing ? -90 : 90))
+            .frame(width: 18, height: height)
+            .offset(x: trailing ? 7 : -7, y: y)
+    }
+}
+
+private struct VoiceBand: View {
     @Environment(\.colorSchemeContrast) var contrast
     var body: some View {
         ZStack {
             LinearGradient(colors: [HChatInk.deep, HChatInk.cobalt, HChatInk.deep],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             if contrast != .increased {
-                Pillars().scaleEffect(x: -1, y: 1).opacity(0.45)
-                SpeechTail().fill(HChatInk.sky.opacity(0.32)).offset(y: -7)
-                SpeechTail().fill(HChatInk.sky.opacity(0.46)).offset(y: -3)
-                SpeechTail().fill(HChatInk.deep.opacity(0.72))
-                SpeechTail().stroke(.white.opacity(0.24), lineWidth: 1)
+                VoiceWave(monochrome: true)
+                    .frame(width: 184, height: 70)
+                    .offset(x: 27, y: 9).opacity(0.115)
             }
         }.clipped().allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -63,9 +137,10 @@ struct HChatSectionTitle: View {
                 .frame(width: 23, height: 23)
                 .background(LinearGradient(colors: [HChatInk.cobalt, HChatInk.deep],
                                            startPoint: .top, endPoint: .bottom),
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            in: UnevenRoundedRectangle(topLeadingRadius: 8, bottomLeadingRadius: 2,
+                                                       bottomTrailingRadius: 8, topTrailingRadius: 8))
                 .accessibilityHidden(true)
-            Text(title).fontDesign(.rounded).fontWeight(.semibold).foregroundStyle(.primary)
+            Text(title).fontDesign(.rounded).fontWeight(.semibold).foregroundStyle(HChatInk.midnight)
         }.textCase(nil).accessibilityAddTraits(.isHeader)
     }
 }
@@ -81,47 +156,50 @@ private struct HChatSurface: ViewModifier {
     let kind: Kind
     @Environment(\.colorSchemeContrast) var contrast
     @Environment(\.accessibilityReduceTransparency) var solid
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @State private var scroll: CGFloat = 0
 
-    private var colonnade: some View {
-        let compact = kind != .canvas
-        let simplified = contrast == .increased || solid
-        return ZStack(alignment: .bottomLeading) {
-            if !simplified {
-                Pillars().opacity(0.055)
-            }
-            // Recede towards the reading area, then stop at the row inset.
-            Pillars()
-                .frame(width: compact ? 18 : 38)
-                .opacity(simplified ? 1 : 0.92)
-                .mask(LinearGradient(stops: [
-                    .init(color: .white, location: 0.16),
-                    .init(color: .white.opacity(0.82), location: 0.31),
-                    .init(color: .clear, location: compact ? 0.58 : 0.54)
-                ], startPoint: .leading, endPoint: .trailing))
-                .frame(maxHeight: compact ? 138 : 286)
-                .scaleEffect(x: 1, y: -1)
+    @ViewBuilder private func contents(_ content: Content) -> some View {
+        if kind == .canvas && !reduceMotion && contrast != .increased {
+            content.onScrollGeometryChange(for: CGFloat.self) { geometry in
+                // Respond only to the outer form. A fixed fraction of its travel
+                // keeps the ornaments quiet, even when the form pages quickly.
+                (max(0, geometry.contentOffset.y + geometry.contentInsets.top) / 3).rounded()
+            } action: { _, next in scroll = next }
+        } else {
+            content
         }
-        .frame(maxWidth: compact ? 112 : 154, maxHeight: .infinity, alignment: .bottomLeading)
     }
 
     func body(content: Content) -> some View {
         let accent = HChatInk.accent(.light, contrast)
         let strong = contrast == .increased
-        content.tint(accent)
+        let travel = reduceMotion ? 0 : scroll
+        contents(content)
+            .tint(accent)
             .background {
-                // Ethan's white hall continues behind the scrolling form. Only the
-                // outer margins carry saturated colour. Type stays on light paper.
                 ZStack {
-                    HChatInk.paper
+                    Color.white
                     if !strong && !solid {
-                        LinearGradient(colors: [.white, HChatInk.paper, HChatInk.sky.opacity(0.075)],
-                                       startPoint: .top, endPoint: .bottom)
+                        LinearGradient(colors: [Color.white, Color(red: 0.965, green: 0.974, blue: 1),
+                                                HChatInk.paper],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
                     }
-                    HStack(spacing: 0) {
-                        colonnade
-                        Spacer(minLength: 0)
-                        if kind != .panel {
-                            colonnade.scaleEffect(x: -1, y: 1)
+                    if !strong {
+                        if kind == .canvas {
+                            HStack(spacing: 0) {
+                                VoiceMargin(trailing: false, travel: travel).frame(width: 18)
+                                Spacer(minLength: 0)
+                                VoiceMargin(trailing: true, travel: travel).frame(width: 18)
+                            }
+                        } else {
+                            // Small panels and editors get a single echo in
+                            // the inset, clear of text and the resize area.
+                            VoiceWave(shape: .echo)
+                                .frame(width: 66, height: 16)
+                                .rotationEffect(.degrees(90))
+                                .frame(width: 9, height: 66).offset(x: -3)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                         }
                     }
                 }.clipped().accessibilityHidden(true).allowsHitTesting(false)
@@ -129,7 +207,7 @@ private struct HChatSurface: ViewModifier {
             .overlay {
                 if kind == .panel {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(strong ? accent : accent.opacity(0.35), lineWidth: strong ? 2 : 1)
+                        .strokeBorder(strong ? accent : accent.opacity(0.28), lineWidth: strong ? 2 : 1)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
@@ -147,10 +225,11 @@ extension View {
         modifier(HChatSurface(kind: .panel)).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
     func hchatRibbon() -> some View {
-        self.padding(.horizontal, 12).padding(.vertical, 10)
+        self.font(.system(.body, design: .rounded).weight(.medium))
+            .padding(.horizontal, 12).padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .foregroundStyle(.white).tint(.white)
-            .background(InkSweep()).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(VoiceBand()).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
@@ -175,9 +254,9 @@ struct HChatGearStyle: ButtonStyle {
             .foregroundStyle(ink)
             .frame(width: inTitle ? 32 : 38, height: large || inTitle ? 32 : 28)
             .background {
-                if inTitle { shape.fill(HChatInk.paper) }
-                shape.fill(ink.opacity(configuration.isPressed ? 0.24 : hover ? 0.17 : 0.09))
-                shape.strokeBorder(ink.opacity(contrast == .increased ? 0.85 : 0.22))
+                if inTitle { shape.fill(.white) }
+                shape.fill(ink.opacity(configuration.isPressed ? 0.22 : hover ? 0.14 : 0.055))
+                shape.strokeBorder(ink.opacity(contrast == .increased ? 0.85 : 0.19))
             }
             .contentShape(Rectangle())
             .opacity(enabled ? 1 : 0.5)
@@ -191,69 +270,39 @@ struct HChatGear: View {
     }
 }
 
-// Ethan's “hall” uses the icon's rounded upright and its two offset edges.
-// Progressively smaller columns recede towards the middle of the window.
-// The title has its own clear span even at Home's minimum width.
-private struct Pillars: View {
-    @Environment(\.colorSchemeContrast) var contrast
-    var body: some View {
-        Canvas { context, size in
-            let w = min(size.width, 172), h = size.height
-            guard w >= 6 else { return }
-            // A sloping edge to the floor, echoing the curve of the speech tail.
-            if contrast != .increased {
-                var floor = Path()
-                floor.move(to: CGPoint(x: 0, y: h))
-                floor.addCurve(to: CGPoint(x: w, y: 0.58 * h), control1: CGPoint(x: w * 0.4, y: h),
-                               control2: CGPoint(x: 0.48 * w, y: 0.58 * h))
-                floor.addLine(to: CGPoint(x: 0, y: h * 0.63))
-                floor.closeSubpath()
-                context.fill(floor, with: .color(HChatInk.cobalt.opacity(0.08)))
-            }
-            for (i, fraction) in [0.87, 0.69, 0.42, 0.04].enumerated() {
-                if i < 2 && (contrast == .increased || w < 34) { continue }
-                let width = w * [0.075, 0.115, 0.185, 0.27][i]
-                let x = w * fraction
-                let y = h * [0.32, 0.18, -0.04, -0.53][i]
-                let foot = h * [0.63, 0.69, 0.83, 1.03][i]
-                let cap = min(width / 2, (foot - y) / 2)
-                var pillar = Path()
-                pillar.move(to: CGPoint(x: x, y: y + cap))
-                pillar.addQuadCurve(to: CGPoint(x: x + width, y: y + cap),
-                                    control: CGPoint(x: x + width * 0.5, y: y - cap))
-                pillar.addLine(to: CGPoint(x: x + width, y: foot - cap))
-                pillar.addQuadCurve(to: CGPoint(x: x, y: foot), control: CGPoint(x: x + width, y: foot))
-                pillar.closeSubpath()
-                var layer = context
-                layer.opacity = [0.20, 0.48, 0.92, 1.0][i]
-                layer.translateBy(x: 0, y: 2)
-                layer.fill(pillar, with: .color(HChatInk.deep.opacity(0.2)))
-                layer.translateBy(x: 0, y: -2)
-                layer.fill(pillar, with: .linearGradient(Gradient(colors: [HChatInk.sky, HChatInk.cobalt, HChatInk.deep]),
-                             startPoint: CGPoint(x: x, y: 0), endPoint: CGPoint(x: x + width * 0.8, y: h)))
-            }
-        }.clipped().accessibilityHidden(true)
-    }
-}
-
 struct HChatWindowHeader: View {
+    @Environment(\.colorSchemeContrast) private var contrast
     let title: String
     var settings: (() -> Void)?
     var body: some View {
-        HStack(spacing: 6) {
-            Pillars()
-            Text(title)
-                .font(.system(size: 13, weight: .bold, design: .rounded))
-                .lineLimit(1).minimumScaleFactor(0.85).layoutPriority(1)
-                .foregroundStyle(Color(red: 0.055, green: 0.09, blue: 0.30))
-                .accessibilityAddTraits(.isHeader)
-            Pillars().scaleEffect(x: -1, y: 1)
+        let parts = title.components(separatedBy: " · ")
+        HStack(spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text(parts[0]).font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundStyle(HChatInk.midnight)
+                if parts.count > 1 {
+                    Text(parts.dropFirst().joined(separator: " · "))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(contrast == .increased ? HChatInk.midnight : HChatInk.slate)
+                }
+            }
+            .lineLimit(1).minimumScaleFactor(0.88).layoutPriority(1)
+            .accessibilityElement(children: .ignore).accessibilityLabel(Text(title))
+            .accessibilityAddTraits(.isHeader)
+            GeometryReader { proxy in
+                let compact = proxy.size.width < 109
+                VoiceWave(shape: compact ? .echo : .voice)
+                    .frame(width: min(proxy.size.width, 162), height: 30)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            }
         }
-        .padding(.leading, 78).padding(.trailing, 52)
+        .padding(.leading, 78).padding(.trailing, settings == nil ? 16 : 60)
         .frame(height: 42)
-        // Leave the paper unbroken under the native traffic lights. The
-        // window inherits this light presentation, including inactive buttons.
-        .background(HChatInk.paper).contentShape(Rectangle())
+        .background(.white)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(HChatInk.deep.opacity(0.10)).frame(height: 1).allowsHitTesting(false)
+        }
+        .contentShape(Rectangle())
         .gesture(WindowDragGesture())
         .overlay(alignment: .trailing) {
             if let settings {

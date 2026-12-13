@@ -1,38 +1,48 @@
 import AppKit
-import Foundation
+import SwiftUI
 
-// 1200 × 630. Keep the icon, name and copy inside the centre square
-// for cropped previews. The website shares the same vector artwork.
-let iconURL = URL(fileURLWithPath: CommandLine.arguments[1])
-let outputURL = URL(fileURLWithPath: CommandLine.arguments[2])
-let hallURL = outputURL.deletingLastPathComponent().appendingPathComponent("hall.svg")
-guard let icon = NSImage(contentsOf: iconURL), let hall = NSImage(contentsOf: hallURL) else {
-    fatalError("Missing website artwork")
+// Build alongside HChatAppearance.swift. The same native voice artwork is
+// rendered at web resolution, independently of the screen or system appearance.
+@main @MainActor
+enum SiteImages {
+    static func main() throws {
+        let iconURL = URL(fileURLWithPath: CommandLine.arguments[1])
+        let directory = URL(fileURLWithPath: CommandLine.arguments[2])
+        guard let icon = NSImage(contentsOf: iconURL) else { fatalError("Missing app icon") }
+
+        func write(_ name: String, _ view: some View, scale: CGFloat = 1) throws {
+            let renderer = ImageRenderer(content: view.environment(\.colorScheme, .light))
+            renderer.scale = scale
+            guard let image = renderer.cgImage,
+                  let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+            else { fatalError("Could not render \(name)") }
+            try data.write(to: directory.appendingPathComponent(name))
+        }
+
+        try write("voice.png", VoiceWave().frame(width: 720, height: 352), scale: 2.5)
+        try write("echo.png", VoiceWave(shape: .echo).frame(width: 160, height: 62), scale: 3)
+        try write("og.png", card(icon: icon))
+    }
+
+    // Keep the wordmark and the two phrases together inside the square crop.
+    private static func card(icon: NSImage) -> some View {
+        ZStack {
+            LinearGradient(colors: [.white, .white, HChatInk.paper], startPoint: .topLeading, endPoint: .bottomTrailing)
+            VoiceWave().frame(width: 600, height: 366).offset(x: 566, y: -102)
+            VoiceWave(shape: .echo).frame(width: 454, height: 248).offset(x: -541, y: 136)
+            VStack(spacing: 0) {
+                Image(nsImage: icon).resizable().frame(width: 158, height: 158)
+                Text("Hello Chat").font(.system(size: 90, weight: .bold, design: .rounded))
+                    .tracking(-3).padding(.bottom, 28)
+                Text("Say Hello Chat to start Codex Voice,\nand Bye Chat to end it.")
+                    .font(.system(size: 35, weight: .semibold)).tracking(-0.6)
+                    .foregroundStyle(HChatInk.deep).padding(.bottom, 29)
+                Text("Control music, apps and audio,\nand way more with custom commands.")
+                    .font(.system(size: 29, weight: .medium)).foregroundStyle(HChatInk.slate)
+            }
+            .foregroundStyle(HChatInk.midnight).multilineTextAlignment(.center)
+            .frame(width: 640).padding(.bottom, 18)
+        }
+        .frame(width: 1200, height: 630).clipped()
+    }
 }
-let bounds = NSRect(x: 0, y: 0, width: 1200, height: 630)
-let pixels = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(bounds.width), pixelsHigh: Int(bounds.height),
-    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-NSGraphicsContext.saveGraphicsState()
-NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: pixels)
-NSColor(srgbRed: 1, green: 253/255, blue: 247/255, alpha: 1).setFill()
-NSBezierPath(rect: bounds).fill()
-hall.draw(in: bounds)
-icon.draw(in: NSRect(x: 509, y: 424, width: 182, height: 182))
-let ink = NSColor(srgbRed: 14/255, green: 23/255, blue: 77/255, alpha: 1)
-let deep = NSColor(srgbRed: 26/255, green: 39/255, blue: 181/255, alpha: 1)
-func line(_ text: NSString, y: CGFloat, size: CGFloat, weight: NSFont.Weight, color: NSColor) {
-    let base = NSFont.systemFont(ofSize: size, weight: weight)
-    let font = base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: size) } ?? base
-    let style: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-    let width = text.size(withAttributes: style).width
-    precondition(width < 630, "Sharing image text would be cropped")
-    text.draw(at: NSPoint(x: (bounds.width - width) / 2, y: y), withAttributes: style)
-}
-line("Hello Chat", y: 322, size: 96, weight: .heavy, color: ink)
-line("Say Hello Chat to start Codex Voice,", y: 249, size: 36, weight: .bold, color: deep)
-line("and Bye Chat to end it.", y: 205, size: 36, weight: .bold, color: deep)
-line("Control music, apps and audio,", y: 117, size: 31, weight: .medium, color: ink)
-line("and way more with custom commands.", y: 77, size: 31, weight: .medium, color: ink)
-NSGraphicsContext.restoreGraphicsState()
-try pixels.representation(using: .png, properties: [:])!.write(to: outputURL)

@@ -1,16 +1,17 @@
-/* Paper and blue ink from AppIcon.svg. hall.svg also frames the link card. */
+/* The native app draws the voice and echo images, including their blue ink gradient. */
 :root {
   --ink: #0e174d;
   --cobalt: #2e46ee;
   --deep: #1a27b5;
   --glow: #e3eaff;
-  --paper: #fffdf7;
+  --paper: #fff;
+  --band: linear-gradient(130deg, var(--deep), var(--cobalt) 55%, var(--deep));
   --sheet: #fff;
   --secondary: #485378;
   --amber: #f3b04b;
   --rule: #cfd6f2;
   --on-ink: #edf1ff;
-  --display: ui-rounded, "SF Pro Rounded", "Arial Rounded MT Bold", system-ui, sans-serif;
+  --display: var(--body);
   --body: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   --gutter: clamp(18px, 4.5vw, 64px);
@@ -100,7 +101,7 @@ kbd {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  font: 800 1.2rem/1 var(--display);
+  font: 730 1.2rem/1 ui-rounded, var(--body);
   letter-spacing: -0.01em;
   text-decoration: none;
 }
@@ -109,96 +110,88 @@ kbd {
 .topnav a:hover { text-decoration: underline; }
 
 /* ---------------------------------------------------------------- hero */
-.hero { margin: 0 auto; max-width: 1680px; }
-.hero-head, .missing {
-  background: url("./hall.svg?v=5c5858b23fb8") center top / 100% 100% no-repeat;
-}
 .hero-head {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr);
+  grid-template-areas: "tag wave" "title wave" "lead wave" "actions wave";
   align-items: center;
-  text-align: center;
-  width: 100%;
-  padding: 24px 0 40px;
-  gap: 18px;
-  border-radius: 0 0 44px 44px;
+  max-width: var(--measure);
+  margin: 0 auto;
+  gap: 20px 2vw;
+  padding: clamp(42px, 6vw, 84px) var(--gutter) clamp(46px, 6.5vw, 92px);
 }
-.hero-mark { width: clamp(78px, 8vw, 114px); margin-bottom: -12px; }
+.hero-wave {
+  grid-area: wave;
+  justify-self: start;
+  width: 110%;
+  max-width: calc(100% + var(--gutter));
+  pointer-events: none;
+}
 .tagline {
+  grid-area: tag;
   margin: 0;
-  font: 700 1.125rem/1.3 var(--display);
+  font: 650 1.125rem/1.3 var(--display);
+  letter-spacing: -0.02em;
   color: var(--deep);
 }
 .hero-head h1 {
-  max-width: min(16em, 52%);
+  grid-area: title;
   margin: 0;
-  font: 800 clamp(2.1rem, 4.15vw, 4.5rem)/1.075 var(--display);
-  letter-spacing: -0.036em;
+  font: 680 clamp(2.375rem, 4.48vw, 3.55rem)/1.08 var(--display);
+  letter-spacing: -0.048em;
   text-wrap: balance;
 }
 .hero-head .phrase { background: none; padding: 0; color: var(--cobalt); }
 .lead {
-  max-width: min(48ch, 60%);
+  grid-area: lead;
+  max-width: 46ch;
   margin: 0;
-  font-size: clamp(1.0625rem, 1.5vw, 1.25rem);
-  line-height: 1.5;
-  text-wrap: balance;
+  font-size: clamp(1.0625rem, 1.45vw, 1.1875rem);
+  line-height: 1.47;
+  text-wrap: pretty;
   color: var(--secondary);
 }
-.hero-actions { max-width: 74%; display: grid; gap: 18px; justify-items: center; margin-top: 6px; }
-.actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 0; }
+.hero-actions { grid-area: actions; display: grid; gap: 17px; margin-top: 9px; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 0; }
 .button {
   display: inline-flex;
   align-items: center;
   gap: 0.45em;
   min-height: 48px;
-  padding: 0 1.2em;
-  border-radius: 999px;
-  background: var(--cobalt);
+  padding: 0.65em 1.25em;
+  border-radius: 13px;
+  background: var(--band);
   color: white;
-  font: 700 1rem/1 var(--display);
+  font: 620 1rem/1.25 var(--display);
   text-decoration: none;
-  transition: background-color 0.15s ease;
 }
 .button:hover { background: var(--deep); }
-.button-quiet { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 2px var(--ink); }
-.button-quiet:hover { background: color-mix(in srgb, var(--glow) 40%, transparent); }
+.button-quiet { background: transparent; color: var(--deep); box-shadow: inset 0 0 0 1px var(--rule); }
+.button-quiet:hover { background: var(--glow); }
 .needs {
   display: flex;
-  justify-content: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 4px 0;
   margin: 0;
   padding: 0;
   list-style: none;
   color: var(--secondary);
-  font: 500 0.8125rem/1 var(--mono);
+  font: 470 0.82rem/1.55 var(--body);
 }
-.needs li { padding: 0.5em 0.75em; border: 1px solid var(--rule); border-radius: 999px; background: var(--sheet); }
+.needs li { margin-right: 12px; }
+.needs li:not(:last-child)::after { content: ""; display: inline-block; width: 3px; height: 3px; border-radius: 50%; background: #8795ca; margin: 0 0 0.22em 12px; }
 
-/* ---------------------------------------------------------------- the bubble (signature) */
+/* A quiet surface below the voice wave, like Live transcription in the app. */
 .speech {
-  --r: clamp(30px, 4.2vw, 54px);
   position: relative;
-  border-radius: var(--r);
-  background: linear-gradient(140deg, var(--glow), #eef2ff 54%, var(--glow));
+  border: 1px solid #dfe3f4;
+  border-radius: 21px;
+  background: linear-gradient(125deg, #fff, #f4f6ff 67%, #fffdf7);
   color: var(--ink);
-  box-shadow: 0 16px 38px -20px #1a27b533;
-}
-/* The transcript bubble's tail leans left. — GPT-6.1 Sol */
-.speech::after {
-  content: "";
-  position: absolute;
-  left: calc(var(--r) * 0.58);
-  bottom: calc(var(--r) * -0.71);
-  width: calc(var(--r) * 1.39);
-  height: calc(var(--r) * 0.9);
-  background: var(--glow);
-  clip-path: polygon(28% 0, 100% 0, 0 100%);
+  box-shadow: 0 12px 38px -20px #1a27b528;
 }
 
 .demo {
-  --r: clamp(30px, 4.2vw, 54px);
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(250px, 300px);
   grid-template-areas: "bubble panel" "say boundary";
@@ -212,11 +205,12 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: clamp(10px, 1.4vw, 16px);
-  padding: clamp(20px, 2.6vw, 32px) clamp(22px, 3.2vw, 44px);
+  padding: 12px 12px 20px;
 }
-.bubble-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.bubble > :not(.bubble-head) { margin-inline: clamp(5px, 1.35vw, 16px); }
+.bubble-head { display: flex; color: white; padding: 13px 16px; border-radius: 12px; background: var(--band); align-items: center; justify-content: space-between; gap: 12px; }
 .bubble-label, .demo-tag, .cue, .listening { margin: 0; font: 600 0.8125rem/1.2 var(--mono); }
-.demo-tag { padding: 0.4em 0.75em; border-radius: 999px; box-shadow: inset 0 0 0 1.5px var(--ink); }
+.demo-tag { color: white; font: 500 0.8125rem/1.2 var(--body); }
 
 /* Fixed height, newest line at the bottom: the transcript scrolls like a feed and never moves the page. */
 .heard {
@@ -226,7 +220,7 @@ kbd {
   flex-direction: column;
   justify-content: flex-end;
   overflow: hidden;
-  font: 800 clamp(1.6rem, 4vw, 3.3rem)/1.14 var(--display);
+  font: 650 clamp(1.45rem, 3.45vw, 2.8rem)/1.14 var(--display);
   letter-spacing: -0.02em;
 }
 /* 0.6 keeps faded large text at 3:1 or better on pale blue. */
@@ -259,8 +253,8 @@ kbd {
 .meter span {
   width: 9px;
   height: 100%;
-  border-radius: 99px;
-  background: linear-gradient(var(--cobalt), var(--deep));
+  border-radius: 8px 8px 8px 0;
+  background: linear-gradient(#5a78ff, var(--cobalt) 55%, var(--deep));
   transform: scaleY(var(--rest));
   transition: transform 0.09s linear;
 }
@@ -321,7 +315,7 @@ kbd {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  margin-top: calc(var(--r) * 0.71 + 16px);
+  margin-top: 20px;
 }
 .say-label { margin-right: 2px; color: var(--secondary); font: 600 0.8125rem/1 var(--mono); }
 .say-button {
@@ -330,8 +324,8 @@ kbd {
   gap: 0.6em;
   min-height: 44px;
   padding: 0.5em 1em;
-  border: 2px solid var(--ink);
-  border-radius: 999px;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
   background: transparent;
   color: var(--ink);
   font: 700 0.9375rem/1 var(--display);
@@ -339,7 +333,7 @@ kbd {
   transition: background-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
 }
 .say-button:hover { background: color-mix(in srgb, var(--glow) 45%, transparent); }
-.say-button.primary { font-size: 1.0625rem; background: var(--cobalt); color: white; }
+.say-button.primary { font-size: 1rem; border-color: transparent; background: var(--band); color: white; }
 .say-button.primary:hover { background: var(--deep); }
 .say-button:active, .say-button.pressed { transform: translateY(1px) scale(0.98); }
 .reset {
@@ -354,7 +348,7 @@ kbd {
   cursor: pointer;
 }
 .reset:hover { color: var(--ink); }
-.boundary { grid-area: boundary; margin-top: calc(var(--r) * 0.71 + 16px); color: var(--secondary); font-size: 0.875rem; line-height: 1.5; }
+.boundary { grid-area: boundary; margin-top: 20px; color: var(--secondary); font-size: 0.875rem; line-height: 1.5; }
 .boundary p { margin: 0 0 6px; }
 
 /* ---------------------------------------------------------------- sections */
@@ -370,7 +364,14 @@ kbd {
   align-items: end;
   margin-bottom: clamp(28px, 4vw, 48px);
 }
-.section-head h2 { color: var(--deep); margin: 0; font: 800 clamp(2rem, 4vw, 3rem)/1.04 var(--display); letter-spacing: -0.022em; }
+/* Each echo has a different relation to its heading. Keep the reading column clear. */
+#setup, #privacy, #help, .missing {
+  background: url("./echo.png?v=214b3d8cdded") no-repeat;
+}
+#setup { background-position: 0 58px; background-size: 112px auto; }
+#privacy { background-position: 94% 30px; background-size: 154px auto; }
+#help { background-position: 18% 43px; background-size: 90px auto; }
+.section-head h2 { color: var(--deep); margin: 0; font: 675 clamp(2rem, 4vw, 2.9rem)/1.08 var(--display); letter-spacing: -0.04em; }
 .section-lead { max-width: 46ch; margin: 0; color: var(--secondary); font-size: 1.125rem; line-height: 1.5; }
 
 .steps {
@@ -510,22 +511,26 @@ kbd {
 .missing {
   min-height: 100vh;
   margin: 0 auto;
-  padding: 48px 26%;
+  padding: 64px var(--gutter);
+  background-position: right 10% top 4%;
+  background-size: min(23%, 240px) auto;
   display: grid;
   align-content: center;
   justify-items: center;
   text-align: center;
   gap: 8px;
 }
-.missing .speech { --r: 34px; margin-bottom: calc(34px * 0.71 + 18px); padding: 22px 28px; }
+.missing .speech { margin-bottom: 18px; padding: 22px 28px; }
 .missing h1 { margin: 0; font: 800 clamp(2rem, 7vw, 3.2rem)/1.05 var(--display); letter-spacing: -0.02em; }
 .missing p { margin: 0 0 12px; }
 
 /* ---------------------------------------------------------------- responsive */
+@media (max-width: 1120px) {
+  #setup, #privacy, #help { background-size: 85px auto; background-position-y: 20px; }
+  .hero-head { grid-template-areas: "tag wave" "title wave" "lead wave" "actions actions"; }
+}
 @media (max-width: 980px) {
-  .hero-head { gap: 15px; background-size: 100% 360px; }
-  .hero-head h1 { max-width: 60%; }
-  .lead, .hero-actions { max-width: 82%; }
+  .hero-head { gap: 16px; }
   .section-head { grid-template-columns: minmax(0, 1fr); }
   .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .build-grid { grid-template-columns: minmax(0, 1fr); }
@@ -535,13 +540,20 @@ kbd {
   .voice-panel { margin-top: 28px; }
   .boundary { margin-top: 18px; }
 }
+@media (max-width: 740px) {
+  .hero-head {
+    grid-template-columns: minmax(0, 1fr) 42%;
+    grid-template-areas: "tag wave" "title title" "lead lead" "actions actions";
+    padding-block: 18px 34px;
+  }
+  .hero-wave { width: 100%; max-width: 170px; justify-self: end; }
+  .hero-head h1 { font-size: clamp(1.95rem, 7.6vw, 2.75rem); }
+  .tagline { font-size: 1rem; }
+  .actions { gap: 8px; }
+  .button { padding-inline: 0.85em; font-size: 0.9375rem; }
+}
 @media (max-width: 640px) {
-  .hero-head, .missing { background-size: 100% 166px; }
-  .hero-head { padding: 10px 0 24px; }
-  .hero-head h1 { max-width: 94%; margin-top: 15px; font-size: clamp(1.8rem, 8vw, 2.5rem); }
-  .hero-mark { width: 74px; }
-  .lead, .hero-actions { max-width: 91%; }
-  .missing { padding: 190px var(--gutter) 40px; }
+  .missing { padding: 105px var(--gutter) 40px; }
   .bubble-head { flex-wrap: wrap; }
   .say-button, .button { max-width: 100%; }
   .topnav a:not(.external) { display: none; }

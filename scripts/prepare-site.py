@@ -3,7 +3,7 @@
 
 Run after editing README's command, settings or model tables or website assets. --check
 runs without writes after generation in the Website workflow, so published
-references cannot silently drift from README. Resources/AppIcon.svg owns the art. — GPT-6.1 Sol
+references cannot silently drift from README. AppIcon.svg owns the icon and HChatAppearance.swift draws the voice waves. — GPT-6.1 Sol
 """
 import argparse
 import hashlib
@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import platform
 import tempfile
 
 def inline_markdown(text: str) -> str:
@@ -83,14 +84,19 @@ def main() -> None:
             subprocess.run(["swift", str(root / "scripts/make-icon.swift"), temp], check=True)
             icon = Path(temp) / "icon-512.png"
             shutil.copyfile(icon, docs / "app-icon.png")
-            subprocess.run(["swift", str(root / "scripts/render-site-image.swift"), str(icon), str(docs / "og.png")], check=True)
+            # Only the drawing code is linked. No desktop listener or app launch.
+            render = Path(temp) / "render"
+            subprocess.run(["swiftc", "-parse-as-library", "-target", f"{platform.machine()}-apple-macosx15.0",
+                            str(root / "Sources/HChatAppearance.swift"),
+                            str(root / "scripts/render-site-image.swift"), "-o", str(render)], check=True)
+            subprocess.run([str(render), str(icon), str(docs)], check=True)
     stale: list[str] = []
     if (docs / "icon.svg").read_bytes() != icon_source.read_bytes():
         stale.append("icon.svg")
     references = {"commands": "| Say | What happens |", "settings": "| Section | Contents |"}
     readme = (root / "README.md").read_text()
     pattern = re.compile(r'(?P<base>(?:https://ethansk\.github\.io)?(?:/hello-chat/|\./))(?P<asset>[A-Za-z0-9_.-]+)\?v=[A-Za-z0-9]+')
-    # Resolve the backdrop before hashing CSS and then resolve page references.
+    # Resolve the wave images before hashing CSS and then resolve page references.
     # This also catches a stale sharing image URL on either social surface.
     for source in [docs / "styles.css", docs / "site.webmanifest", *docs.glob("*.html")]:
         text = source.read_text()

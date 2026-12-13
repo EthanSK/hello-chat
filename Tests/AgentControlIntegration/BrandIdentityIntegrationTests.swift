@@ -76,6 +76,19 @@ import XCTest
                             y: bitmap.pixelsHigh / 4)?.usingColorSpace(.sRGB))
                         XCTAssertGreaterThan(edge.greenComponent, 0.85, id + " " + name)
                     }
+                    if id == "wave" {
+                        // The web renderer uses exactly the same strokes. Confirm a
+                        // clear margin, changing heights and the top-to-foot gradient.
+                        func ink(_ x: Int, _ y: Int) throws -> NSColor {
+                            try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide * x / 460,
+                                y: bitmap.pixelsHigh * y / 100)?.usingColorSpace(.sRGB))
+                        }
+                        let top = try ink(230, 18), foot = try ink(230, 81)
+                        XCTAssertGreaterThan(top.blueComponent, top.redComponent + 0.35)
+                        XCTAssertGreaterThan(top.greenComponent, foot.greenComponent + 0.08)
+                        XCTAssertGreaterThan(try ink(10, 18).greenComponent, 0.9)
+                        XCTAssertLessThan(try ink(230, 50).greenComponent, 0.6)
+                    }
                     let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
                     XCTAssertGreaterThan(png.count, 1500)
                     if let folder = env["HCHAT_COMMAND_SETTINGS_CAPTURE_DIR"] {
@@ -99,6 +112,7 @@ import XCTest
                     }
                 }
             }
+            try await render(VoiceWave().background(.white), "wave", 460, 100)
             let header = HChatWindowHeader(title: "Hello Chat · 1.11.62 (build 1331)", settings: { XCTFail("Display only") })
             try await render(header, "title-small", 380, 42)
             try await render(header, "title-wide", 720, 42)
@@ -113,6 +127,13 @@ import XCTest
                              "cogs", 76, 140)
             try await render(MainView(model: model, zoom: InterfaceZoom(), updater: AppUpdater()), "home", 474, 650, scroll: true)
             try await render(MainView(model: model, zoom: InterfaceZoom(), updater: AppUpdater()), "compact", 380, 480)
+            let zoom = InterfaceZoom()
+            let saved = UserDefaults.standard.object(forKey: "interfaceZoom")
+            defer { UserDefaults.standard.set(saved, forKey: "interfaceZoom") }
+            while zoom.canIncrease { zoom.increase() }
+            try await render(MainView(model: model, zoom: zoom, updater: AppUpdater()),
+                             "zoom", 565, 759, scroll: true)
+            UserDefaults.standard.set(saved, forKey: "interfaceZoom")
             try await render(SettingsView(model: model, zoom: InterfaceZoom(), updater: AppUpdater()), "settings", 560, 680, scroll: true)
             try await render(CommandPhrasesView(model: model, slots: [.playVideoPhrase]), "command", 530, 580)
             try await render(TranscriptionRibbon(playing: true) {

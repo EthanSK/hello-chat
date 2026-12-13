@@ -8,7 +8,7 @@ import importlib.util
 from pathlib import Path
 import re
 import struct
-import xml.etree.ElementTree as ET
+import hashlib
 import unittest
 
 spec = importlib.util.spec_from_file_location("prepare_site", Path(__file__).with_name("prepare-site.py"))
@@ -64,11 +64,17 @@ class ReferenceTests(unittest.TestCase):
 class WebsiteArtworkTests(unittest.TestCase):
     docs = Path(__file__).resolve().parents[1] / "docs"
 
-    def test_shared_hall_and_preview(self):
-        artwork = ET.parse(self.docs / "hall.svg")
-        self.assertEqual(artwork.getroot().attrib["viewBox"], "0 0 1200 630")
-        self.assertRegex((self.docs / "styles.css").read_text(), r'\./hall\.svg\?v=[0-9a-f]{12}')
+    def test_native_waves_and_preview(self):
         page = (self.docs / "index.html").read_text()
+        css = (self.docs / "styles.css").read_text()
+        for image, expected, reference in [("voice.png", (1800, 880), page),
+                                            ("echo.png", (480, 186), css)]:
+            with self.subTest(image=image):
+                data = (self.docs / image).read_bytes()
+                self.assertEqual(data[:8], bytes.fromhex("89504e470d0a1a0a"))
+                self.assertEqual(struct.unpack(">II", data[16:24]), expected)
+                key = hashlib.sha256(data).hexdigest()[:12]
+                self.assertIn(f"./{image}?v={key}", reference)
         targets = re.findall(r'(?:property="og:image"|name="twitter:image") content="([^"]+)"', page)
         self.assertEqual(len(targets), 2)
         self.assertEqual(targets[0], targets[1])
