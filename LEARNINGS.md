@@ -1,5 +1,9 @@
 # Hello Chat engineering notes
 
+## 13 December 2026 — Resolving an app and reopening its window
+
+Check the installed app catalogue as well as the spoken phrase. A recognised Open command can still have no matching app. For Wand Receiver, activation alone can leave its window closed. Use the normal macOS reopen request after checking the running app’s identity and bundle URL, with new instances disabled. The catalogue proves the name resolves. Only the receiver can show whether its window opened.
+
 ## 13 December 2026 — Check the native catalogue when adding settings
 
 When adding or removing a native operation, run `testLoadedCommandsInventoryAndPrivacy` with the disposable control profile alongside the feature tests. The Plurals tests passed while the catalogue still expected the old count. Verify each new operation’s name and kind as well as the total. The filtered MCP list has a different scope. Found and fixed by GPT-6.3 Astra.
