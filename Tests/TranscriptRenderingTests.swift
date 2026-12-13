@@ -70,7 +70,10 @@ import AppKit
             let native = TranscriptHighlightStyle.native(current, font: .systemFont(ofSize: 13))
             let attrs = native.attributes(at: (text as NSString).range(of: "zoom in").location, effectiveRange: nil)
             precondition(attrs[.backgroundColor] as? NSColor == role.nativeBackground)
-            precondition(role.nativeBackground.alphaComponent == 1)
+            precondition(role.nativeBackground.alphaComponent == (state == .skipped ? 0 : 1))
+            precondition((attrs[TranscriptHighlightStyle.outlineKey] as? NSColor) ==
+                (state == .skipped ? TranscriptHighlightStyle.skippedOrange : nil))
+            precondition(native.attribute(TranscriptHighlightStyle.outlineKey, at: 0, effectiveRange: nil) == nil)
             precondition((attrs[.underlineStyle] != nil) == (state == .confirmed))
             precondition((attrs[.toolTip] != nil) == (state == .skipped))
             precondition(native.attribute(.backgroundColor, at: 0, effectiveRange: nil) as? NSColor == NSColor.clear)

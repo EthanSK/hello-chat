@@ -490,6 +490,7 @@ enum AppResolution: Equatable {
 // an empty saved spelling list means app names only, except explicitly excluded names.
 // Ethan's “word exemptions” use this same per-app owner. — GPT-6.1 Sol
 struct AppNameSpellings: Equatable, Sendable {
+    static let wandReceiverID = "com.ethansk.wand-receiver"
     static let defaultsKey = "appNameSpellings"
     static let exclusionsDefaultsKey = "appNameExclusions"
     // “Live” must not launch Ableton; “Ableton” and Show live transcription stay independent.
@@ -554,6 +555,10 @@ struct AppNameSpellings: Equatable, Sendable {
         // gets only missing spellings once. — Claude Opus 5.5
         ("appNameSpellingDefaults20261207", [
             "com.etekcity.vesyncPlatform": ["VeSync", "V-sync"],
+        ]),
+        // Ethan's “Open Magic Wand” is an app name, with the usual per-app opt-outs.
+        ("appNameSpellingDefaults20261213", [
+            wandReceiverID: ["Magic Wand"],
         ]),
     ]
     var overrides: [String: [String]] = [:]

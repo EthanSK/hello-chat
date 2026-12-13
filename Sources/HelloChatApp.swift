@@ -755,6 +755,11 @@ struct TranscriptLegend: View {
                     GridRow {
                         Text(title).bold().underline(role == .confirmed)
                             .foregroundStyle(role.color).padding(.horizontal, 3).background(role.background)
+                            .overlay {
+                                if role == .skipped {
+                                    RoundedRectangle(cornerRadius: 3).strokeBorder(role.color, lineWidth: 1)
+                                }
+                            }
                         Text(explanation)
                     }
                 }

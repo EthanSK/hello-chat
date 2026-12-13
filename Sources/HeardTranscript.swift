@@ -92,8 +92,8 @@ struct HeardTranscript: View, Equatable {
     }
 }
 
-// Ethan's Live transcription legend. Text identifies what was heard. Solid
-// backgrounds show the reported result. Only actual confirmation adds an
+// Ethan's Live transcription legend. Deliberate skips use an orange outline
+// without a fill. Only actual confirmation adds an
 // underline. AppKit, SwiftUI and the legend share these roles. — GPT-6.3 Astra
 enum TranscriptHighlightStyle {
     enum Role: String, CaseIterable {
@@ -117,7 +117,7 @@ enum TranscriptHighlightStyle {
             case .argument: return argumentText
             case .sent: return srgb(0x130D21)
             case .confirmed: return srgb(0x051B12)
-            case .skipped: return srgb(0x301700)
+            case .skipped: return skippedOrange
             case .failed: return srgb(0x25040B)
             }
         }
@@ -127,15 +127,25 @@ enum TranscriptHighlightStyle {
             case .argument: return argumentBackground
             case .sent: return srgb(0xBF89FF)
             case .confirmed: return srgb(0x39E889)
-            case .skipped: return srgb(0xFF962F)
+            case .skipped: return .clear
             case .failed: return srgb(0xFF5866)
             }
         }
         func attributes(font: NSFont) -> [NSAttributedString.Key: Any] {
             var result: [NSAttributedString.Key: Any] = [.foregroundColor: nativeText, .backgroundColor: nativeBackground,
                 .font: NSFont.boldSystemFont(ofSize: font.pointSize)]
+            if self == .skipped { result[outlineKey] = skippedOrange }
             if self == .confirmed { result[.underlineStyle] = NSUnderlineStyle.single.rawValue }
             return result
+        }
+    }
+    static let outlineKey = NSAttributedString.Key("HChatSkippedOutline")
+    static let skippedOrange = NSColor(name: "HChatTranscriptSkippedOrange") { appearance in
+        switch appearance.bestMatch(from: appearances) {
+        case .darkAqua: return srgb(0xFF962F)
+        case .accessibilityHighContrastDarkAqua: return srgb(0xFFBD74)
+        case .accessibilityHighContrastAqua: return srgb(0x763000)
+        default: return srgb(0x9D4100)
         }
     }
     static let heardText = NSColor(name: "HChatTranscriptHeardText") { appearance in
@@ -192,5 +202,38 @@ enum TranscriptHighlightStyle {
             location += length
         }
         return native
+    }
+}
+
+// Draw one unfilled box per line of the skipped phrase, behind the native
+// glyphs. Keep native selection, wrapping, copying and reason tooltips intact.
+final class TranscriptLayoutManager: NSLayoutManager {
+    override func drawBackground(forGlyphRange glyphs: NSRange, at origin: NSPoint) {
+        super.drawBackground(forGlyphRange: glyphs, at: origin)
+        guard glyphs.length > 0, let storage = textStorage else { return }
+        let visible = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        storage.enumerateAttribute(TranscriptHighlightStyle.outlineKey, in: visible) { value, range, _ in
+            guard let color = value as? NSColor else { return }
+            // A redraw can cover only the middle of a phrase. Expand to the
+            // whole attribute before clipping its geometry at line breaks.
+            var whole = NSRange()
+            _ = storage.attribute(TranscriptHighlightStyle.outlineKey, at: range.location,
+                                  longestEffectiveRange: &whole, in: NSRange(location: 0, length: storage.length))
+            let marked = self.glyphRange(forCharacterRange: whole, actualCharacterRange: nil)
+            color.setStroke()
+            self.enumerateLineFragments(forGlyphRange: marked) { _, used, container, line, _ in
+                let span = NSIntersectionRange(marked, line)
+                guard span.length > 0 else { return }
+                let bounds = self.boundingRect(forGlyphRange: span, in: container)
+                let left = max(0, bounds.minX - 2.25)
+                let right = min(container.containerSize.width, bounds.maxX + 2.25)
+                let box = NSRect(x: left + origin.x, y: used.minY + origin.y,
+                                 width: right - left, height: used.height).insetBy(dx: 0.5, dy: 0.5)
+                guard box.width > 0, box.height > 0 else { return }
+                let path = NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3)
+                path.lineWidth = 1
+                path.stroke()
+            }
+        }
     }
 }

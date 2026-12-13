@@ -182,12 +182,19 @@ struct DesktopCommandResult: Equatable {
                  willAttempt: (AppCandidate) -> Bool = { _ in true }, attempted: () -> Void = {},
                  dispatched: () -> Void = {}) async -> DesktopCommandResult {
         if let unavailable = unavailable() { return unavailable }
-        if let decision = AppCommandPlanner.decideRunning(candidate, running: environment.running(), spellings: spellings) {
-            return await carry(decision, valid: valid, willAttempt: willAttempt, attempted: attempted, dispatched: dispatched)
+        let decision: AppCommandDecision
+        if let immediate = AppCommandPlanner.decideRunning(candidate, running: environment.running(), spellings: spellings) {
+            decision = immediate
+        } else {
+            let installed = await installedApps()
+            decision = AppCommandPlanner.decide(candidate, running: environment.running(), installed: installed, spellings: spellings)
         }
-        let installed = await installedApps()
-        return await carry(AppCommandPlanner.decide(candidate, running: environment.running(), installed: installed, spellings: spellings),
-                           valid: valid, willAttempt: willAttempt, attempted: attempted, dispatched: dispatched)
+        // Activation alone can leave Wand Receiver's window closed. Send the normal
+        // macOS reopen event to the same verified app, with new instances disabled.
+        if candidate.kind == .openApp, case .activate(let app) = decision, app.id == AppNameSpellings.wandReceiverID {
+            return await carry(.open(app), valid: valid, willAttempt: willAttempt, attempted: attempted, dispatched: dispatched)
+        }
+        return await carry(decision, valid: valid, willAttempt: willAttempt, attempted: attempted, dispatched: dispatched)
     }
 
     func repetitionCandidate(_ candidate: AppCommandCandidate, spellings: AppNameSpellings) async -> AppCommandCandidate {
@@ -378,6 +385,11 @@ struct DesktopCommandResult: Equatable {
 
     nonisolated static func openInstalled(_ app: AppCandidate) async -> Bool {
         guard let url = app.url else { return false }
+        if let pid = app.pid {
+            guard let current = NSRunningApplication(processIdentifier: pid), !current.isTerminated,
+                  current.bundleIdentifier == app.id, current.bundleURL == url else { return false }
+            return await openApplication(at: url) == pid
+        }
         return await openApplication(at: url) != nil
     }
 

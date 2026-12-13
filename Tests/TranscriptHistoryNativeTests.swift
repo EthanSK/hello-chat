@@ -234,8 +234,12 @@ struct TemporaryHost: View {
         let newer = TranscriptHistoryDocument(id: UUID(), startedAt: liveStart, text: "Show voice")
         alternate.rootView = otherPane(newer)
         await settle(alternate) { emptyText.string == "Show voice\nShow voice" }
-        check(emptyText.textStorage?.attribute(.backgroundColor, at: 0, effectiveRange: nil) as? NSColor ==
-              TranscriptHighlightStyle.Role.skipped.nativeBackground, "An earlier skip remains orange")
+        check(emptyText.layoutManager is TranscriptLayoutManager, "The history pane draws skip outlines")
+        check(emptyText.textStorage?.attribute(.backgroundColor, at: 0, effectiveRange: nil) as? NSColor == .clear &&
+              emptyText.textStorage?.attribute(TranscriptHighlightStyle.outlineKey, at: 0, effectiveRange: nil) as? NSColor ==
+              TranscriptHighlightStyle.skippedOrange, "An earlier skip keeps its unfilled orange outline")
+        check(emptyText.textStorage?.attribute(TranscriptHighlightStyle.outlineKey, at: 11, effectiveRange: nil) == nil,
+              "The next occurrence has no outline")
         check(emptyText.textStorage?.attribute(.backgroundColor, at: 11, effectiveRange: nil) as? NSColor ==
               NSColor.clear, "Identical later phrase is only heard")
         let short = TranscriptHistoryDocument(id: UUID(), startedAt: liveStart, text: "A short transcript")

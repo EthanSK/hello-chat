@@ -73,12 +73,13 @@ private struct NativeTranscript: NSViewRepresentable {
         scroll.drawsBackground = false; scroll.borderType = .noBorder
         scroll.setAccessibilityIdentifier("transcriptScroll")
         let text = NSTextView(frame: .zero)
+        text.textContainer?.replaceLayoutManager(TranscriptLayoutManager())
         text.isEditable = false; text.isSelectable = true; text.drawsBackground = false
         text.isVerticallyResizable = true; text.isHorizontallyResizable = false
         text.autoresizingMask = [.width]
         text.minSize = .zero; text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         text.textContainerInset = .zero
-        text.textContainer?.lineFragmentPadding = 0
+        text.textContainer?.lineFragmentPadding = 2.5 // Leave room for the outline at the line edges.
         text.textContainer?.widthTracksTextView = true
         text.setAccessibilityIdentifier("heardText")
         text.setAccessibilityLabel("Live transcription")

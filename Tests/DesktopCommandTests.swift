@@ -1125,6 +1125,47 @@ private final class Probe {
         let broken = KeyRecorder()
         check(failure(shortcut(broken, failDown: true).perform(.zoomIn)) == .eventCreationFailed && broken.events.isEmpty, "No key-up without a key-down")
 
+        // “Open Magic Wand” must reach the exact Receiver even when the user
+        // closed its window and left its process running. No live app launch.
+        let wandID = "com.ethansk.wand-receiver"
+        let wandNames = AppNameSpellings()
+        let wandURL = URL(fileURLWithPath: "/fixture/Wand Receiver.app")
+        let installedWand = AppCandidate(id: wandID, names: ["Wand Receiver"], url: wandURL, pid: nil)
+        let activeWand = AppCandidate(id: wandID, names: ["Wand Receiver"], url: wandURL, pid: 222)
+        check(wandNames.spellings(for: wandID) == ["Magic Wand"], "One default spoken name for Receiver")
+        check(AppNameSpellings(overrides: [wandID: []]).spellings(for: wandID).isEmpty, "Explicitly empty stays empty")
+        check(AppNameSpellings(overrides: ["other.id": ["Magic Wand"]]).spellings(for: wandID).isEmpty, "Keep other saved owners")
+        let openWand = PhrasePattern(slot: .openAppPhrase, text: "Open", similar: true, dictionaries: .init())
+        for active in [false, true] {
+            var calls: [AppCandidate] = []
+            var wandEnvironment = DesktopCommands.Environment()
+            wandEnvironment.session = { .interactive }
+            wandEnvironment.running = { active ? [activeWand] : [] }
+            wandEnvironment.installed = { [installedWand] }
+            wandEnvironment.verify = { $0.id == wandID && $0.url == wandURL }
+            wandEnvironment.activate = { _ in fatalError("Activation alone doesn't reopen a window") }
+            wandEnvironment.open = { calls.append($0); return true }
+            wandEnvironment.isFrontmost = { $0.id == wandID }
+            wandEnvironment.sleep = { _ in }
+            let controller = DesktopCommands(environment: wandEnvironment)
+            _ = await controller.spellingChoices()
+            let inventory = controller.commandNames(spellings: wandNames, loaded: {})
+            check(inventory.contains("Magic Wand") && inventory.contains("Wand Receiver"), "Both names reach immediate detection")
+            var detector = AppCommandDetector(usesEditableShortForms: true)
+            detector.audio(level: 0.2, seconds: 0.1, at: 0)
+            detector.update("open magic wand", at: 0)
+            detector.audio(level: 0, seconds: 1, at: 1)
+            let matches = detector.poll(switchPrefixes: [], openPrefixes: [openWand], immediateSwitchNames: inventory)
+            check(matches.count == 1 && matches[0].bare && controller.hasKnownTarget(matches[0], spellings: wandNames), "Bare Open has one known target")
+            let result = await controller.perform(matches[0], spellings: wandNames)
+            check(calls == [active ? activeWand : installedWand] && result.diagnostic == "frontmost", "One open or reopen")
+            let excluded = AppNameSpellings(exclusionOverrides: [wandID: ["Magic Wand"]])
+            let refused = await controller.perform(matches[0], spellings: excluded)
+            let partial = await controller.perform(command(.openApp, "Magic", bare: true))
+            check(refused.diagnostic == "ignored" && partial.diagnostic == "ignored" && calls.count == 1, "No excluded or partial dispatch")
+        }
+        print("Magic Wand detection, alias ownership, exact launch and reopen checks passed")
+
         // DesktopCommands with an injected environment.
         let probe = Probe()
         var environment = DesktopCommands.Environment()
