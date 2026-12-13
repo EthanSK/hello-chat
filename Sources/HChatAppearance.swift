@@ -145,7 +145,8 @@ struct HChatSectionTitle: View {
     }
 }
 
-extension Section where Parent == HChatSectionTitle, Footer == EmptyView {
+// SwiftUI before Xcode 27 needs the explicit content constraint.
+extension Section where Parent == HChatSectionTitle, Content: View, Footer == EmptyView {
     init(_ name: String, symbol: String, @ViewBuilder content: () -> Content) {
         self.init(content: content, header: { HChatSectionTitle(title: name, symbol: symbol) })
     }
