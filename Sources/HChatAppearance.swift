@@ -7,6 +7,9 @@ enum HChatInk {
     static let sky = Color(red: 90/255, green: 120/255, blue: 1)
     static let cobalt = Color(red: 46/255, green: 70/255, blue: 238/255)
     static let deep = Color(red: 26/255, green: 39/255, blue: 181/255)
+    static let gradient = Gradient(stops: [.init(color: sky, location: 0),
+                                           .init(color: cobalt, location: 0.55),
+                                           .init(color: deep, location: 1)])
     static let paper = Color(red: 1, green: 253/255, blue: 247/255)
     static let midnight = Color(red: 14/255, green: 23/255, blue: 77/255)
     static let slate = Color(red: 72/255, green: 83/255, blue: 120/255)
@@ -36,9 +39,7 @@ struct VoiceWave: View {
             }
             let pitch = size.width / CGFloat(levels.count)
             let w = min(size.height * 0.19, pitch * 0.69)
-            let ink = Gradient(stops: [.init(color: HChatInk.sky, location: 0),
-                                       .init(color: HChatInk.cobalt, location: 0.55),
-                                       .init(color: HChatInk.deep, location: 1)])
+            let ink = HChatInk.gradient
             for (i, level) in levels.enumerated() {
                 let t = CGFloat(i) / CGFloat(levels.count - 1)
                 let h = max(w * 0.88, size.height * level / 100)
@@ -73,41 +74,75 @@ struct VoiceWave: View {
     }
 }
 
-// Scatter small replies down the edges at different intervals. No timer,
-// random regeneration on repaint, or animation attached to speech input.
+// The margin pieces follow the flat shoulder, round corner and in-curving
+// foot of Resources/AppIcon.svg's h-mark. Only the straight stem lengthens.
+// Draw at a uniform scale so a taller piece never changes the tail's angles.
+struct HChatPillar: Shape {
+    func path(in rect: CGRect) -> Path {
+        let unit = min(rect.width / 210, rect.height / (140 + 206))
+        let x = rect.minX, y = rect.minY, floor = rect.maxY
+        var path = Path()
+        path.move(to: CGPoint(x: x, y: y))
+        path.addLine(to: CGPoint(x: x + 70 * unit, y: y))
+        path.addArc(center: CGPoint(x: x + 70 * unit, y: y + 140 * unit),
+                    radius: 140 * unit, startAngle: .degrees(-90), endAngle: .zero, clockwise: false)
+        path.addLine(to: CGPoint(x: x + 210 * unit, y: floor - 206 * unit))
+        path.addCurve(to: CGPoint(x: x, y: floor),
+                      control1: CGPoint(x: x + 210 * unit, y: floor - 88 * unit),
+                      control2: CGPoint(x: x + 128 * unit, y: floor - 20 * unit))
+        path.closeSubpath()
+        return path
+    }
+}
+
+// Uneven spacing down each edge. Only the surrounding form moves these
+// pieces, never a timer, the microphone level or a redraw.
 struct VoiceMargin: View {
     let trailing: Bool
     var travel: CGFloat = 0
     static let period: CGFloat = 878
 
     var body: some View {
-        GeometryReader { frame in
+        Canvas { context, size in
             let phase = travel.truncatingRemainder(dividingBy: Self.period)
-            let repeats = max(0, Int(ceil(frame.size.height / Self.period)))
-            ZStack(alignment: .topLeading) {
-                ForEach(-1...repeats, id: \.self) { n in
-                    let top = CGFloat(n) * Self.period - phase
-                    if trailing {
-                        phrase(.tail,  y: top + 135, height: 54,  scale: 0.70)
-                        phrase(.voice, y: top + 384, height: 146, scale: 1.0)
-                        phrase(.echo,  y: top + 728, height: 58,  scale: 0.68)
-                    } else {
-                        phrase(.echo,  y: top + 24,  height: 98,  scale: 1.0)
-                        phrase(.tail,  y: top + 301, height: 58,  scale: 0.58)
-                        phrase(.voice, y: top + 591, height: 127, scale: 0.88)
-                    }
+            if trailing {
+                context.translateBy(x: size.width, y: 0)
+                context.scaleBy(x: -1, y: 1)
+            }
+            for n in -1...Int(ceil(size.height / Self.period)) {
+                let top = CGFloat(n) * Self.period - phase
+                func piece(_ y: CGFloat, _ height: CGFloat, _ width: CGFloat) {
+                    let slot = CGRect(x: 0, y: top + y, width: width, height: height)
+                    guard slot.maxY >= 0, slot.minY < size.height else { return }
+                    let path = HChatPillar().path(in: slot)
+                    context.fill(path, with: .linearGradient(HChatInk.gradient,
+                                 startPoint: slot.origin, endPoint: CGPoint(x: 0, y: slot.maxY)))
+                }
+                if trailing {
+                    piece(135, 57, 8)
+                    piece(384, 146, 14)
+                    piece(728, 62, 9)
+                } else {
+                    piece(24, 97, 13)
+                    piece(301, 55, 7)
+                    piece(591, 120, 11)
                 }
             }
         }
         .clipped().allowsHitTesting(false).accessibilityHidden(true)
     }
+}
 
-    private func phrase(_ shape: VoiceWave.Shape, y: CGFloat, height: CGFloat, scale: CGFloat) -> some View {
-        VoiceWave(shape: shape)
-            .frame(width: height, height: 30 * scale)
-            .rotationEffect(.degrees(trailing ? -90 : 90))
-            .frame(width: 18, height: height)
-            .offset(x: trailing ? 7 : -7, y: y)
+// A very soft pool of light just above centre. The corners share one cool
+// ink colour. Nothing here follows the scroll or sits on top of the text.
+struct HChatBackdrop: View {
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        let dark = scheme == .dark
+        EllipticalGradient(colors: dark
+            ? [Color(red: 0.105, green: 0.137, blue: 0.256), Color(red: 0.073, green: 0.09, blue: 0.175), HChatInk.night]
+            : [.white, Color(red: 0.981, green: 0.987, blue: 1), Color(red: 0.918, green: 0.94, blue: 1)],
+            center: UnitPoint(x: 0.50, y: 0.36), startRadiusFraction: 0.08, endRadiusFraction: 0.73)
     }
 }
 
@@ -127,6 +162,7 @@ private struct VoiceBand: View {
 }
 
 struct HChatSectionTitle: View {
+    @Environment(\.colorScheme) private var scheme
     let title: String
     let symbol: String
     var body: some View {
@@ -140,7 +176,7 @@ struct HChatSectionTitle: View {
                             in: UnevenRoundedRectangle(topLeadingRadius: 8, bottomLeadingRadius: 2,
                                                        bottomTrailingRadius: 8, topTrailingRadius: 8))
                 .accessibilityHidden(true)
-            Text(title).fontDesign(.rounded).fontWeight(.semibold).foregroundStyle(HChatInk.midnight)
+            Text(title).fontDesign(.rounded).fontWeight(.semibold).foregroundStyle(scheme == .dark ? Color.white : HChatInk.midnight)
         }.textCase(nil).accessibilityAddTraits(.isHeader)
     }
 }
@@ -153,6 +189,7 @@ extension Section where Parent == HChatSectionTitle, Content: View, Footer == Em
 }
 
 private struct HChatSurface: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
     enum Kind { case canvas, sheet, panel }
     let kind: Kind
     @Environment(\.colorSchemeContrast) var contrast
@@ -173,18 +210,17 @@ private struct HChatSurface: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let accent = HChatInk.accent(.light, contrast)
+        let accent = HChatInk.accent(scheme, contrast)
         let strong = contrast == .increased
         let travel = reduceMotion ? 0 : scroll
         contents(content)
             .tint(accent)
             .background {
                 ZStack {
-                    Color.white
-                    if !strong && !solid {
-                        LinearGradient(colors: [Color.white, Color(red: 0.965, green: 0.974, blue: 1),
-                                                HChatInk.paper],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                    if strong || solid {
+                        scheme == .dark ? (strong ? Color.black : HChatInk.night) : Color.white
+                    } else {
+                        HChatBackdrop()
                     }
                     if !strong {
                         if kind == .canvas {
@@ -194,12 +230,9 @@ private struct HChatSurface: ViewModifier {
                                 VoiceMargin(trailing: true, travel: travel).frame(width: 18)
                             }
                         } else {
-                            // Small panels and editors get a single echo in
-                            // the inset, clear of text and the resize area.
-                            VoiceWave(shape: .echo)
-                                .frame(width: 66, height: 16)
-                                .rotationEffect(.degrees(90))
-                                .frame(width: 9, height: 66).offset(x: -3)
+                            HChatPillar().fill(LinearGradient(gradient: HChatInk.gradient,
+                                                              startPoint: .top, endPoint: .bottom))
+                                .frame(width: 6, height: 58)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                         }
                     }
@@ -212,8 +245,6 @@ private struct HChatSurface: ViewModifier {
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            .environment(\.colorScheme, .light)
-            .preferredColorScheme(.light)
     }
 }
 
@@ -247,7 +278,7 @@ struct HChatGearStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let large = size == .large || size == .extraLarge
-        let ink = inTitle ? HChatInk.deep : HChatInk.accent(scheme, contrast)
+        let ink = inTitle && scheme == .light ? HChatInk.deep : HChatInk.accent(scheme, contrast)
         let side: CGFloat = inTitle || large ? 18 : 16
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         return configuration.label
@@ -255,7 +286,6 @@ struct HChatGearStyle: ButtonStyle {
             .foregroundStyle(ink)
             .frame(width: inTitle ? 32 : 38, height: large || inTitle ? 32 : 28)
             .background {
-                if inTitle { shape.fill(.white) }
                 shape.fill(ink.opacity(configuration.isPressed ? 0.22 : hover ? 0.14 : 0.055))
                 shape.strokeBorder(ink.opacity(contrast == .increased ? 0.85 : 0.19))
             }
@@ -272,6 +302,7 @@ struct HChatGear: View {
 }
 
 struct HChatWindowHeader: View {
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     let title: String
     var settings: (() -> Void)?
@@ -280,11 +311,13 @@ struct HChatWindowHeader: View {
         HStack(spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(parts[0]).font(.system(size: 15, weight: .bold, design: .rounded))
-                    .foregroundStyle(HChatInk.midnight)
+                    .foregroundStyle(scheme == .dark ? Color.white : HChatInk.midnight)
                 if parts.count > 1 {
                     Text(parts.dropFirst().joined(separator: " · "))
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(contrast == .increased ? HChatInk.midnight : HChatInk.slate)
+                        .foregroundStyle(scheme == .dark
+                            ? (contrast == .increased ? Color.white : Color(white: 0.82))
+                            : (contrast == .increased ? HChatInk.midnight : HChatInk.slate))
                 }
             }
             .lineLimit(1).minimumScaleFactor(0.88).layoutPriority(1)
@@ -293,15 +326,16 @@ struct HChatWindowHeader: View {
             GeometryReader { proxy in
                 let compact = proxy.size.width < 109
                 VoiceWave(shape: compact ? .echo : .voice)
+                    .brightness(scheme == .dark ? 0.14 : 0)
                     .frame(width: min(proxy.size.width, 162), height: 30)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             }
         }
         .padding(.leading, 78).padding(.trailing, settings == nil ? 16 : 60)
         .frame(height: 42)
-        .background(.white)
+        .background(scheme == .dark ? HChatInk.night : Color.white)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(HChatInk.deep.opacity(0.10)).frame(height: 1).allowsHitTesting(false)
+            Rectangle().fill(HChatInk.accent(scheme, contrast).opacity(0.15)).frame(height: 1).allowsHitTesting(false)
         }
         .contentShape(Rectangle())
         .gesture(WindowDragGesture())

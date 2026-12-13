@@ -40,6 +40,7 @@ extension HAgentControl {
             "commandTimingEnabled": \.commandTimingEnabled, "wordHintsEnabled": \.wordHintsEnabled,
             "includeOtherPhrases": \.includeOtherPhrases,
             "soundEffects": \.soundEffects, "lowerSpotifyDuringChat": \.lowerSpotifyDuringChat, "saveTranscripts": \.saveTranscripts,
+            "darkTheme": \.darkTheme,
             "automaticListening": \.automaticListening, "similarPhrases": \.similarPhrases, "bringHomeForward": \.bringHomeForward,
             "showChatPinnedOnly": \.showChatPinnedOnly, "restoreVideoMusicState": \.restoreVideoMusicState,
             "switchInputUseCommandMicrophone": \.switchInputUseCommandMicrophone
@@ -360,6 +361,7 @@ extension HAgentControl {
         let settings: [String: Any] = ["soundEffects": model.soundEffects, "soundEffectsVolume": model.soundEffectsVolume,
             "lowerSpotifyDuringChat": model.lowerSpotifyDuringChat, "spotifyVolumeLimit": model.spotifyVolumeLimit,
             "saveTranscripts": model.saveTranscripts, "automaticListening": model.automaticListening, "similarPhrases": model.similarPhrases,
+            "darkTheme": model.darkTheme,
             "bringHomeForward": model.bringHomeForward, "showChatPinnedOnly": model.showChatPinnedOnly,
             "restoreVideoMusicState": model.restoreVideoMusicState,
             "switchInputUseCommandMicrophone": model.switchInputUseCommandMicrophone,

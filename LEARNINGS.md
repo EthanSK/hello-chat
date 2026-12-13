@@ -1,5 +1,9 @@
 # Hello Chat engineering notes
 
+## 13 December 2026 — Exercise the actual theme
+
+A test can loop through two system appearances while a view or window forces Light in both. Apply the saved setting to the application, let the windows inherit it, then sample the rendered backdrop and the corner under the traffic lights in both themes. Keep the main window open through a change. The native test profile also checks that a fresh install stays light even on a dark Mac. Verified by GPT-6.3 Astra.
+
 ## 13 December 2026 — Resolving an app and reopening its window
 
 Check the installed app catalogue as well as the spoken phrase. A recognised Open command can still have no matching app. For Wand Receiver, activation alone can leave its window closed. Use the normal macOS reopen request after checking the running app’s identity and bundle URL, with new instances disabled. The catalogue proves the name resolves. Only the receiver can show whether its window opened.

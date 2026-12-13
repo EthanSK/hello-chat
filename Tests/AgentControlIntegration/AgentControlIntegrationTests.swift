@@ -288,6 +288,46 @@ final class AgentControlIntegrationTests: XCTestCase {
         XCTAssertTrue(model.notificationReplies.commandForms().endReplyForms.contains(["and", "reply"]))
     }
 #if DEBUG
+    @MainActor func testDarkThemeIsLocalPersistsAndUpdatesExistingWindows() async throws {
+        try requireIsolatedHome()
+        let app = NSApplication.shared
+        let appearance = app.appearance
+        let saved = UserDefaults.standard.object(forKey: "darkTheme")
+        defer {
+            UserDefaults.standard.set(saved, forKey: "darkTheme")
+            app.appearance = appearance
+        }
+        UserDefaults.standard.removeObject(forKey: "darkTheme")
+        app.appearance = NSAppearance(named: .darkAqua)
+        let model = GateModel(enableSpotifyControl: false)
+        XCTAssertFalse(model.darkTheme)
+        model.applyTheme()
+        let window = NSWindow(contentRect: .init(x: -20000, y: -20000, width: 480, height: 500),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let control = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
+        func perform(_ operation: String, _ arguments: [String: Any] = [:]) async throws -> HControlOutcome {
+            try await control.handle(HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
+                "expiresAt": Date().timeIntervalSince1970 + 20, "operation": operation, "arguments": arguments])))
+        }
+        for dark in [true, false] {
+            XCTAssertEqual(window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), dark ? .aqua : .darkAqua)
+            let snapshot = try await perform("settings.read")
+            let data = try XCTUnwrap(snapshot.result as? [String: Any])
+            XCTAssertEqual((data["settings"] as? [String: Any])?["darkTheme"] as? Bool, !dark)
+            let revision = try XCTUnwrap(data["revision"] as? String)
+            let change = try await perform("settings.darkTheme", ["value": dark, "revision": revision])
+            XCTAssertEqual(change.state, .confirmed)
+            XCTAssertEqual(model.darkTheme, dark)
+            XCTAssertEqual(GateModel(enableSpotifyControl: false).darkTheme, dark)
+            XCTAssertEqual(window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), dark ? .darkAqua : .aqua)
+            XCTAssertFalse(window.isVisible)
+            do { _ = try await perform("settings.darkTheme", ["value": !dark, "revision": revision]); XCTFail("Stale change") }
+            catch HControlFailure.conflict {}
+        }
+    }
+
     @MainActor func testPhraseWindowUsesSharedDefaultAndPreservesOffChoice() async throws {
         try requireIsolatedHome()
         _ = NSApplication.shared
@@ -683,7 +723,8 @@ extension AgentControlIntegrationTests {
         let catalog = try await read([:], "capabilities")
         let operations = try XCTUnwrap(catalog["operations"] as? [String: Object])
         XCTAssertEqual(operations["commands.list"]?["kind"] as? String, "read")
-        XCTAssertEqual(operations.count, 131)
+        XCTAssertEqual(operations.count, 132)
+        XCTAssertEqual(operations["settings.darkTheme"]?["kind"] as? String, "settings")
         XCTAssertNil(operations["shortcut.callDot"])
         XCTAssertNil(operations["shortcut.hangUpDot"])
         XCTAssertEqual(operations["settings.voiceDefaults"]?["kind"] as? String, "settings")

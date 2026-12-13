@@ -474,6 +474,18 @@ extension GateModel {
     @Published var soundEffectsVolume = Double(FeedbackVolume.level(UserDefaults.standard.object(forKey: FeedbackVolume.defaultsKey))) {
         didSet { UserDefaults.standard.set(soundEffectsVolume, forKey: FeedbackVolume.defaultsKey) }
     }
+    // Ethan's “Dark theme” is local to H Chat. Setting the application
+    // appearance keeps native controls and open panels in step with SwiftUI.
+    @Published var darkTheme = UserDefaults.standard.bool(forKey: "darkTheme") {
+        didSet {
+            guard oldValue != darkTheme else { return }
+            UserDefaults.standard.set(darkTheme, forKey: "darkTheme")
+            applyTheme()
+        }
+    }
+    func applyTheme() {
+        NSApplication.shared.appearance = NSAppearance(named: darkTheme ? .darkAqua : .aqua)
+    }
     @Published var bringHomeForward = UserDefaults.standard.object(forKey: "bringHomeForward") as? Bool ?? true {
         didSet { UserDefaults.standard.set(bringHomeForward, forKey: "bringHomeForward") }
     }

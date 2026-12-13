@@ -598,6 +598,7 @@ struct HelloChatApp: App {
         _ = InstalledBuildRecord.atLaunch
         initialHomeFrame = UserDefaults.standard.string(forKey: "NSWindow Frame main")
         let model = GateModel()
+        model.applyTheme()
         Task { await model.speechModels.checkInstalledAppleSpeech() }
         let zoom = InterfaceZoom()
         let updater = AppUpdater()
@@ -2705,6 +2706,9 @@ struct SettingsView: View {
             }
             Section("Diagnostics", symbol: "stethoscope") { DiagnosticsView() }
             Section("Appearance", symbol: "paintpalette.fill") {
+                Toggle("Dark theme", isOn: $model.darkTheme)
+                    .accessibilityIdentifier("darkTheme")
+                    .help("Use a dark background in H Chat.")
                 WindowDisplaySettings()
                 Toggle("Bring Home forward when a phrase is heard", isOn: $model.bringHomeForward)
                     .accessibilityIdentifier("bringHomeForward")
@@ -3107,12 +3111,7 @@ struct InitialWindowPlacement: NSViewRepresentable {
         private var placed = false
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let window {
-                // Native inactive traffic lights need the same light backdrop
-                // as H Chat's white header. Leave macOS and other apps alone.
-                window.appearance = NSAppearance(named: .aqua)
-                windowFound?(window)
-            }
+            if let window { windowFound?(window) }
             guard let window, !placed, let screen = WindowDisplay.preferredScreen else { return }
             placed = true
             DispatchQueue.main.async {

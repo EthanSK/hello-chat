@@ -37,18 +37,21 @@ import XCTest
         let model = GateModel(enableSpotifyControl: false, speechModels: SpeechModelLibrary(preview: [.nemotron560: .init(availability: .bundled)]))
         defer { XCTAssertFalse(model.enabled) }
         let original = NSApp.appearance
-        defer { NSApp.appearance = original }
+        let savedTheme = UserDefaults.standard.object(forKey: "darkTheme")
+        defer {
+            UserDefaults.standard.set(savedTheme, forKey: "darkTheme")
+            NSApp.appearance = original
+        }
         for dark in [false, true] {
-            NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            let scheme: ColorScheme = dark ? .dark : .light
+            model.darkTheme = dark
+            model.applyTheme()
             let name = dark ? "dark" : "light"
             func render<V: View>(_ root: V, _ id: String, _ width: CGFloat, _ height: CGFloat, scroll: Bool = false) async throws {
                 let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: width, height: height),
                                       styleMask: [.borderless], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false
                 defer { window.close() }
-                window.appearance = NSApp.appearance
-                let view = NSHostingView(rootView: root.environment(\.colorScheme, scheme))
+                let view = NSHostingView(rootView: root)
                 window.contentView = view
                 func settle() async throws {
                     for _ in 0..<7 {
@@ -61,20 +64,33 @@ import XCTest
                     let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
                     view.cacheDisplay(in: view.bounds, to: bitmap)
                     XCTAssertGreaterThanOrEqual(bitmap.pixelsWide, Int(width) - 1)
-                    // The native buttons sit above this spot. A dark or beige
-                    // corner in either system appearance would recreate the cutout.
+                    func sample(_ x: Int, _ y: Int) throws -> NSColor {
+                        try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide * x / Int(width),
+                            y: bitmap.pixelsHigh * y / Int(height))?.usingColorSpace(.sRGB))
+                    }
                     if id.hasPrefix("title-") {
-                        let paper = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide * 12 / Int(width),
-                            y: bitmap.pixelsHigh / 3)?.usingColorSpace(.sRGB))
-                        XCTAssertGreaterThan(paper.redComponent, 0.97)
-                        XCTAssertGreaterThan(paper.greenComponent, 0.96)
-                        XCTAssertGreaterThan(paper.blueComponent, 0.94)
+                        let corner = try sample(12, 12), title = try sample(71, 12)
+                        XCTAssertEqual(corner.greenComponent, title.greenComponent, accuracy: 0.02)
+                        XCTAssertTrue(dark ? corner.greenComponent < 0.15 : corner.greenComponent > 0.96)
                     }
                     if ["home", "settings", "legend", "reply", "command", "compact"].contains(id) {
-                        // Sample the surface in the gutter, avoiding labels, icons and controls.
-                        let edge = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide * 8 / Int(width),
-                            y: bitmap.pixelsHigh / 4)?.usingColorSpace(.sRGB))
-                        XCTAssertGreaterThan(edge.greenComponent, 0.85, id + " " + name)
+                        let edge = try sample(16, Int(height) / 4)
+                        XCTAssertTrue(dark ? edge.greenComponent < 0.26 : edge.greenComponent > 0.85, id + " " + name)
+                    }
+                    if id == "margin" {
+                        // Continuous blue ink from shoulder to tail, with no waveform gaps.
+                        for y in 29...115 {
+                            let color = try sample(3, y)
+                            XCTAssertGreaterThan(color.blueComponent - color.redComponent, 0.45)
+                        }
+                        XCTAssertGreaterThan(try sample(3, 30).greenComponent, try sample(3, 112).greenComponent + 0.18)
+                        XCTAssertGreaterThan(try sample(17, 50).greenComponent, 0.94)
+                    }
+                    if id == "backdrop" {
+                        let centre = try sample(150, 144), edge = try sample(4, 388)
+                        let shift = centre.greenComponent - edge.greenComponent
+                        XCTAssertGreaterThan(shift, 0.025)
+                        XCTAssertLessThan(shift, 0.10)
                     }
                     if id == "wave" {
                         // The web renderer uses exactly the same strokes. Confirm a
@@ -112,6 +128,8 @@ import XCTest
                     }
                 }
             }
+            try await render(VoiceMargin(trailing: false).background(.white), "margin", 48, 540)
+            try await render(HChatBackdrop(), "backdrop", 300, 400)
             try await render(VoiceWave().background(.white), "wave", 460, 100)
             let header = HChatWindowHeader(title: "Hello Chat · 1.11.62 (build 1331)", settings: { XCTFail("Display only") })
             try await render(header, "title-small", 380, 42)
@@ -142,7 +160,7 @@ import XCTest
                     Button { XCTFail("Unexpected action") } label: { Image(systemName: "arrow.clockwise") }
                 }.buttonStyle(.borderless)
             }.frame(width: 320), "header", 320, 105)
-            try await render(Form {
+            let transcription = Form {
                 Section {
                     TranscriptPane(segments: ["Show Voice and then play video"], phrase: "Hello Chat",
                         endPhrase: "Bye Chat", similar: true, enabled: true, viewportHeight: 240, scale: 1)
@@ -152,7 +170,12 @@ import XCTest
                         Button("Legend") { XCTFail("Unexpected action") }.buttonStyle(.borderless)
                     }
                 }
-            }.hchatForm(), "speech", 474, 260)
+            }.hchatForm()
+            try await render(transcription, "speech", 474, 260)
+            try await render(VStack(spacing: 0) {
+                HChatWindowHeader(title: "Hello Chat", settings: { XCTFail("Display only") })
+                transcription
+            }, "overview", 474, 380)
             try await render(TranscriptLegend(trials: []), "legend", 360, 260)
             var message = NotificationReplyCoordinator.Presentation(event: UUID(), phase: .announcing,
                 reason: "", spokenText: "The export is ready for review.", replyText: "", replyAccepted: false)
