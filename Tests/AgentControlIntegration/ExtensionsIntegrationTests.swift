@@ -117,6 +117,8 @@ import XCTest
     }
 
     func testLumaBeatAbsentAndRefusedCommandsNeverActivateLights() async throws {
+        XCTAssertEqual(LumaBeatBridge.location.path, "/Applications/Mic Light.app")
+        XCTAssertEqual(LumaBeatBridge.identifier, "com.ethansk.LumaBeat")
         var calls = 0
         let client = LumaBeatBridge { _,_ in calls += 1; throw LumaBeatBridge.Failure.unavailable }
         let expired = await client.send("set", arguments: ["music":true], before: 0)

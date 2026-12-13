@@ -232,26 +232,26 @@ private struct MusicLightingRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                ExtensionLabel(symbol: "music.note.house", title: "LumaBeat", detail: "Music lights · " + bridge.detail)
+                ExtensionLabel(symbol: "music.note.house", title: "Music lights", detail: "Mic Light app · " + bridge.detail)
                 Toggle("Music lights", isOn: setting("music", value: bridge.report?.music == true))
                     .toggleStyle(.switch).labelsHidden()
                     .disabled(bridge.busy || (!bridge.canEnable && bridge.report?.music != true))
-                    .help("Let LumaBeat match Hue lights to Spotify. H Chat doesn’t play or record the music.")
+                    .help("Let the Mic Light app match Hue lights to Spotify. H Chat doesn’t play or record the music.")
                     .accessibilityIdentifier("musicLights")
-                CommandSettingsButton(title: "LumaBeat") {
+                CommandSettingsButton(title: "Music lights") {
                     open.toggle()
                     if open { Task { await bridge.send("status") } }
                 }
             }
             if open {
-                Text("Open LumaBeat and connect your Hue Bridge there. Turn off Mic Light before starting a separate light effect.")
+                Text("Open the separate Mic Light app and connect your Hue Bridge there. Only one app can control the lights at a time.")
                     .fixedSize(horizontal: false, vertical: true)
                 Toggle("Use a different colour for Voice replies", isOn: setting("replies", value: bridge.report?.replies == true))
                     .disabled(bridge.busy || (!bridge.canEnable && bridge.report?.replies != true))
-                    .help("LumaBeat checks for Codex audio during a confirmed Voice call.")
-                Button("Check LumaBeat") { Task { await bridge.send("status") } }
+                    .help("The Mic Light app checks for Codex audio during a confirmed Voice call.")
+                Button("Check connection") { Task { await bridge.send("status") } }
                     .disabled(bridge.busy)
-                    .help("Check whether LumaBeat is open and ready to control the lights.")
+                    .help("Check whether the Mic Light app is open and ready to control the lights.")
             }
         }
         .padding(.vertical, 5)

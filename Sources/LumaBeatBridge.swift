@@ -36,11 +36,11 @@ struct LumaBeatReport: Codable, Equatable {
     enum Failure: Error { case unavailable, expired, unconfirmed }
     typealias Exchange = (Data,Double) async throws -> Data
     nonisolated static let identifier = "com.ethansk.LumaBeat"
-    nonisolated static let location = URL(fileURLWithPath: "/Applications/LumaBeat.app", isDirectory: true)
+    nonisolated static let location = URL(fileURLWithPath: "/Applications/Mic Light.app", isDirectory: true)
     private let exchange: Exchange
     @Published private(set) var report: LumaBeatReport?
     @Published private(set) var busy = false
-    @Published private(set) var detail = "Open LumaBeat to use music lighting."
+    @Published private(set) var detail = "Open the Mic Light app to use music lighting."
     private var call: String?
     private var observed = -Double.infinity
     private var lastHint: Bool?
@@ -53,7 +53,7 @@ struct LumaBeatReport: Codable, Equatable {
     }
 
     nonisolated private static func run(_ data: Data, before deadline: Double) throws -> Data {
-        let path = location.appendingPathComponent("Contents/MacOS/LumaBeat")
+        let path = location.appendingPathComponent("Contents/MacOS/MicLight")
         guard !Task.isCancelled, path.resolvingSymlinksInPath().path == path.path else { throw Failure.unavailable }
         let owners = NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
             .filter { !$0.isTerminated && $0.executableURL?.path == path.path }
@@ -108,18 +108,18 @@ struct LumaBeatReport: Codable, Equatable {
     func disconnected() {
         report = nil
         lastHint = nil
-        detail = "Open LumaBeat to use music lighting."
+        detail = "Open the Mic Light app to use music lighting."
     }
     @discardableResult func send(_ operation: String, arguments: [String:Any] = [:],
                                     before: Double = Date().timeIntervalSince1970+5) async -> HControlOutcome {
-        guard !busy else { return .init(.conflict, message: "LumaBeat is still responding.") }
+        guard !busy else { return .init(.conflict, message: "The Mic Light app is still responding.") }
         guard before > Date().timeIntervalSince1970 else { return .init(.invalid, message: "The request expired.") }
         if operation == "set" {
             guard !arguments.isEmpty, Set(arguments.keys).isSubset(of: ["music","mic","replies","room","leadMs"]) else {
-                return .init(.invalid, message: "Choose a LumaBeat setting.")
+                return .init(.invalid, message: "Choose a setting for the Mic Light app.")
             }
             if let room = arguments["room"] as? String, room != "all", UUID(uuidString: room) == nil {
-                return .init(.invalid, message: "Use a room ID from LumaBeat or all.")
+                return .init(.invalid, message: "Use a room ID from the Mic Light app or all.")
             }
         }
         busy = true
@@ -144,7 +144,7 @@ struct LumaBeatReport: Codable, Equatable {
         } catch {
             report = nil
             lastHint = nil
-            detail = "Couldn’t confirm LumaBeat’s settings. Check the app."
+            detail = "Couldn’t confirm the Mic Light app’s settings. Check the app."
             return .init(.unknown, message: detail)
         }
     }

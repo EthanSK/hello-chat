@@ -1502,6 +1502,17 @@ import SwiftUI
                 XCTAssertEqual(other.optionalFields.keys.sorted(), ["localUpdateTransaction"])
                 XCTAssertEqual(other.optionalFields["localUpdateTransaction"]?.schema["format"] as? String, "uuid")
                 XCTAssertTrue(other.fields.isEmpty)
+            } else if name == "lumaBeat.set" {
+                // Music lights can change one setting without resetting the others.
+                XCTAssertEqual(other.kind, "action")
+                XCTAssertTrue(other.fields.isEmpty)
+                XCTAssertEqual(other.optionalFields.keys.sorted(), ["leadMs", "mic", "music", "replies", "room"])
+                for key in ["mic", "music", "replies"] {
+                    XCTAssertEqual(other.optionalFields[key]?.schema["type"] as? String, "boolean")
+                }
+                XCTAssertEqual(other.optionalFields["room"]?.schema["type"] as? String, "string")
+                XCTAssertEqual(other.optionalFields["leadMs"]?.schema["minimum"] as? Int, 0)
+                XCTAssertEqual(other.optionalFields["leadMs"]?.schema["maximum"] as? Int, 400)
             } else if name == "video.control" {
                 XCTAssertEqual(other.optionalFields.keys.sorted(), ["seconds"])
                 XCTAssertEqual(other.optionalFields["seconds"]?.schema["minimum"] as? Int, 1)
