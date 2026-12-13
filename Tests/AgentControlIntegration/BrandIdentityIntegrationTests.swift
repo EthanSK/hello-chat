@@ -84,6 +84,18 @@ import XCTest
                     }
                 }
             }
+            let header = HChatWindowHeader(title: "Hello Chat · 1.11.62 (build 1331)", settings: { XCTFail("Display only") })
+            try await render(header, "title-small", 380, 42)
+            try await render(header, "title-wide", 720, 42)
+            try await render(HChatWindowHeader(title: AppVersion.settingsTitle), "title-settings", 560, 42)
+            try await render(VStack(spacing: 10) {
+                ForEach([1.0, 1.3, 1.8], id: \.self) { zoom in
+                    CommandSettingsButton(title: "Play video") { XCTFail("Display only") }
+                        .font(.system(size: 13 * zoom))
+                        .controlSize(zoom >= 1.3 ? .large : .regular)
+                }
+            }.frame(width: 76, height: 140).background(dark ? HChatInk.night : HChatInk.paper),
+                             "cogs", 76, 140)
             try await render(MainView(model: model, zoom: InterfaceZoom(), updater: AppUpdater()), "home", 474, 650, scroll: true)
             try await render(MainView(model: model, zoom: InterfaceZoom(), updater: AppUpdater()), "compact", 380, 480)
             try await render(SettingsView(model: model, zoom: InterfaceZoom(), updater: AppUpdater()), "settings", 560, 680, scroll: true)

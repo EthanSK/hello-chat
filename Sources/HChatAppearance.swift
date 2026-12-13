@@ -132,3 +132,113 @@ extension View {
             .background(InkSweep()).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
+
+// Buttons in a macOS Form can align a symbol's baseline to the surrounding
+// font, pushing the cog through its bezel at large H Chat zoom settings.
+// Size both pieces here, independent of the row's font and caption count.
+struct HChatGearStyle: ButtonStyle {
+    var inTitle = false
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.controlSize) private var size
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hover = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let large = size == .large || size == .extraLarge
+        let ink = inTitle ? HChatInk.deep : HChatInk.accent(scheme, contrast)
+        let side: CGFloat = inTitle || large ? 18 : 16
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return configuration.label
+            .frame(width: side, height: side)
+            .foregroundStyle(ink)
+            .frame(width: inTitle ? 32 : 38, height: large || inTitle ? 32 : 28)
+            .background {
+                if inTitle { shape.fill(HChatInk.paper) }
+                shape.fill(ink.opacity(configuration.isPressed ? 0.24 : hover ? 0.17 : 0.09))
+                shape.strokeBorder(ink.opacity(contrast == .increased ? 0.85 : 0.22))
+            }
+            .contentShape(Rectangle())
+            .opacity(enabled ? 1 : 0.5)
+            .onHover { hover = $0 }
+    }
+}
+
+struct HChatGear: View {
+    var body: some View {
+        Image(systemName: "gearshape").resizable().scaledToFit()
+    }
+}
+
+// Ethan's “hall” uses the icon's rounded upright and its two offset edges.
+// Progressively smaller columns recede towards the middle of the window.
+// The title has its own clear span even at Home's minimum width.
+private struct Pillars: View {
+    @Environment(\.colorSchemeContrast) var contrast
+    var body: some View {
+        Canvas { context, size in
+            let w = min(size.width, 172), h = size.height
+            guard w >= 6 else { return }
+            // A sloping edge to the floor, echoing the curve of the speech tail.
+            if contrast != .increased {
+                var floor = Path()
+                floor.move(to: CGPoint(x: 0, y: h))
+                floor.addCurve(to: CGPoint(x: w, y: 0.58 * h), control1: CGPoint(x: w * 0.4, y: h),
+                               control2: CGPoint(x: 0.48 * w, y: 0.58 * h))
+                floor.addLine(to: CGPoint(x: 0, y: h * 0.63))
+                floor.closeSubpath()
+                context.fill(floor, with: .color(HChatInk.cobalt.opacity(0.08)))
+            }
+            for (i, fraction) in [0.87, 0.69, 0.42, 0.04].enumerated() {
+                if i < 2 && (contrast == .increased || w < 34) { continue }
+                let width = w * [0.075, 0.115, 0.185, 0.27][i]
+                let x = w * fraction
+                let y = h * [0.32, 0.18, -0.04, -0.53][i]
+                let foot = h * [0.63, 0.69, 0.83, 1.03][i]
+                let cap = min(width / 2, (foot - y) / 2)
+                var pillar = Path()
+                pillar.move(to: CGPoint(x: x, y: y + cap))
+                pillar.addQuadCurve(to: CGPoint(x: x + width, y: y + cap),
+                                    control: CGPoint(x: x + width * 0.5, y: y - cap))
+                pillar.addLine(to: CGPoint(x: x + width, y: foot - cap))
+                pillar.addQuadCurve(to: CGPoint(x: x, y: foot), control: CGPoint(x: x + width, y: foot))
+                pillar.closeSubpath()
+                var layer = context
+                layer.opacity = [0.20, 0.48, 0.92, 1.0][i]
+                layer.translateBy(x: 0, y: 2)
+                layer.fill(pillar, with: .color(HChatInk.deep.opacity(0.2)))
+                layer.translateBy(x: 0, y: -2)
+                layer.fill(pillar, with: .linearGradient(Gradient(colors: [HChatInk.sky, HChatInk.cobalt, HChatInk.deep]),
+                             startPoint: CGPoint(x: x, y: 0), endPoint: CGPoint(x: x + width * 0.8, y: h)))
+            }
+        }.clipped().accessibilityHidden(true)
+    }
+}
+
+struct HChatWindowHeader: View {
+    let title: String
+    var settings: (() -> Void)?
+    var body: some View {
+        HStack(spacing: 6) {
+            Pillars()
+            Text(title)
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .lineLimit(1).minimumScaleFactor(0.85).layoutPriority(1)
+                .foregroundStyle(Color(red: 0.055, green: 0.09, blue: 0.30))
+                .accessibilityAddTraits(.isHeader)
+            Pillars().scaleEffect(x: -1, y: 1)
+        }
+        .padding(.leading, 78).padding(.trailing, 52)
+        .frame(height: 42)
+        .background(HChatInk.paper).contentShape(Rectangle())
+        .gesture(WindowDragGesture())
+        .overlay(alignment: .trailing) {
+            if let settings {
+                Button(action: settings) { HChatGear() }
+                    .buttonStyle(HChatGearStyle(inTitle: true))
+                    .accessibilityLabel("Settings").help("Open Settings")
+                    .padding(.trailing, 12)
+            }
+        }
+    }
+}

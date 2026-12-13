@@ -577,6 +577,8 @@ import Darwin
 
 // One bundle-backed version for the header and Settings; no separate UI value.
 enum AppVersion {
+    static var windowTitle: String { "Hello Chat · \(display)" }
+    static let settingsTitle = "Hello Chat Settings"
     static var display: String {
         let info = Bundle.main.infoDictionary ?? [:]
         return "\(info["CFBundleShortVersionString"] as? String ?? "?") (build \(info["CFBundleVersion"] as? String ?? "?"))"
@@ -612,7 +614,7 @@ struct HelloChatApp: App {
         }
     }
     var body: some Scene {
-        Window("Hello Chat · \(AppVersion.display)", id: "main") {
+        Window(AppVersion.windowTitle, id: "main") {
             MainView(model: model, zoom: zoom, updater: updater)
                 .modifier(HControlWindow(control: agentControl))
                 .background(InitialWindowPlacement(savedFrameName: "main", initialSavedFrame: initialHomeFrame, windowFound: model.phraseWindow.attach))
@@ -625,6 +627,7 @@ struct HelloChatApp: App {
                 }
         }
         .defaultSize(width: 474, height: 630)
+        .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(after: .appInfo) {
@@ -649,12 +652,17 @@ struct HelloChatApp: App {
                 Link("Report an Issue", destination: URL(string: "https://github.com/EthanSK/hello-chat/issues")!)
             }
         }
-        Window("Hello Chat Settings", id: "settings") {
+        Window(AppVersion.settingsTitle, id: "settings") {
             SettingsView(model: model, zoom: zoom, updater: updater)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    HChatWindowHeader(title: AppVersion.settingsTitle)
+                }
+                .ignoresSafeArea(.container, edges: .top)
                 .modifier(HControlWindow(control: agentControl))
                 .background(InitialWindowPlacement())
         }
         .defaultSize(width: 560, height: 660)
+        .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
         MenuBarExtra {
             MenuView(model: model).modifier(HControlWindow(control: agentControl))
@@ -1046,12 +1054,10 @@ struct MainView: View {
         }
         .frame(minWidth: 380, minHeight: 380)
         .modifier(CommandSettingsHost(model: model, origin: .home))
-        .toolbar {
-            ToolbarItemGroup {
-                Button(action: openAppSettings) { Label("Settings", systemImage: "gearshape") }
-                    .help("Open Settings")
-            }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            HChatWindowHeader(title: AppVersion.windowTitle, settings: openAppSettings)
         }
+        .ignoresSafeArea(.container, edges: .top)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshPermissions(); model.refreshVideoBridge() // A status check only; no playback change.
             Task { await model.speechModels.checkInstalledAppleSpeech() }
@@ -1633,9 +1639,8 @@ struct CommandSettingsButton: View {
     let title: String
     let open: () -> Void
     var body: some View {
-        Button(action: open) {
-            Image(systemName: "gearshape").foregroundStyle(.tint).frame(width: 22, height: 22)
-        }
+        Button(action: open) { HChatGear() }
+            .buttonStyle(HChatGearStyle())
             .help("Configure " + title).accessibilityLabel("Configure " + title)
     }
 }
