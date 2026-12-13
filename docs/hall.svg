@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 630" width="1200" height="630" preserveAspectRatio="none">
+  <!-- The same two wings frame the website and the generated sharing image.
+       The pillar feet follow the turn at the base of the H in AppIcon.svg. -->
+  <defs>
+    <linearGradient id="ink" x1="0%" y1="0%" x2="32%" y2="100%">
+      <stop stop-color="#5A78FF"/>
+      <stop offset=".55" stop-color="#2E46EE"/>
+      <stop offset="1" stop-color="#1A27B5"/>
+    </linearGradient>
+    <linearGradient id="light" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop stop-color="#1930D4" stop-opacity=".26"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity=".18"/>
+    </linearGradient>
+    <linearGradient id="reflection" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop stop-color="#5A78FF" stop-opacity=".2"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <g id="wing">
+      <path d="M0 392 Q122 355 285 332 C101 375 128 574 0 608Z" fill="#F0F2FF"/>
+      <path d="M0 613 Q134 549 190 408 Q126 571 0 630Z" fill="#DFE5FF"/>
+      <path d="M0 394 C65 382 232 333 355 328 Q155 348 0 490Z" fill="#DDE4FF"/>
+      <path d="M0 546 Q78 511 87 445 V630 H0ZM124 446 Q173 436 178 398 V596 H124ZM202 384 Q230 380 234 360 V513 H202Z" fill="url(#reflection)"/>
+      <path d="M285 301 V211 Q285 200 293 200 Q301 200 301 211 V308 Q301 327 285 328Z" fill="url(#ink)" opacity=".14"/>
+      <path d="M251 343 V139 Q251 126 262 126 Q274 126 274 139 V318 Q274 340 251 343Z" fill="url(#ink)" opacity=".32"/>
+      <path d="M202 366 V67 Q202 46 219 46 Q236 46 236 67 V330 Q236 361 202 366Z" fill="url(#ink)" opacity=".6"/>
+      <path d="M118 423 V-17 H178 V360 Q178 413 118 423Z" fill="#17259F" opacity=".14"/>
+      <path d="M118 415 V-17 H178 V353 Q178 405 118 415Z" fill="url(#ink)"/>
+      <path d="M118 406 V-17 H132 V373 Q132 398 118 406Z" fill="url(#light)"/>
+      <path d="M-20 562 V-22 H85 V449 Q85 529 -20 562Z" fill="#2E46EE" opacity=".17"/>
+      <path d="M-20 546 V-22 H85 V435 Q85 518 -20 546Z" fill="url(#ink)"/>
+      <path d="M-20 523 V-22 H62 V425 Q62 493 -20 523Z" fill="url(#light)"/>
+    </g>
+  </defs>
+  <use xlink:href="#wing"/>
+  <use xlink:href="#wing" transform="translate(1200 0) scale(-1 1)"/>
+</svg>

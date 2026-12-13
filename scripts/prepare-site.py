@@ -90,7 +90,9 @@ def main() -> None:
     references = {"commands": "| Say | What happens |", "settings": "| Section | Contents |"}
     readme = (root / "README.md").read_text()
     pattern = re.compile(r'(?P<base>(?:https://ethansk\.github\.io)?(?:/hello-chat/|\./))(?P<asset>[A-Za-z0-9_.-]+)\?v=[A-Za-z0-9]+')
-    for source in [docs / "site.webmanifest", *docs.glob("*.html")]:
+    # Resolve the backdrop before hashing CSS and then resolve page references.
+    # This also catches a stale sharing image URL on either social surface.
+    for source in [docs / "styles.css", docs / "site.webmanifest", *docs.glob("*.html")]:
         text = source.read_text()
         updated = text
         if source.name == "index.html":

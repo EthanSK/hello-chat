@@ -6,6 +6,9 @@ quietly publishing an empty reference, and Markdown text must stay escaped.
 """
 import importlib.util
 from pathlib import Path
+import re
+import struct
+import xml.etree.ElementTree as ET
 import unittest
 
 spec = importlib.util.spec_from_file_location("prepare_site", Path(__file__).with_name("prepare-site.py"))
@@ -56,6 +59,22 @@ class ReferenceTests(unittest.TestCase):
                         source.replace("Hands-free AGI.", "two\nlines"), source + "<!-- tagline:start -->"]:
             with self.subTest(source=invalid), self.assertRaises(ValueError):
                 site.reference_tagline(invalid)
+
+
+class WebsiteArtworkTests(unittest.TestCase):
+    docs = Path(__file__).resolve().parents[1] / "docs"
+
+    def test_shared_hall_and_preview(self):
+        artwork = ET.parse(self.docs / "hall.svg")
+        self.assertEqual(artwork.getroot().attrib["viewBox"], "0 0 1200 630")
+        self.assertRegex((self.docs / "styles.css").read_text(), r'\./hall\.svg\?v=[0-9a-f]{12}')
+        page = (self.docs / "index.html").read_text()
+        targets = re.findall(r'(?:property="og:image"|name="twitter:image") content="([^"]+)"', page)
+        self.assertEqual(len(targets), 2)
+        self.assertEqual(targets[0], targets[1])
+        self.assertRegex(targets[0], r'^https://ethansk\.github\.io/hello-chat/og\.png\?v=[0-9a-f]{12}$')
+        size = struct.unpack(">II", (self.docs / "og.png").read_bytes()[16:24])
+        self.assertEqual(size, (1200, 630))
 
 
 if __name__ == "__main__":
