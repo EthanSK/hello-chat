@@ -1,5 +1,9 @@
 # Hello Chat engineering notes
 
+## 13 December 2026 — Check the native catalogue when adding settings
+
+When adding or removing a native operation, run `testLoadedCommandsInventoryAndPrivacy` with the disposable control profile alongside the feature tests. The Plurals tests passed while the catalogue still expected the old count. Verify each new operation’s name and kind as well as the total. The filtered MCP list has a different scope. Found and fixed by GPT-6.3 Astra.
+
 ## 12 December 2026 — Sentence detection and transcript outcomes
 
 Keep a command’s ordered Before and After phrases separate from individual rejection words and the optional sentence timing switch. Use adjacent measured word gaps or a real utterance boundary to split the comparison. Trial must never delay dispatch for future words. The Back fixture checks both word orders, a pause, repeat delivery, revisions, Trial and Off through the normal command owner with isolated effects. These tests exercise known text and timestamps. They cannot establish who spoke or how accurately a live recognizer will time two voices.
