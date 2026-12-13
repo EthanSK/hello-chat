@@ -82,10 +82,12 @@ struct HChatPillar: Shape {
         let unit = min(rect.width / 210, rect.height / (140 + 206))
         let x = rect.minX, y = rect.minY, floor = rect.maxY
         var path = Path()
-        path.move(to: CGPoint(x: x, y: y))
-        path.addLine(to: CGPoint(x: x + 70 * unit, y: y))
-        path.addArc(center: CGPoint(x: x + 70 * unit, y: y + 140 * unit),
-                    radius: 140 * unit, startAngle: .degrees(-90), endAngle: .zero, clockwise: false)
+        // AppIcon.svg, left stem M232 408 A140 140 0 0 1 372 268 H442.
+        // Keep the rounded shoulder outside and the flat edge facing the text.
+        path.move(to: CGPoint(x: x, y: y + 140 * unit))
+        path.addArc(center: CGPoint(x: x + 140 * unit, y: y + 140 * unit),
+                    radius: 140 * unit, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
+        path.addLine(to: CGPoint(x: x + 210 * unit, y: y))
         path.addLine(to: CGPoint(x: x + 210 * unit, y: floor - 206 * unit))
         path.addCurve(to: CGPoint(x: x, y: floor),
                       control1: CGPoint(x: x + 210 * unit, y: floor - 88 * unit),
@@ -95,37 +97,35 @@ struct HChatPillar: Shape {
     }
 }
 
-// Uneven spacing down each edge. Only the surrounding form moves these
-// pieces, never a timer, the microphone level or a redraw.
+// One 12 pt width gives every shoulder the same 8 pt radius and 4 pt flat.
+// Stagger heights and intervals independently on the two sides of the window.
 struct VoiceMargin: View {
     let trailing: Bool
-    var travel: CGFloat = 0
     static let period: CGFloat = 878
 
     var body: some View {
         Canvas { context, size in
-            let phase = travel.truncatingRemainder(dividingBy: Self.period)
             if trailing {
                 context.translateBy(x: size.width, y: 0)
                 context.scaleBy(x: -1, y: 1)
             }
-            for n in -1...Int(ceil(size.height / Self.period)) {
-                let top = CGFloat(n) * Self.period - phase
-                func piece(_ y: CGFloat, _ height: CGFloat, _ width: CGFloat) {
-                    let slot = CGRect(x: 0, y: top + y, width: width, height: height)
+            for n in 0...Int(ceil(size.height / Self.period)) {
+                let top = CGFloat(n) * Self.period
+                func piece(_ y: CGFloat, _ height: CGFloat) {
+                    let slot = CGRect(x: 0, y: top + y, width: 12, height: height)
                     guard slot.maxY >= 0, slot.minY < size.height else { return }
                     let path = HChatPillar().path(in: slot)
                     context.fill(path, with: .linearGradient(HChatInk.gradient,
                                  startPoint: slot.origin, endPoint: CGPoint(x: 0, y: slot.maxY)))
                 }
                 if trailing {
-                    piece(135, 57, 8)
-                    piece(384, 146, 14)
-                    piece(728, 62, 9)
+                    piece(135, 57)
+                    piece(384, 146)
+                    piece(728, 62)
                 } else {
-                    piece(24, 97, 13)
-                    piece(301, 55, 7)
-                    piece(591, 120, 11)
+                    piece(24, 97)
+                    piece(301, 55)
+                    piece(591, 120)
                 }
             }
         }
@@ -141,8 +141,15 @@ struct HChatBackdrop: View {
         let dark = scheme == .dark
         EllipticalGradient(colors: dark
             ? [Color(red: 0.105, green: 0.137, blue: 0.256), Color(red: 0.073, green: 0.09, blue: 0.175), HChatInk.night]
-            : [.white, Color(red: 0.981, green: 0.987, blue: 1), Color(red: 0.918, green: 0.94, blue: 1)],
-            center: UnitPoint(x: 0.50, y: 0.36), startRadiusFraction: 0.08, endRadiusFraction: 0.73)
+            : [.white, Color(red: 0.978, green: 0.986, blue: 1), Color(red: 0.91, green: 0.933, blue: 1)],
+            center: UnitPoint(x: 0.50, y: 0.31), startRadiusFraction: 0.07, endRadiusFraction: 0.72)
+            .overlay {
+                // Cool side walls fade into the white centre. No scroll listeners or timers.
+                if !dark {
+                    LinearGradient(colors: [HChatInk.sky.opacity(0.055), .clear, .clear, HChatInk.sky.opacity(0.055)],
+                                   startPoint: .leading, endPoint: .trailing)
+                }
+            }
     }
 }
 
@@ -194,26 +201,10 @@ private struct HChatSurface: ViewModifier {
     let kind: Kind
     @Environment(\.colorSchemeContrast) var contrast
     @Environment(\.accessibilityReduceTransparency) var solid
-    @Environment(\.accessibilityReduceMotion) var reduceMotion
-    @State private var scroll: CGFloat = 0
-
-    @ViewBuilder private func contents(_ content: Content) -> some View {
-        if kind == .canvas && !reduceMotion && contrast != .increased {
-            content.onScrollGeometryChange(for: CGFloat.self) { geometry in
-                // Respond only to the outer form. A fixed fraction of its travel
-                // keeps the ornaments quiet, even when the form pages quickly.
-                (max(0, geometry.contentOffset.y + geometry.contentInsets.top) / 3).rounded()
-            } action: { _, next in scroll = next }
-        } else {
-            content
-        }
-    }
-
     func body(content: Content) -> some View {
         let accent = HChatInk.accent(scheme, contrast)
         let strong = contrast == .increased
-        let travel = reduceMotion ? 0 : scroll
-        contents(content)
+        content
             .tint(accent)
             .background {
                 ZStack {
@@ -225,9 +216,9 @@ private struct HChatSurface: ViewModifier {
                     if !strong {
                         if kind == .canvas {
                             HStack(spacing: 0) {
-                                VoiceMargin(trailing: false, travel: travel).frame(width: 18)
+                                VoiceMargin(trailing: false).frame(width: 18)
                                 Spacer(minLength: 0)
-                                VoiceMargin(trailing: true, travel: travel).frame(width: 18)
+                                VoiceMargin(trailing: true).frame(width: 18)
                             }
                         } else {
                             HChatPillar().fill(LinearGradient(gradient: HChatInk.gradient,

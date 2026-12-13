@@ -74,7 +74,8 @@ import XCTest
                         XCTAssertTrue(dark ? corner.greenComponent < 0.15 : corner.greenComponent > 0.96)
                     }
                     if ["home", "settings", "legend", "reply", "command", "compact"].contains(id) {
-                        let edge = try sample(16, Int(height) / 4)
+                        // The reply text starts at x=12 and can occupy the old sample under a different font or scale.
+                        let edge = try sample(id == "reply" ? 9 : 16, Int(height) / 4)
                         XCTAssertTrue(dark ? edge.greenComponent < 0.26 : edge.greenComponent > 0.85, id + " " + name)
                     }
                     if id == "margin" {
@@ -90,7 +91,9 @@ import XCTest
                         let centre = try sample(150, 144), edge = try sample(4, 388)
                         let shift = centre.greenComponent - edge.greenComponent
                         XCTAssertGreaterThan(shift, 0.025)
-                        XCTAssertLessThan(shift, 0.10)
+                        // Compare the authored gradient in sRGB. AppKit's bitmap may instead use
+                        // the host display profile. Allow one rounding step at each sampled end.
+                        XCTAssertLessThan(shift, 0.10 + 2.0 / 255, "Unexpected \(name) background shift: \(shift)")
                     }
                     if id == "wave" {
                         // The web renderer uses exactly the same strokes. Confirm a
@@ -152,6 +155,11 @@ import XCTest
             try await render(MainView(model: model, zoom: zoom, updater: AppUpdater()),
                              "zoom", 565, 759, scroll: true)
             UserDefaults.standard.set(saved, forKey: "interfaceZoom")
+            let savedExpansion = UserDefaults.standard.object(forKey: "extensionsExpanded")
+            UserDefaults.standard.set(true, forKey: "extensionsExpanded")
+            try await render(MainView(model: model, zoom: InterfaceZoom(), updater: AppUpdater()),
+                             "extensions", 380, 620, scroll: true)
+            UserDefaults.standard.set(savedExpansion, forKey: "extensionsExpanded")
             try await render(SettingsView(model: model, zoom: InterfaceZoom(), updater: AppUpdater()), "settings", 560, 680, scroll: true)
             try await render(CommandPhrasesView(model: model, slots: [.playVideoPhrase]), "command", 530, 580)
             try await render(TranscriptionRibbon(playing: true) {

@@ -83,6 +83,8 @@ fi
 install -m 644 "$build_dir/checkouts/FluidAudio/LICENSE" "$app/Contents/Resources/FluidAudio-LICENSE.txt"
 cp Resources/THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/"
 install -m 644 Resources/VoiceStartup.md "$app/Contents/Resources/VoiceStartup.md"
+mkdir -p "$app/Contents/Resources/MicLight"
+install -m 644 Resources/MicLight/*.mjs "$app/Contents/Resources/MicLight/"
 # The MCP server's startup instructions and full agent guide: one editable original, bundled unchanged.
 install -m 644 Resources/AgentGuide.md "$app/Contents/Resources/AgentGuide.md"
 # Public project maintenance instructions have their own canonical original; no host/global instructions.

@@ -212,6 +212,20 @@ The menu bar has **Start listening** / **Stop listening** and the same Voice con
 | Diagnostics | Readable recent event times and summaries, with technical fields under Details. The same timing/error logs exclude recognised words; Show logs in Finder keeps access to the original files. |
 | Appearance | **Dark theme** is off by default. **Bring Home forward when a phrase is heard** is on by default. Detected commands raise Home without taking keyboard focus from the app you’re using. **Open H Chat windows on** remembers your display choice and uses an available display when disconnected. Zoom starts at 100%. **View → Zoom In / Zoom Out / Actual Size** works too. |
 
+## Extensions
+
+Open **Extensions** below the commands on Home. Group switches control the existing commands for Agent Flow dictation, Agent Flow Bridge, Codex Voice, Codex Model Bar, Spotify volume and speaker destinations. A group remembers which commands it turned off. Notification replies keep their existing switch.
+
+### Mic Light
+
+See a light respond as you talk. Install [Node.js 22 or later](https://nodejs.org/en/download) on the Mac. Open **Home → Extensions → Mic Light**, click its settings button and enter the local IP address or .local name of your Philips Hue Bridge. Press the button on the bridge, then click **Connect**. This saves the local key in Keychain. An existing compatible Hue controller keeps its own connection and settings.
+
+Choose one room or all eligible rooms, start listening and turn on Mic Light. It uses one already lit, connected colour lamp with a supported gamut in each eligible room. Hallways and protected rooms are excluded. During ordinary lighting it chooses a contrasting colour or uses a distinct colour already present. Active effects or streaming can prevent it from starting.
+
+While it’s on, say **Set mic light** followed by a room name, **Set mic light all rooms** or **Stop mic light**. Refresh rooms after a rename. Mic Light can continue after a call. Turning it off requests restoration of the original lights. Manual changes and loss of control take priority over restoration. Stopping H Chat’s meter ends a run it started. A continuous session already running through the local controller keeps using its own meter.
+
+Only a numeric sound level goes to the bundled controller on this Mac. It sends light settings to the local bridge. The light shows that the mic picked up sound. It can’t show whether a phrase was recognised or someone heard you.
+
 ## Custom commands
 
 A custom command is a phrase you say that runs a script. Add and edit them under **Custom Commands** on Home: **Add**, or the gear beside a command. Its editor lists the main phrase first, then any other phrases for the same command, then the script.

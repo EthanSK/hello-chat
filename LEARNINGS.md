@@ -1162,3 +1162,9 @@ The earlier complete-chain leading-gap condition recorded above was an agent int
 A relay can leave the Mac on its original output while owning monitor mute. Stopping it before a failed destination check can make another speaker audible without changing the default device. Check the connected target and its read-only preflight first, then verify a strict relay Stop. Keep reconnectable favourites and arbitrary scripts distinct from that preflight. Recover a failed handoff only on an unchanged route with a matching, stopped provider. Never replay source preparation during recovery.
 
 A physical Previous output cannot encode whether the relay was running. The speaker helper still owns physical restoration. H Chat can resume the live session's logical mode only after a matching return, discarding that association if another output intervenes. Test missing outputs, refusal, late failure, route changes and successful return with fake devices and transports.
+
+### 13 December 2026 — Home layout, extensions and lighting
+
+- Home scrolling moved the transcript through named coordinates on every step. Publish the effective pane height only when it changes. A 48-step isolated Home run took about 1.1 ms per scroll step after this and the static side artwork, down from 2.1 ms. Window resizing still costs considerably more. Avoid extrapolating these timings to frame rate on a user's machine.
+- Sample flat panel insets away from variable text in appearance tests. Profiles and bitmap rounding can each move a channel by a step. Check the colour change and direction at both appearances separately.
+- A live light session can predate H Chat. Room discovery uses pre-effect colours, the same room IDs back Home and speech, and a change of controller during discovery cancels the request. Verify restoration before handing off. A successful level read alone says nothing about the user's lamps, transcription or call delivery.

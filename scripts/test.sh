@@ -233,6 +233,13 @@ python3 scripts/test-release.py
 python3 scripts/test-command-test-product.py
 python3 scripts/test-speaker-owner-regressions.py
 python3 scripts/test-fetch-speech-models.py
+# Only the isolated, no-network control path. No pairing, microphone or lighting effects.
+if command -v node >/dev/null && node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)'; then
+  node Resources/MicLight/controller.mjs --check
+elif [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+  echo "Mic Light offline checks need Node.js 18 or later" >&2
+  exit 1
+fi
 python3 scripts/test-prepare-site.py
 swiftc -swift-version 5 -parse-as-library Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/UpdateSafety.swift Tests/UpdateSafetyTests.swift -o "$build_dir/UpdateSafetyTests" -framework ApplicationServices
 "$build_dir/UpdateSafetyTests"

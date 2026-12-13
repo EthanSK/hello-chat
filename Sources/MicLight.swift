@@ -1,0 +1,380 @@
+// Ethan's “Mic Light”. Hue owns room discovery, colour choice, motion exclusions,
+// manual takeover and restoration. Only one recent level crosses the local pipe.
+// Neither call state nor an app relaunch grants permission to replace a live effect.
+import Darwin
+import Foundation
+import Security
+import LocalAuthentication
+
+struct MicLightRoom: Codable, Equatable, Identifiable {
+    let id: UUID
+    let name: String
+    let protected: Bool
+    let available: Bool
+    var selectable: Bool { !protected && available }
+}
+
+struct MicLightAction: Equatable {
+    let words: String
+    let target: Target
+    enum Target: Hashable { case off, all, room(UUID) }
+    static let key = "micLight"
+    var pattern: PhrasePattern {
+        PhrasePattern(text: words, similar: false, targetOwner: Self.key)
+    }
+
+    static func commands(_ rooms: [MicLightRoom], reserved: Set<String>) -> [Self] {
+        let fixed = [Self(words: "Set mic light all rooms", target: .all),
+                     Self(words: "Stop mic light", target: .off),
+                     Self(words: "Turn off mic light", target: .off)]
+        let names = rooms.filter { !$0.protected && !PhraseMatcher.words($0.name).isEmpty }
+            .map { Self(words: "Set mic light " + $0.name, target: .room($0.id)) }
+        let counts = Dictionary(grouping: fixed + names, by: { PhraseList.key($0.words) })
+        return (fixed + names).filter {
+            let key = PhraseList.key($0.words)
+            return counts[key]?.count == 1 && !reserved.contains(key)
+        }
+    }
+}
+
+struct MicLightSession: Codable, Equatable {
+    let pid: Int32
+    let start: Int64
+    let runner: String
+    let continuous: Bool
+    var roomID: String?
+    var target: MicLightAction.Target? {
+        guard let roomID, !roomID.isEmpty else { return .all }
+        return UUID(uuidString: roomID).map(MicLightAction.Target.room)
+    }
+}
+
+// All entry points are fixed. Room names never become executable arguments or paths.
+struct MicLightHelper {
+    enum Failure: Error { case missing, unavailable, changed, unconfirmed }
+    struct List: Decodable { let version: Int; let rooms: [MicLightRoom] }
+    let script: URL
+    let node: URL
+    let home: URL
+    var directory: URL { home.appendingPathComponent("Library/Application Support/HueMicTrial") }
+
+    var usesBundledController: Bool { script.lastPathComponent == "controller.mjs" }
+    private var keychain: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.ethansk.HelloChat.MicLight",
+         kSecAttrAccount as String: "Local Hue bridge"]
+    }
+    static func installed(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Self? {
+        let file = FileManager.default
+        let existing = home.appendingPathComponent(".codex/skills/philips-hue-lights/scripts/mic-lights.mjs")
+            .resolvingSymlinksInPath()
+        let script: URL
+        if file.isReadableFile(atPath: existing.path),
+           file.isReadableFile(atPath: existing.deletingLastPathComponent().appendingPathComponent("mic-engine/effect.mjs").path) {
+            script = existing
+        } else {
+            guard let bundled = Bundle.main.url(forResource: "controller", withExtension: "mjs", subdirectory: "MicLight")
+            else { return nil }
+            script = bundled.resolvingSymlinksInPath()
+        }
+        let paths = [URL(fileURLWithPath: "/opt/homebrew/bin/node"), URL(fileURLWithPath: "/usr/local/bin/node"),
+                     home.appendingPathComponent("bin/node")]
+        guard let node = paths.first(where: { file.isExecutableFile(atPath: $0.path) }) else { return nil }
+        return Self(script: script, node: node, home: home)
+    }
+    // Keep the local bridge key out of preferences, arguments, environment, diagnostics and history.
+    // The external controller owns its own configuration, which H Chat never reads or replaces.
+    private func credentials() throws -> Data {
+        var query = keychain
+        query[kSecReturnData as String] = true
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        query[kSecUseAuthenticationContext as String] = context
+        var data: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &data) == errSecSuccess,
+              let bytes = data as? Data, bytes.count < 1024 else { throw Failure.missing }
+        return bytes + Data([10])
+    }
+    func pair(address: String) async throws {
+        guard usesBundledController, try session() == nil, address.utf8.count <= 70 else { throw Failure.changed }
+        let key = try await request("--hchat-pair", extra: ["MIC_LIGHT_BRIDGE":address])
+        guard try session() == nil, key.count < 1024,
+              let link = try JSONSerialization.jsonObject(with: key) as? [String:String],
+              link["bridge_ip"] == address, link["certificate"]?.count == 95, (link["app_key"]?.count ?? 0) >= 10
+        else { throw Failure.unconfirmed }
+        var item = keychain
+        item[kSecValueData as String] = key
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let result = SecItemAdd(item as CFDictionary, nil)
+        if result == errSecDuplicateItem {
+            guard SecItemUpdate(keychain as CFDictionary, [kSecValueData as String:key] as CFDictionary) == errSecSuccess
+            else { throw Failure.unconfirmed }
+        } else if result != errSecSuccess { throw Failure.unconfirmed }
+    }
+
+    func session() throws -> MicLightSession? {
+        let url = directory.appendingPathComponent("active.json")
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let meta = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard meta.isRegularFile == true, meta.isSymbolicLink != true, (meta.fileSize ?? .max) < 4096,
+              let item = try? JSONDecoder().decode(MicLightSession.self, from: Data(contentsOf: url)),
+              item.runner == script.path, item.continuous, item.pid > 1, item.start > 0,
+              item.target != nil, kill(item.pid, 0) == 0 else { throw Failure.changed }
+        return item
+    }
+
+    private func process(_ mode: String, extra: [String: String] = [:]) -> Process {
+        let task = Process()
+        task.executableURL = node
+        task.arguments = [script.path, mode]
+        task.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"].merging(extra) { _, b in b }
+        task.standardInput = FileHandle.nullDevice
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        return task
+    }
+
+    private func request(_ mode: String, extra: [String: String] = [:]) async throws -> Data {
+        try await Task.detached(priority: .utility) {
+            let child = process(mode, extra: extra)
+            let output = Pipe()
+            child.standardOutput = output
+            let secret = usesBundledController && mode != "--hchat-pair" ? try credentials() : nil
+            let input = Pipe()
+            if secret != nil { child.standardInput = input }
+            try child.run()
+            if let secret {
+                defer { try? input.fileHandleForWriting.close() }
+                try input.fileHandleForWriting.write(contentsOf: secret)
+            }
+            let timeout = DispatchWorkItem { if child.isRunning { child.terminate() } }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 32, execute: timeout)
+            defer { timeout.cancel() }
+            let data = try output.fileHandleForReading.readToEnd() ?? Data()
+            child.waitUntilExit()
+            guard child.terminationStatus == 0, data.count < 65536 else { throw Failure.unavailable }
+            return data
+        }.value
+    }
+    func discover() async throws -> [MicLightRoom] {
+        let list = try JSONDecoder().decode(List.self, from: await request("--hchat-rooms"))
+        guard list.version == 1, list.rooms.count <= 128, Set(list.rooms.map(\.id)).count == list.rooms.count,
+              list.rooms.allSatisfy({ !$0.name.isEmpty && $0.name.utf8.count <= 128 }) else { throw Failure.unavailable }
+        return list.rooms.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+    func restore(_ expected: MicLightSession) async throws {
+        guard try session() == expected else { throw Failure.changed }
+        let data = try await request("--hchat-stop", extra: ["MIC_LIGHT_START": String(expected.start)])
+        guard String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "MIC_LIGHT_RESTORED",
+              try session() == nil else { throw Failure.unconfirmed }
+    }
+
+    @MainActor func begin(_ target: MicLightAction.Target, meter: AudioMeter) async throws -> (Process, MicLightSession) {
+        guard target != .off, try session() == nil, meter.display.rmsDBFS != nil else { throw Failure.unavailable }
+        var extra = [String:String]()
+        if case let .room(id) = target { extra["MIC_LIGHT_ROOM"] = id.uuidString.lowercased() }
+        let child = process("--hchat-meter", extra: extra)
+        let input = Pipe()
+        child.standardInput = input
+        let writer = input.fileHandleForWriting
+        let fd = writer.fileDescriptor
+        // Drop a level if the helper is busy. Never queue, block capture or take SIGPIPE.
+        guard fcntl(fd, F_SETNOSIGPIPE, 1) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw Failure.unavailable }
+        let secret = usesBundledController ? try await Task.detached { try credentials() }.value : nil
+        guard try session() == nil, meter.display.rmsDBFS != nil else { throw Failure.changed }
+        try child.run()
+        if let secret { try writer.write(contentsOf: secret) }
+        meter.micLightLevel = { db in
+            let scalar = Int(max(-160, min(0, db.isFinite ? db : -160)))
+            let line = String(scalar) + "\n"
+            line.withCString { pointer in _ = Darwin.write(writer.fileDescriptor, pointer, strlen(pointer)) }
+        }
+        var keep = false
+        defer { if !keep { meter.micLightLevel = nil; try? writer.close() } }
+        for _ in 0..<160 {
+            try await Task.sleep(for: .milliseconds(100))
+            guard child.isRunning else { throw Failure.unavailable }
+            if let value = try? session(), value.pid == child.processIdentifier, value.target == target,
+               FileManager.default.fileExists(atPath: directory.appendingPathComponent("ready-\(value.start)").path) {
+                keep = true
+                return (child, value)
+            }
+        }
+        throw Failure.unconfirmed
+    }
+}
+
+@MainActor final class MicLight: ObservableObject {
+    @Published private(set) var rooms = [MicLightRoom]()
+    @Published private(set) var active: MicLightSession?
+    @Published private(set) var busy = false
+    @Published private(set) var status = "Off"
+    @Published private(set) var selected: MicLightAction.Target = .all
+    @Published private(set) var installed = false
+    private var helper: MicLightHelper?
+    var canPair: Bool { !enabled && helper?.usesBundledController == true }
+    func pair(address: String) async {
+        guard canPair, !busy, let helper else { return }
+        busy = true
+        do {
+            try await helper.pair(address: address.trimmingCharacters(in: .whitespacesAndNewlines))
+            rooms = []
+            busy = false
+            await refresh()
+        } catch {
+            status = "Couldn’t connect. Check the address and press the bridge button again."
+            busy = false
+        }
+    }
+    private var child: Process?
+    private var observation: DispatchSourceProcess?
+    private weak var meter: AudioMeter?
+    private var preferences: UserDefaults?
+    var onCommandsChanged: (() -> Void)?
+    var enabled: Bool { active != nil }
+    var actions: [MicLightAction] {
+        enabled ? MicLightAction.commands(rooms, reserved: []) : []
+    }
+    static let enabledKey = "micLightEnabled"
+    static let roomKey = "micLightRoom"
+
+    // Only the real app calls this. Control/test/worker processes never open a device or contact Hue.
+#if DEBUG
+    func preview(_ values: [MicLightRoom]) {
+        precondition(helper == nil && child == nil && observation == nil)
+        rooms = values
+        installed = true
+        active = .init(pid: -1, start: 1, runner: "", continuous: true)
+        status = "On · All eligible rooms"
+        onCommandsChanged?()
+    }
+#endif
+    func connect(meter: AudioMeter, defaults: UserDefaults = .standard) {
+        self.meter = meter
+        preferences = defaults
+        if let previous = defaults.string(forKey: Self.roomKey).flatMap(UUID.init(uuidString:)) { selected = .room(previous) }
+        helper = .installed()
+        installed = helper != nil
+        guard let helper else { status = "Set up Philips Hue"; return }
+        // An existing continuous session is the user's explicit choice. Adopt it
+        // without a second writer, new capture, or changing a single light.
+        if let session = try? helper.session() {
+            observe(session)
+            Task { await refresh() }
+        } else if defaults.bool(forKey: Self.enabledKey) {
+            status = "Stopped. Turn on to resume."
+            defaults.set(false, forKey: Self.enabledKey)
+        }
+    }
+
+    func turnOn() async {
+        guard !busy, !enabled else { return }
+        if !installed || rooms.isEmpty {
+            await refresh()
+            guard installed, !rooms.isEmpty, !enabled else { return }
+        }
+        await apply(selected)
+    }
+
+    func refresh() async {
+        guard !busy else { return }
+        helper = .installed()
+        installed = helper != nil
+        guard let helper else { status = "Set up Philips Hue"; return }
+        busy = true
+        defer { busy = false }
+        do {
+            let updated = try await helper.discover()
+            if let current = try helper.session(), current != active { observe(current) }
+            if rooms != updated { rooms = updated; onCommandsChanged?() }
+            status = enabled ? "On · " + label(selected) : "Off"
+        } catch MicLightHelper.Failure.missing {
+            status = "Connect your Hue Bridge"
+        } catch {
+            status = "Can’t read Hue rooms. Check the bridge and connection."
+        }
+    }
+
+    func label(_ value: MicLightAction.Target) -> String {
+        switch value {
+        case .off: return "Off"
+        case .all: return "All eligible rooms"
+        case .room(let id): return rooms.first(where: { $0.id == id })?.name ?? "Room unavailable"
+        }
+    }
+
+    func canUse(_ target: MicLightAction.Target) -> Bool {
+        switch target {
+        case .off: return enabled
+        case .all: return rooms.contains(where: \.selectable)
+        case .room(let id): return rooms.contains { $0.id == id && $0.selectable }
+        }
+    }
+    func choose(_ target: MicLightAction.Target) async {
+        guard !busy, canUse(target) else { return }
+        if enabled { _ = await apply(target) } else { save(target) }
+    }
+    private func save(_ target: MicLightAction.Target) {
+        selected = target
+        if case .room(let id) = target { preferences?.set(id.uuidString, forKey: Self.roomKey) }
+        else { preferences?.removeObject(forKey: Self.roomKey) }
+    }
+    private func clear() {
+        observation?.cancel()
+        observation = nil
+        child = nil
+        meter?.micLightLevel = nil
+        active = nil
+        preferences?.set(false, forKey: Self.enabledKey)
+        onCommandsChanged?()
+    }
+    private func observe(_ session: MicLightSession) {
+        observation?.cancel()
+        active = session
+        save(session.target ?? .all)
+        status = "On · " + label(selected)
+        preferences?.set(true, forKey: Self.enabledKey)
+        let watcher = DispatchSource.makeProcessSource(identifier: session.pid, eventMask: .exit, queue: .main)
+        watcher.setEventHandler { [weak self] in
+            Task { @MainActor in
+                guard let self, self.active == session else { return }
+                self.clear()
+                self.status = "Stopped. Turn on to resume."
+            }
+        }
+        observation = watcher
+        watcher.resume()
+        onCommandsChanged?()
+    }
+    @discardableResult func apply(_ target: MicLightAction.Target) async -> Bool {
+        guard !busy, let helper, let meter else { return false }
+        busy = true
+        defer { busy = false }
+        let original = active
+        do {
+            if target != .off {
+                if active?.target == target, try helper.session() == active { return true }
+                guard meter.display.rmsDBFS != nil else { status = "Start listening to use Mic Light."; return false }
+                let current = try await helper.discover()
+                // A manual stop during discovery must never turn into a new start.
+                guard active == original, try helper.session() == original else { throw MicLightHelper.Failure.changed }
+                if rooms != current { rooms = current; onCommandsChanged?() }
+                guard canUse(target) else { status = "No available light in this room."; return false }
+            }
+            if let previous = original {
+                status = "Restoring the lights…"
+                try await helper.restore(previous)
+                clear()
+            }
+            if target == .off { status = "Off · lights restored"; return true }
+            status = "Starting Mic Light…"
+            let (child, session) = try await helper.begin(target, meter: meter)
+            self.child = child
+            observe(session)
+            return true
+        } catch {
+            if (try? helper.session()) == nil { clear() }
+            status = "Couldn’t confirm the change. Check Philips Hue."
+            return false
+        }
+    }
+}

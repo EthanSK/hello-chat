@@ -24,10 +24,10 @@ struct TranscriptPane: View {
     /// Home supplies its native window visibility. Direct offscreen fixtures retain their
     /// explicit rendering until they exercise this gate themselves. — GPT-6.1 Sol
     var renderingAllowed = true
-    @State private var top: CGFloat?
+    @State private var availableHeight: CGFloat?
 
     private var height: CGFloat {
-        TranscriptViewport.height(viewport: viewportHeight, top: top, scale: scale)
+        availableHeight ?? TranscriptViewport.height(viewport: viewportHeight, top: nil, scale: scale)
     }
     var body: some View {
         NativeTranscript(segments: segments, phrase: phrase, endPhrase: endPhrase, similar: similar,
@@ -39,8 +39,11 @@ struct TranscriptPane: View {
             .background {
                 GeometryReader { geometry in
                     Color.clear.onGeometryChange(for: CGFloat.self) { geometry in
-                        geometry.frame(in: .named(Self.coordinateSpace)).minY
-                    } action: { top = $0 }
+                        // Moving the transcript changes its y position every frame.
+                        // Only ask AppKit for a new layout when its height actually changes.
+                        TranscriptViewport.height(viewport: viewportHeight,
+                            top: geometry.frame(in: .named(Self.coordinateSpace)).minY, scale: scale)
+                    } action: { availableHeight = $0 }
                 }
             }
     }

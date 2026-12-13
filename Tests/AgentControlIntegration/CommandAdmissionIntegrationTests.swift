@@ -345,6 +345,37 @@ import XCTest
     // A live "Unmute Chat" was refused after the shorter speaker command had
     // already sent a shortcut. Model progress can lead an editable partial.
     // Deliberately simulated spans, not timestamps inferred from the archive.
+    func testMicLightUsesHomeRoomsTimingAndOccurrenceClaims() async throws {
+        let model = try model(Effects(), timing: true)
+        var runs: [String] = []
+        XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+        _ = try XCTUnwrap(model.armCommandFixtureIsolation())
+        model.soundEffects = false
+        model.commandFixtureRunningModel(.nemotron560)
+        model.fixtureMicLight(["Bathroom", "Living room"].map {
+            .init(id: UUID(), name: $0, protected: false, available: true)
+        })
+        for (speech, expected) in [("set mic light bathroom", 1), ("set mic light living room", 1),
+            ("set mic light all rooms", 1), ("stop mic light", 1), ("set mic light", 0),
+            ("set mic light unknown", 0), ("set mic light bathroom please", 0)] {
+            runs.removeAll()
+            let clock: [SpeechOccurrenceTimings.Span] = speech.components(separatedBy: " ").enumerated().map { i, word in
+                let start = 1 + Double(i) * 0.15
+                return (word, start, start + 0.12)
+            }
+            let now = Diagnostics.now
+            let end = try XCTUnwrap(clock.last).end + 0.35
+            for reset in [true,false] {
+                XCTAssertTrue(model.commandFixtureFrame(speech, reset: reset, timings: clock,
+                    capturedAt: now, inputAudioTime: end, liveDeadline: now + 3, nativeCustomGrouping: true, audioTime: end))
+            }
+            try await Task.sleep(for: .milliseconds(360))
+            XCTAssertEqual(runs, Array(repeating: MicLightAction.key, count: expected), speech)
+            XCTAssertNil(model.meter.micLightLevel)
+        }
+        _ = await model.commandFixtureTeardown()
+    }
+
     func testLaggingChannelSuffixStillBelongsToTheFullCommand() async throws {
         let effects = Effects(), model = try model(effects, timing: true)
         var runs: [String] = []

@@ -599,6 +599,7 @@ struct HelloChatApp: App {
         initialHomeFrame = UserDefaults.standard.string(forKey: "NSWindow Frame main")
         let model = GateModel()
         model.applyTheme()
+        model.connectMicLight()
         Task { await model.speechModels.checkInstalledAppleSpeech() }
         let zoom = InterfaceZoom()
         let updater = AppUpdater()
@@ -1018,6 +1019,7 @@ struct MainView: View {
                     }
                 }.id(GateModel.HomeSection.commands.rawValue)
                 CustomCommandsSection(model: model)
+                HomeExtensions(model: model, settings: openAppSettings)
             }
             .hchatForm()
             .font(.system(size: 13 * zoom.scale))
@@ -1823,7 +1825,7 @@ struct PhraseFields: View, Equatable {
 
 // Uses the installed app's declared protocol and real lifecycle events, with the same
 // dependency-link pattern as video commands. No extra editable setting or polling. — Codex
-@MainActor private struct AgentFlowDependencyRow: View {
+@MainActor struct AgentFlowDependencyRow: View {
     let stop: Bool
     @State private var dependency = AgentFlowRecording.Dependency.updateRequired
     var body: some View {

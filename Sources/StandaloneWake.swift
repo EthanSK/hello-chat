@@ -71,9 +71,16 @@ struct DirectCommandSequence {
         var savedRewinds: [Range<Int>: Set<String>] = [:]
         var shortRestores: [Range<Int>: String] = [:]
         let gaps = Set(DesktopSpeechBoundaries.indices(words: words, timings: timings, gap: DesktopSpeechBoundaries.commandGapSeconds))
-        for pattern in patterns where pattern.separatesDirectCommands {
+        // Resolve ownership and chain boundaries from a single scan of this exact
+        // recognition frame. Only rewind has a second, stricter duration grammar.
+        // No candidate, word time or decision is shared with the next frame.
+        var occurrences: [(pattern: PhrasePattern, range: Range<Int>)] = []
+        for pattern in patterns {
+            let potential = pattern.matches(in: words, timings: timings, commandContinuation: { _ in true })
+            for hit in potential { occurrences.append((pattern, hit.start..<hit.end)) }
+            guard pattern.separatesDirectCommands else { continue }
             if pattern.isWidthPreset {
-                for match in pattern.matches(in: words, timings: timings, commandContinuation: { _ in true }) {
+                for match in potential {
                     let range = match.start..<match.end
                     followingCommandCandidates[range, default: []].insert(pattern.ownerKey)
                     rememberTimingOwner(pattern, range: range)
@@ -83,7 +90,7 @@ struct DirectCommandSequence {
                 // REGRESSION RW-02/RW-03: a unitless amount closed only by the validated next
                 // command joins the chain, resolved backwards like width presets. A bare
                 // rewind is never closed this way. — Claude Opus 5.5
-                for match in pattern.matches(in: words, timings: timings, commandContinuation: { _ in true }) {
+                for match in potential {
                     let range = match.start..<match.end
                     if case .seconds(_, let end, false) = pattern.rewindArgument(in: words, range: range),
                        end < words.count, !RewindDuration.invalidPunctuation(text, words: words, range: range,
@@ -93,7 +100,8 @@ struct DirectCommandSequence {
                     }
                 }
             }
-            for match in pattern.matches(in: words, timings: timings) {
+            let standalone = pattern.isRewindArgumentOwner ? pattern.matches(in: words, timings: timings) : potential
+            for match in standalone {
                 // A spoken duration is complete with its unit or a genuine measured word gap.
                 // A saved-distance rewind can also be closed by the full snapshot's next owner.
                 // Retain it separately until that owner and adjacency are known. — GPT-6.2 Sol
@@ -153,26 +161,32 @@ struct DirectCommandSequence {
         }
         completedRanges = found
         starts = found.map(\.lowerBound).sorted()
-        let candidates = Self.resolve(words: words, timings: timings, patterns: patterns,
+        let candidates = Self.resolve(words: words, occurrences: occurrences,
                                       arguments: untypedArguments, typed: typedArguments)
         resolved = candidates
         // F2: an enabled longer literal can still own a currently complete shorter prefix.
         // Use the registry's real spellings and articulation clock, never an opener/target list
         // or a new timer. A final or an incompatible next word releases the shorter command.
         // Found by Claude Fable 5.2. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-        let forms = patterns.flatMap { pattern in
-            PhraseMatcher.knownSpellings(for: pattern.text, similar: pattern.similar,
-                                        ending: pattern.ending, dictionaries: pattern.dictionaries).map { form in
-                (owner: pattern.ownerKey, compact: PhraseMatcher.words(form).joined(), span: PhraseMatcher.maximumMatchSpan(
-                    expected: PhraseMatcher.words(form), similar: false, ending: false, dictionaries: .init()))
-            }
-        }
+        // Usually there is no complete trigger at all. Only construct longer
+        // spelling candidates if a winning, timely partial actually needs them.
+        var forms: [(owner: String, compact: String, span: Int)]?
         unfinishedLongerRanges = Set(candidates.compactMap { candidate in
             guard !utteranceEnded, case .won = candidate.state,
                   PhraseMatcher.closeInTime(start: candidate.range.lowerBound, end: words.count, tokens: words, timings: timings) else { return nil }
             // An alternative spelling of this same action is already the same occurrence;
             // only a competing action can require the shorter command to wait.
-            let literal = forms.contains { $0.owner != candidate.owner && PhraseMatcher.literalPrefix(words[candidate.range.lowerBound...],
+            if forms == nil {
+                forms = patterns.flatMap { pattern in
+                    PhraseMatcher.knownSpellings(for: pattern.text, similar: pattern.similar,
+                        ending: pattern.ending, dictionaries: pattern.dictionaries).map { form in
+                        let tokens = PhraseMatcher.words(form)
+                        return (pattern.ownerKey, tokens.joined(), PhraseMatcher.maximumMatchSpan(
+                            expected: tokens, similar: false, ending: false, dictionaries: .init()))
+                    }
+                }
+            }
+            let literal = (forms ?? []).contains { $0.owner != candidate.owner && PhraseMatcher.literalPrefix(words[candidate.range.lowerBound...],
                 compact: $0.compact, maximumSpan: $0.span) == .partial }
             guard literal else { return nil }
             return candidate.range
@@ -230,8 +244,8 @@ struct DirectCommandSequence {
     // Collect every enabled candidate once, then decide ownership without depending on the
     // order of patterns or detectors. Rank: 2 exact phrase, 1 exact trigger with a parsed
     // argument, 0 approximate (dictionary, split or fuzzy) spelling. — Claude Opus 5.5
-    private static func resolve(words: [String], timings: [(word: String, start: Double, end: Double)]?,
-                                patterns: [PhrasePattern], arguments: [Range<Int>], typed: [Argument]) -> [Candidate] {
+    private static func resolve(words: [String], occurrences: [(pattern: PhrasePattern, range: Range<Int>)],
+                                arguments: [Range<Int>], typed: [Argument]) -> [Candidate] {
         var candidates: [Candidate] = []
         func add(_ range: Range<Int>, _ owner: String, _ rank: Int) {
             if let index = candidates.firstIndex(where: { $0.range == range && $0.owner == owner }) {
@@ -244,14 +258,11 @@ struct DirectCommandSequence {
             return range.count == phrase.count ? 2 : 1
         }
         var triggers: [(range: Range<Int>, owner: String, phrase: [String])] = []
-        for pattern in patterns {
+        for (pattern, range) in occurrences {
             let phrase = PhraseMatcher.words(pattern.text)
             guard !phrase.isEmpty else { continue }
-            for match in pattern.matches(in: words, timings: timings, commandContinuation: { _ in true }) {
-                let range = match.start..<match.end
-                add(range, pattern.ownerKey, rank(phrase, range))
-                triggers.append((range, pattern.ownerKey, phrase))
-            }
+            add(range, pattern.ownerKey, rank(phrase, range))
+            triggers.append((range, pattern.ownerKey, phrase))
         }
         // R9 (Astra finding 2): a complete value belongs to the owner its own parser reports,
         // never to whichever same-start trigger happened to be enumerated first (a Pause video

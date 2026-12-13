@@ -930,6 +930,7 @@ extension GateModel {
     private func commandTitle(_ action: String) -> String {
         if let slot = PhraseSlot(rawValue: action) { return slot.settingsTitle }
         if let audio = VoiceAudioAction(rawValue: action), let slot = audio.slots.first { return slot.settingsTitle }
+        if action == MicLightAction.key { return "Mic Light" }
         if action == "customScript" { return "Custom command" }
         return action == "speakerOutput" ? HomeCommand.speakerOutput.title : "Switch app"
     }
@@ -1082,7 +1083,11 @@ extension GateModel {
     private var latestAudioTime: Double = 0
     private var receiptWordEnds: [Double] = []
     private var commandContext = CommandRecognitionContext()
-    private var continuationForms: [CommandRecognitionContext.Form] = []
+    private var lightForms: [CommandRecognitionContext.Form] = []
+    private var baseForms: [CommandRecognitionContext.Form] = []
+    private var continuationForms: [CommandRecognitionContext.Form] {
+        lightForms.isEmpty ? baseForms : baseForms + lightForms
+    }
     private var commandCaptureGeneration: UUID?
     // F2 reuses the just-polled occurrence's measured wait. These arrays clear on update/poll,
     // and frame starts drain synchronously before another recognizer update. No wall-clock
@@ -1618,6 +1623,33 @@ extension GateModel {
     @Published private(set) var voiceText = "Chat is off"
     @Published private(set) var microphone: MicrophoneState? = .muted
     let meter = AudioMeter()
+    let micLight = MicLight()
+    private var lightDetector = StandaloneWake()
+    private var lightActions: [MicLightAction] = []
+    private var lightPatterns: [PhrasePattern] = []
+    func connectMicLight() {
+        micLight.onCommandsChanged = { [weak self] in self?.rebuildLightCommands() }
+        micLight.connect(meter: meter)
+    }
+#if DEBUG
+    func fixtureMicLight(_ values: [MicLightRoom]) {
+        precondition(hasCommandFixtureHome)
+        micLight.preview(values)
+        rebuildLightCommands()
+    }
+#endif
+    private func rebuildLightCommands() {
+        let next = micLight.enabled ? MicLightAction.commands(micLight.rooms,
+            reserved: Set((customLiteralPhrases + configuredPatterns.values.flatMap { $0.map(\.text) }
+                + activeSpeakerCommands.map { $0.pattern.text } + activeSwitchInputCommands.map { $0.pattern.text })
+                .map(PhraseList.key))) : []
+        guard next != lightActions else { return }
+        lightActions = next
+        lightPatterns = next.map(\.pattern)
+        lightForms = lightPatterns.map { .init(words: PhraseMatcher.words($0.text), takesArgument: false, owner: $0.ownerKey) }
+        lightDetector.reset()
+        objectWillChange.send()
+    }
     @Published private(set) var transcript = ""
     // Accepted occurrence marks for this batch: custom-command words and (OI-196) app-name arguments.
     @Published private(set) var customTranscriptHighlights: [PhraseHighlights.Accepted] = []
@@ -1871,11 +1903,35 @@ extension GateModel {
     }
     func setCommandEnabled(_ value: Bool, command: HomeCommand) {
         guard commandAvailability.isEnabled(command) != value else { return }
-        commandAvailability.setEnabled(value, for: command)
-        commandAvailability.save()
-        if !value { repetitions.cancelPending(command: command.id) }
-        updatePhrases(cancelPendingApps: command.slots.contains(.switchAppPhrase))
-        Diagnostics.shared.record("command.availability", info: ["command": command.id, "enabled": String(value)])
+        for group in HomeIntegration.allCases where group.commands.contains(command) {
+            UserDefaults.standard.removeObject(forKey: group.savedGroup)
+        }
+        setCommands([command], enabled: value)
+    }
+    func setIntegration(_ group: HomeIntegration, enabled: Bool, defaults: UserDefaults = .standard) {
+        let commands = group.commands
+        let active = commands.filter(commandAvailability.isEnabled)
+        guard enabled == active.isEmpty else { return }
+        if enabled {
+            let previous = defaults.stringArray(forKey: group.savedGroup)
+            let selected = commands.filter { previous?.contains($0.id) ?? true }
+            defaults.removeObject(forKey: group.savedGroup)
+            setCommands(selected, enabled: true)
+        } else {
+            defaults.set(active.map(\.id), forKey: group.savedGroup)
+            setCommands(active, enabled: false)
+        }
+    }
+    private func setCommands(_ commands: [HomeCommand], enabled value: Bool) {
+        var next = commandAvailability
+        for command in commands {
+            next.setEnabled(value, for: command)
+            if !value { repetitions.cancelPending(command: command.id) }
+            Diagnostics.shared.record("command.availability", info: ["command": command.id, "enabled": String(value)])
+        }
+        commandAvailability = next
+        next.save()
+        updatePhrases(cancelPendingApps: commands.contains { $0.slots.contains(.switchAppPhrase) })
     }
     // Each command's default-on Plurals choice (Ethan, 4 December 2026). The derived spellings
     // are rebuilt through the same path as a phrase edit; nothing else is saved. — Claude Opus 5.5
@@ -1939,6 +1995,7 @@ extension GateModel {
     }
     private var timedCommandKeys: Set<String> {
         var keys = Set(HomeCommand.all.map(\.id))
+        if !lightPatterns.isEmpty { keys.insert(MicLightAction.key) }
         for command in customCommands ?? [] { if let key = customTimingKey(command) { keys.insert(key) } }
         return keys.filter { commandTiming.usesTiming($0, enabled: commandTimingEnabled) }
     }
@@ -1988,7 +2045,7 @@ extension GateModel {
         updatePhrases()
     }
     var commandTimingKeys: [String] {
-        HomeCommand.all.map(\.id) + (customCommands ?? []).compactMap(customTimingKey)
+        HomeCommand.all.map(\.id) + (customCommands ?? []).compactMap(customTimingKey) + [MicLightAction.key]
     }
     var commandRejectionKeys: [String] {
         commandTimingKeys + NotificationReplyControl.allCases.map(\.spellingKey)
@@ -2762,7 +2819,7 @@ extension GateModel {
         (configuredPatterns[.showTranscriptionPhrase] ?? []).contains { customOwnsNewStockPhrase($0, slot: .showTranscriptionPhrase) }
     }
     var phrasePatterns: [PhrasePattern] {
-        PhraseSlot.allCases.flatMap { patterns(for: $0) } + activeSwitchInputCommands.map(\.pattern) + activeSpeakerCommands.map(\.pattern) + notificationChatPatterns
+        PhraseSlot.allCases.flatMap { patterns(for: $0) } + activeSwitchInputCommands.map(\.pattern) + activeSpeakerCommands.map(\.pattern) + notificationChatPatterns + lightPatterns
     }
     // Every phrase for an audio action, with the section that owns it, so the cue follows the match.
     private func patterns(for action: VoiceAudioPhrase) -> [(slot: PhraseSlot, pattern: PhrasePattern)] {
@@ -4785,6 +4842,7 @@ extension GateModel {
         showTranscriptionDetector.reset()
         agentFlowDetector.reset()
         stopAgentFlowDetector.reset()
+        lightDetector.reset()
         notificationChatDetector.reset()
         switchInputDetector.reset()
         switchInputNamedDetector.reset()
@@ -4825,6 +4883,7 @@ extension GateModel {
         rebuildArgumentOwnership()
         rebuildSpeakerCommands()
         rebuildSwitchInputCommands()
+        rebuildLightCommands()
         // R9 (Astra finding 1): value owners carry their own argument grammar into the continuation
         // search, so a malformed older value prefix is passed over for a later real owner. Titles,
         // app names and rewind durations keep accepting any words (nil). — Claude Opus 5.5
@@ -4832,7 +4891,7 @@ extension GateModel {
             patterns(for: slot).map { ($0, slot.takesSpokenArgument, false, [.switchAppPhrase, .openAppPhrase, .showChatPhrase].contains(slot),
                                       ValueArgumentContinuation.predicate(for: slot)) }
         } + (activeSpeakerCommands + activeSwitchInputCommands).map { ($0.pattern, false, true, false, nil as ((ArraySlice<String>) -> Bool)?) }
-        continuationForms = configuredNotificationChatPatterns.map { .init(words: PhraseMatcher.words($0.text), takesArgument: false, owner: $0.ownerKey) } + commands.flatMap { pattern, takesArgument, preservesDevicePause, ownsArgument, argument in
+        baseForms = configuredNotificationChatPatterns.map { .init(words: PhraseMatcher.words($0.text), takesArgument: false, owner: $0.ownerKey) } + commands.flatMap { pattern, takesArgument, preservesDevicePause, ownsArgument, argument in
             let spellings = PhraseMatcher.knownSpellings(for: pattern.text, similar: pattern.similar, ending: pattern.ending,
                 dictionaries: pattern.dictionaries)
             let saved = pattern.similar ? pattern.dictionaries[PhraseList.key(pattern.text)] ?? [] : []
@@ -5702,6 +5761,7 @@ extension GateModel {
         showTranscriptionDetector.audio(level: level, seconds: seconds, at: audioTime)
         agentFlowDetector.audio(level: level, seconds: seconds, at: audioTime)
         stopAgentFlowDetector.audio(level: level, seconds: seconds, at: audioTime)
+        if !lightPatterns.isEmpty { lightDetector.audio(level: level, seconds: seconds, at: audioTime) }
         notificationChatDetector.audio(level: level, seconds: seconds, at: audioTime)
         switchInputDetector.audio(level: level, seconds: seconds, at: audioTime)
         switchInputNamedDetector.audio(level: level, seconds: seconds, at: audioTime)
@@ -6037,6 +6097,7 @@ extension GateModel {
         showVoiceDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         showTranscriptionDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         agentFlowDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
+        if !lightPatterns.isEmpty { lightDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings) }
         stopAgentFlowDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         notificationChatDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
         switchInputDetector.update(ambientText, at: Diagnostics.now, timings: ambientTimings, commandSequence: ambientSequence, occurrenceTimings: occurrenceTimings)
@@ -6244,6 +6305,7 @@ extension GateModel {
             showVoiceDetector.cancelPending(patterns: patterns(for: .showVoicePhrase), endPatterns: endPatterns)
             showTranscriptionDetector.cancelPending(patterns: patterns(for: .showTranscriptionPhrase), endPatterns: endPatterns)
             agentFlowDetector.cancelPending(patterns: patterns(for: .agentFlowPhrase), endPatterns: endPatterns)
+            lightDetector.cancelPending(patterns: lightPatterns, endPatterns: endPatterns)
             stopAgentFlowDetector.cancelPending(patterns: patterns(for: .stopAgentFlowPhrase), endPatterns: endPatterns)
             notificationChatDetector.cancelPending(patterns: notificationChatPatterns, endPatterns: endPatterns)
             switchInputDetector.cancelPending(patterns: patterns(for: .switchInputPhrase), endPatterns: endPatterns)
@@ -6543,6 +6605,41 @@ extension GateModel {
                 return detector.occurrences.map { $0.words }
             }
             return []
+        }
+        // Room names are data from the same Hue catalogue as the picker. Route
+        // them through ordinary phrase timing, title protection and once-only claims.
+        if let first = lightPatterns.first,
+           lightDetector.poll(at: Diagnostics.now, phrase: first.text, similar: false,
+                              patterns: lightPatterns, directOnly: true, collectOccurrences: true,
+                              utteranceEnded: utteranceEnded) {
+            for occurrence in lightDetector.occurrences {
+                guard let index = occurrence.patternIndex, lightActions.indices.contains(index),
+                      !commandContext.claimedByApp(in: occurrence.words) else { continue }
+                let choice = lightActions[index]
+                let original = micLight.active
+                starts.add(covering: occurrence.words) { [self] in
+                    guard let original, micLight.active == original, lightActions.contains(choice),
+                          let step = reserveSpeech(MicLightAction.key, range: occurrence.words,
+                            measuredFinalizationWait: occurrence.finalizationWait, repeatCounts: false,
+                            startsAtOwner: true, repeatAction: { [weak self] in self?.finishCommand($0, .superseded) })
+                    else { return }
+                    guard !micLight.busy, micLight.canUse(choice.target) else {
+                        finishCommand(step, .failedBeforeDispatch, detail: micLight.busy ?
+                            "Mic Light is still changing." : "No available light in this room.", hasDispatched: false)
+                        return
+                    }
+                    guard transferSpeech(step) else { return }
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        guard !self.quitting, self.micLight.active == original else {
+                            self.finishCommand(step, .superseded, hasDispatched: false)
+                            return
+                        }
+                        let changed = await self.micLight.apply(choice.target)
+                        self.finishCommand(step, changed ? .confirmed : .unknown, detail: self.micLight.status)
+                    }
+                }
+            }
         }
         let flowStarts = recordingOccurrences(.agentFlowPhrase, detector: &agentFlowDetector)
         let flowStops = recordingOccurrences(.stopAgentFlowPhrase, detector: &stopAgentFlowDetector)
