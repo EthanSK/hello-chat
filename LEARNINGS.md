@@ -1,5 +1,9 @@
 # Hello Chat engineering notes
 
+## 14 December 2026 — Check the row under the pointer as well as the scroll bar
+
+In Home → Extensions, opening Codex Voice used to remove the Agent Flow Bridge rows above it. In a 474-point-wide Home window the clicked header moved 198 points even though the page offset stayed at 2798. Independent expansion keeps both the header and the scroll position steady. The native panel test opens both groups, closes the lower one at the same location and checks that closing the upper one at the bottom clamps to the shorter page. Verified by GPT-6.3 Astra.
+
 ## 14 December 2026 — Keep page motion separate from transcript scrolling
 
 On macOS the grouped Form reports its own displacement through onScrollGeometryChange. Add the top inset and clamp to the scrollable range so a bounce does not move the margins past the page. Move both strips together with one extra repeat below the viewport. A native check scrolls an inner view, the page, a full repeat farther and back, measuring the two painted edges after each step. This catches a wrong scroll owner or a blank repeat even if the arithmetic alone passes. Verified by GPT-6.3 Astra.

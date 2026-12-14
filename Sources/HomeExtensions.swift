@@ -90,7 +90,9 @@ private struct ExtensionLabel: View {
 
 private struct IntegrationRows: View {
     @ObservedObject var model: GateModel
-    @State private var details: HomeIntegration?
+    // Ethan: “keep the same scroll position”. Closing another panel above the
+    // clicked gear moves it even with an unchanged scroll offset. — GPT-6.3 Astra
+    @State private var details: Set<HomeIntegration> = []
     var body: some View {
         ForEach(HomeIntegration.allCases) { group in
             let commands = group.commands
@@ -106,10 +108,14 @@ private struct IntegrationRows: View {
                     CommandSettingsButton(title: group.title) {
                         if commands.count == 1, let command = commands.first {
                             model.openCommandSettings(command, from: .home)
-                        } else { details = details == group ? nil : group }
+                        } else if details.contains(group) {
+                            details.remove(group)
+                        } else {
+                            details.insert(group)
+                        }
                     }
                 }
-                if details == group {
+                if details.contains(group) {
                     if group == .agentFlow { AgentFlowDependencyRow(stop: true) }
                     if group == .video {
                         Link("Connect Agent Flow Bridge", destination: VideoBridge.installURL)

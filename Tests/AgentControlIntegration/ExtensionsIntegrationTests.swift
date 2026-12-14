@@ -15,6 +15,96 @@ import XCTest
         _ = NSApplication.shared
         return GateModel(enableSpotifyControl: false, speechModels: SpeechModelLibrary(preview: [.nemotron560: .init(availability: .bundled)]))
     }
+
+    // Ethan: “keep the same scroll position”. Checking only the scroll bar missed
+    // a whole panel disappearing *above* the clicked header. — GPT-6.3 Astra
+    func testKeepPlaceWhenOpeningAnotherExtension() async throws {
+        let model = try fixture()
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: "extensionsExpanded")
+        defer { defaults.set(previous, forKey: "extensionsExpanded") }
+        defaults.set(true, forKey: "extensionsExpanded")
+        let window = NSPanel(contentRect: NSRect(x: -20000, y: -20000, width: 474, height: 600),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: Form {
+            Section { Color.clear.frame(height: 650) }
+            HomeExtensions(model: model, settings: { XCTFail("Unexpected settings action") })
+        }.hchatForm())
+        window.contentView = view
+        window.orderBack(nil)
+        func descendants<T>(_ v: NSView, _: T.Type) -> [T] {
+            [v as? T].compactMap { $0 } + v.subviews.flatMap { descendants($0, T.self) }
+        }
+        func settle() async throws {
+            for _ in 0..<8 {
+                view.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(16))
+            }
+        }
+        try await settle()
+        let box = try XCTUnwrap(descendants(view, NSScrollView.self).first)
+        let doc = try XCTUnwrap(box.documentView)
+        func bottom() async throws {
+            box.contentView.scroll(to: CGPoint(x: 0, y: doc.bounds.height - box.contentView.bounds.height))
+            box.reflectScrolledClipView(box.contentView)
+            try await settle()
+        }
+        func switchFrames() -> [NSRect] {
+            descendants(doc, NSSwitch.self).map { $0.convert($0.bounds, to: view) }.sorted { $0.midY < $1.midY }
+        }
+        // Deliver clicks only to this offscreen panel, beside the actual row
+        // switches. Never use the system cursor or actuate a switch.
+        func gear(beside frame: NSRect) async throws {
+            let point = view.convert(NSPoint(x: frame.maxX + 26, y: frame.midY), to: nil)
+            guard window.contentLayoutRect.contains(point) else { return XCTFail("Gear outside window") }
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                window.sendEvent(event)
+            }
+            try await settle()
+        }
+        try await bottom()
+        let closed = switchFrames()
+        let original = doc.frame.height
+        // Mic Light and Music lights precede the integration groups. Replies follows.
+        let groups = HomeIntegration.allCases
+        let bridge = 2 + (try XCTUnwrap(groups.firstIndex(of: .video)))
+        guard closed.count == HomeIntegration.allCases.count + 3 else { return XCTFail("Unexpected extension rows") }
+        try await gear(beside: closed[bridge])
+        let taller = doc.frame.height
+        XCTAssertGreaterThan(taller, original)
+        let bridgeOpen = switchFrames()
+        guard bridgeOpen.count == closed.count + HomeIntegration.video.commands.count else { return XCTFail("Bridge didn't open") }
+        XCTAssertEqual(bridgeOpen[bridge].midY, closed[bridge].midY, accuracy: 1)
+        try await bottom()
+        let voice = 2 + (try XCTUnwrap(groups.firstIndex(of: .codex))) + HomeIntegration.video.commands.count
+        let rows = switchFrames()
+        guard rows.indices.contains(voice) else { return XCTFail("Missing Voice row") }
+        let header = rows[voice]
+        let scrollY = box.contentView.bounds.minY
+        try await gear(beside: header)
+        XCTAssertEqual(box.contentView.bounds.minY, scrollY, accuracy: 1)
+        let both = switchFrames()
+        guard both.count == bridgeOpen.count + HomeIntegration.codex.commands.count else {
+            return XCTFail("Opening Voice removed rows above it")
+        }
+        XCTAssertEqual(both[voice].midY, header.midY, accuracy: 1)
+        try await gear(beside: header)
+        XCTAssertEqual(doc.frame.height, taller, accuracy: 1)
+        XCTAssertEqual(box.contentView.bounds.minY, scrollY, accuracy: 1)
+        let remaining = switchFrames()
+        guard remaining.count == bridgeOpen.count else { return XCTFail("Closing Voice affected another panel") }
+        XCTAssertEqual(remaining[voice].midY, header.midY, accuracy: 1)
+        try await gear(beside: remaining[bridge])
+        XCTAssertEqual(doc.frame.height, original, accuracy: 1)
+        XCTAssertEqual(box.contentView.bounds.maxY, original, accuracy: 1)
+        await model.notificationReplies.shutdown()
+    }
+
     func testNamesFromHueHandleDuplicatesProtectedRoomsAndSavedPhrases() async throws {
         let a = room("Front room"), b = room("Study"), c = room("Front-Room")
         let list = MicLightAction.commands([a,b,c,room("Hall", protected: true)], reserved: [])
