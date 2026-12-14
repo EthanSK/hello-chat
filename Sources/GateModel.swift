@@ -7264,6 +7264,11 @@ extension GateModel {
     // R10: capture/effect/observer edges reached while this model held a sink without a boundary.
     private(set) var commandFixtureUnarmedEdges = 0
     var commandFixtureArmedBoundary: CommandFixtureIsolation? { commandFixtureIsolation }
+    // Observe the real one-shot check in the isolated test home. This gives tests
+    // a completion signal without injecting more audio or advancing any clocks.
+    var commandFixtureEndingTask: Task<Void, Never>? {
+        hasCommandFixtureHome ? pendingPause?.task : nil
+    }
     // R10 teardown for an armed model: names every model-owned task or queued repeat still live,
     // then cancels them, stops the (never started) listener and shuts the Reply owner. A second
     // call after the caller drains must return [] — nothing re-scheduled itself after teardown.

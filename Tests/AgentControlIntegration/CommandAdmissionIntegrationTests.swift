@@ -337,14 +337,13 @@ import XCTest
                 inputAudioTime: spans.last?.end, liveDeadline: now + 3))
             if expected.count == 2 { XCTAssertEqual(runs, expected, "Chained commands run immediately") }
             else { XCTAssertEqual(runs, [], text) }
-            try await Task.sleep(nanoseconds: 440_000_000)
+            await model.commandFixtureEndingTask?.value
             XCTAssertEqual(runs, expected, text)
             _ = await model.commandFixtureTeardown()
         }
     }
-    // A live "Unmute Chat" was refused after the shorter speaker command had
-    // already sent a shortcut. Model progress can lead an editable partial.
-    // Deliberately simulated spans, not timestamps inferred from the archive.
+    // A fixed sleep can finish before the main actor starts the 300 ms timer.
+    // Wait on the timer itself and keep the same audio and admission deadlines.
     func testMicLightUsesHomeRoomsTimingAndOccurrenceClaims() async throws {
         let model = try model(Effects(), timing: true)
         var runs: [String] = []
@@ -369,13 +368,16 @@ import XCTest
                 XCTAssertTrue(model.commandFixtureFrame(speech, reset: reset, timings: clock,
                     capturedAt: now, inputAudioTime: end, liveDeadline: now + 3, nativeCustomGrouping: true, audioTime: end))
             }
-            try await Task.sleep(for: .milliseconds(360))
+            await model.commandFixtureEndingTask?.value
             XCTAssertEqual(runs, Array(repeating: MicLightAction.key, count: expected), speech)
             XCTAssertNil(model.meter.micLightLevel)
         }
         _ = await model.commandFixtureTeardown()
     }
 
+    // A live "Unmute Chat" was refused after the shorter speaker command had
+    // already sent a shortcut. Model progress can lead an editable partial.
+    // Deliberately simulated spans, not timestamps inferred from the archive.
     func testLaggingChannelSuffixStillBelongsToTheFullCommand() async throws {
         let effects = Effects(), model = try model(effects, timing: true)
         var runs: [String] = []
@@ -404,7 +406,7 @@ import XCTest
                 XCTAssertTrue(model.commandFixtureFrame(first + " " + second, timings: full,
                     capturedAt: now, inputAudioTime: 1.74, liveDeadline: now + 3, nativeCustomGrouping: true, audioTime: 1.74))
             }
-            try await Task.sleep(nanoseconds: 420_000_000)
+            await model.commandFixtureEndingTask?.value
             XCTAssertEqual(runs, [action], "The longer command owns both words exactly once")
         }
         runs.removeAll()
@@ -412,7 +414,7 @@ import XCTest
         XCTAssertTrue(model.commandFixtureFrame("unmute", reset: true, timings: [("unmute", 1, 1.12)],
             capturedAt: now, inputAudioTime: 1.63, liveDeadline: now + 3, nativeCustomGrouping: true, audioTime: 1.63))
         XCTAssertTrue(runs.isEmpty)
-        try await Task.sleep(nanoseconds: 440_000_000)
+        await model.commandFixtureEndingTask?.value
         XCTAssertEqual(runs, ["unsilenceSpeakers"], "A genuine standalone restore needs no further text")
         _ = await model.commandFixtureTeardown()
     }
@@ -431,7 +433,7 @@ import XCTest
         XCTAssertTrue(runs.isEmpty)
         XCTAssertTrue(model.commandFixtureFrame("unmutes chat", timings: start + [("chat",1.14,1.28)],
             capturedAt: now, inputAudioTime: 1.28, liveDeadline: now + 3))
-        try await Task.sleep(nanoseconds: 430_000_000)
+        await model.commandFixtureEndingTask?.value
         XCTAssertEqual(runs, ["unmuteChatPhrase"])
         _ = await model.commandFixtureTeardown()
     }
@@ -448,6 +450,9 @@ import XCTest
             XCTAssertTrue(model.commandFixtureFrame("ordinary play music", reset: true, timings: spans, capturedAt: now,
                 inputAudioTime: 1.3, liveDeadline: now + (mode == "expired" ? 0.15 : 3)))
             XCTAssertTrue(runs.isEmpty)
+            // An already-expired frame can be refused before the timer is created.
+            let original = model.commandFixtureEndingTask
+            if mode != "expired" || Diagnostics.now < now + 0.15 { XCTAssertNotNil(original, mode) }
             if mode == "continued" {
                 XCTAssertTrue(model.commandFixtureFrame("ordinary play music later", timings: spans + [("later",1.4,1.5)],
                     capturedAt: now, inputAudioTime: 1.5, liveDeadline: now + 3))
@@ -458,7 +463,8 @@ import XCTest
                 model.commandPluralsEnabled.toggle()
                 model.commandPluralsEnabled.toggle()
             }
-            try await Task.sleep(nanoseconds: 430_000_000)
+            await original?.value
+            await model.commandFixtureEndingTask?.value
             XCTAssertEqual(runs, mode == "no-more-events" ? ["playMusicPhrase"] : [], mode)
         }
         model.commandFixtureQuiet(seconds: 0.5, capturedAt: Diagnostics.now, inputTime: 1.8, deadline: Diagnostics.now + 3)

@@ -1168,3 +1168,8 @@ A physical Previous output cannot encode whether the relay was running. The spea
 - Home scrolling moved the transcript through named coordinates on every step. Publish the effective pane height only when it changes. A 48-step isolated Home run took about 1.1 ms per scroll step after this and the static side artwork, down from 2.1 ms. Window resizing still costs considerably more. Avoid extrapolating these timings to frame rate on a user's machine.
 - Sample flat panel insets away from variable text in appearance tests. Profiles and bitmap rounding can each move a channel by a step. Check the colour change and direction at both appearances separately.
 - A live light session can predate H Chat. Room discovery uses pre-effect colours, the same room IDs back Home and speech, and a change of controller during discovery cancels the request. Verify restoration before handing off. A successful level read alone says nothing about the user's lamps, transcription or call delivery.
+
+### 14 December 2026 — Shared lighting controls and command timing tests
+
+- Mic Light can drive speech and music together. When its signed app is running, send only the requested setting and read back both switches. Starting H Chat’s local mic effect first can leave no lamps available to the other app. Preserve any active owner until explicitly stopped.
+- A test sleeping 360 ms after delivering a phrase can finish before a 300 ms ending timer starts and completes on a busy main actor. A 140 ms delay before the task started reproduced missed assertions for all four complete lighting phrases. Await the real ending task in the isolated test home. Keep original timestamps, expiry, cancellation and once-only assertions.
