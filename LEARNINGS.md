@@ -1,5 +1,9 @@
 # Hello Chat engineering notes
 
+## 14 December 2026 — Check the whole gradient
+
+The same two points on the gentler blue side gradient differed by 0.198 locally and 0.179 on the hosted Mac. The old check needed 0.18. The reason for the difference between machines was not measured. Use small patches inside both curved ends for the full colour change, then check the intervening rows. A single middle patch can straddle a hard join and make two flat bands look like a gradual fade. The row check rejected a flat fill, a reversal and that hard join in the saved light and dark renders. Verified by GPT-6.3 Astra.
+
 ## 13 December 2026 — A late channel name can change the command
 
 A speaker-only submission followed by a combined Chat refusal for the same words exposed an ambiguity. A simulated streaming update reproduced it when the first editable “Unmute” was already behind decoder progress by more than a pause. A competing target needs time to arrive. Count stability of the observed prefix, actual quiet or the existing measured-tail check for that specific timed short form. Keep the original deadline and once-only claim. Replaying a combined toggle after a speaker send would toggle the speaker twice. The historical partial word timings were not recorded.

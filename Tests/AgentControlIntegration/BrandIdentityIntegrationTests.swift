@@ -85,12 +85,26 @@ import XCTest
                         XCTAssertTrue(dark ? edge.greenComponent < 0.26 : edge.greenComponent > 0.85, id + " " + name)
                     }
                     if id == "margin" {
-                        // Continuous blue ink from shoulder to tail, with no waveform gaps.
+                        // The gentler side gradient put a two-pixel comparison within one
+                        // rounding step of the threshold on the hosted Mac. Sample small
+                        // patches inside both curved ends and check the middle as well.
+                        func greenBand(at y: Int) throws -> CGFloat {
+                            var total: CGFloat = 0
+                            for row in (y - 1)...(y + 1) {
+                                for x in 1...3 { total += try sample(x, row).greenComponent }
+                            }
+                            return total / 9
+                        }
+                        let shoulder = try greenBand(at: 28)
+                        let tail = try greenBand(at: 117)
+                        XCTAssertGreaterThan(shoulder - tail, 0.18, name)
+                        // Two flat blocks with a sharp join would pass an endpoint test.
                         for y in 29...115 {
                             let color = try sample(3, y)
                             XCTAssertGreaterThan(color.blueComponent - color.redComponent, 0.45)
+                            let expected = shoulder + (tail - shoulder) * CGFloat(y - 28) / 89
+                            XCTAssertEqual(color.greenComponent, expected, accuracy: 0.04, "Unexpected step at \(y) in \(name)")
                         }
-                        XCTAssertGreaterThan(try sample(3, 30).greenComponent, try sample(3, 112).greenComponent + 0.18)
                         XCTAssertGreaterThan(try sample(17, 50).greenComponent, 0.94)
                     }
                     if id == "backdrop" {
