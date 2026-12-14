@@ -87,14 +87,53 @@ import XCTest
         XCTAssertEqual(HallDepth.parallax(nil, size: size), .zero)
         XCTAssertEqual(HallDepth.parallax(CGPoint(x: 240, y: 195), size: size), .zero)
         XCTAssertEqual(HallDepth.parallax(CGPoint(x: 500, y: -1), size: size), CGSize(width: 1.5, height: -2.5))
-        let box = CGRect(x: 0, y: 0, width: 20, height: 90)
-        let outline = HChatPillar(lean: 0.2).path(in: box)
-        XCTAssertTrue(outline.contains(CGPoint(x: 2, y: 2)))
-        XCTAssertFalse(outline.contains(CGPoint(x: 16, y: 2)))
-        XCTAssertTrue(outline.contains(CGPoint(x: 2, y: 88)))
-        XCTAssertFalse(outline.contains(CGPoint(x: 16, y: 88)))
-        XCTAssertFalse(outline.contains(CGPoint(x: 18, y: 18)))
-        XCTAssertTrue(outline.contains(CGPoint(x: 18, y: 70)))
+        let box = CGRect(x: 3, y: 5, width: 16, height: 320)
+        let outline = HChatPillar().path(in: box)
+        // Sample both shoulders over tens of points. Short round tabs and
+        // straight-sided triangles each miss part of this profile. — GPT-6.3 Astra
+        func breadth(at fraction: CGFloat) -> CGFloat {
+            let y = box.minY + fraction * box.height
+            return CGFloat((0..<160).prefix {
+                outline.contains(CGPoint(x: box.minX + CGFloat($0) / 10 + 0.05, y: y))
+            }.count) / 10
+        }
+        XCTAssertLessThan(breadth(at: 0.01), 1.4)
+        XCTAssertLessThan(breadth(at: 0.99), 1)
+        XCTAssertTrue((7...11).contains(breadth(at: 0.1)))
+        XCTAssertGreaterThan(breadth(at: 0.36), 15.8)
+        XCTAssertGreaterThan(breadth(at: 0.6), 13)
+        XCTAssertTrue((4...8).contains(breadth(at: 0.9)))
+    }
+
+    func testBackgroundMotionHasOneCompositorAnimationPerSquare() throws {
+        _ = NSApplication.shared
+        let host = HallDepth.Host(frame: CGRect(x: 0, y: 0, width: 480, height: 640))
+        let blue = NSColor.blue.cgColor
+        host.update(color: blue, offset: .zero, drift: false)
+        host.needsLayout = true
+        host.layoutSubtreeIfNeeded()
+        let squares = try XCTUnwrap(host.layer?.sublayers)
+        XCTAssertEqual(squares.count, 12)
+        XCTAssertNil(host.hitTest(CGPoint(x: 4, y: 90)))
+        for square in squares { XCTAssertNil(square.animation(forKey: "drift")) }
+        let anchor = try XCTUnwrap(squares.first).position
+        host.update(color: blue, offset: .zero, drift: true)
+        let next = CGSize(width: 1, height: -1)
+        host.update(color: NSColor.orange.cgColor, offset: next, drift: true)
+        for square in squares {
+            let animation = try XCTUnwrap(square.animation(forKey: "drift") as? CAAnimationGroup)
+            XCTAssertEqual(square.animationKeys(), ["drift"])
+            XCTAssertEqual(animation.animations?.compactMap { ($0 as? CABasicAnimation)?.keyPath },
+                           ["transform.translation.y", "opacity"])
+            XCTAssertTrue(animation.autoreverses)
+            XCTAssertTrue(animation.repeatCount.isInfinite)
+            XCTAssertEqual(square.backgroundColor, NSColor.orange.cgColor)
+        }
+        XCTAssertGreaterThan(squares[0].position.x, anchor.x)
+        XCTAssertLessThan(squares[0].position.y, anchor.y)
+        host.update(color: blue, offset: .zero, drift: false)
+        XCTAssertEqual(squares[0].position, anchor)
+        for square in squares { XCTAssertNil(square.animation(forKey: "drift")) }
     }
 
     // Optional native preview. Synthetic tones drive the actual capture-level
@@ -105,6 +144,11 @@ import XCTest
               let root = env["HCHAT_CONTROL_FIXTURE_HOME"], root == env["CFFIXED_USER_HOME"],
               FileManager.default.fileExists(atPath: root + "/control-fixture-owner") else { return }
         _ = NSApplication.shared
+        try await captureArtwork(directory: dir, dark: false)
+        try await captureArtwork(directory: dir, dark: true)
+    }
+
+    private func captureArtwork(directory dir: String, dark: Bool) async throws {
         let motion = HChatMotion()
         let meter = AudioMeter()
         meter.artworkLevel = motion.read
@@ -135,7 +179,9 @@ import XCTest
                     }
                 }
             }.hchatForm()
-        }.environment(\.hchatMotion, motion).environment(\.colorScheme, .light))
+        }.environment(\.hchatMotion, motion).environment(\.colorScheme, dark ? .dark : .light)
+            .environment(\.appearsActive, true))
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = view
         view.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(160))
@@ -155,7 +201,7 @@ import XCTest
             XCTAssertFalse(window.isVisible)
             let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
             view.cacheDisplay(in: view.bounds, to: bitmap)
-            let destination = URL(fileURLWithPath: dir).appendingPathComponent(String(format: "motion-%02d.png", i))
+            let destination = URL(fileURLWithPath: dir).appendingPathComponent(String(format: dark ? "night-%02d.png" : "motion-%02d.png", i))
             try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: destination)
         }
     }

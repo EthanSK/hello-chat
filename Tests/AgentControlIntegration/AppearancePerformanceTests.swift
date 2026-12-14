@@ -64,4 +64,56 @@ import XCTest
         XCTAssertFalse(window.isVisible)
         await model.notificationReplies.shutdown()
     }
+
+    // Hidden Home suspends its artwork. Drive the exposed window’s real decorations
+    // separately so a cheap idle meter cannot conceal the cost of speaking. — GPT-6.3 Astra
+    func testSpeechArtworkCost() async throws {
+        let env = ProcessInfo.processInfo.environment
+        // Exercise the optional performance capture without adding a real-time
+        // animation run to every other integration test invocation. — GPT-6.3 Astra
+        guard env["HCHAT_COMMAND_SETTINGS_CAPTURE_DIR"] != nil else { return }
+        guard let root = env["HCHAT_CONTROL_FIXTURE_HOME"], root == env["CFFIXED_USER_HOME"],
+              FileManager.default.fileExists(atPath: root + "/control-fixture-owner") else { throw XCTSkip("Requires isolated settings") }
+        _ = NSApplication.shared
+        for mode in ["still", "speech", "foreground"] {
+            let enabled = mode != "still"
+            let motion = HChatMotion()
+            let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 480, height: 640),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            let view = NSHostingView(rootView: VStack(spacing: 0) {
+                HChatWindowHeader(title: "Hello Chat").frame(height: 42)
+                Form { Text("Live transcription") }.hchatForm()
+            }.environment(\.hchatMotion, enabled ? motion : nil)
+                .environment(\.appearsActive, mode == "foreground"))
+            window.contentView = view
+            func flush() {
+                view.layoutSubtreeIfNeeded()
+                view.displayIfNeeded()
+                CATransaction.flush()
+            }
+            for _ in 0..<8 { flush(); try await Task.sleep(for: .milliseconds(15)) }
+            for phase in ["quiet", "bands"] {
+                var times = [Double]()
+                let cpu = clock()
+                let start = CACurrentMediaTime()
+                for i in 0..<48 {
+                    let before = CACurrentMediaTime()
+                    let pulse = i.isMultiple(of: 2) ? 0.001 : 0.00001
+                    motion.read(phase == "quiet" ? .zero : SIMD3(pulse, pulse / 3, pulse * 5))
+                    flush()
+                    await Task.yield()
+                    flush()
+                    times.append(1000 * (CACurrentMediaTime() - before))
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                let elapsed = Double(clock() - cpu) / Double(CLOCKS_PER_SEC) * 1000
+                let sorted = times.sorted()
+                print("HCHAT_ART", phase, "mode", mode, "p50_ms", sorted[24], "p95_ms", sorted[45],
+                      "cpu_ms", elapsed, "seconds", CACurrentMediaTime() - start)
+            }
+            XCTAssertFalse(window.isVisible)
+        }
+    }
 }

@@ -1,5 +1,9 @@
 # Hello Chat engineering notes
 
+## 14 December 2026 — Test motion with the window active
+
+Home deliberately stops the decorative motion when its window is hidden. A scroll test in a hidden window missed continuous layout from the floating squares. For a controlled comparison, render the real header and background with the motion source disconnected, connected, then connected with `appearsActive` set. Compare process CPU over the entire interval, including time between meter updates. The time taken by a single meter update can look fine while the animation consumes substantial CPU between updates. Moving drift and opacity to Core Animation removed that recurring layout work in the isolated test. A hidden fixture cannot measure a user's displayed frame rate. Verified by GPT-6.3 Astra.
+
 ## 14 December 2026 — Check the whole gradient
 
 The same two points on the gentler blue side gradient differed by 0.198 locally and 0.179 on the hosted Mac. The old check needed 0.18. The reason for the difference between machines was not measured. Use small patches inside both curved ends for the full colour change, then check the intervening rows. A single middle patch can straddle a hard join and make two flat bands look like a gradual fade. The row check rejected a flat fill, a reversal and that hard join in the saved light and dark renders. Verified by GPT-6.3 Astra.

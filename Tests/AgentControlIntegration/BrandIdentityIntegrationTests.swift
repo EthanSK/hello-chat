@@ -85,9 +85,9 @@ import XCTest
                         XCTAssertTrue(dark ? edge.greenComponent < 0.26 : edge.greenComponent > 0.85, id + " " + name)
                     }
                     if id == "margin" {
-                        // The gentler side gradient put a two-pixel comparison within one
-                        // rounding step of the threshold on the hosted Mac. Sample small
-                        // patches inside both curved ends and check the middle as well.
+                        // Sample well inside the new swept ends on both 1x and
+                        // 2x displays. Each half should lighten continuously,
+                        // with no step where the middle colour sits. — GPT-6.3 Astra
                         func greenBand(at y: Int) throws -> CGFloat {
                             var total: CGFloat = 0
                             for row in (y - 1)...(y + 1) {
@@ -95,16 +95,20 @@ import XCTest
                             }
                             return total / 9
                         }
-                        let shoulder = try greenBand(at: 28)
-                        let tail = try greenBand(at: 117)
-                        XCTAssertGreaterThan(shoulder - tail, 0.18, name)
-                        // Two flat blocks with a sharp join would pass an endpoint test.
-                        for y in 29...115 {
-                            let color = try sample(3, y)
-                            XCTAssertGreaterThan(color.blueComponent - color.redComponent, 0.45)
-                            let expected = shoulder + (tail - shoulder) * CGFloat(y - 28) / 89
+                        let heel = try greenBand(at: 58)
+                        let middle = try greenBand(at: 175)
+                        let tip = try greenBand(at: 292)
+                        XCTAssertGreaterThan(middle - heel, 0.05, name)
+                        XCTAssertGreaterThan(tip - middle, 0.13, name)
+                        for y in 58...292 {
+                            let color = try sample(2, y)
+                            XCTAssertGreaterThan(color.blueComponent - color.redComponent, 0.32)
+                            let (lo, hi, start) = y < 175 ? (heel, middle, 58) : (middle, tip, 175)
+                            let expected = lo + (hi - lo) * CGFloat(y - start) / 117
                             XCTAssertEqual(color.greenComponent, expected, accuracy: 0.04, "Unexpected step at \(y) in \(name)")
                         }
+                        XCTAssertGreaterThan(try sample(7, 33).greenComponent, 0.94)
+                        XCTAssertGreaterThan(try sample(7, 308).greenComponent, 0.94)
                         XCTAssertGreaterThan(try sample(17, 50).greenComponent, 0.94)
                     }
                     if id == "backdrop" {

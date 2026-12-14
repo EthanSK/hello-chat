@@ -23,8 +23,7 @@ enum HChatInk {
 
 // This window-only signal carries no words, samples, capture controls or timers.
 // A level changes the two drawings, never the transcript or command list. — GPT-6.3 Astra
-@MainActor final class HChatMotion {
-    let levels = PassthroughSubject<SIMD3<Double>, Never>()
+@MainActor @Observable final class HChatMotion {
     let flashes = PassthroughSubject<Color, Never>()
     private(set) var current = SIMD3<Double>.zero
 
@@ -41,12 +40,10 @@ enum HChatInk {
         }
         guard next != current else { return }
         current = next
-        levels.send(next)
     }
 
     func rest() {
-        current = .zero
-        levels.send(.zero)
+        if current != .zero { current = .zero }
     }
 }
 
@@ -89,25 +86,36 @@ struct HChatArtwork<Art: View>: View {
     @Environment(\.accessibilityDimFlashingLights) private var dim
     var sound = false
     @ViewBuilder var art: (HChatFrame) -> Art
-    @State private var bands = SIMD3<Double>.zero
     @State private var tint = HChatInk.cobalt
     @State private var count = 0
     var body: some View {
         if let motion {
             KeyframeAnimator(initialValue: 0.0, trigger: count) { amount in
-                art(HChatFrame(bands: still || !sound ? .zero : bands, tint: tint, pulse: amount))
+                if sound && !still {
+                    SoundArtwork(motion: motion, tint: tint, pulse: amount, art: art)
+                } else {
+                    art(HChatFrame(tint: tint, pulse: amount))
+                }
             } keyframes: { _ in
                 CubicKeyframe(dim ? 0.22 : 0.78, duration: 0.14)
                 CubicKeyframe(0, duration: still ? 0.22 : 0.48)
             }
             .onReceive(motion.flashes) { color in tint = color; count &+= 1 }
-            .onReceive(sound && !still ? motion.levels.eraseToAnyPublisher()
-                                      : Empty<SIMD3<Double>, Never>().eraseToAnyPublisher()) { bands = $0 }
-            .onAppear { if sound { bands = motion.current } }
-            .onChange(of: still) { if sound { bands = still ? .zero : motion.current } }
         } else {
             art(HChatFrame())
         }
+    }
+}
+
+// Band changes are frequent. Keep them below the command animation so speech
+// cannot rebuild the animator and its subscriptions on every sample. — GPT-6.3 Astra
+private struct SoundArtwork<Art: View>: View {
+    let motion: HChatMotion
+    let tint: Color
+    let pulse: Double
+    let art: (HChatFrame) -> Art
+    var body: some View {
+        art(HChatFrame(bands: motion.current, tint: tint, pulse: pulse))
     }
 }
 
@@ -133,7 +141,8 @@ struct VoiceWave: View {
             let ink = response.ink
             for (i, level) in levels.enumerated() {
                 let t = CGFloat(i) / CGFloat(levels.count - 1)
-                let h = max(w * 0.88, size.height * response.height(level, position: t) / 100)
+                let height = response.height(level, position: t)
+                let h = max(w * 0.88, size.height * height / 100)
                 let x = (CGFloat(i) + 0.5) * pitch - w / 2
                 let mid = size.height * (0.51 + 0.075 * sin(2 * .pi * (t + 0.08)))
                 let y = mid - h / 2
@@ -149,7 +158,7 @@ struct VoiceWave: View {
                                   control: CGPoint(x: x + w, y: y + h - r * 0.10))
                 path.closeSubpath()
                 var stroke = context
-                stroke.opacity = min(1, 0.15 + response.height(level, position: t) / 67)
+                stroke.opacity = min(1, 0.15 + height / 67)
                 if monochrome {
                     stroke.fill(path, with: .color(.white))
                 } else {
@@ -165,25 +174,18 @@ struct VoiceWave: View {
     }
 }
 
-// Both shoulders sweep in from the wall. A small bias leans the inner edge
-// toward the same vanishing point on either side. — GPT-6.3 Astra
+// Ethan’s “chef’s knife edge” has a short heel and a long swept tip. Both
+// curves follow the length, not a corner radius tied to the width. Their
+// shared tangent is parallel to the window, with no straight join. — GPT-6.3 Astra
 struct HChatPillar: Shape {
-    var lean: CGFloat = 0
     func path(in rect: CGRect) -> Path {
-        let width = rect.width
-        let bend = min(width * 0.72, rect.height * 0.23)
-        let x = rect.minX, y = rect.minY, end = rect.maxY
-        let near = rect.maxX - max(0, lean) * width
-        let far = rect.maxX + min(0, lean) * width
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
+        }
         var path = Path()
-        path.move(to: CGPoint(x: x, y: y))
-        path.addCurve(to: CGPoint(x: near, y: y + bend),
-                      control1: CGPoint(x: x + 0.61 * (near-x), y: y + 0.10 * bend),
-                      control2: CGPoint(x: near, y: y + 0.43 * bend))
-        path.addLine(to: CGPoint(x: far, y: end - bend))
-        path.addCurve(to: CGPoint(x: x, y: end),
-                      control1: CGPoint(x: far, y: end - 0.43 * bend),
-                      control2: CGPoint(x: x + 0.61 * (far-x), y: end - 0.10 * bend))
+        path.move(to: point(0, 0))
+        path.addCurve(to: point(1, 0.36), control1: point(0.83, 0.115), control2: point(1, 0.21))
+        path.addCurve(to: point(0, 1), control1: point(1, 0.59), control2: point(0.60, 0.855))
         path.closeSubpath()
         return path
     }
@@ -195,44 +197,51 @@ struct VoiceMargin: View {
     var offset = CGSize.zero
     static let period: CGFloat = 878
     static let breadth: CGFloat = 24
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Canvas { context, size in
+            let pieces = trailing ? Self.right : Self.left
             if trailing {
                 context.translateBy(x: size.width, y: 0)
                 context.scaleBy(x: -1, y: 1)
             }
-            let ice = Color(red: 90/255, green: 130/255, blue: 1)
-            let gradient = Gradient(colors: [frame.mix(ice), frame.mix(HChatInk.cobalt)])
-            for n in 0...Int(ceil(size.height / Self.period)) {
-                let top = CGFloat(n) * Self.period
-                func piece(_ y: CGFloat, _ height: CGFloat, _ depth: CGFloat, _ lean: CGFloat, _ band: Int) {
-                    let drift = (frame.bands[band] * 0.75 + frame.amplitude * 0.25) * (lean > 0 ? 5 : -5)
-                    let width = depth + (trailing ? -1 : 1) * offset.width * depth / Self.breadth
-                    let slot = CGRect(x: 0, y: top + y + drift + offset.height, width: width, height: height)
-                    guard slot.maxY >= 0, slot.minY < size.height else { return }
-                    let path = HChatPillar(lean: lean).path(in: slot)
-                    context.fill(path, with: .linearGradient(gradient, startPoint: slot.origin,
-                                                            endPoint: CGPoint(x: 0, y: slot.maxY)))
-                }
-                if trailing {
-                    piece(135, 57, 17, 0.16, 2)
-                    piece(384, 146, 9, -0.24, 1)
-                    piece(728, 62, 23, -0.13, 0)
-                } else {
-                    piece(24, 97, 14, 0.19, 0)
-                    piece(301, 55, 8, -0.23, 1)
-                    piece(591, 120, 21, -0.14, 2)
+            let ink = Self.gradient(dark: scheme == .dark, frame: frame)
+            let scale = 1 + (trailing ? -1 : 1) * offset.width / Self.breadth
+            for cycle in 0..<Int(ceil(size.height / Self.period)) {
+                for piece in pieces {
+                    let travel = (frame.bands[piece.band] * 0.75 + frame.amplitude * 0.25) * piece.travel
+                    let y = CGFloat(cycle) * Self.period + piece.y + offset.height + travel
+                    guard y < size.height, y + piece.height > 0 else { continue }
+                    let bounds = CGRect(x: 0, y: y, width: piece.width * scale, height: piece.height)
+                    context.fill(HChatPillar().path(in: bounds), with: .linearGradient(ink,
+                        startPoint: bounds.origin, endPoint: CGPoint(x: 0, y: bounds.maxY)))
                 }
             }
         }
         .clipped().allowsHitTesting(false).accessibilityHidden(true)
     }
+
+    static func gradient(dark: Bool, frame: HChatFrame) -> Gradient {
+        let ice = dark ? Color(red: 0.56, green: 0.72, blue: 1) : Color(red: 0.50, green: 0.66, blue: 1)
+        return Gradient(colors: [frame.mix(dark ? HChatInk.cobalt : HChatInk.deep),
+                                 frame.mix(dark ? HChatInk.sky : HChatInk.cobalt),
+                                 frame.mix(ice)])
+    }
+
+    private struct Piece {
+        let y, height, width, travel: CGFloat
+        let band: Int
+    }
+    private static let left = [Piece(y: 24, height: 302, width: 14, travel: 5, band: 0),
+                               Piece(y: 491, height: 238, width: 10, travel: -5, band: 2)]
+    private static let right = [Piece(y: 142, height: 349, width: 16, travel: -5, band: 2),
+                                Piece(y: 633, height: 205, width: 9, travel: 5, band: 1)]
 }
 
 // A few points of depth in the gaps around the cards. Use compositor
 // transforms, never a timer or scroll-position update in the form. — GPT-6.3 Astra
-struct HallDepth: View {
+struct HallDepth: NSViewRepresentable {
     static func parallax(_ point: CGPoint?, size: CGSize) -> CGSize {
         guard let point, size.width > 0, size.height > 0 else { return .zero }
         let x = min(1,max(0,point.x/size.width))
@@ -240,33 +249,98 @@ struct HallDepth: View {
         return CGSize(width: (x - 0.5) * 3, height: (y - 0.5) * 5)
     }
 
-    var frame: HChatFrame
+    let color: Color
     var offset: CGSize
     var drift: Bool
-    @State private var floating = false
     private static let places: [(CGFloat, CGFloat, CGFloat)] = [
         (0.08,0.021,9), (0.81,0.044,5), (0.972,0.105,8), (0.022,0.23,6),
         (0.25,0.37,13), (0.963,0.43,12), (0.035,0.51,11), (0.69,0.61,8),
         (0.97,0.75,6), (0.11,0.84,7), (0.51,0.96,10), (0.025,0.91,5)
     ]
-    var body: some View {
-        GeometryReader { proxy in
-            ForEach(Self.places.indices, id: \.self) { i in
-                let (x,y,edge) = Self.places[i]
-                let up = floating && drift
-                RoundedRectangle(cornerRadius: edge * 0.21)
-                    .fill(frame.mix(HChatInk.sky))
-                    .frame(width: edge, height: edge)
-                    .opacity((up == i.isMultiple(of: 2) ? 0.13 : 0.036) * ((0.045...0.955).contains(x) ? 0.50 : 1))
-                    .rotationEffect(.degrees(i.isMultiple(of: 2) ? 11 : -7))
-                    .offset(y: up ? -edge * 0.72 : 0)
-                    .animation(drift ? .easeInOut(duration: 3.6 + Double(i % 5)).repeatForever() : nil, value: floating)
-                    .position(x: x * proxy.size.width + offset.width * edge / 5,
-                              y: y * proxy.size.height + offset.height * edge / 5)
+    func makeNSView(context: Context) -> Host { Host() }
+    func updateNSView(_ host: Host, context: Context) {
+        host.update(color: NSColor(color).cgColor, offset: offset, drift: drift)
+    }
+
+    // Repeat only the opacity and translation of these twelve little layers.
+    // SwiftUI's repeatForever kept laying out the active window between meter
+    // updates, even in silence. Found and fixed by GPT-6.3 Astra.
+    final class Host: NSView {
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        private var offset = CGSize.zero
+        private var moving = false
+        private let dots = HallDepth.places.map { _ in CALayer() }
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            setAccessibilityElement(false)
+            for (i, dot) in dots.enumerated() {
+                let (x, _, edge) = HallDepth.places[i]
+                dot.bounds = CGRect(x: 0, y: 0, width: edge, height: edge)
+                dot.cornerRadius = edge * 0.21
+                dot.opacity = Self.opacity(i, x, raised: false)
+                dot.setAffineTransform(CGAffineTransform(rotationAngle: (i.isMultiple(of: 2) ? 11 : -7) * .pi / 180))
+                layer?.addSublayer(dot)
             }
         }
-        .onAppear { floating = drift }
-        .id(drift)
+        required init?(coder: NSCoder) { nil }
+
+        func update(color: CGColor, offset: CGSize, drift: Bool) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            if dots.first?.backgroundColor != color {
+                for dot in dots { dot.backgroundColor = color }
+            }
+            if self.offset != offset {
+                self.offset = offset
+                positionDots()
+            }
+            guard drift != moving else { return }
+            moving = drift
+            for (i, dot) in dots.enumerated() {
+                guard drift else { dot.removeAnimation(forKey: "drift"); continue }
+                let (x, _, edge) = HallDepth.places[i]
+                let duration = 3.6 + Double(i % 5)
+                let rise = CABasicAnimation(keyPath: "transform.translation.y")
+                rise.fromValue = 0
+                rise.toValue = -edge * 0.72
+                rise.duration = duration
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = dot.opacity
+                fade.toValue = Self.opacity(i, x, raised: true)
+                fade.duration = duration
+                let group = CAAnimationGroup()
+                group.animations = [rise, fade]
+                group.duration = duration
+                group.autoreverses = true
+                group.repeatCount = .infinity
+                group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                dot.add(group, forKey: "drift")
+            }
+        }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            positionDots()
+            CATransaction.commit()
+        }
+
+        private func positionDots() {
+            for (i, dot) in dots.enumerated() {
+                let (x, y, edge) = HallDepth.places[i]
+                dot.position = CGPoint(x: x * bounds.width + offset.width * edge / 5,
+                                       y: y * bounds.height + offset.height * edge / 5)
+            }
+        }
+
+        private static func opacity(_ i: Int, _ x: CGFloat, raised: Bool) -> Float {
+            (raised == i.isMultiple(of: 2) ? 0.13 : 0.036) * ((0.045...0.955).contains(x) ? 0.50 : 1)
+        }
     }
 }
 
@@ -280,12 +354,16 @@ private struct HallWalls: View {
 
     var body: some View {
         GeometryReader { proxy in
-            HChatArtwork(sound: true) { frame in
-                ZStack {
-                    if squares {
-                        HallDepth(frame: frame, offset: still ? .zero : offset,
+            // Only the edges follow sound. The floating squares follow the
+            // pointer and command colour, never the 20 Hz meter. — GPT-6.3 Astra
+            ZStack {
+                if squares {
+                    HChatArtwork { frame in
+                        HallDepth(color: frame.mix(HChatInk.sky), offset: still ? .zero : offset,
                                   drift: !still && active && motion != nil)
                     }
+                }
+                HChatArtwork(sound: true) { frame in
                     HStack(spacing: 0) {
                         VoiceMargin(trailing: false, frame: frame, offset: still ? .zero : offset)
                             .frame(width: VoiceMargin.breadth)
@@ -400,9 +478,10 @@ private struct HChatSurface: ViewModifier {
                         if kind == .canvas {
                             HallWalls(pointer: pointer, squares: !solid)
                         } else {
-                            HChatPillar().fill(LinearGradient(gradient: HChatInk.gradient,
-                                                              startPoint: .top, endPoint: .bottom))
-                                .frame(width: 6, height: 58)
+                            HChatPillar().fill(LinearGradient(
+                                gradient: VoiceMargin.gradient(dark: scheme == .dark, frame: HChatFrame()),
+                                startPoint: .top, endPoint: .bottom))
+                                .frame(width: 5, height: 126)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                         }
                     }
