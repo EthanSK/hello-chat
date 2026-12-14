@@ -11,9 +11,23 @@ struct LumaBeatReport: Codable, Equatable {
     let source, status, room: String
     let leadMs: Int
     var rooms: [MicLightRoom]?
+    // Mic Light can run two effects at once. Its primary source can be music
+    // while a separate group of lamps follows the microphone or a Voice reply.
+    var musicApps: [String]?
+    var musicApp, musicAppName, voiceSource: String?
+    var musicLamps, voiceLamps: Int?
+    private var validDetails: Bool {
+        let apps = musicApps ?? []
+        let labels = apps + [musicApp, musicAppName].compactMap { $0 }
+        return apps.count <= 128 &&
+            labels.allSatisfy { !$0.isEmpty && $0.utf8.count <= 512 && $0.rangeOfCharacter(from: .controlCharacters) == nil } &&
+            [musicLamps, voiceLamps].compactMap { $0 }.allSatisfy { $0 >= 0 } &&
+            (voiceSource.map { ["idle", "mic", "replies"].contains($0) } ?? true)
+    }
+
     static func read(_ data: Data, request: [String: Any]) throws -> Self {
         guard data.count < 65536, let report = try? JSONDecoder().decode(Self.self, from: data),
-              report.ok, report.version == 1, (0...400).contains(report.leadMs),
+              report.ok, report.version == 1, report.validDetails, (0...400).contains(report.leadMs),
               report.status.utf8.count <= 384,
               ["off","mic","music","replies","idle"].contains(report.source),
               !report.speaking || report.callActive,

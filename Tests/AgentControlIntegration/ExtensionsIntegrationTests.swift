@@ -170,6 +170,27 @@ import XCTest
         for _ in 0..<8 { await Task.yield() }
         XCTAssertEqual(issued.compactMap { $0["active"] as? Bool },[true,false])
         XCTAssertTrue(issued.dropFirst().allSatisfy { Set($0.keys) == ["op","active"] })
+        XCTAssertNil(client.report?.musicApps) // Earlier v1 companions still work.
+        response.merge(["musicApps": ["com.spotify.client", "com.apple.Music"],
+                        "musicApp": "com.apple.Music", "musicAppName": "Music",
+                        "musicLamps": 8, "voiceLamps": 4, "voiceSource": "mic",
+                        "mic": true, "source": "music", "musicActive": true, "active": true]) { _, new in new }
+        let simultaneous = await client.send("status")
+        XCTAssertEqual(simultaneous.state, .confirmed)
+        let fields = try XCTUnwrap(simultaneous.result as? [String: Any])
+        XCTAssertEqual(fields["musicApps"] as? [String], ["com.spotify.client", "com.apple.Music"])
+        XCTAssertEqual(fields["musicApp"] as? String, "com.apple.Music")
+        XCTAssertEqual(fields["musicAppName"] as? String, "Music")
+        XCTAssertEqual(fields["voiceLamps"] as? Int, 4)
+        XCTAssertEqual(fields["musicLamps"] as? Int, 8)
+        XCTAssertEqual(fields["voiceSource"] as? String, "mic")
+        XCTAssertEqual(fields["source"] as? String, "music")
+        for (key, bad) in [("musicLamps", -1 as Any), ("voiceSource", "other"), ("musicApps", [23])] {
+            let old = response.updateValue(bad, forKey: key)
+            let malformed = await client.send("status")
+            XCTAssertEqual(malformed.state, .unknown)
+            response[key] = old
+        }
         response["available"] = false
         let busy = await client.send("status")
         XCTAssertEqual(busy.state,.confirmed)

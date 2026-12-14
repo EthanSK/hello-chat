@@ -228,7 +228,7 @@ Only a numeric sound level goes to the bundled controller on this Mac. It sends 
 
 ### Music lights
 
-Music lights connects to the optional standalone Mic Light app. Open it and set up its Hue connection there. In H Chat’s Extensions, use the Music lights switch for music lighting or open its settings to check availability and select a separate colour for replies. The standalone app owns its audio and lighting. H Chat can tell it that a Voice call started or ended without sharing a conversation ID or audio. It must independently confirm the call and isolate Codex audio. H Chat and the standalone app cannot write to the same lighting session at once.
+Music lights connects to the optional standalone Mic Light app. Set up Hue and choose the apps to follow in Mic Light. A compatible version can use separate lamps for speech and music at the same time. In H Chat’s Extensions, use the Music lights switch for music lighting or open its settings to check availability and select a separate colour for replies. The standalone app owns its audio and lighting. H Chat can tell it that a Voice call started or ended without sharing a conversation ID or audio. It must independently confirm the call and isolate Codex audio. H Chat and the standalone app cannot write to the same lighting session at once.
 
 ## Custom commands
 

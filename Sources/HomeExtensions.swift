@@ -236,7 +236,7 @@ private struct MusicLightingRow: View {
                 Toggle("Music lights", isOn: setting("music", value: bridge.report?.music == true))
                     .toggleStyle(.switch).labelsHidden()
                     .disabled(bridge.busy || (!bridge.canEnable && bridge.report?.music != true))
-                    .help("Let the Mic Light app match Hue lights to Spotify. H Chat doesn’t play or record the music.")
+                    .help("Follow music from the apps you select in Mic Light. H Chat doesn’t play or record the music.")
                     .accessibilityIdentifier("musicLights")
                 CommandSettingsButton(title: "Music lights") {
                     open.toggle()
@@ -244,11 +244,20 @@ private struct MusicLightingRow: View {
                 }
             }
             if open {
-                Text("Open the separate Mic Light app and connect your Hue Bridge there. Only one app can control the lights at a time.")
+                Text("Connect your Hue Bridge and choose music apps in Mic Light. Only one app can control the lights at a time.")
                     .fixedSize(horizontal: false, vertical: true)
                 Toggle("Use a different colour for Voice replies", isOn: setting("replies", value: bridge.report?.replies == true))
                     .disabled(bridge.busy || (!bridge.canEnable && bridge.report?.replies != true))
                     .help("The Mic Light app checks for Codex audio during a confirmed Voice call.")
+                if let report = bridge.report {
+                    if report.musicActive, let name = report.musicAppName {
+                        Text("Playing in \(name)").lineLimit(2)
+                    }
+                    if let music = report.musicLamps, let voice = report.voiceLamps {
+                        Text("Lamps for music  \(music)    ·    Lamps for voice  \(voice)")
+                            .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 Button("Check connection") { Task { await bridge.send("status") } }
                     .disabled(bridge.busy)
                     .help("Check whether the Mic Light app is open and ready to control the lights.")
