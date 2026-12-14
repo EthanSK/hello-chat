@@ -271,7 +271,7 @@ struct MusicLightingRow: View {
                 Toggle("Use a different colour for Voice replies", isOn: setting("replies", value: bridge.report?.replies == true))
                     .disabled(light.active != nil || bridge.loading("replies") || (!bridge.canEnable && bridge.report?.replies != true))
                     .help("The Mic Light app checks for Codex audio during a confirmed Voice call.")
-                if bridge.loading("replies") || bridge.errors["replies"] != nil {
+                if bridge.loading("replies") || bridge.errors["replies"] != nil || bridge.report?.interrupted("replies") == true {
                     Text(bridge.explanation("replies")).font(.caption)
                 }
                 if let report = bridge.report {

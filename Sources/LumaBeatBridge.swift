@@ -18,6 +18,23 @@ struct LumaBeatReport: Codable, Equatable {
     var musicLamps, voiceLamps: Int?
     var held, updating: Bool?
     var musicStatus: String?
+    // Mic Light turns the live switches off on interruption. Its remembered
+    // settings explain the pause but must never turn the lights back on here.
+    struct Sources: Codable, Equatable {
+        let mic, music, replies: Bool
+    }
+    var paused: Bool?
+    var resumeSources: Sources?
+    func interrupted(_ key: String) -> Bool {
+        guard paused == true, !active, !mic, !music, !replies, let prior = resumeSources else { return false }
+        switch key {
+        case "mic": return prior.mic
+        case "music": return prior.music
+        case "replies": return prior.replies
+        default: return false
+        }
+    }
+
     private var validDetails: Bool {
         let apps = musicApps ?? []
         let labels = apps + [musicApp, musicAppName].compactMap { $0 }
@@ -167,7 +184,7 @@ struct LumaBeatReport: Codable, Equatable {
         if let on = pending[key] { return on ? "Turning on…" : "Turning off…" }
         if let error = errors[key] { return error }
         guard let report else { return busy ? "Checking Mic Light…" : detail }
-        guard report.available, report.updating != true else { return report.status }
+        guard report.available, report.updating != true, !report.interrupted(key) else { return report.status }
         if key == "music" {
             if !report.music { return "Off" }
             if report.musicStatus == "starting" { return "Starting music lights…" }

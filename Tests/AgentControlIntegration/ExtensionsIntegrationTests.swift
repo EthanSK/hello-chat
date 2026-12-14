@@ -152,6 +152,39 @@ import XCTest
         }
     }
 
+    func testInterruptedLightsKeepTheirReasonWithoutTurningAnythingOn() async throws {
+        let app = Lights(), light = MicLight()
+        let bridge = LumaBeatBridge(exchange: app.reply)
+        light.bind(bridge)
+        // A real interruption leaves every switch off. Only previously active
+        // effects paused. A deliberate Stop can retain that same list.
+        let reason = "Paused. Lost the Hue connection."
+        app.state["status"] = reason
+        app.state["source"] = "off"
+        app.state["paused"] = true
+        app.state["resumeSources"] = ["mic": true, "replies": true, "music": false]
+        await bridge.send("status")
+        XCTAssertFalse(light.enabled)
+        XCTAssertEqual(light.status, reason)
+        XCTAssertEqual(bridge.explanation("replies"), reason)
+        XCTAssertEqual(bridge.explanation("music"), "Off")
+        app.state["resumeSources"] = ["mic": false, "replies": false, "music": true]
+        await bridge.send("status")
+        XCTAssertEqual(bridge.explanation("music"), reason)
+        XCTAssertEqual(light.status, "Off")
+        app.state["paused"] = false
+        app.state["status"] = "Off"
+        await bridge.send("status")
+        XCTAssertEqual(bridge.explanation("music"), "Off")
+        app.state.removeValue(forKey: "paused")
+        app.state.removeValue(forKey: "resumeSources")
+        await bridge.send("status")
+        XCTAssertEqual(light.status, "Off")
+        XCTAssertEqual(bridge.explanation("music"), "Off")
+        XCTAssertTrue(app.writes.isEmpty)
+        XCTAssertNil(light.active)
+    }
+
     func testSharedLightSwitchesInEitherOrderShowProgressThenFollowTheApp() async throws {
         for order in [["music","mic"], ["mic","music"]] {
             let app = Lights(), light = MicLight()
