@@ -373,7 +373,12 @@ import XCTest
         let stale = await light.apply(.all, requireMic:true)
         XCTAssertFalse(stale)
         XCTAssertEqual(app.writes.count,1)
-        XCTAssertTrue(light.actions.isEmpty)
+        // Stopping the mic removes its room commands. The running companion
+        // still owns the explicit source switches, including “Mod Mic mic on”.
+        XCTAssertNil(light.owner(for: .room(good.id)))
+        XCTAssertNil(light.owner(for: .all))
+        XCTAssertEqual(light.actions, MicLightAction.switches)
+        XCTAssertNotNil(light.owner(for: .source(.mic, true)))
         await bridge.change("mic",to:true)?.value
         XCTAssertNotNil(bridge.errors["mic"])
         XCTAssertFalse(light.enabled)
