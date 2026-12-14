@@ -659,6 +659,7 @@ struct HelloChatApp: App {
                 .safeAreaInset(edge: .top, spacing: 0) {
                     HChatWindowHeader(title: AppVersion.settingsTitle)
                 }
+                .modifier(SettingsArtwork(motion: model.artwork))
                 .ignoresSafeArea(.container, edges: .top)
                 .modifier(HControlWindow(control: agentControl))
                 .background(InitialWindowPlacement())
@@ -826,8 +827,13 @@ struct TranscriptionHeading<Controls: View>: View {
             MenuBarIcon(enabled: true)
                 .foregroundStyle(.white)
                 .frame(width: 22, height: 22)
-                .background(LinearGradient(gradient: HChatInk.gradient, startPoint: .topLeading, endPoint: .bottomTrailing),
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background {
+                    HChatArtwork { frame in
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(LinearGradient(colors: [frame.mix(HChatInk.cobalt), frame.mix(HChatInk.deep)],
+                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+                    }
+                }
                 .accessibilityHidden(true)
             Text("Live transcription")
                 .font(.system(.headline, design: .rounded)).foregroundStyle(.primary)
@@ -886,6 +892,15 @@ struct TranscriptionPanel<Heading: View, Transcript: View>: View {
                 .padding([.horizontal, .top], -10)
             transcript()
         }
+    }
+}
+
+private struct SettingsArtwork: ViewModifier {
+    let motion: HChatMotion
+    @State private var visible = false
+    func body(content: Content) -> some View {
+        content.environment(\.hchatMotion, visible ? motion : nil)
+            .background(WindowRenderingVisibility(onChange: { visible = $0 }))
     }
 }
 
@@ -1109,6 +1124,7 @@ struct MainView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             HChatWindowHeader(title: AppVersion.windowTitle, settings: openAppSettings)
         }
+        .environment(\.hchatMotion, homeRenderingVisible ? model.artwork : nil)
         .ignoresSafeArea(.container, edges: .top)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshPermissions(); model.refreshVideoBridge() // A status check only; no playback change.
@@ -1863,6 +1879,7 @@ struct PhraseFields: View, Equatable {
                         }
                     }
                     Spacer(minLength: 12)
+                    CommandColourBadge(.home(command), title: slot.settingsTitle)
                     CommandSettingsButton(title: slot.settingsTitle) { model.openCommandSettings(command, from: origin) }
                         .disabled(editor != nil)
                         .accessibilityIdentifier(slot.identifier + "Settings")

@@ -127,6 +127,7 @@ struct CustomCommandRow: View {
                     .accessibilityIdentifier("customCommand\(number)Phrases")
             }
             Spacer(minLength: 12)
+            CommandColourBadge(.custom(command.soundIdentity), title: command.name)
             CommandSettingsButton(title: command.name, open: open)
                 .accessibilityIdentifier("customCommand\(number)Settings")
         }

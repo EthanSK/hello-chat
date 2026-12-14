@@ -1,5 +1,5 @@
 // Actual selected-input amplitude for the Command microphone meter. Samples stay
-// in the existing capture path; only RMS/peak numbers reach the UI. — GPT-6.1 Sol
+// in the existing capture path; only level and band summaries reach the UI. — GPT-6.1 Sol
 import Foundation
 
 struct InputAudioLevel: Equatable, Sendable {
@@ -9,6 +9,7 @@ struct InputAudioLevel: Equatable, Sendable {
     let windowStartedAt: Double
     let peakCapturedAt: Double
     let isValid: Bool
+    var bandPower = SIMD3<Double>.zero
 
     init(rmsAmplitude: Double, peakAmplitude: Double, capturedAt: Double,
          peakCapturedAt: Double? = nil, isValid: Bool = true, windowStartedAt: Double? = nil) {
@@ -34,8 +35,10 @@ struct InputAudioLevel: Equatable, Sendable {
         guard let previous, previous.isValid, isValid, previous.peakAmplitude > peakAmplitude,
               capturedAt >= previous.peakCapturedAt,
               capturedAt - previous.peakCapturedAt <= MicrophoneMeterScale.peakHoldSeconds else { return self }
-        return .init(rmsAmplitude: rmsAmplitude, peakAmplitude: previous.peakAmplitude,
+        var merged = Self(rmsAmplitude: rmsAmplitude, peakAmplitude: previous.peakAmplitude,
             capturedAt: capturedAt, peakCapturedAt: previous.peakCapturedAt, windowStartedAt: windowStartedAt)
+        merged.bandPower = bandPower
+        return merged
     }
     private func decibels(_ amplitude: Double) -> Double { amplitude > 0 ? 20 * log10(amplitude) : -.infinity }
 }
@@ -61,6 +64,20 @@ enum MicrophoneMeterScale {
 // Accumulate every selected-channel sample between bounded meter
 // publications, so a short full-scale peak between callbacks is retained. — GPT-6.1 Sol
 struct InputAudioLevelAccumulator {
+    // Ethan’s header wave uses three broad frequency bands. Two one-pole
+    // filters share the existing sample pass. No buffers, FFT or allocations
+    // on the audio thread. Only the level meter asks for a sample rate. — GPT-6.3 Astra
+    private let cutoffs: SIMD2<Double>
+    private var filtered = SIMD2<Double>.zero
+    private var bands = SIMD3<Double>.zero
+    init(sampleRate: Double = 0) {
+        if sampleRate.isFinite && sampleRate > 0 {
+            let factor = -2 * Double.pi / sampleRate
+            cutoffs = SIMD2(1 - exp(300 * factor), 1 - exp(2_400 * factor))
+        } else {
+            cutoffs = .zero
+        }
+    }
     private var energy = 0.0
     private var count = 0
     private var peak = 0.0
@@ -72,6 +89,11 @@ struct InputAudioLevelAccumulator {
         count += 1
         guard sample.isFinite else { valid = false; return }
         let amplitude = Double(sample)
+        if cutoffs.x > 0 {
+            filtered += (SIMD2(repeating: amplitude) - filtered) * cutoffs
+            let signal = SIMD3(filtered.x, filtered.y - filtered.x, amplitude - filtered.y)
+            bands += signal * signal
+        }
         energy += amplitude * amplitude
         if abs(amplitude) >= peak { peak = abs(amplitude); peakAt = capturedAt }
     }
@@ -81,9 +103,13 @@ struct InputAudioLevelAccumulator {
         for frame in 0..<frames { add(samples[frame * stride], capturedAt: capturedAt) }
     }
     mutating func take(capturedAt: Double) -> InputAudioLevel {
-        defer { self = .init() }
-        return .init(rmsAmplitude: count > 0 ? sqrt(energy / Double(count)) : 0,
+        var level = InputAudioLevel(rmsAmplitude: count > 0 ? sqrt(energy / Double(count)) : 0,
             peakAmplitude: peak, capturedAt: capturedAt, peakCapturedAt: count > 0 ? peakAt : capturedAt,
             isValid: valid, windowStartedAt: count > 0 ? windowStart : capturedAt)
+        if level.isValid && count > 0 { level.bandPower = bands / Double(count) }
+        else { filtered = .zero }
+        // Retain the filters across windows, never the energy or peak.
+        count = 0; energy = 0; peak = 0; peakAt = 0; valid = true; bands = .zero
+        return level
     }
 }

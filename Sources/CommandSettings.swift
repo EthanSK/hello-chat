@@ -284,6 +284,7 @@ struct SpeakerOutputCommandRow: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            CommandColourBadge(.home(.speakerOutput), title: HomeCommand.speakerOutput.title)
             CommandSettingsButton(title: HomeCommand.speakerOutput.title) { model.openCommandSettings(.speakerOutput, from: origin) }
                 .disabled(model.commandEditor != nil)
                 .accessibilityIdentifier("speakerOutputSettings")

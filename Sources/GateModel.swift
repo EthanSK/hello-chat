@@ -1052,6 +1052,13 @@ extension GateModel {
         noteLastCommandTakeover(root)
         publishRunning(root, attempt: attempt)
         let action = attempt.action
+        // The once-only start is the same for quiet commands, cues and chains.
+        // Let dispatch proceed before resolving any script colour. — GPT-6.3 Astra
+        lastArtworkTask = Task { @MainActor [weak artwork] in
+            if let artwork, let pulse = CommandPulse.spoken(action, cue: cue) {
+                artwork.flashes.send(pulse.selected().color)
+            }
+        }
         Diagnostics.shared.record("command.started", info: ["receipt": root.uuidString, "action": action,
                                                             "cue": cue?.diagnosticLabel ?? "none"])
 #if DEBUG
@@ -1623,6 +1630,8 @@ extension GateModel {
     @Published private(set) var voiceText = "Chat is off"
     @Published private(set) var microphone: MicrophoneState? = .muted
     let meter = AudioMeter()
+    let artwork = HChatMotion()
+    private(set) var lastArtworkTask: Task<Void, Never>?
     let micLight = MicLight()
     let lumaBeat = LumaBeatBridge()
     private var lightDetector = StandaloneWake()
@@ -3294,6 +3303,7 @@ extension GateModel {
         listener.onCompletedCommandUtterance = { [weak self] utterance in
             self?.runCustomScript(for: utterance)
         }
+        meter.artworkLevel = { [weak artwork] in artwork?.read($0) }
         listener.onLevel = { [weak self] in self?.meter.show($0) }
         listener.onError = { [weak self] error in
             guard let self else { return }
@@ -3392,6 +3402,7 @@ extension GateModel {
                 info: ["receipt": attempt.id.uuidString, "notification_event": event.uuidString, "command": control.title,
                        "result": "Running", "summary": summary, "display": "true"])
             self.feedback.play(command: control.feedbackCommand)
+            self.artwork.flashes.send(CommandPulse.notification(control).selected().color)
         }
         notificationReplies.commandOutcome = { [weak self] attempt, phase, reason, released in
             guard let self, self.notificationReplies.controlAttempt(event: attempt.event, control: attempt.control)?.id == attempt.id else { return }

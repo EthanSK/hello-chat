@@ -347,6 +347,9 @@ import XCTest
     func testMicLightUsesHomeRoomsTimingAndOccurrenceClaims() async throws {
         let model = try model(Effects(), timing: true)
         var runs: [String] = []
+        var pulses = 0
+        let subscription = model.artwork.flashes.sink { _ in pulses += 1 }
+        defer { subscription.cancel() }
         XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
         _ = try XCTUnwrap(model.armCommandFixtureIsolation())
         model.soundEffects = false
@@ -358,6 +361,7 @@ import XCTest
             ("set mic light all rooms", 1), ("stop mic light", 1), ("set mic light", 0),
             ("set mic light unknown", 0), ("set mic light bathroom please", 0)] {
             runs.removeAll()
+            pulses = 0
             let clock: [SpeechOccurrenceTimings.Span] = speech.components(separatedBy: " ").enumerated().map { i, word in
                 let start = 1 + Double(i) * 0.15
                 return (word, start, start + 0.12)
@@ -370,6 +374,9 @@ import XCTest
             }
             await model.commandFixtureEndingTask?.value
             XCTAssertEqual(runs, Array(repeating: MicLightAction.key, count: expected), speech)
+            // Wait for the UI event linked to each actual start, never a fixed sleep.
+            await model.lastArtworkTask?.value
+            XCTAssertEqual(pulses, expected, speech)
             XCTAssertNil(model.meter.micLightLevel)
         }
         _ = await model.commandFixtureTeardown()

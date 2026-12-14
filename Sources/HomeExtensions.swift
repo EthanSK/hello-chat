@@ -178,6 +178,7 @@ struct MicLightRow: View {
                     .disabled(loading || (light.shared && !bridge.canEnable && bridge.report?.mic != true))
                     .accessibilityIdentifier("micLightEnabled")
                     .help("Use your mic level to change the brightness of Hue lights. Turn off to restore them.")
+                CommandColourBadge(.micLight, title: "Mic Light")
                 CommandSettingsButton(title: "Mic Light") {
                     expanded.toggle()
                     if expanded { Task { await light.refresh() } }

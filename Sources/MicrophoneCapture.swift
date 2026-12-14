@@ -153,8 +153,11 @@ final class MicrophoneCapture {
     struct MeterState {
         let framesPerUpdate: Int
         var frames = 0
-        var samples = InputAudioLevelAccumulator()
-        init(sampleRate: Double) { framesPerUpdate = max(1, Int(sampleRate * MicrophoneMeterScale.publicationInterval)) }
+        var samples: InputAudioLevelAccumulator
+        init(sampleRate: Double) {
+            samples = InputAudioLevelAccumulator(sampleRate: sampleRate)
+            framesPerUpdate = max(1, Int(sampleRate * MicrophoneMeterScale.publicationInterval))
+        }
     }
     static func deliver(_ source: AVAudioPCMBuffer, to pending: inout AVAudioPCMBuffer?,
                         capacity: AVAudioFrameCount, meter: inout MeterState?, capturedAt: Double,

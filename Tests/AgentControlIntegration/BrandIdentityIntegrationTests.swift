@@ -177,6 +177,9 @@ import XCTest
                 }.buttonStyle(.borderless)
             }
             try await render(heading.frame(width: 320), "header", 320, 105)
+            try await render(CommandPalette(title: "Play video", hue: .turquoise,
+                                            usingDefault: false, select: { _ in XCTFail("Display only") })
+                .background(dark ? HChatInk.night : Color.white), "palette", 248, 230)
             let transcription = Form {
                 Section {
                     TranscriptionPanel {

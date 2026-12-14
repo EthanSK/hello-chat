@@ -96,6 +96,7 @@ import Foundation
     // Refactor of AudioMeter.show’s percentage easing. Rise is immediate; fall is
     // measured in dB per second. Peak/clip hold keeps the original capture clock.
     // No timer, sleep, recognition change or additional UI-task producer. — GPT-6.1 Sol
+    var artworkLevel: ((SIMD3<Double>?) -> Void)?
     var micLightLevel: ((Double) -> Void)?
     func show(_ reading: InputAudioLevel, now: Double = ProcessInfo.processInfo.systemUptime) {
         if let previousCapture, reading.capturedAt < previousCapture { return }
@@ -105,6 +106,7 @@ import Foundation
         let elapsed = max(0, reading.capturedAt - (previousCapture ?? reading.capturedAt))
         previousCapture = reading.capturedAt
         micLightLevel?(db)
+        artworkLevel?(reading.bandPower)
         let target = min(0, max(MicrophoneMeterScale.minimumDBFS, db))
         var next = display
         next.rmsDBFS = db
@@ -125,6 +127,7 @@ import Foundation
         }
     }
     func reset() {
+        artworkLevel?(nil)
         previousCapture = nil; peakUntil = -.infinity; clipUntil = -.infinity
         publication = nil
         if display != Display() { display = Display() }

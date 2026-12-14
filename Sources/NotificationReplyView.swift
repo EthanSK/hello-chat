@@ -121,6 +121,7 @@ struct NotificationReplySettingsSection: View {
                     .accessibilityIdentifier(control.rawValue + "NotificationPhrases")
             }
             Spacer(minLength: 12)
+            CommandColourBadge(.notification(control), title: control.title)
             CommandSettingsButton(title: control.title) { editing = control }
                 .disabled(editing != nil)
                 .accessibilityIdentifier(control.settingsIdentifier)
