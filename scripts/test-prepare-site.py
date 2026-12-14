@@ -11,6 +11,9 @@ import re
 import struct
 import unittest
 
+# The Pages and app release jobs both invoke this suite.
+from test_extension_pages import ExtensionTests
+
 spec = importlib.util.spec_from_file_location("prepare_site", Path(__file__).with_name("prepare-site.py"))
 assert spec is not None and spec.loader is not None
 site = importlib.util.module_from_spec(spec)

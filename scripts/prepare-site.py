@@ -107,13 +107,23 @@ def main() -> None:
     pattern = re.compile(r'(?P<base>(?:https://ethansk\.github\.io)?(?:/hello-chat/|\./))(?P<asset>[A-Za-z0-9_.-]+)\?v=[A-Za-z0-9]+')
     # Resolve the wave images before hashing CSS and then resolve page references.
     # This also catches a stale sharing image URL on either social surface.
-    for source in [docs / "styles.css", docs / "site.webmanifest", *docs.glob("*.html")]:
+    from extension_pages import prepare
+    # Resolve the native art first. Templates hash the finished shared styles.
+    def assets():
+        yield docs / "styles.css"
+        yield docs / "site.webmanifest"
+        yield from docs.glob("*.html")
+    for source in assets():
         text = source.read_text()
         updated = text
         if source.name == "styles.css":
             body = re.sub(r"^/\* Native artwork: [0-9a-f]{64} \*/\n", "", updated)
             updated = artwork_revision(root) + "\n" + body
         if source.name == "index.html":
+            template = re.compile(r"(<!-- EXTENSIONS:start -->)\n.*?\n(<!-- EXTENSIONS:end -->)",re.DOTALL)
+            if len(template.findall(updated)) != 1:
+                raise ValueError("Expected a single extensions section")
+            updated = template.sub(lambda match: match[1] + "\n" + extensions + "\n" + match[2], updated)
             blocks = {name: reference_table(readme, header) for name, header in references.items()}
             blocks["models"] = reference_models(readme)
             blocks["tagline"] = reference_tagline(readme)
@@ -130,6 +140,8 @@ def main() -> None:
             stale.append(source.name)
             if not args.check:
                 source.write_text(updated)
+        if source.name == "styles.css":
+            extensions = prepare(docs, args.check)
     if args.check and stale:
         raise SystemExit("Stale website content; run scripts/prepare-site.py:\n" + "\n".join(stale))
     print("Website references and assets are current." if args.check else "Website references, PNGs and cache keys generated.")
