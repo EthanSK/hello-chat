@@ -19,6 +19,12 @@ import XCTest
             let a = try luminance(ink), b = try luminance(background)
             XCTAssertGreaterThanOrEqual((max(a, b) + 0.05) / (min(a, b) + 0.05), minimum)
         }
+        for scheme in [ColorScheme.light, .dark] {
+            for contrast in [ColorSchemeContrast.standard, .increased] {
+                try check(HChatInk.accent(scheme, contrast), TranscriptionHeading<EmptyView>.fill(scheme, contrast),
+                          minimum: contrast == .increased ? 7 : 4.5)
+            }
+        }
         try check(.white, HChatInk.deep)
         try check(.white, HChatInk.cobalt)
         try check(HChatInk.accent(.light, .standard), HChatInk.paper)
@@ -162,21 +168,24 @@ import XCTest
             UserDefaults.standard.set(savedExpansion, forKey: "extensionsExpanded")
             try await render(SettingsView(model: model, zoom: InterfaceZoom(), updater: AppUpdater()), "settings", 560, 680, scroll: true)
             try await render(CommandPhrasesView(model: model, slots: [.playVideoPhrase]), "command", 530, 580)
-            try await render(TranscriptionRibbon(playing: true) {
+            let heading = TranscriptionHeading(playing: true) {
                 HStack {
-                    Button("Legend") { XCTFail("Unexpected action") }
+                    Button { XCTFail("Unexpected action") } label: {
+                        HStack(spacing: 4) { Text("Legend"); Image(systemName: "chevron.down").font(.caption) }
+                    }
                     Button { XCTFail("Unexpected action") } label: { Image(systemName: "arrow.clockwise") }
                 }.buttonStyle(.borderless)
-            }.frame(width: 320), "header", 320, 105)
+            }
+            try await render(heading.frame(width: 320), "header", 320, 105)
             let transcription = Form {
                 Section {
-                    TranscriptPane(segments: ["Show Voice and then play video"], phrase: "Hello Chat",
-                        endPhrase: "Bye Chat", similar: true, enabled: true, viewportHeight: 240, scale: 1)
-                    LastCommandRow(message: "Play video", detail: nil, openHistory: { XCTFail("Display only") })
-                } header: {
-                    TranscriptionRibbon(playing: true) {
-                        Button("Legend") { XCTFail("Unexpected action") }.buttonStyle(.borderless)
+                    TranscriptionPanel {
+                        heading
+                    } transcript: {
+                        TranscriptPane(segments: ["Show Voice and then play video"], phrase: "Hello Chat",
+                            endPhrase: "Bye Chat", similar: true, enabled: true, viewportHeight: 240, scale: 1)
                     }
+                    LastCommandRow(message: "Play video", detail: nil, openHistory: { XCTFail("Display only") })
                 }
             }.hchatForm()
             try await render(transcription, "speech", 474, 260)

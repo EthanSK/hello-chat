@@ -800,24 +800,47 @@ struct LiveTranscriptionHeader<Controls: View>: View {
     @ViewBuilder let controls: () -> Controls
 
     var body: some View {
-        TranscriptionRibbon(playing: bridge.showsVideoPlaying, controls: controls)
+        TranscriptionHeading(playing: bridge.showsVideoPlaying, controls: controls)
     }
 }
 
-struct TranscriptionRibbon<Controls: View>: View {
+struct TranscriptionHeading<Controls: View>: View {
     let playing: Bool
     @ViewBuilder let controls: () -> Controls
 
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var accent: Color { HChatInk.accent(scheme, contrast) }
+
+    // Ethan wants the heading to belong to the transcription area. The native
+    // section owns one outline and clips the tint to its two top corners.
+    static func fill(_ scheme: ColorScheme, _ contrast: ColorSchemeContrast) -> Color {
+        if contrast == .increased { return scheme == .light ? .white : .black }
+        return scheme == .light ? Color(red: 0.94, green: 0.95, blue: 1)
+                                : Color(red: 0.15, green: 0.18, blue: 0.31)
+    }
+
     private var title: some View {
-        HStack(spacing: 6) {
-            MenuBarIcon(enabled: true).accessibilityHidden(true)
-            Text("Live transcription").font(.system(.headline, design: .rounded)).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("liveTranscriptionTitle")
+        HStack(spacing: 7) {
+            MenuBarIcon(enabled: true)
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(LinearGradient(gradient: HChatInk.gradient, startPoint: .topLeading, endPoint: .bottomTrailing),
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .accessibilityHidden(true)
+            Text("Live transcription")
+                .font(.system(.headline, design: .rounded)).foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("liveTranscriptionTitle")
             if playing {
                 Label("Video playing", systemImage: "play.fill")
                     .font(.caption.weight(.medium))
                     .labelStyle(.titleAndIcon)
+                    .foregroundStyle(accent)
                     .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(.black.opacity(0.20), in: Capsule())
+                    .background(accent.opacity(contrast == .increased ? 0 : 0.08), in: Capsule())
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Video playing")
                     .accessibilityIdentifier("videoPlayingBadge")
@@ -838,7 +861,31 @@ struct TranscriptionRibbon<Controls: View>: View {
             }
         }
         .textCase(nil)
-        .hchatRibbon()
+        .font(.system(.body, design: .rounded).weight(.medium))
+        .tint(accent)
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Self.fill(scheme, contrast))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(accent.opacity(contrast == .increased ? 1 : 0.14)).frame(height: 1)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
+// Keep the title and native text view in one grouped Form row. Extend only
+// the heading into the standard 10-point gutter. Text retains its own inset.
+struct TranscriptionPanel<Heading: View, Transcript: View>: View {
+    @ViewBuilder var heading: () -> Heading
+    @ViewBuilder var transcript: () -> Transcript
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            heading()
+                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12))
+                .padding([.horizontal, .top], -10)
+            transcript()
+        }
     }
 }
 
@@ -861,42 +908,44 @@ struct MainView: View {
                 VoiceChatReuseExperimentBanner()
                 VoiceStartupSkillRow(status: $startupSkill)
                 Section {
-                    TranscriptPane(segments: model.transcript.isEmpty ? [] : [model.transcript], phrase: model.wakePhrase, endPhrase: model.sleepPhrase,
-                                   similar: model.similarPhrases, enabled: model.enabled,
-                                   viewportHeight: viewport.size.height, scale: zoom.scale,
-                                   controlPhrases: model.controlPhrases, patterns: model.phrasePatterns,
-                                   accepted: model.customTranscriptHighlights + model.commandOutcomeHighlights, commandPrefix: model.transcriptCommandPrefix,
-                                   history: model.transcriptHistory, liveDocument: model.transcriptDocument,
-                                   showNewestRequest: transcriptShowNewestRequest,
-                                   renderingAllowed: homeRenderingVisible)
+                    TranscriptionPanel {
+                        LiveTranscriptionHeader(bridge: model.videoBridge) {
+                            Button { showingTranscriptLegend.toggle() } label: {
+                                HStack(spacing: 4) { Text("Legend"); Image(systemName: "chevron.down").font(.caption) }
+                            }
+                            .buttonStyle(.borderless).accessibilityIdentifier("transcriptLegend")
+                            .popover(isPresented: $showingTranscriptLegend) {
+                                TranscriptLegend(trials: model.sentenceTrials.recent).foregroundStyle(Color.primary)
+                            }
+                            // Ethan, 3 December 2026: "the refresh button should reset it and scrol to
+                            // bottom". Refresh first returns the transcript to its newest words, a view
+                            // reset that leaves saved transcripts alone, then rechecks chat status as
+                            // before. It stays enabled while a Voice action is busy so the view reset
+                            // is always available; refreshVoice() already ignores that press. — Claude Opus 5.5
+                            Button {
+                                transcriptShowNewestRequest &+= 1
+                                model.refreshVoice()
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .buttonStyle(.borderless).help("Show newest words and refresh chat status")
+                            .accessibilityLabel("Show newest words and refresh chat status")
+                            .accessibilityIdentifier("voiceRefreshButton")
+                        }
+                    } transcript: {
+                        TranscriptPane(segments: model.transcript.isEmpty ? [] : [model.transcript], phrase: model.wakePhrase, endPhrase: model.sleepPhrase,
+                                       similar: model.similarPhrases, enabled: model.enabled,
+                                       viewportHeight: viewport.size.height, scale: zoom.scale,
+                                       controlPhrases: model.controlPhrases, patterns: model.phrasePatterns,
+                                       accepted: model.customTranscriptHighlights + model.commandOutcomeHighlights, commandPrefix: model.transcriptCommandPrefix,
+                                       history: model.transcriptHistory, liveDocument: model.transcriptDocument,
+                                       showNewestRequest: transcriptShowNewestRequest,
+                                       renderingAllowed: homeRenderingVisible)
+                    }
                     // One place for command outcomes. The model words each result; this row shows it
                     // as written, with any reason from the command, and links to the history.
                     LastCommandRow(message: model.lastCommandMessage, detail: model.lastCommandDetail,
                         spotifyPermission: model.lastCommandNeedsSpotifyPermission ? model.spotifyVolume : nil) { model.openCommandHistory() }
-                } header: {
-                    LiveTranscriptionHeader(bridge: model.videoBridge) {
-                        Button { showingTranscriptLegend.toggle() } label: {
-                            HStack(spacing: 4) { Text("Legend"); Image(systemName: "chevron.down").font(.caption) }
-                        }
-                        .buttonStyle(.borderless).accessibilityIdentifier("transcriptLegend")
-                        .popover(isPresented: $showingTranscriptLegend) {
-                            TranscriptLegend(trials: model.sentenceTrials.recent).foregroundStyle(Color.primary)
-                        }
-                        // Ethan, 3 December 2026: "the refresh button should reset it and scrol to
-                        // bottom". Refresh first returns the transcript to its newest words, a view
-                        // reset that leaves saved transcripts alone, then rechecks chat status as
-                        // before. It stays enabled while a Voice action is busy so the view reset
-                        // is always available; refreshVoice() already ignores that press. — Claude Opus 5.5
-                        Button {
-                            transcriptShowNewestRequest &+= 1
-                            model.refreshVoice()
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        .buttonStyle(.borderless).help("Show newest words and refresh chat status")
-                        .accessibilityLabel("Show newest words and refresh chat status")
-                        .accessibilityIdentifier("voiceRefreshButton")
-                    }
                 }.id(GateModel.HomeSection.liveTranscription.rawValue)
                 if updater.waitingToInstall {
                     Section {
