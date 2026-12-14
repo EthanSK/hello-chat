@@ -344,6 +344,34 @@ import XCTest
     }
     // A fixed sleep can finish before the main actor starts the 300 ms timer.
     // Wait on the timer itself and keep the same audio and admission deadlines.
+    func testSpokenLightSourcesRespectTimingAndAvoidMediaCommands() async throws {
+        let model = try model(Effects(), timing: true)
+        var runs: [String] = []
+        XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+        _ = try XCTUnwrap(model.armCommandFixtureIsolation())
+        model.soundEffects = false
+        model.commandFixtureRunningModel(.nemotron560)
+        let bridge = LumaBeatBridge { _,_ in XCTFail("No live light operation"); throw LumaBeatBridge.Failure.unavailable }
+        model.fixtureLightSwitches(bridge)
+        for speech in MicLightAction.switches.map(\.words) + ["mod mic", "mic light", "mod mic spotify",
+            "mic light speaker off later", "mic off", "spotify on", "mod mic voice record"] {
+            runs.removeAll()
+            let clock: [SpeechOccurrenceTimings.Span] = speech.lowercased().components(separatedBy: " ").enumerated().map { i, word in
+                let start = 1 + Double(i) * 0.15
+                return (word, start, start + 0.12)
+            }
+            let now = Diagnostics.now
+            let end = try XCTUnwrap(clock.last).end + 0.35
+            for reset in [true,false] {
+                XCTAssertTrue(model.commandFixtureFrame(speech.lowercased(), reset: reset, timings: clock,
+                    capturedAt: now, inputAudioTime: end, liveDeadline: now + 3, nativeCustomGrouping: true, audioTime: end))
+            }
+            await model.commandFixtureEndingTask?.value
+            XCTAssertEqual(runs, MicLightAction.switches.contains(where: { $0.words == speech }) ? [MicLightAction.key] : [], speech)
+        }
+        _ = await model.commandFixtureTeardown()
+    }
+
     func testMicLightUsesHomeRoomsTimingAndOccurrenceClaims() async throws {
         let model = try model(Effects(), timing: true)
         var runs: [String] = []

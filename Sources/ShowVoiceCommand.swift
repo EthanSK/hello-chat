@@ -32,6 +32,7 @@ enum ShowVoiceCommand {
         let stage: Stage
         let refusal: Refusal?
         let previous: Bool
+        var scroll: CodexChatSpeed.ScrollRequest = .skipped
         // Anything past `refused` may have reached Codex, so it must never be replayed as a fallback.
         var mayHaveSent: Bool { stage != .refused }
         var accepted: Bool { stage == .sent || stage == .confirmed }
@@ -40,6 +41,7 @@ enum ShowVoiceCommand {
             switch stage {
             case .confirmed: return previous ? "Opened the last Voice chat." : "Opened the current Voice chat."
             // Same wording as Show chat's accepted-but-unconfirmed result (ShowChatCommand.perform).
+            case .sent where scroll == .sent: return "Asked Codex to scroll to the latest message."
             case .sent: return previous ? "Requested the last Voice chat. Codex’s selected chat is unconfirmed."
                                         : "Requested the current Voice chat. Codex’s selected chat is unconfirmed."
             // Same wording as Show chat's possibly-sent result.
@@ -104,6 +106,7 @@ enum ShowVoiceCommand {
         // The existing selected-pane reader (CodexChatSpeed.confirmsShownChat).
         var confirm: (Target, App, String) async -> Bool
         var confirmsSelection = true
+        var scrollLatest: ((Target, App) async -> CodexChatSpeed.ScrollRequest)?
 
         @MainActor static var live: Ports {
             .init(
@@ -133,7 +136,15 @@ enum ShowVoiceCommand {
                     await Task.detached {
                         CodexChatSpeed.confirmsShownChat(thread: target.thread, title: title, pid: app.pid, launched: app.launch, input: target.input)
                     }.value
-                }, confirmsSelection: false)
+                }, confirmsSelection: false, scrollLatest: { target, app in
+                    let job = Task.detached {
+                        CodexChatSpeed.requestLatest(thread: target.thread, pid: app.pid, launched: app.launch,
+                                                    input: target.input, stillCurrent: { liveRevalidate(target) })
+                    }
+                    let outcome = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
+                    Diagnostics.shared.record("show_voice.scroll", info: ["result": outcome.rawValue])
+                    return outcome
+                })
         }
 
         // Reuses the existing guarded session read; no extra AX scan. — Claude Opus 5.5
@@ -233,6 +244,14 @@ enum ShowVoiceCommand {
         func stillTheSame() async -> Bool {
             guard await ports.revalidate(target) else { return false }
             return unchanged() && ports.frontmost() == app.pid
+        }
+        // Ethan's “scroll down command once after” never gates the URL,
+        // replays it or sends a key into the draft. — GPT-6.3 Astra
+        if !target.previous, let scroll = ports.scrollLatest {
+            guard await stillTheSame() else { return .init(stage: .attempted, refusal: nil, previous: false) }
+            let request = await scroll(target, app)
+            return .init(stage: unchanged() && ports.frontmost() == app.pid ? .sent : .attempted,
+                         refusal: nil, previous: false, scroll: request)
         }
         guard let title else {
             return .init(stage: await stillTheSame() ? .sent : .attempted, refusal: nil, previous: target.previous)

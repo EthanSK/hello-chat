@@ -281,9 +281,10 @@ struct RegressionPipeline {
         let active = PhraseSlot.allCases.filter { !$0.isRetiredWindowPreset }
         func owners(_ saved: [String: [String]]) -> RegressionOwners {
             let dictionaries = PhraseDictionaries(savedByTrigger: saved, active: configuration)
-            let slots = Dictionary(uniqueKeysWithValues: active.map { slot in
+            var slots = Dictionary(uniqueKeysWithValues: active.map { slot in
                 (slot, configuration.phrases(for: slot).map { PhrasePattern(slot: slot, text: $0, similar: true, dictionaries: dictionaries) })
             })
+            slots[.sendAgentFlowPhrase] = PhrasePattern.withRecordingDestinations(slots[.sendAgentFlowPhrase] ?? [])
             return RegressionOwners(all: active.flatMap { slots[$0] ?? [] }, slots: slots)
         }
         let stock = owners([:])

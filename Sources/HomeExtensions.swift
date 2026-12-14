@@ -27,7 +27,7 @@ enum HomeIntegration: String, CaseIterable, Identifiable {
     }
     var detail: String {
         switch self {
-        case .agentFlow: "Start and stop dictation in Agent Flow."
+        case .agentFlow: "Start and stop dictation, or say “Send Agent Flow” to dictate to Codex."
         case .video: "Control browser video and set Chrome’s zoom. Zoom In and Out also work in other apps."
         case .codex: "Start, show and control Codex Voice calls."
         case .modelBar: "Change the current Voice chat’s speed."
@@ -38,7 +38,7 @@ enum HomeIntegration: String, CaseIterable, Identifiable {
     var commands: [HomeCommand] {
         let slots: [PhraseSlot]
         switch self {
-        case .agentFlow: slots = [.agentFlowPhrase, .stopAgentFlowPhrase]
+        case .agentFlow: slots = [.agentFlowPhrase, .stopAgentFlowPhrase, .sendAgentFlowPhrase]
         case .video: slots = PhraseSlot.videoSlots + [.setZoomPhrase]
         case .codex: slots = PhraseSlot.homeVoiceSlots + [.showChatPhrase]
         case .modelBar: slots = [.setSpeedPhrase]
@@ -116,7 +116,11 @@ private struct IntegrationRows: View {
                     }
                 }
                 if details.contains(group) {
-                    if group == .agentFlow { AgentFlowDependencyRow(stop: true) }
+                    if group == .agentFlow {
+                        AgentFlowDependencyRow(stop: true, send: true)
+                        Text("Add “new chat” to send your dictation to a new Codex chat. Otherwise it goes to the chat selected when recording starts.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                     if group == .video {
                         Link("Connect Agent Flow Bridge", destination: VideoBridge.installURL)
                             .help("Open the setup instructions for browser commands.")
@@ -215,6 +219,12 @@ struct MicLightRow: View {
                         Text("While on, say “Set mic light \(example.name)”, “Set mic light all rooms” or “Stop mic light”.")
                             .font(.caption).fixedSize(horizontal: false, vertical: true)
                     }
+                }
+                if light.shared {
+                    Text("Say “Mod Mic Spotify on” or “Mic Light speaker off”. Use Spotify or music, mic or microphone, Voice or speaker. Only the lights change.")
+                        .font(.caption).fixedSize(horizontal: false, vertical: true)
+                }
+                if light.shared || !light.rooms.isEmpty {
                     CommandTimingPicker(mode: Binding(get: { model.commandTiming.mode(for: MicLightAction.key) },
                                            set: { model.setCommandTimingMode($0, key: MicLightAction.key) }),
                                         appEnabled: model.commandTimingEnabled)
@@ -273,6 +283,8 @@ struct MusicLightingRow: View {
             }
             if open {
                 Text("Choose music apps in Mic Light. Turn on both switches to use separate lights for music and your mic.")
+                Text("Say “Mod Mic Spotify on” or “Mod Mic Spotify off” to control music lights for the selected apps.")
+                    .font(.caption).fixedSize(horizontal: false, vertical: true)
                     .fixedSize(horizontal: false, vertical: true)
                 Toggle("Use a different colour for Voice replies", isOn: setting("replies", value: bridge.report?.replies == true))
                     .disabled(light.active != nil || bridge.loading("replies") || (!bridge.canEnable && bridge.report?.replies != true))

@@ -999,6 +999,11 @@ import FluidAudio
                     _ = model.commandFixtureFrame(parts[1] + ".", timings: right, finalized: true,
                         capturedAt: now, inputAudioTime: rightEnd, liveDeadline: now + 5)
                 }
+                if action == PhraseSlot.sendAgentFlowPhrase.rawValue {
+                    // Give the optional “new chat” destination its real opportunity
+                    // to arrive, including across an internal recognition rollover.
+                    try? await Task.sleep(for: .milliseconds(800))
+                }
                 // Voice audio retires its busy flag asynchronously even when its sink already finished.
                 let readyBy = Diagnostics.now + 2
                 while model.busy, Diagnostics.now < readyBy { await Task.yield() }

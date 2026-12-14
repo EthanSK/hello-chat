@@ -1,5 +1,11 @@
 # Hello Chat engineering notes
 
+## 14 December 2026 — A dictation destination needs time to settle
+
+“Send Agent Flow” can grow into “Send Agent Flow new chat”. Hold the recording request for the optional destination even during video playback. A partial “new”, a busy provider and an unrecognised response must never trigger ordinary Start. The isolated command test advances the recogniser’s speech clock separately from the input buffer clock. Waiting on input time alone does not simulate decoded silence.
+
+For the wave, check the strongest bar position as well as the strongest audio band. Wide interpolation and an absolute level ceiling can make distinct frequencies appear to move together. An offscreen bitmap does not include the compositor’s moving glow. Inspect the presentation layer over time separately.
+
 ## 14 December 2026 — Check the row under the pointer as well as the scroll bar
 
 In Home → Extensions, opening Codex Voice used to remove the Agent Flow Bridge rows above it. In a 474-point-wide Home window the clicked header moved 198 points even though the page offset stayed at 2798. Independent expansion keeps both the header and the scroll position steady. The native panel test opens both groups, closes the lower one at the same location and checks that closing the upper one at the bottom clamps to the shorter page. Verified by GPT-6.3 Astra.

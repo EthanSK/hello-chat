@@ -9,7 +9,7 @@ struct InputAudioLevel: Equatable, Sendable {
     let windowStartedAt: Double
     let peakCapturedAt: Double
     let isValid: Bool
-    var bandPower = SIMD3<Double>.zero
+    var bandPower = SIMD8<Double>.zero
 
     init(rmsAmplitude: Double, peakAmplitude: Double, capturedAt: Double,
          peakCapturedAt: Double? = nil, isValid: Bool = true, windowStartedAt: Double? = nil) {
@@ -64,18 +64,24 @@ enum MicrophoneMeterScale {
 // Accumulate every selected-channel sample between bounded meter
 // publications, so a short full-scale peak between callbacks is retained. — GPT-6.1 Sol
 struct InputAudioLevelAccumulator {
-    // Ethan’s header wave uses three broad frequency bands. Two one-pole
-    // filters share the existing sample pass. No buffers, FFT or allocations
-    // on the audio thread. Only the level meter asks for a sample rate. — GPT-6.3 Astra
-    private let cutoffs: SIMD2<Double>
-    private var filtered = SIMD2<Double>.zero
-    private var bands = SIMD3<Double>.zero
+    // Ethan’s wave runs from bass to treble. One vector of band-pass
+    // filters shares the existing meter pass. Keep only the delay values
+    // between windows, never samples. — GPT-6.3 Astra
+    private var gain = SIMD8<Double>.zero
+    private var feedback = SIMD8<Double>.zero
+    private var decay = SIMD8<Double>.zero
+    private var first = SIMD8<Double>.zero
+    private var second = SIMD8<Double>.zero
+    private var bands = SIMD8<Double>.zero
     init(sampleRate: Double = 0) {
-        if sampleRate.isFinite && sampleRate > 0 {
-            let factor = -2 * Double.pi / sampleRate
-            cutoffs = SIMD2(1 - exp(300 * factor), 1 - exp(2_400 * factor))
-        } else {
-            cutoffs = .zero
+        guard sampleRate.isFinite, sampleRate >= 8_000 else { return }
+        for (i, centre) in [100.0, 180, 320, 560, 980, 1800, 3300, 6100].enumerated() {
+            guard centre < sampleRate / 2 else { continue }
+            let omega = 2 * Double.pi * centre / sampleRate
+            let alpha = sin(omega) / 6
+            gain[i] = alpha / (1 + alpha)
+            feedback[i] = 2 * cos(omega) / (1 + alpha)
+            decay[i] = (alpha - 1) / (1 + alpha)
         }
     }
     private var energy = 0.0
@@ -89,9 +95,11 @@ struct InputAudioLevelAccumulator {
         count += 1
         guard sample.isFinite else { valid = false; return }
         let amplitude = Double(sample)
-        if cutoffs.x > 0 {
-            filtered += (SIMD2(repeating: amplitude) - filtered) * cutoffs
-            let signal = SIMD3(filtered.x, filtered.y - filtered.x, amplitude - filtered.y)
+        if gain[0] > 0 {
+            let input = gain * amplitude
+            let signal = input + first
+            first = feedback * signal + second
+            second = decay * signal - input
             bands += signal * signal
         }
         energy += amplitude * amplitude
@@ -107,7 +115,7 @@ struct InputAudioLevelAccumulator {
             peakAmplitude: peak, capturedAt: capturedAt, peakCapturedAt: count > 0 ? peakAt : capturedAt,
             isValid: valid, windowStartedAt: count > 0 ? windowStart : capturedAt)
         if level.isValid && count > 0 { level.bandPower = bands / Double(count) }
-        else { filtered = .zero }
+        else { first = .zero; second = .zero }
         // Retain the filters across windows, never the energy or peak.
         count = 0; energy = 0; peak = 0; peakAt = 0; valid = true; bands = .zero
         return level

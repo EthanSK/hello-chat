@@ -1,6 +1,6 @@
 // Ethan’s Start and Stop Agent Flow control the one current dictation, regardless of its origin. It reuses
 // Agent Flow's app-owned NewChatRecording wire with its explicit recording-only action.
-// No chat, keyboard shortcut, paste destination or second recognizer is created. — Codex
+// Send Agent Flow binds just the new recording to one Codex recipient. Agent Flow owns delivery. — GPT-6.3 Astra
 import AppKit
 import CoreFoundation
 
@@ -9,11 +9,17 @@ import CoreFoundation
     static let requestName = Notification.Name("com.ethansk.AgentFlow.newChatRecording.v1")
     static let replyName = Notification.Name("com.ethansk.AgentFlow.newChatRecording.result.v1")
     static let installURL = URL(string: "https://github.com/EthanSK/AgentFlow/releases/latest")!
-    enum Action: String { case recordingStatus, startRecording, stopRecording }
+    enum Action: String { case recordingStatus, startRecording, stopRecording, sendToCurrentCodexChat, sendToNewCodexChat }
+    enum Recipient {
+        case current, new
+        var action: Action { self == .new ? .sendToNewCodexChat : .sendToCurrentCodexChat }
+    }
     enum Outcome: Equatable {
-        case recording, starting, stopping, stopped, idle, stopUnavailable, unavailable, expired, failed, uncertain
+        case sendUnavailable, busy, recording, starting, stopping, stopped, idle, stopUnavailable, unavailable, expired, failed, uncertain
         var message: String {
             switch self {
+            case .sendUnavailable: return "Update Agent Flow to send dictation to a Codex chat."
+            case .busy: return "Agent Flow is busy. Finish the current recording first."
             case .recording: return "Agent Flow is recording."
             case .starting: return "Sent the recording request to Agent Flow. Recording is starting."
             case .stopping: return "Agent Flow is stopping the recording."
@@ -37,6 +43,7 @@ import CoreFoundation
         let recording: Bool
         let starting: Bool
         let canStop: Bool
+        let canSend: Bool
         let stopping: Bool
         init?(object: Any?, fields: [AnyHashable: Any]?) {
             func integer(_ v: Any?) -> Int? {
@@ -67,6 +74,10 @@ import CoreFoundation
                 self.stopping = false
                 self.canStop = false
             }
+            self.canSend = integer(fields["recordingCodexSendProtocol"]) == 1
+            if action == .sendToCurrentCodexChat || action == .sendToNewCodexChat {
+                guard canSend else { return nil }
+            }
             self.id = id; self.action = action; self.pid = Int32(pid); self.phase = phase
             self.recording = recording; self.starting = starting
         }
@@ -75,6 +86,7 @@ import CoreFoundation
         var now: () -> Double = { ProcessInfo.processInfo.systemUptime }
         var wall: () -> Double = { Date().timeIntervalSince1970 }
         var dependency: @MainActor () -> Dependency = AgentFlowRecording.dependency
+        var sendDependency: @MainActor () -> Dependency = { AgentFlowRecording.dependency(stop: false, send: true) }
         var target: @MainActor () -> Target? = AgentFlowRecording.target
         var launch: @MainActor () async -> Bool = AgentFlowRecording.launch
         var send: @MainActor (UUID, Action, Double, Double?) -> Void = { id, action, sentAt, expiresAt in
@@ -123,10 +135,11 @@ import CoreFoundation
 
     // Inspect the existing recorder before making a request. Repeated Start never
     // adopts an existing recording. Stop never launches an app or sends a toggle.
-    func control(stop: Bool, before deadline: Double, valid: @escaping () -> Bool,
+    func control(stop: Bool, recipient: Recipient? = nil, before deadline: Double, valid: @escaping () -> Bool,
                  willAttempt: () -> Bool) async -> Outcome {
         guard deadline.isFinite, valid(), access.now() < deadline else { return .expired }
         guard dependency == .available else { return .unavailable }
+        if recipient != nil, stop || access.sendDependency() != .available { return .sendUnavailable }
         if access.target() == nil {
             guard !stop else { return .stopUnavailable }
             guard await access.launch() else { return .unavailable }
@@ -135,7 +148,10 @@ import CoreFoundation
         guard let state = await request(.recordingStatus, target: target, before: min(deadline, access.now() + 0.75), valid: valid),
               state.phase == "ready" else { return .unavailable }
         guard valid(), access.now() < deadline, access.target() == target else { return .expired }
-        if stop {
+        if recipient != nil {
+            guard state.canSend, state.canStop else { return .sendUnavailable }
+            guard !state.recording, !state.starting, !state.stopping else { return .busy }
+        } else if stop {
             guard state.canStop else { return .stopUnavailable }
             if state.stopping { return .stopping }
             if !state.recording && !state.starting { return .idle }
@@ -145,7 +161,7 @@ import CoreFoundation
             if state.starting { return .starting }
         }
         guard willAttempt() else { return .expired }
-        let action: Action = stop ? .stopRecording : .startRecording
+        let action: Action = recipient?.action ?? (stop ? .stopRecording : .startRecording)
         guard let reply = await request(action, target: target, before: deadline, valid: valid) else { return .uncertain }
         guard reply.phase == "ready" else { return .failed }
         if stop {
@@ -185,9 +201,9 @@ import CoreFoundation
     func cancel() { for id in Array(pending.keys) { finish(id, nil) } }
 
     static func dependency() -> Dependency { dependency(stop: false) }
-    static func dependency(stop: Bool) -> Dependency {
+    static func dependency(stop: Bool, send: Bool = false) -> Dependency {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID), let bundle = Bundle(url: url) else { return .missing }
-        guard let value = bundle.object(forInfoDictionaryKey: stop ? "HChatRecordingStopProtocol" : "HChatRecordingStartProtocol") as? NSNumber,
+        guard let value = bundle.object(forInfoDictionaryKey: send ? "HChatRecordingCodexSendProtocol" : stop ? "HChatRecordingStopProtocol" : "HChatRecordingStartProtocol") as? NSNumber,
               CFGetTypeID(value) != CFBooleanGetTypeID(), value.doubleValue == 1 else { return .updateRequired }
         return .available
     }

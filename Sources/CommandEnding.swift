@@ -11,6 +11,16 @@ extension PhrasePattern {
 }
 struct CommandEnding {
     static let threshold = 0.300
+    // “Send Agent Flow … new chat” changes who receives the recording.
+    // Always let Ethan finish the destination, including during playback.
+    // A fragment, continuation or mention must never silently become Current.
+    static let destinationWindow = 0.650
+    func destinationDelay(_ candidate: CommandTimingCandidate) -> Double {
+        guard candidate.key == PhraseSlot.sendAgentFlowPhrase.rawValue,
+              candidate.range.upperBound <= words.count,
+              !words[candidate.range].suffix(2).elementsEqual(["new", "chat"]) else { return Self.threshold }
+        return Self.destinationWindow
+    }
     var enabled = Set<String>()
     var counts = Set<String>()
     var words = [String]()
@@ -68,10 +78,11 @@ struct CommandEnding {
                   clock: SpeechOccurrenceTimings, logical: [SpeechOccurrenceTimings.Span]?,
                   progress: Double?, quiet: Double, checkedAt: Int = Int(Date().timeIntervalSince1970 * 1000)) -> Decision {
         if rejected[key]?.contains(range) == true { return .rejectionWord }
-        guard enabled.contains(key) || rejectionWords != nil else { return .literal }
+        let choosingRecipient = key == PhraseSlot.sendAgentFlowPhrase.rawValue
+        guard choosingRecipient || enabled.contains(key) || rejectionWords != nil else { return .literal }
         guard range.lowerBound >= 0, !range.isEmpty, range.upperBound <= words.count else { return .pending }
         var end = range.upperBound
-        if counts.contains(key) {
+        if !choosingRecipient && counts.contains(key) {
             if let count = valueCountWords {
                 guard count >= 0, count <= words.count - end else { return .pending }
                 end += count
@@ -90,6 +101,21 @@ struct CommandEnding {
         if rejectionWords?.needsFollowingContext(key, words: words, end: end, starts: utteranceStarts,
                                                  breaks: sentenceBreaks) == true, !finalized, !elapsed {
             guard trailingSpeechGap(after: words.count, logical: logical, progress: progress, quiet: quiet) else { return .pending }
+        }
+        if choosingRecipient {
+            let measured = fullClock ?? clock
+            guard measured.spans.map(\.word) == words, measured.hasMeasuredWords(in: range) else { return .pending }
+            let start = range.lowerBound
+            guard start == 0 || utteranceStarts.contains(start) || sentenceBreaks.contains(start) else { return .continued }
+            guard end == words.count else { return .continued }
+            let spans = measured.spans[range]
+            guard zip(spans, spans.dropFirst()).allSatisfy({ $1.start - $0.end <= Self.destinationWindow }) else { return .continued }
+            let delay = destinationDelay(.init(key: key, range: range))
+            if elapsed { return .quietTail }
+            guard let logical, logical.map(\.word) == words, let progress, progress.isFinite,
+                  progress - logical[end - 1].end + 1e-9 >= delay,
+                  hasDecodedProgress || (quiet.isFinite && quiet + 1e-9 >= delay) else { return .pending }
+            return .quietTail
         }
         guard enabled.contains(key) else { return .literal }
         let clock = fullClock ?? clock

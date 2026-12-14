@@ -19,7 +19,35 @@ struct MicLightRoom: Codable, Equatable, Identifiable {
 struct MicLightAction: Equatable {
     let words: String
     let target: Target
-    enum Target: Hashable { case off, all, room(UUID) }
+    // “Mod Mic Spotify on” controls the light following music, never
+    // Spotify playback, the physical mic or a Voice mute. — GPT-6.3 Astra
+    enum Source: String, CaseIterable {
+        case music, mic, replies
+        var names: [String] {
+            switch self {
+            case .music: ["Spotify", "music"]
+            case .mic: ["mic", "microphone"]
+            case .replies: ["Voice", "speaker"]
+            }
+        }
+        func value(in report: LumaBeatReport) -> Bool {
+            switch self {
+            case .music: report.music
+            case .mic: report.mic
+            case .replies: report.replies
+            }
+        }
+    }
+    enum Target: Hashable { case off, all, room(UUID), source(Source, Bool) }
+    static let switches: [Self] = Source.allCases.flatMap { source in
+        ["Mic Light", "Mod Mic"].flatMap { prefix in
+            source.names.flatMap { name in
+                [true, false].map { on in
+                    Self(words: "\(prefix) \(name) \(on ? "on" : "off")", target: .source(source, on))
+                }
+            }
+        }
+    }
     static let key = "micLight"
     var pattern: PhrasePattern {
         PhrasePattern(text: words, similar: false, targetOwner: Self.key)
@@ -240,7 +268,12 @@ struct MicLightHelper {
     @Published private(set) var shared = false
     @Published private var sharedOwner: UUID?
     private var sharedProcess: pid_t?
-    enum Owner: Equatable { case local(MicLightSession), companion(UUID) }
+    enum Owner: Equatable { case local(MicLightSession), companion(UUID), switches(UUID) }
+    private var switchOwner: UUID?
+    func owner(for target: MicLightAction.Target) -> Owner? {
+        if case .source = target { return switchOwner.map(Owner.switches) }
+        return owner
+    }
     var owner: Owner? { active.map(Owner.local) ?? sharedOwner.map(Owner.companion) }
     var enabled: Bool { owner != nil }
 
@@ -282,10 +315,12 @@ struct MicLightHelper {
     private func syncController() {
         guard active == nil, let bridge else { return }
         let previous = enabled
+        let priorSwitchOwner = switchOwner
         let oldRooms = rooms
         if let pid = bridge.instance {
             if sharedProcess != pid {
                 sharedProcess = pid
+                switchOwner = UUID()
                 sharedOwner = nil
                 rooms = []
             }
@@ -304,13 +339,14 @@ struct MicLightHelper {
         } else if shared {
             shared = false
             sharedProcess = nil
+            switchOwner = nil
             sharedOwner = nil
             installed = helper != nil
             rooms = []
             selected = preferences?.string(forKey: Self.roomKey).flatMap(UUID.init(uuidString:)).map(MicLightAction.Target.room) ?? .all
             status = installed ? "Off" : "Set up Philips Hue"
         }
-        if previous != enabled || oldRooms != rooms { onCommandsChanged?() }
+        if previous != enabled || oldRooms != rooms || priorSwitchOwner != switchOwner { onCommandsChanged?() }
     }
 
     private func sharedChange(_ fields: [String:Any], before deadline: Double, requireMic: Bool = false) async -> Bool {
@@ -322,7 +358,7 @@ struct MicLightHelper {
         return result.state == .confirmed
     }
     var actions: [MicLightAction] {
-        enabled ? MicLightAction.commands(rooms, reserved: []) : []
+        (enabled ? MicLightAction.commands(rooms, reserved: []) : []) + (shared ? MicLightAction.switches : [])
     }
     static let enabledKey = "micLightEnabled"
     static let roomKey = "micLightRoom"
@@ -418,6 +454,7 @@ struct MicLightHelper {
     func label(_ value: MicLightAction.Target) -> String {
         switch value {
         case .off: return "Off"
+        case .source(let source, _): return source.names[0]
         case .all: return "All eligible rooms"
         case .room(let id): return rooms.first(where: { $0.id == id })?.name ?? "Room unavailable"
         }
@@ -426,11 +463,13 @@ struct MicLightHelper {
     func canUse(_ target: MicLightAction.Target) -> Bool {
         switch target {
         case .off: return enabled
+        case .source: return shared && sharedProcess == bridge?.instance
         case .all: return rooms.contains(where: \.selectable)
         case .room(let id): return rooms.contains { $0.id == id && $0.selectable }
         }
     }
     func choose(_ target: MicLightAction.Target) async {
+        if case .source = target { return }
         guard !busy, canUse(target) else { return }
         if shared {
             _ = await sharedChange(["room":roomValue(target)], before: .infinity)
@@ -477,6 +516,20 @@ struct MicLightHelper {
         onCommandsChanged?()
     }
     @discardableResult func apply(_ target: MicLightAction.Target, before deadline: Double = .infinity, requireMic: Bool = false) async -> Bool {
+        if case .source(let source, let wanted) = target {
+            guard shared, !busy, let bridge, let sharedProcess, sharedProcess == bridge.instance,
+                  bridge.pending.isEmpty else { return false }
+            let limit = min(deadline, Date().timeIntervalSince1970 + 10)
+            let key = source.rawValue
+            let current = await bridge.send("status", before: limit)
+            guard current.state == .confirmed, let report = bridge.report,
+                  report.available, report.updating != true, !Task.isCancelled,
+                  sharedProcess == self.sharedProcess, bridge.instance == sharedProcess,
+                  bridge.pending.isEmpty else { return false }
+            // Repeating Off while paused must not rewrite the saved resume list.
+            guard source.value(in: report) != wanted else { return true }
+            return await sharedChange([key:wanted], before: limit)
+        }
         if shared {
             var fields = [String:Any]()
             if target == .off { fields["mic"] = false }

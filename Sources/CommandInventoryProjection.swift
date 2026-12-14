@@ -44,8 +44,10 @@ import Foundation
             let rejection = commandRejectionWords.entry(for: group.id)
             row.rejectionWords = .init(before: rejection.before, after: rejection.after); row.rejectionWordsKey = group.id
             row.sentenceTimingEnabled = commandTiming.usesTiming(group.id, enabled: commandTimingEnabled)
-            row.repeats = .init(enabled: CommandRepetition.enabled(group.id), maximum: CommandRepetition.maximum,
-                                requiresTimes: slot.repeatCountRequiresTimes)
+            if slot != .sendAgentFlowPhrase {
+                row.repeats = .init(enabled: CommandRepetition.enabled(group.id), maximum: CommandRepetition.maximum,
+                                    requiresTimes: slot.repeatCountRequiresTimes)
+            }
             if CommandPlurals.applies(to: group) { row.pluralsEnabled = commandPlurals.isEnabled(group) }
         } else {
             row.recognition = slot.isRetiredWindowPreset ? "retired" : "unsupported"
@@ -244,6 +246,7 @@ private struct InventoryDestinations {
 private extension PhraseSlot {
     @MainActor func inventoryGrammar(_ model: GateModel) -> String? {
         switch self {
+        case .sendAgentFlowPhrase: return "[new chat], default selected Codex chat at recording start"
         case .rewindVideoPhrase:
             let range = RewindDuration.range
             return "[\(range.lowerBound)…\(range.upperBound) seconds], default \(model.rewindVideoSeconds)"
@@ -267,6 +270,7 @@ private extension PhraseSlot {
         switch self {
         case .agentFlowPhrase: return ["agentFlow.start"]
         case .stopAgentFlowPhrase: return ["agentFlow.stop"]
+        case .sendAgentFlowPhrase: return []
         case .wakePhrase: return ["shortcut.start"]
         case .sleepPhrase: return ["shortcut.end"]
         case .mutePhrase: return ["shortcut.muteMicrophone"]

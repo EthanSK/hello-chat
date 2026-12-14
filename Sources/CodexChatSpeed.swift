@@ -101,6 +101,16 @@ enum CodexChatSpeed {
         (try? NativePicker.confirmsShownChat(thread: thread, title: title, pid: pid, launched: launched, input: input)) == true
     }
 
+    // Only Show Voice uses this post-navigation action. A successful AXPress is
+    // a request, never proof of the final scroll position. — GPT-6.3 Astra
+    enum ScrollRequest: String { case skipped, attempted, sent }
+    static func requestLatest(thread: UUID, pid: Int32, launched: Date, input: [UInt32],
+                              stillCurrent: () -> Bool) -> ScrollRequest {
+        guard let title = try? uniqueTitle(thread: thread, database: VoiceTimeline.databaseURL()) else { return .skipped }
+        return (try? NativePicker.scrollToLatest(thread: thread, title: title, pid: pid, launched: launched,
+                                                input: input, stillCurrent: stillCurrent)) ?? .skipped
+    }
+
     static func perform(thread: UUID, speed: Speed?, picker: Picker) -> Result {
         var selected: Selection?
         do {
@@ -527,6 +537,43 @@ enum CodexChatSpeed {
             }
             guard CFEqual(window, try searchWindow(pid: pid, launched: launched, input: input, deadline: deadline)) else { throw Failure.interrupted }
             return titles
+        }
+
+        static func scrollToLatest(thread: UUID, title: String, pid: Int32, launched: Date, input: [UInt32],
+                                   stillCurrent: () -> Bool) throws -> ScrollRequest {
+            // Let the deep link settle. Never press a sidebar item, a global
+            // shortcut or a similarly named control inside message text.
+            let deadline = ProcessInfo.processInfo.systemUptime + 0.85
+            let baseline = CGEventSource.counterForEventType(.hidSystemState, eventType: .scrollWheel)
+            func selectedWindow() throws -> AXUIElement {
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                      CGEventSource.counterForEventType(.hidSystemState, eventType: .scrollWheel) == baseline else {
+                    throw Failure.interrupted
+                }
+                return try searchWindow(pid: pid, launched: launched, input: input, deadline: deadline)
+            }
+            let candidate: (AXUIElement, AXUIElement) = try wait {
+                let window = try selectedWindow()
+                guard string(kAXTitleAttribute, window) == title else { return nil }
+                let panes = try search(window, stopAtPane: true, deadline: deadline) { isPane($0) }
+                guard panes.count <= 1 else { throw Failure.multiplePanes }
+                guard let pane = panes.first else { return nil }
+                // One walk for both footer controls. A missing arrow can also
+                // mean the conversation is already at its latest message.
+                let items = try search(pane, deadline: deadline) {
+                    let role = string(kAXRoleAttribute, $0)
+                    return role == kAXTextAreaRole || (role == kAXButtonRole && label($0) == "Scroll to bottom")
+                }
+                let buttons = items.filter { string(kAXRoleAttribute, $0) == kAXButtonRole }
+                guard buttons.count <= 1 else { throw Failure.ambiguousChat }
+                guard let button = buttons.first, items.count == 2 else { return nil }
+                return (window, button)
+            }
+            let (window, button) = candidate
+            guard try uniqueTitle(thread: thread, database: VoiceTimeline.databaseURL()) == title,
+                  stillCurrent(), CFEqual(window, try selectedWindow()), string(kAXTitleAttribute, window) == title,
+                  label(button) == "Scroll to bottom", !Task.isCancelled else { return .skipped }
+            return AXUIElementPerformAction(button, kAXPressAction as CFString) == .success ? .sent : .attempted
         }
 
         static func confirmsShownChat(thread: UUID, title: String, pid: Int32, launched: Date, input: [UInt32]) throws -> Bool {

@@ -10,9 +10,11 @@ import Foundation
         var sent: [AgentFlowRecording.Action] = []
         var launches = 0, attempts = 0
         var expiryWasOriginal = false
+        var sendVersion: Any? = nil, hasSendBundle = false
         var supportsStop = false, recording = false, droppingStop = false, stopping = false
         lazy var client: AgentFlowRecording = {
             var access = AgentFlowRecording.Access()
+            access.sendDependency = { self.hasSendBundle ? .available : .updateRequired }
             access.dependency = { self.dependency }; access.target = { self.current }
             access.launch = { self.launches += 1; self.current = .init(pid: 1234, launchedAt: Date(timeIntervalSince1970: 50)); return true }
             access.send = { id, action, sentAt, expiresAt in
@@ -20,6 +22,10 @@ import Foundation
                 self.sent.append(action)
                 if self.changeIdentity { self.current = .init(pid: 1234, launchedAt: Date(timeIntervalSince1970: 51)) }
                 if action == .startRecording && self.omitStartReply { return }
+                if action == .sendToCurrentCodexChat || action == .sendToNewCodexChat {
+                    if self.omitStartReply { return }
+                    self.recording = true
+                }
                 if action == .stopRecording {
                     if self.droppingStop { return }
                     self.recording = false
@@ -32,6 +38,7 @@ import Foundation
             var values: [AnyHashable: Any] = ["version": 1, "action": action.rawValue, "recordingStartOnlyProtocol": 1,
              "providerPid": 1234, "phase": phase, "recording": recording || action == .startRecording, "starting": false]
             if supportsStop { values["recordingStopProtocol"] = 1; values["stopping"] = stopping }
+            if let sendVersion { values["recordingCodexSendProtocol"] = sendVersion }
             return values
         }
         func stop() async -> AgentFlowRecording.Outcome {
@@ -46,6 +53,27 @@ import Foundation
     @MainActor static func main() async {
         var n = 0
         func check(_ value: Bool, _ text: String) { n += 1; precondition(value, text) }
+        for recipient in [AgentFlowRecording.Recipient.current, .new] {
+            for mode in ["supported", "old", "absent", "boolean", "busy", "stopping", "uncertain", "replaced"] {
+                let provider = Fixture()
+                provider.supportsStop = true
+                provider.hasSendBundle = mode != "old"
+                if mode != "absent" { provider.sendVersion = 1 }
+                if mode == "boolean" { provider.sendVersion = true }
+                provider.recording = mode == "busy"
+                provider.stopping = mode == "stopping"
+                provider.omitStartReply = mode == "uncertain"
+                provider.changeIdentity = mode == "replaced"
+                let result = await provider.client.control(stop: false, recipient: recipient,
+                    before: ProcessInfo.processInfo.systemUptime + 0.2, valid: { true },
+                    willAttempt: { provider.attempts += 1; return true })
+                let maySend = mode == "supported" || mode == "uncertain"
+                check(provider.sent.filter { $0 != .recordingStatus } == (maySend ? [recipient.action] : []), "Only one explicit recipient request")
+                check(provider.attempts == (maySend ? 1 : 0), "No fallback or adoption of another recording")
+                if mode == "supported" { check(result == .recording && provider.expiryWasOriginal, "Only a new recording was confirmed") }
+                if mode == "uncertain" { check(result == .uncertain, "Never retry a lost reply") }
+            }
+        }
         let f = Fixture(); let id = UUID()
         let fields = f.fields(.recordingStatus)
         check(AgentFlowRecording.Reply(object: id.uuidString, fields: fields) != nil, "Exact typed provider reply is readable")

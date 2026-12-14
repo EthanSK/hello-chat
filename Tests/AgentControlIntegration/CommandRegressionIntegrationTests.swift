@@ -4475,6 +4475,67 @@ private extension UserDefaults {
 
 
 extension CommandRegressionIntegrationTests {
+    func testSendAgentFlowChoosesOneRecipientAtTheEndOfSpeech() async throws {
+        guard let profile = try regressionProfile() else { return }
+        typealias Action = AgentFlowRecording.Action
+        let cases: [(String, Action?)] = [
+            ("Send Agent Flow", .sendToCurrentCodexChat),
+            ("Send Agents Flow new chat", .sendToNewCodexChat),
+            ("Send Agent Flow um new chat", .sendToNewCodexChat),
+            ("Send Agent Flow new", nil),
+            ("Send Agent Flow um", nil),
+            ("Send Agent Flow to my friend", nil),
+            ("I said Send Agent Flow", nil),
+            ("Send Agent Flow new chat please wait", nil),
+            ("Send Agent Flow twice", nil)
+        ]
+        for (text, expected) in cases {
+            var client: AgentFlowRecording!
+            var sent = [Action]()
+            let target = AgentFlowRecording.Target(pid: 42, launchedAt: Date(timeIntervalSince1970: 100))
+            var access = AgentFlowRecording.Access()
+            access.dependency = { .available }; access.target = { target }; access.sendDependency = { .available }
+            access.launch = { XCTFail("No launch"); return false }
+            access.send = { id, action, _, expires in
+                if action != .recordingStatus { sent.append(action); XCTAssertNotNil(expires) }
+                client.receive(object: id.uuidString, fields: ["version": 1, "recordingStartOnlyProtocol": 1,
+                    "recordingStopProtocol": 1, "recordingCodexSendProtocol": 1, "stopping": false,
+                    "action": action.rawValue, "providerPid": 42, "phase": "ready",
+                    "recording": action != .recordingStatus, "starting": false])
+            }
+            client = AgentFlowRecording(access: access, observeNative: false)
+            let row = try makeRow("send-dictation-" + UUID().uuidString, profile: profile, appNames: ["Agent Flow"],
+                execution: .agentFlowOwner(client: client)) { _, _, _ in XCTFail("Unexpected fallback") }
+            row.model.commandTimingEnabled = false
+            let now = Diagnostics.now
+            var times = Self.spans(text)
+            if times.count > 3, text.hasPrefix("Send") {
+                for j in 3..<times.count { times[j].start += 0.42; times[j].end += 0.42 }
+                let prefix = text.split(separator: " ").prefix(3).joined(separator: " ")
+                XCTAssertTrue(row.model.commandFixtureFrame(prefix, reset: true, timings: Array(times.prefix(3)),
+                    capturedAt: now, inputAudioTime: times[2].end + 0.4, liveDeadline: now + 5))
+                for _ in 0..<10 { await Task.yield() }
+                XCTAssertTrue(sent.isEmpty, "Recording started before the destination settled")
+            }
+            let timer = text == "Send Agent Flow"
+            for iteration in 0...1 {
+                XCTAssertTrue(row.model.commandFixtureFrame(text,
+                    reset: iteration == 0 && !(times.count > 3 && text.hasPrefix("Send")), timings: times,
+                    capturedAt: now + 0.05, inputAudioTime: times.last!.end + (timer ? 0 : 0.8), liveDeadline: now + 5))
+                if iteration == 0 {
+                    if timer {
+                        try await Task.sleep(for: .milliseconds(360))
+                        XCTAssertTrue(sent.isEmpty)
+                    }
+                    try await Task.sleep(for: .milliseconds(timer || expected != nil ? 480 : 810))
+                }
+                for _ in 0..<300 where row.engine.hasPendingWork { await Task.yield() }
+                XCTAssertEqual(sent, expected.map { [$0] } ?? [], text)
+            }
+            _ = await row.model.commandFixtureTeardown()
+        }
+    }
+
     func testAgentFlowRecordingUsesTheRealTypedOwnerAndPreservesOverlaps() async throws {
         guard let profile = try regressionProfile() else { return }
         let phrases = ["Agent Flow", "Agents flow", "Agentflow", "Agent flo", "Asian flow", "Start Agent Flow",

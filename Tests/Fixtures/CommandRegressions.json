@@ -4439,6 +4439,37 @@
       }
     },
     {
+      "id": "AF-03",
+      "slot": "sendAgentFlowPhrase",
+      "polarity": "positive",
+      "text": "Send Agent Flow new chat",
+      "highlight": [
+        "Send Agent Flow new chat"
+      ],
+      "expect": {
+        "owner": "integration",
+        "dispatch": [
+          "sendAgentFlowPhrase"
+        ],
+        "ranges": [
+          "0..<5"
+        ],
+        "progress": 0.8
+      }
+    },
+    {
+      "id": "AF-N3",
+      "slot": "sendAgentFlowPhrase",
+      "polarity": "negative",
+      "text": "Send Agent Flow new",
+      "expect": {
+        "owner": "integration",
+        "dispatch": [],
+        "ranges": [],
+        "refusal": "incomplete phrase"
+      }
+    },
+    {
       "id": "TRANS-LIFE1",
       "slot": "showTranscriptionPhrase",
       "polarity": "positive",

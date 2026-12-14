@@ -471,6 +471,7 @@ extension PhraseSlot {
         case .showTranscriptionPhrase: return .showTranscription
         case .agentFlowPhrase: return .agentFlow
         case .stopAgentFlowPhrase: return .stopAgentFlow
+        case .sendAgentFlowPhrase: return .agentFlow
         case .codexWidthHalfPhrase: return .codexWidthHalf
         case .codexWidePhrase: return .codexWide
         }

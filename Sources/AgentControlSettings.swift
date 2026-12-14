@@ -340,7 +340,7 @@ extension HAgentControl {
     }
 
     private var repeatKeys: [String] {
-        HomeCommand.all.map(\.id).sorted()
+        HomeCommand.all.map(\.id).filter { $0 != PhraseSlot.sendAgentFlowPhrase.rawValue }.sorted()
     }
 
     private func settingsSnapshot() throws -> [String: Any] {

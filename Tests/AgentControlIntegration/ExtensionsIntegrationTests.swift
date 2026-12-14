@@ -242,6 +242,42 @@ import XCTest
         }
     }
 
+    func testSpokenLightSwitchesOwnOneSourceIncludingWhenMicIsOff() async throws {
+        let app = Lights(), light = MicLight()
+        let bridge = LumaBeatBridge(exchange: app.reply)
+        light.bind(bridge)
+        XCTAssertEqual(Set(light.actions.map(\.words)).count, 24)
+        let paused = ["mic":true, "music":true, "replies":false]
+        app.state["paused"] = true
+        app.state["resumeSources"] = paused
+        let off = await light.apply(.source(.music, false))
+        XCTAssertTrue(off)
+        XCTAssertTrue(app.writes.isEmpty)
+        XCTAssertEqual(app.state["resumeSources"] as? [String:Bool], paused)
+        app.state["paused"] = false
+        for (phrase, field) in [("Mod Mic Spotify", "music"), ("Mic Light mic", "mic"), ("Mod Mic speaker", "replies")] {
+            for _ in 0..<2 {
+                let item = try XCTUnwrap(light.actions.first { $0.words == phrase + " on" })
+                XCTAssertNotNil(light.owner(for: item.target))
+                let changed = await light.apply(item.target)
+                XCTAssertTrue(changed)
+                XCTAssertEqual(app.writes.last?[field] as? Bool, true)
+                XCTAssertEqual(app.writes.last?.count, 2)
+            }
+        }
+        XCTAssertEqual(app.writes.count, 3)
+        let stop = await light.apply(.source(.mic, false))
+        XCTAssertTrue(stop)
+        XCTAssertEqual(bridge.report?.mic, false)
+        XCTAssertEqual(bridge.report?.music, true)
+        XCTAssertEqual(bridge.report?.replies, true)
+        app.state["available"] = false
+        let refused = await light.apply(.source(.music, false))
+        XCTAssertFalse(refused)
+        XCTAssertEqual(app.writes.count, 4)
+        XCTAssertEqual(app.state["music"] as? Bool, true)
+    }
+
     func testInterruptedLightsKeepTheirReasonWithoutTurningAnythingOn() async throws {
         let app = Lights(), light = MicLight()
         let bridge = LumaBeatBridge(exchange: app.reply)

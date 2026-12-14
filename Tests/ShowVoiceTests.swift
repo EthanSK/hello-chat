@@ -100,6 +100,32 @@ import Foundation
             let w = World(); w.statuses = [active()]; w.titles = [thread: "Voice chat", last: "Earlier chat"]; build(w); return w
         }
 
+        for expected in [CodexChatSpeed.ScrollRequest.sent, .attempted, .skipped] {
+            let w = world()
+            var ports = w.ports, scrolls = 0
+            ports.confirmsSelection = false
+            ports.scrollLatest = { target, app in
+                scrolls += 1
+                check(target.thread == thread && app == w.app && w.urls.count == 1, "scroll follows correct link")
+                return expected
+            }
+            let result = await ShowVoiceCommand.perform(ports: ports)
+            check(result.stage == .sent && result.scroll == expected && scrolls == 1, "single attempt, no replay or false confirmation")
+        }
+        for change in 0...3 {
+            let w = world()
+            var ports = w.ports
+            ports.confirmsSelection = false
+            ports.scrollLatest = { _,_ in check(false, "lost or historical target never scrolls"); return .sent }
+            switch change {
+            case 0: w.afterSend = { w.input[0] += 1 }
+            case 1: w.afterSend = { w.front = 77 }
+            case 2: w.revalidations = [true, true, false]
+            default: w.history = .thread(last); w.statuses = Array(repeating: .init(status: .inactive), count: 2)
+            }
+            let result = await ShowVoiceCommand.perform(ports: ports)
+            check(w.urls.count == 1 && result.scroll == .skipped, "navigation preserved on scroll refusal")
+        }
         // Ported: a missing or ambiguous call never navigates; inactive with no history reports so.
         for status in [VoicePeerReceipt.Status.inactive, .unknown, .changed, .disabled, .ended, .active] {
             let w = world { $0.statuses = [.init(status: status), .init(status: status)] }

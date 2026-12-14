@@ -1690,6 +1690,7 @@ private extension PhraseSlot {
         case .showChatPhrase: return "Say a phrase followed by an approximate chat name. H Chat opens one clear match in Codex. Searches pinned chats by default; change the scope in the gear."
         case .agentFlowPhrase: return "Starts dictation in Agent Flow. If it’s already recording, it keeps recording."
         case .stopAgentFlowPhrase: return "Stops the current Agent Flow recording, even if you started it with the mouse. If it’s idle, nothing starts."
+        case .sendAgentFlowPhrase: return "Dictate to the selected Codex chat. Add “new chat” at the end to send it to a new chat instead. Wait for recording to start before you speak."
         case .showTranscriptionPhrase: return "Brings H Chat to the front and scrolls Home to Live transcription. The transcript and your Voice call stay as they are."
         case .codexWidthHalfPhrase, .codexWidePhrase: return "Resizes the Codex window on your chosen display, aligned to its right edge. Half uses 50% of usable width; Wide uses your saved size. Height and vertical position stay the same when they fit."
         case .setSpeedPhrase: return "Sets Standard, Fast or Ultrafast in the current Codex Voice chat through Model Bar. Model and reasoning stay the same. Codex may remember this speed for future chats. Without a speed name, it does nothing."
@@ -1870,7 +1871,9 @@ struct PhraseFields: View, Equatable {
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier(command.id + "Phrases")
-                        if slot == .agentFlowPhrase || slot == .stopAgentFlowPhrase { AgentFlowDependencyRow(stop: slot == .stopAgentFlowPhrase) }
+                        if [.agentFlowPhrase, .stopAgentFlowPhrase, .sendAgentFlowPhrase].contains(slot) {
+                            AgentFlowDependencyRow(stop: slot == .stopAgentFlowPhrase, send: slot == .sendAgentFlowPhrase)
+                        }
                         if let inputMicrophones, group.contains(.switchInputPhrase) {
                             Text(inputMicrophones)
                                 .font(.caption).foregroundStyle(.secondary)
@@ -1893,6 +1896,7 @@ struct PhraseFields: View, Equatable {
 // dependency-link pattern as video commands. No extra editable setting or polling. — Codex
 @MainActor struct AgentFlowDependencyRow: View {
     let stop: Bool
+    var send = false
     @State private var dependency = AgentFlowRecording.Dependency.updateRequired
     var body: some View {
         Group {
@@ -1912,7 +1916,7 @@ struct PhraseFields: View, Equatable {
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in refresh() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in refresh() }
     }
-    private func refresh() { dependency = AgentFlowRecording.dependency(stop: stop) }
+    private func refresh() { dependency = AgentFlowRecording.dependency(stop: stop, send: send) }
 }
 
 // The command gear and Settings compose the same Spotify controls and saved limit. — GPT-6.1 Sol
@@ -2015,7 +2019,7 @@ struct CommandPhrasesView: View {
                         }.padding().frame(minWidth: 300).hchatSheet()
                     }
             }
-            if let first = slots.first {
+            if let first = slots.first, first != .sendAgentFlowPhrase {
                 RepeatCountToggle(command: first.rawValue, example: repeatExample(first))
             }
             if let first = slots.first, let command = HomeCommand.containing(first), CommandPlurals.applies(to: command) {

@@ -67,6 +67,7 @@ struct CommandPulse: Equatable {
         case .showChatPhrase: hue = .azure
         case .agentFlowPhrase: hue = .jade
         case .stopAgentFlowPhrase: hue = .coral
+        case .sendAgentFlowPhrase: hue = .azure
         case .codexWidthHalfPhrase, .codexWidePhrase, nil: hue = .violet
         }
         return Self(id: command.id, suggested: hue)

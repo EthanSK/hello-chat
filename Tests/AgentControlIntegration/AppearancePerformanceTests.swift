@@ -101,7 +101,7 @@ import XCTest
                 for i in 0..<48 {
                     let before = CACurrentMediaTime()
                     let pulse = i.isMultiple(of: 2) ? 0.001 : 0.00001
-                    motion.read(phase == "quiet" ? .zero : SIMD3(pulse, pulse / 3, pulse * 5))
+                    motion.read(phase == "quiet" ? .zero : SIMD8(pulse, 0, pulse / 3, pulse, pulse * 5, 0, pulse, pulse / 4))
                     flush()
                     await Task.yield()
                     flush()

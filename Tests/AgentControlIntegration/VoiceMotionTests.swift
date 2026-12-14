@@ -17,7 +17,7 @@ import XCTest
         let motion = HChatMotion()
         meter.artworkLevel = motion.read
         for rate in [16_000.0, 44_100, 48_000] {
-            for (index, hz) in [100.0, 940, 6_500].enumerated() {
+            for (index, hz) in [100.0, 180, 320, 560, 980, 1800, 3300, 6100].enumerated() {
                 let sample = tone(hz, rate: rate)
                 XCTAssertEqual(sample.rmsAmplitude, 0.15/sqrt(2), accuracy: 0.000001)
                 let higherPeak = InputAudioLevel(rmsAmplitude: 0.20, peakAmplitude: 1, capturedAt: 1.8)
@@ -28,6 +28,11 @@ import XCTest
                 meter.show(merged, now: 2)
                 XCTAssertEqual(meter.display.rmsDBFS, merged.rmsDBFS)
                 XCTAssertGreaterThan(motion.current[index], 0.6)
+                let frame = HChatFrame(bands: motion.current)
+                let heights = (0..<23).map { frame.height(40, position: CGFloat($0) / 22) }
+                let strongest = try XCTUnwrap(heights.firstIndex(of: heights.max()!))
+                XCTAssertLessThanOrEqual(abs(Double(strongest) - Double(index) * 22 / 7), 1)
+                XCTAssertLessThan(heights[index < 4 ? 22 : 0], 41)
                 meter.reset()
                 XCTAssertEqual(motion.current, .zero)
             }
@@ -37,12 +42,12 @@ import XCTest
         motion.read(tone(100).bandPower)
         let high = motion.current
         motion.read(.zero)
-        XCTAssertGreaterThan(motion.current.x, 0)
-        XCTAssertLessThan(motion.current.x, high.x)
+        XCTAssertGreaterThan(motion.current[0], 0)
+        XCTAssertLessThan(motion.current[0], high[0])
         for _ in 0..<15 { motion.read(.zero) }
         XCTAssertEqual(motion.current, .zero)
         let rest = HChatFrame()
-        let speaking = HChatFrame(bands: SIMD3(repeating: 1))
+        let speaking = HChatFrame(bands: SIMD8(repeating: 1))
         for h: CGFloat in [6, 29, 40, 69, 92] {
             XCTAssertEqual(rest.height(h, position: 0.5), h)
             XCTAssertGreaterThan(speaking.height(h, position: 0.5), h)
@@ -179,6 +184,35 @@ import XCTest
             }
         }
         XCTAssertFalse(window.isVisible)
+    }
+
+    func testDownwardGleamSharesTheBladeAndRepeatsThroughScrollWrap() throws {
+        let host = MarginGleam.Host()
+        let blade = CGRect(x: 0, y: 24, width: 14, height: 302)
+        let rects = [blade, blade.offsetBy(dx: 0, dy: 450), blade.offsetBy(dx: 0, dy: VoiceMargin.period)]
+        host.update(rects, trailing: false)
+        let layers = try XCTUnwrap(host.layer?.sublayers)
+        XCTAssertEqual(layers.count, 3)
+        XCTAssertNil(host.hitTest(.init(x: 3, y: 56)))
+        let waves = try layers.map { part -> CAKeyframeAnimation in
+            let mask = try XCTUnwrap(part.mask as? CAShapeLayer)
+            XCTAssertEqual(mask.path, HChatPillar().path(in: part.bounds).cgPath)
+            let band = try XCTUnwrap(part.sublayers?.first as? CAGradientLayer)
+            XCTAssertEqual(band.animationKeys(), ["stream"])
+            let wave = try XCTUnwrap(band.animation(forKey: "stream") as? CAKeyframeAnimation)
+            XCTAssertEqual(wave.keyPath, "transform.translation.y")
+            XCTAssertGreaterThan(wave.duration, 8)
+            XCTAssertTrue(wave.repeatCount.isInfinite)
+            let points = try XCTUnwrap(wave.values as? [NSNumber]).map { CGFloat($0.doubleValue) }
+            XCTAssertEqual(points.sorted(), points)
+            XCTAssertGreaterThan(try XCTUnwrap(points.last), blade.height * 2)
+            return wave
+        }
+        XCTAssertEqual(waves[0].timeOffset, waves[2].timeOffset)
+        XCTAssertNotEqual(waves[0].timeOffset, waves[1].timeOffset)
+        host.update([blade.offsetBy(dx: 0, dy: 3)], trailing: false)
+        XCTAssertTrue(host.layer?.sublayers?.first === layers[0])
+        XCTAssertEqual(host.layer?.sublayers?.count, 1)
     }
 
     func testBackgroundMotionHasOneCompositorAnimationPerSquare() throws {

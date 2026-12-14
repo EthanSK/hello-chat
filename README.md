@@ -17,6 +17,8 @@ Hello Chat is a native macOS app that listens for both phrases with a local spee
 
 Say **Start Agent Flow** or **Stop Agent Flow** to control the current dictation, including one started with the mouse. Saying the app name alone does nothing. Start leaves an existing recording alone. Stop needs a compatible running Agent Flow and never starts a recording. Edit each phrase and its spellings on Home.
 
+Say **Send Agent Flow** to dictate to the Codex chat selected when recording starts. Say **Send Agent Flow new chat** to use a new chat instead. H Chat waits briefly for “new chat”, even during video playback. Wait for Agent Flow to start recording before dictating. Stop the recording as usual. Agent Flow handles delivery. You need a version that supports choosing a chat for one recording. H Chat leaves a busy recorder and your usual destination alone.
+
 ## How It Works
 
 Sentence timing is on by default. You can start a command mid-sentence. Pause for 0.3 seconds after the command and any argument. Another word within that time continues the sentence and cancels the pending command. Complete chained commands need no gaps before, between or after them. A fresh read of a playing video removes the pause. If playback cannot be read, normal timing stays in effect. Find the switch and explanation in **Settings → Recognition**. Each command’s gear can follow the app setting or override it. Notification Reply and speech dismissal keep their own current-notification rules.
@@ -225,6 +227,8 @@ See a light respond as you talk. With the standalone Mic Light app open, set up 
 To use H Chat’s built-in mic effect on its own, close the standalone app first. Install [Node.js 22 or later](https://nodejs.org/en/download) on the Mac. Open **Home → Extensions → Mic Light**, click its settings button and enter the local IP address or .local name of your Philips Hue Bridge. Press the button on the bridge, then click **Connect**. This saves the local key in Keychain. An existing compatible Hue controller keeps its own connection and settings.
 
 Choose one room or all eligible rooms, start listening and turn on Mic Light. It uses one already lit, connected colour lamp with a supported gamut in each eligible room. Hallways and protected rooms are excluded. During ordinary lighting it chooses a contrasting colour or uses a distinct colour already present. Active effects or streaming can prevent it from starting.
+
+With the standalone app running, say **Mic Light music on**, **Mic Light mic off** or **Mic Light speaker on**. Each changes just that light source. You can also say “Mod Mic” for “Mic Light”, “Spotify” for “music”, “microphone” for “mic” and “voice” for “speaker”. These phrases leave playback and your actual microphone alone.
 
 While it’s on, say **Set mic light** followed by a room name, **Set mic light all rooms** or **Stop mic light**. Refresh rooms after a rename. Mic Light can continue after a call. Turning it off stops the mic effect. Music can keep running. The controller restores lamps as it releases them. Manual changes and loss of control take priority over restoration. Stopping H Chat’s meter ends a run it started. A continuous session already running through the local controller keeps using its own meter.
 
