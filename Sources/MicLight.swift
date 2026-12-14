@@ -51,7 +51,7 @@ struct MicLightSession: Codable, Equatable {
 
 // All entry points are fixed. Room names never become executable arguments or paths.
 struct MicLightHelper {
-    enum Failure: Error { case missing, unavailable, changed, unconfirmed }
+    enum Failure: Error { case missing, unavailable, changed, unconfirmed, occupied }
     struct List: Decodable { let version: Int; let rooms: [MicLightRoom] }
     let script: URL
     let node: URL
@@ -117,8 +117,10 @@ struct MicLightHelper {
         let meta = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard meta.isRegularFile == true, meta.isSymbolicLink != true, (meta.fileSize ?? .max) < 4096,
               let item = try? JSONDecoder().decode(MicLightSession.self, from: Data(contentsOf: url)),
-              item.runner == script.path, item.continuous, item.pid > 1, item.start > 0,
+              item.continuous, item.pid > 1, item.start > 0,
               item.target != nil, kill(item.pid, 0) == 0 else { throw Failure.changed }
+        if item.runner == LumaBeatBridge.identifier { throw Failure.occupied }
+        guard item.runner == script.path else { throw Failure.changed }
         return item
     }
 
@@ -211,6 +213,7 @@ struct MicLightHelper {
     @Published private(set) var selected: MicLightAction.Target = .all
     @Published private(set) var installed = false
     private var helper: MicLightHelper?
+    private static let occupied = "The Mic Light app is controlling the lights."
     var canPair: Bool { !enabled && helper?.usesBundledController == true }
     func pair(address: String) async {
         guard canPair, !busy, let helper else { return }
@@ -257,10 +260,21 @@ struct MicLightHelper {
         guard let helper else { status = "Set up Philips Hue"; return }
         // An existing continuous session is the user's explicit choice. Adopt it
         // without a second writer, new capture, or changing a single light.
-        if let session = try? helper.session() {
-            observe(session)
-            Task { await refresh() }
-        } else if defaults.bool(forKey: Self.enabledKey) {
+        do {
+            if let session = try helper.session() {
+                observe(session)
+                Task { await refresh() }
+                return
+            }
+        } catch MicLightHelper.Failure.occupied {
+            status = Self.occupied
+            if defaults.bool(forKey: Self.enabledKey) { defaults.set(false, forKey: Self.enabledKey) }
+            return
+        } catch {
+            status = "Check which app is controlling your lights."
+            return
+        }
+        if defaults.bool(forKey: Self.enabledKey) {
             status = "Stopped. Turn on to resume."
             defaults.set(false, forKey: Self.enabledKey)
         }
@@ -290,9 +304,14 @@ struct MicLightHelper {
         defer { busy = false }
         do {
             let updated = try await helper.discover()
-            if let current = try helper.session(), current != active { observe(current) }
             if rooms != updated { rooms = updated; onCommandsChanged?() }
-            status = enabled ? "On · " + label(selected) : "Off"
+            do {
+                if let current = try helper.session(), current != active { observe(current) }
+                status = enabled ? "On · " + label(selected) : "Off"
+            } catch MicLightHelper.Failure.occupied {
+                if active != nil { clear() }
+                status = Self.occupied
+            }
             return true
         } catch MicLightHelper.Failure.missing {
             status = "Connect your Hue Bridge"
@@ -384,7 +403,11 @@ struct MicLightHelper {
             observe(session)
             return true
         } catch {
-            if (try? helper.session()) == nil { clear() }
+            if (try? helper.session()) == nil, active != nil { clear() }
+            if case MicLightHelper.Failure.occupied = error {
+                status = Self.occupied
+                return false
+            }
             status = "Couldn’t confirm the change. Check Philips Hue."
             return false
         }

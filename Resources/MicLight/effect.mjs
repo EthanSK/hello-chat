@@ -44,9 +44,13 @@ async function inspect({preview=false,list=false,only=roomID}={}){
   let originals=[];
   if(preview && existsSync(active) && existsSync(snapshot)){
     const session=readJSON(active);
-    assert.equal(session.runner,runner);
-    process.kill(session.pid,0);
-    originals=readJSON(snapshot);
+    // A different controller can own the lights while Home lists rooms.
+    // Never import that controller’s snapshot or use its state to start a run.
+    if (!list || session.runner===runner) {
+      assert.equal(session.runner,runner);
+      process.kill(session.pid,0);
+      originals=readJSON(snapshot);
+    }
   }
   const scene=lamps.map(l=>{
     const old=originals.find(o=>o.id===l.id);

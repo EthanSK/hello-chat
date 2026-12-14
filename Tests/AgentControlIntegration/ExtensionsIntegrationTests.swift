@@ -85,6 +85,19 @@ import XCTest
         try code.write(to: script, atomically: true, encoding: .utf8)
         let rooms = try await helper.discover()
         XCTAssertEqual(rooms.first?.id, id)
+        // A standalone Spotify session may coexist with read-only Hue discovery.
+        let marker = helper.directory.appendingPathComponent("active.json")
+        let external = MicLightSession(pid: getpid(), start: 443, runner: LumaBeatBridge.identifier, continuous: true)
+        let lease = try JSONEncoder().encode(external)
+        try lease.write(to: marker)
+        let listed = try await helper.discover()
+        XCTAssertEqual(listed, rooms)
+        do { _ = try helper.session(); XCTFail("Must never adopt another light controller") }
+        catch MicLightHelper.Failure.occupied { }
+        do { try await helper.restore(external); XCTFail("Must never stop the music lights") }
+        catch MicLightHelper.Failure.occupied { }
+        XCTAssertEqual(try Data(contentsOf: marker), lease)
+        try FileManager.default.removeItem(at: marker)
         let meter = model.meter
         func tick() {
             let now = ProcessInfo.processInfo.systemUptime
