@@ -2,6 +2,8 @@
 // manual takeover and restoration. Only one recent level crosses the local pipe.
 // Neither call state nor an app relaunch grants permission to replace a live effect.
 import Darwin
+import AppKit
+import Combine
 import Foundation
 import Security
 import LocalAuthentication
@@ -214,7 +216,7 @@ struct MicLightHelper {
     @Published private(set) var installed = false
     private var helper: MicLightHelper?
     private static let occupied = "The Mic Light app is controlling the lights."
-    var canPair: Bool { !enabled && helper?.usesBundledController == true }
+    var canPair: Bool { !shared && !enabled && helper?.usesBundledController == true }
     func pair(address: String) async {
         guard canPair, !busy, let helper else { return }
         busy = true
@@ -233,7 +235,92 @@ struct MicLightHelper {
     private weak var meter: AudioMeter?
     private var preferences: UserDefaults?
     var onCommandsChanged: (() -> Void)?
-    var enabled: Bool { active != nil }
+    private weak var bridge: LumaBeatBridge?
+    private var subscriptions = Set<AnyCancellable>()
+    @Published private(set) var shared = false
+    @Published private var sharedOwner: UUID?
+    private var sharedProcess: pid_t?
+    enum Owner: Equatable { case local(MicLightSession), companion(UUID) }
+    var owner: Owner? { active.map(Owner.local) ?? sharedOwner.map(Owner.companion) }
+    var enabled: Bool { owner != nil }
+
+    // A running Mic Light app owns both switches. Retain an existing local
+    // session until its owner stops it. Never start a second writer on error.
+    func bind(_ client: LumaBeatBridge) {
+        bridge = client
+        client.didChange = { [weak self] in self?.syncController() }
+        syncController()
+    }
+
+    func watchCompanion(_ client: LumaBeatBridge) {
+        bind(client)
+        for event in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            NSWorkspace.shared.notificationCenter.publisher(for: event)
+                .filter { ($0.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == LumaBeatBridge.identifier }
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, let bridge = self.bridge else { return }
+                        bridge.disconnected()
+                        await self.checkCompanion()
+                    }
+                }.store(in: &subscriptions)
+        }
+        Task { await checkCompanion() }
+    }
+
+    func checkCompanion() async {
+        guard let bridge, !bridge.busy, bridge.pending.isEmpty, !busy else { return }
+        syncController()
+        guard bridge.instance != nil else { return }
+        if shared && rooms.isEmpty && bridge.report == nil {
+            if await bridge.send("rooms").state == .confirmed { return }
+        }
+        await bridge.send("status")
+    }
+
+    private func syncController() {
+        guard active == nil, let bridge else { return }
+        let previous = enabled
+        let oldRooms = rooms
+        if let pid = bridge.instance {
+            if sharedProcess != pid {
+                sharedProcess = pid
+                sharedOwner = nil
+                rooms = []
+            }
+            if !shared { shared = true }
+            if !installed { installed = true }
+            if let current = bridge.report, current.available {
+                if let values = current.rooms, rooms != values { rooms = values }
+                let target = UUID(uuidString: current.room).map(MicLightAction.Target.room) ?? .all
+                if selected != target { selected = target }
+                if current.mic && current.active {
+                    if sharedOwner == nil { sharedOwner = UUID() }
+                } else if sharedOwner != nil { sharedOwner = nil }
+            } else if sharedOwner != nil { sharedOwner = nil }
+            let message = bridge.explanation("mic")
+            if status != message { status = message }
+        } else if shared {
+            shared = false
+            sharedProcess = nil
+            sharedOwner = nil
+            installed = helper != nil
+            rooms = []
+            selected = preferences?.string(forKey: Self.roomKey).flatMap(UUID.init(uuidString:)).map(MicLightAction.Target.room) ?? .all
+            status = installed ? "Off" : "Set up Philips Hue"
+        }
+        if previous != enabled || oldRooms != rooms { onCommandsChanged?() }
+    }
+
+    private func sharedChange(_ fields: [String:Any], before deadline: Double, requireMic: Bool = false) async -> Bool {
+        guard !busy, let bridge, let sharedProcess, bridge.instance == sharedProcess else { return false }
+        busy = true
+        defer { busy = false }
+        let result = await bridge.update(fields, before: min(deadline, Date().timeIntervalSince1970 + 10), requireMic: requireMic)
+        if let message = result.message { status = message }
+        return result.state == .confirmed
+    }
     var actions: [MicLightAction] {
         enabled ? MicLightAction.commands(rooms, reserved: []) : []
     }
@@ -282,6 +369,7 @@ struct MicLightHelper {
 
     func turnOn() async {
         guard !busy, !enabled else { return }
+        if shared { _ = await sharedChange(["mic":true], before: .infinity); return }
         if !installed || rooms.isEmpty {
             await refresh()
             guard installed, !rooms.isEmpty, !enabled else { return }
@@ -290,13 +378,19 @@ struct MicLightHelper {
     }
 
     var summary: [String:Any] {
-        var result: [String:Any] = ["installed":installed, "active":enabled, "busy":busy, "status":status]
+        var result: [String:Any] = ["installed":installed, "active":enabled, "busy":busy || (shared && bridge?.pending.isEmpty == false),
+                                    "status":status, "controller":shared ? "micLightApp" : "hChat"]
         if case .room(let id) = selected { result["room"] = id.uuidString.lowercased() }
         else { result["room"] = "all" }
         return result
     }
     @discardableResult func refresh() async -> Bool {
         guard !busy else { return false }
+        if shared, let bridge {
+            busy = true
+            defer { busy = false }
+            return await bridge.send("rooms").state == .confirmed
+        }
         helper = .installed()
         installed = helper != nil
         guard let helper else { status = "Set up Philips Hue"; return false }
@@ -338,7 +432,13 @@ struct MicLightHelper {
     }
     func choose(_ target: MicLightAction.Target) async {
         guard !busy, canUse(target) else { return }
-        if enabled { _ = await apply(target) } else { save(target) }
+        if shared {
+            _ = await sharedChange(["room":roomValue(target)], before: .infinity)
+        } else if enabled { _ = await apply(target) } else { save(target) }
+    }
+    private func roomValue(_ target: MicLightAction.Target) -> String {
+        if case .room(let id) = target { return id.uuidString.lowercased() }
+        return "all"
     }
     private func save(_ target: MicLightAction.Target) {
         selected = target
@@ -353,6 +453,10 @@ struct MicLightHelper {
         active = nil
         preferences?.set(false, forKey: Self.enabledKey)
         onCommandsChanged?()
+        if bridge?.instance != nil {
+            syncController()
+            Task { await checkCompanion() }
+        }
     }
     private func observe(_ session: MicLightSession) {
         observation?.cancel()
@@ -372,8 +476,17 @@ struct MicLightHelper {
         watcher.resume()
         onCommandsChanged?()
     }
-    @discardableResult func apply(_ target: MicLightAction.Target, before deadline: Double = .infinity) async -> Bool {
-        guard !busy, let helper, let meter else { return false }
+    @discardableResult func apply(_ target: MicLightAction.Target, before deadline: Double = .infinity, requireMic: Bool = false) async -> Bool {
+        if shared {
+            var fields = [String:Any]()
+            if target == .off { fields["mic"] = false }
+            else {
+                fields["room"] = roomValue(target)
+                if !requireMic { fields["mic"] = true }
+            }
+            return await sharedChange(fields, before: deadline, requireMic: requireMic)
+        }
+        guard !busy, let helper, let meter, active != nil || bridge?.instance == nil else { return false }
         busy = true
         defer { busy = false }
         let original = active
@@ -392,11 +505,18 @@ struct MicLightHelper {
                 return false
             }
             if let previous = original {
+                // Opening the companion isn't permission to hand a running local
+                // effect to it. In particular, refuse a room move before restore.
+                if target != .off && bridge?.instance != nil {
+                    status = "Turn off H Chat’s mic effect before moving to the Mic Light app."
+                    return false
+                }
                 status = "Restoring the lights…"
                 try await helper.restore(previous)
                 clear()
             }
             if target == .off { status = "Off · lights restored"; return true }
+            guard bridge?.instance == nil else { status = "Use the Mic Light app to change rooms."; return false }
             status = "Starting Mic Light…"
             let (child, session) = try await helper.begin(target, meter: meter)
             self.child = child

@@ -9,9 +9,9 @@ FEATURES = {
         "Mic Light", "See your voice in the room.",
         "A thought comes to you. You start talking and a lamp brightens with your voice. You can see the mic picking you up without looking away.",
         "One light in each selected room follows the sound level. In a blue room, it might glow amber. In a room with several colours, it chooses a lamp that already stands out.",
-        ["Install Node.js 22 or later on your Mac. Switch on a compatible colour light and connect your Philips Hue Bridge to the same network.",
-         "In H Chat, scroll to Extensions on Home and open Mic Light’s settings. Enter the bridge’s local address, press its link button and click Connect. H Chat saves the key in Keychain. An existing compatible controller can use its own connection.",
-         "Choose a room or all eligible rooms. Turn on listening, then Mic Light. Try “Set mic light” followed by a room name. Say “Stop mic light” to ask it to restore the lights."],
+        ["Switch on a compatible colour light. Connect your Philips Hue Bridge to the same network as your Mac. If you use the Mic Light app, connect Hue there.",
+         "For H Chat’s built-in effect instead, install Node.js 22 or later. Open Mic Light’s settings in Home → Extensions. Enter the bridge’s address, press its link button and click Connect. H Chat saves the key in Keychain.",
+         "In Extensions, choose a room or all eligible rooms. Turn on Mic Light. With H Chat listening, try “Set mic light” followed by a room name. Say “Stop mic light” to ask it to restore the lights."],
         "The controller on your Mac uses sound levels. The bridge gets light settings. A glow can’t tell you what H Chat understood or whether someone heard you. Mic Light can stay on after a call. Manual changes take priority. Hallways, protected rooms and unsupported bulbs stay out of the effect.",
         ("Get Node.js", "https://nodejs.org/en/download"), []),
     "agent-flow": (
@@ -86,8 +86,8 @@ FEATURES = {
         "Let a song fill the room while a few lamps pick up your voice.",
         "The separate Mic Light app follows music on your Mac. With a compatible version you can choose the player and give speech and music their own lamps. H Chat shows which app is playing and how many lamps each effect uses.",
         ["You’ll need the separate Mic Light app running on your Mac. It’s an optional companion, distributed separately from H Chat.",
-         "Connect Hue in Mic Light. Choose the music apps there if your version offers a choice. Finish any H Chat light session first.",
-         "In Home’s Extensions, check the Music lights connection. Turn on Music lights or choose the optional reply colour in its settings."],
+         "Connect Hue in Mic Light. Choose the music apps there. If H Chat already has a built-in mic effect running, turn it off first.",
+         "In Home → Extensions, turn on Music lights. Turn on Mic Light too for separate lamps that follow your voice. The switches work in either order."],
         "A switch can be on while there is no music to follow. Reply lighting requires a confirmed call and isolated Codex output. Your music stays in the player.",
         ("Meet H Chat’s mic effect","./mic-light.html"),
         [("Music lights","Music","A selected player is sending music to the lights."),("Voice replies","Replies","An optional colour for isolated Codex speech."),("No signal","Idle","A silent player gives the effect nothing to follow.")])

@@ -1631,6 +1631,7 @@ extension GateModel {
     func connectMicLight() {
         micLight.onCommandsChanged = { [weak self] in self?.rebuildLightCommands() }
         micLight.connect(meter: meter)
+        micLight.watchCompanion(lumaBeat)
     }
 #if DEBUG
     func fixtureMicLight(_ values: [MicLightRoom]) {
@@ -6617,9 +6618,9 @@ extension GateModel {
                 guard let index = occurrence.patternIndex, lightActions.indices.contains(index),
                       !commandContext.claimedByApp(in: occurrence.words) else { continue }
                 let choice = lightActions[index]
-                let original = micLight.active
+                let original = micLight.owner
                 starts.add(covering: occurrence.words) { [self] in
-                    guard let original, micLight.active == original, lightActions.contains(choice),
+                    guard let original, micLight.owner == original, lightActions.contains(choice),
                           let step = reserveSpeech(MicLightAction.key, range: occurrence.words,
                             measuredFinalizationWait: occurrence.finalizationWait, repeatCounts: false,
                             startsAtOwner: true, repeatAction: { [weak self] in self?.finishCommand($0, .superseded) })
@@ -6632,11 +6633,11 @@ extension GateModel {
                     guard transferSpeech(step) else { return }
                     Task { @MainActor [weak self] in
                         guard let self else { return }
-                        guard !self.quitting, self.micLight.active == original else {
+                        guard !self.quitting, self.micLight.owner == original else {
                             self.finishCommand(step, .superseded, hasDispatched: false)
                             return
                         }
-                        let changed = await self.micLight.apply(choice.target)
+                        let changed = await self.micLight.apply(choice.target, requireMic: true)
                         self.finishCommand(step, changed ? .confirmed : .unknown, detail: self.micLight.status)
                     }
                 }

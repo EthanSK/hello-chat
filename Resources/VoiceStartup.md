@@ -15,7 +15,7 @@ Follow the host's skill-use announcement rules.
 
 ## Mic Light and music lights
 
-For an explicit request about these lights, use the installed H Chat MCP guide and capabilities. Use `micLight.status` for H Chat’s microphone effect or `lumaBeat.status` for the standalone Mic Light app and its music and reply effects. They are separate controllers. Follow the guide for room discovery, setting changes and restoration. Never switch lights as part of Voice startup. For a lighting request outside startup, stop here.
+For an explicit request about these lights, use the installed H Chat MCP guide and capabilities. Use `micLight.status` for H Chat’s microphone effect or `lumaBeat.status` for the standalone Mic Light app and its music and reply effects. When Mic Light is running, H Chat can control both effects there. Check the current controller. Stopping the mic alone must leave music lighting alone. Follow the guide for room discovery, setting changes and restoration. Never switch lights as part of Voice startup. For a lighting request outside startup, stop here.
 
 ## New Voice startup
 

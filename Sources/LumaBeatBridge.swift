@@ -16,10 +16,13 @@ struct LumaBeatReport: Codable, Equatable {
     var musicApps: [String]?
     var musicApp, musicAppName, voiceSource: String?
     var musicLamps, voiceLamps: Int?
+    var held, updating: Bool?
+    var musicStatus: String?
     private var validDetails: Bool {
         let apps = musicApps ?? []
         let labels = apps + [musicApp, musicAppName].compactMap { $0 }
         return apps.count <= 128 &&
+            (musicStatus.map { ["off","starting","waiting","playing","held","unavailable"].contains($0) } ?? true) &&
             labels.allSatisfy { !$0.isEmpty && $0.utf8.count <= 512 && $0.rangeOfCharacter(from: .controlCharacters) == nil } &&
             [musicLamps, voiceLamps].compactMap { $0 }.allSatisfy { $0 >= 0 } &&
             (voiceSource.map { ["idle", "mic", "replies"].contains($0) } ?? true)
@@ -47,11 +50,29 @@ struct LumaBeatReport: Codable, Equatable {
 }
 
 @MainActor final class LumaBeatBridge: ObservableObject {
-    enum Failure: Error { case unavailable, expired, unconfirmed }
+    enum Failure: Error { case unavailable, expired, unconfirmed, timeout, refused(String) }
     typealias Exchange = (Data,Double) async throws -> Data
     nonisolated static let identifier = "com.ethansk.LumaBeat"
     nonisolated static let location = URL(fileURLWithPath: "/Applications/Mic Light.app", isDirectory: true)
-    private let exchange: Exchange
+    private let testExchange: Exchange?
+    private var generation = 0
+    var didChange: (() -> Void)?
+    // Presence selects a controller, never grants trust. Each CLI operation still
+    // requires a unique live owner, the expected path and a valid signature.
+    var instance: pid_t? {
+        if testExchange != nil { return -1 }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: Self.identifier)
+            .first(where: { !$0.isTerminated })?.processIdentifier
+    }
+    @Published private(set) var pending = [String:Bool]()
+    @Published private(set) var errors = [String:String]()
+    private var currentChange: Task<Void, Never>?
+    private var waiting = [CheckedContinuation<Void, Never>]()
+    private func exchange(_ data: Data, _ deadline: Double) async throws -> Data {
+        if let testExchange { return try await testExchange(data, deadline) }
+        guard let pid = instance else { throw Failure.unavailable }
+        return try await Task.detached(priority: .utility) { try Self.run(data, before: deadline, pid: pid) }.value
+    }
     @Published private(set) var report: LumaBeatReport?
     @Published private(set) var busy = false
     @Published private(set) var detail = "Open the Mic Light app to use music lighting."
@@ -61,12 +82,10 @@ struct LumaBeatReport: Codable, Equatable {
     private var sendingHint = false
     var canEnable: Bool { report?.available == true }
     init(exchange: Exchange? = nil) {
-        self.exchange = exchange ?? { data, deadline in
-            try await Task.detached(priority: .utility) { try Self.run(data, before: deadline) }.value
-        }
+        self.testExchange = exchange
     }
 
-    nonisolated private static func run(_ data: Data, before deadline: Double) throws -> Data {
+    nonisolated private static func run(_ data: Data, before deadline: Double, pid: pid_t) throws -> Data {
         let path = location.appendingPathComponent("Contents/MacOS/MicLight")
         guard !Task.isCancelled, path.resolvingSymlinksInPath().path == path.path else { throw Failure.unavailable }
         let owners = NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
@@ -74,7 +93,7 @@ struct LumaBeatReport: Codable, Equatable {
         var code: SecStaticCode?
         var requirement: SecRequirement?
         let rule = "anchor apple generic and identifier \"com.ethansk.LumaBeat\" and certificate leaf[subject.OU] = \"T34G959ZG8\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
-        guard owners.count == 1, let owner = owners.first,
+        guard owners.count == 1, let owner = owners.first, owner.processIdentifier == pid,
               SecStaticCodeCreateWithPath(location as CFURL, [], &code) == errSecSuccess, let code,
               SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess, let requirement,
               SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), requirement) == errSecSuccess,
@@ -88,13 +107,16 @@ struct LumaBeatReport: Codable, Equatable {
         process.standardOutput = output
         let remaining = min(4, deadline - Date().timeIntervalSince1970)
         guard remaining > 0, !Task.isCancelled else { throw Failure.expired }
+        let started = ProcessInfo.processInfo.systemUptime
         try process.run()
         let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now()+remaining, execute: timeout)
         defer { timeout.cancel() }
         let bytes = try output.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
-        guard process.terminationStatus == 0, !owner.isTerminated else { throw Failure.unconfirmed }
+        if ProcessInfo.processInfo.systemUptime - started >= remaining { throw Failure.timeout }
+        guard !owner.isTerminated else { throw Failure.unconfirmed }
+        if process.terminationStatus != 0 { throw refusal(bytes) }
         return bytes
     }
 
@@ -119,10 +141,112 @@ struct LumaBeatReport: Codable, Equatable {
             if (call != nil) != hint { submitHint() }
         }
     }
+    nonisolated private static func refusal(_ bytes: Data) -> Failure {
+        guard bytes.count < 65536, let response = try? JSONSerialization.jsonObject(with: bytes) as? [String:Any],
+              response["ok"] as? Bool == false else { return .unconfirmed }
+        switch response["error"] as? String {
+        case "Stop before changing room", "Stop before changing rooms": return .refused("Stop the lights in Mic Light before changing rooms.")
+        case "Room unavailable", "No available lamps": return .refused("There are no available lights in that room.")
+        case "Busy": return .refused("Mic Light is busy. Wait for it to finish.")
+        case "Lights changed": return .refused("Someone changed the lights. Check Mic Light.")
+        case "Restoration unconfirmed": return .refused("Mic Light couldn’t confirm the lights were restored.")
+        case "Another effect is running": return .refused("Another effect is running.")
+        case "Lights unavailable" where response["status"] as? String == "Another controller has the lights":
+            return .refused("Another controller has the lights.")
+        case "Hue unavailable", "Lights unavailable": return .refused("Can’t control the lights. Check Mic Light.")
+        default: return .unconfirmed
+        }
+    }
+
+    func loading(_ key: String) -> Bool {
+        pending[key] != nil || report?.updating == true ||
+            (key == "music" && report?.musicStatus == "starting") || (busy && report == nil)
+    }
+
+    func explanation(_ key: String) -> String {
+        if let on = pending[key] { return on ? "Turning on…" : "Turning off…" }
+        if let error = errors[key] { return error }
+        guard let report else { return busy ? "Checking Mic Light…" : detail }
+        guard report.available, report.updating != true else { return report.status }
+        if key == "music" {
+            if !report.music { return "Off" }
+            if report.musicStatus == "starting" { return "Starting music lights…" }
+            if report.musicStatus == "unavailable" || report.musicLamps == 0 { return report.status }
+            if report.held == true || report.musicStatus == "held" { return "Music paused · keeping the last colours" }
+            if report.musicStatus == "waiting" { return "Waiting for audio" }
+            if report.musicActive, let name = report.musicAppName { return "Playing in " + name }
+        } else if key == "mic" {
+            if !report.mic { return "Off" }
+            if report.voiceLamps == 0 { return "No free lights for the mic" }
+            if report.voiceSource == "mic" { return "Following your mic" }
+            if report.voiceSource == "replies" { return "Following a Voice reply" }
+            if report.voiceSource == "idle", report.musicActive { return "Waiting for your voice" }
+        }
+        return report.status
+    }
+
+    // A click owns only its field. In particular neither of Ethan’s two switches
+    // sends a snapshot of the other one, even if both were clicked together.
+    @discardableResult func change(_ key: String, to value: Bool) -> Task<Void,Never>? {
+        guard ["mic","music","replies"].contains(key), pending[key] == nil, let host = instance else { return nil }
+        let previous = currentChange, epoch = generation
+        let deadline = Date().timeIntervalSince1970 + 10
+        errors[key] = nil
+        pending[key] = value
+        let task = Task { @MainActor in
+            await previous?.value
+            defer {
+                pending[key] = nil
+                if pending.isEmpty { currentChange = nil }
+            }
+            guard epoch == generation, host == instance else { return }
+            let result = await update([key:value], before: deadline)
+            if epoch == generation && result.state != .confirmed { errors[key] = result.message ?? detail }
+        }
+        currentChange = task
+        return task
+    }
+
+    // Read back even an uncertain write. Never replay a write, or turn another
+    // source back on after the user changed it in Mic Light.
+    func update(_ fields: [String:Any], before deadline: Double, requireMic: Bool = false) async -> HControlOutcome {
+        let epoch = generation, host = instance
+        while busy { await withCheckedContinuation { waiting.append($0) } }
+        guard let host, instance == host, epoch == generation, !Task.isCancelled else { return .init(.unavailable, message: detail) }
+        if requireMic {
+            let check = await send("status", before: deadline)
+            guard check.state == .confirmed, report?.mic == true, report?.active == true, report?.available == true,
+                  epoch == generation, instance == host else { return .init(.conflict, message: "Mic Light changed.") }
+        }
+        if let room = fields["room"] as? String, room != "all" {
+            let check = await send("rooms", before: deadline)
+            guard check.state == .confirmed, report?.rooms?.contains(where: { $0.selectable && $0.id == UUID(uuidString: room) }) == true,
+                  !requireMic || (report?.mic == true && report?.active == true),
+                  epoch == generation, instance == host else { return .init(.unavailable, message: "Room unavailable.") }
+        }
+        guard !Task.isCancelled else { return .init(.invalid, message: "Cancelled.") }
+        let write = await send("set", arguments: fields, before: deadline)
+        guard epoch == generation, instance == host else { return .init(.unknown, message: "Mic Light closed.") }
+        let read = await send("status", before: deadline)
+        guard write.state == .confirmed else { return write }
+        guard read.state == .confirmed, let report,
+              (try? LumaBeatReport.read(JSONEncoder().encode(report), request: fields)) != nil else {
+            return .init(.unknown, message: read.message ?? "The settings changed. Check Mic Light.")
+        }
+        return read
+    }
+
+    func recheck() async {
+        errors = [:]
+        await send("status")
+    }
     func disconnected() {
+        generation &+= 1
+        errors = [:]
         report = nil
         lastHint = nil
         detail = "Open the Mic Light app to use music lighting."
+        didChange?()
     }
     @discardableResult func send(_ operation: String, arguments: [String:Any] = [:],
                                     before: Double = Date().timeIntervalSince1970+5) async -> HControlOutcome {
@@ -137,22 +261,43 @@ struct LumaBeatReport: Codable, Equatable {
             }
         }
         busy = true
-        defer { busy = false }
+        let epoch = generation
+        defer {
+            busy = false
+            let readers = waiting
+            waiting.removeAll()
+            readers.forEach { $0.resume() }
+            didChange?()
+        }
         do {
             var request = arguments
             request["op"] = operation
             let bytes = try JSONSerialization.data(withJSONObject: request)
-            let result = try LumaBeatReport.read(await exchange(bytes,before),request: request)
+            let reply = try await exchange(bytes,before)
+            guard epoch == generation else { return .init(.unavailable, message: detail) }
+            if case .refused(let reason) = Self.refusal(reply) { throw Failure.refused(reason) }
+            let result = try LumaBeatReport.read(reply,request: request)
             if !result.replies { lastHint = nil }
-            report = result
-            detail = result.status
+            if report != result { report = result }
+            if detail != result.status { detail = result.status }
             submitHint()
             var values = try JSONSerialization.jsonObject(with: JSONEncoder().encode(result)) as? [String:Any] ?? [:]
             if operation != "rooms" { values.removeValue(forKey: "rooms") }
             return .init(.confirmed, values)
         } catch Failure.unavailable {
-            disconnected()
+            if instance == nil { disconnected() }
+            else {
+                report = nil
+                detail = "Can’t connect to Mic Light. Check the app in Applications."
+            }
             return .init(.unavailable, ["available":false], message: detail)
+        } catch Failure.refused(let reason) {
+            detail = reason
+            return .init(.unknown, message: reason)
+        } catch Failure.timeout {
+            report = nil
+            detail = "Mic Light took too long to respond. Check its settings."
+            return .init(.unknown, message: detail)
         } catch Failure.expired {
             return .init(.invalid, message: "The request expired before it was sent.")
         } catch {

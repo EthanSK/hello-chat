@@ -129,6 +129,122 @@ import XCTest
         await model.notificationReplies.shutdown()
     }
 
+    private final class Lights {
+        var state: [String:Any] = ["ok":true, "version":1, "room":"all", "status":"Waiting for audio", "mic":false,
+            "music":false, "replies":false, "active":false, "callActive":false, "musicActive":false, "source":"idle",
+            "speaking":false, "leadMs":120, "available":true]
+        var requests = [[String:Any]]()
+        var writes: [[String:Any]] { requests.filter { $0["op"] as? String == "set" } }
+        var error: LumaBeatBridge.Failure?
+        var override = false
+        func reply(_ bytes: Data, _ deadline: Double) async throws -> Data {
+            let request = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String:Any])
+            requests.append(request)
+            await Task.yield()
+            if request["op"] as? String == "set" {
+                if let error { throw error }
+                for (key, value) in request where key != "op" { state[key] = value }
+                state["active"] = ["mic","music","replies"].contains { state[$0] as? Bool == true }
+            } else if override { state["mic"] = false }
+            var response = state
+            if request["op"] as? String != "rooms" { response.removeValue(forKey: "rooms") }
+            return try JSONSerialization.data(withJSONObject: response)
+        }
+    }
+
+    func testSharedLightSwitchesInEitherOrderShowProgressThenFollowTheApp() async throws {
+        for order in [["music","mic"], ["mic","music"]] {
+            let app = Lights(), light = MicLight()
+            let bridge = LumaBeatBridge(exchange: app.reply)
+            light.bind(bridge)
+            await bridge.send("status")
+            let first = try XCTUnwrap(bridge.change(order[0], to:true))
+            let second = try XCTUnwrap(bridge.change(order[1], to:true))
+            XCTAssertTrue(bridge.loading("mic") && bridge.loading("music"))
+            XCTAssertEqual(bridge.explanation("music"),"Turning on…")
+            XCTAssertNil(bridge.change("music", to:true))
+            await first.value
+            await second.value
+            XCTAssertTrue(light.enabled && light.shared)
+            XCTAssertNil(light.active)
+            XCTAssertEqual(bridge.report?.music,true)
+            XCTAssertTrue(bridge.pending.isEmpty && bridge.errors.isEmpty)
+            XCTAssertEqual(app.writes.map { $0.keys.filter { $0 != "op" }.first! }, order)
+            XCTAssertEqual(app.requests.compactMap { $0["op"] as? String }, ["status","set","status","set","status"])
+            XCTAssertTrue(app.writes.allSatisfy { $0.count == 2 })
+            app.state["musicStatus"] = "waiting"
+            app.state["voiceSource"] = "mic"
+            await bridge.send("status")
+            XCTAssertEqual(bridge.explanation("music"),"Waiting for audio")
+            XCTAssertEqual(bridge.explanation("mic"),"Following your mic")
+            app.state["musicStatus"] = "held"
+            app.state["held"] = true
+            await bridge.send("status")
+            XCTAssertTrue(bridge.explanation("music").contains("paused"))
+            let stopped = await light.apply(.off, requireMic:true)
+            XCTAssertTrue(stopped)
+            XCTAssertEqual(bridge.report?.music,true)
+            XCTAssertFalse(light.enabled)
+            XCTAssertEqual(app.writes.last?["mic"] as? Bool,false)
+            XCTAssertEqual(app.writes.last?.count,2)
+        }
+    }
+
+    func testSharedLightRoomAndExternalStopNeverReactivateOrTakeOver() async throws {
+        let app = Lights(), light = MicLight()
+        let bridge = LumaBeatBridge(exchange: app.reply)
+        let good = room("Study"), denied = room("Hall", protected:true)
+        app.state["rooms"] = try HControlField.json([good,denied])
+        app.state["mic"] = true
+        app.state["active"] = true
+        light.bind(bridge)
+        await light.checkCompanion()
+        XCTAssertTrue(light.actions.contains { $0.target == .room(good.id) })
+        XCTAssertFalse(light.actions.contains { $0.target == .room(denied.id) })
+        let rejected = await light.apply(.room(denied.id), requireMic:true)
+        XCTAssertFalse(rejected)
+        XCTAssertTrue(app.writes.isEmpty)
+        let changed = await light.apply(.room(good.id), requireMic:true)
+        XCTAssertTrue(changed)
+        XCTAssertEqual(light.selected,.room(good.id))
+        XCTAssertEqual(app.writes.count,1)
+        XCTAssertEqual(app.writes.first?.count,2)
+        XCTAssertNil(app.writes.first?["mic"])
+        app.override = true
+        let stale = await light.apply(.all, requireMic:true)
+        XCTAssertFalse(stale)
+        XCTAssertEqual(app.writes.count,1)
+        XCTAssertTrue(light.actions.isEmpty)
+        await bridge.change("mic",to:true)?.value
+        XCTAssertNotNil(bridge.errors["mic"])
+        XCTAssertFalse(light.enabled)
+        XCTAssertNil(light.active)
+        XCTAssertEqual(app.writes.count,2)
+    }
+
+    func testLightTimeoutAndForeignWriterDoNotStartLocalMeterOrReplay() async throws {
+        let app = Lights(), light = MicLight()
+        let bridge = LumaBeatBridge(exchange: app.reply)
+        light.bind(bridge)
+        app.error = .timeout
+        await bridge.change("music",to:true)?.value
+        XCTAssertTrue(bridge.explanation("music").contains("too long"))
+        XCTAssertEqual(app.writes.count,1)
+        XCTAssertFalse(bridge.loading("music"))
+        XCTAssertFalse(light.enabled)
+        app.state["available"] = false
+        app.state["status"] = "Another controller has the lights"
+        await bridge.recheck()
+        XCTAssertFalse(bridge.canEnable)
+        XCTAssertEqual(bridge.explanation("music"),"Another controller has the lights")
+        XCTAssertTrue(light.shared)
+        XCTAssertNil(light.active)
+        XCTAssertEqual(app.writes.count,1)
+        app.state["musicStatus"] = "bogus"
+        let bad = await bridge.send("status")
+        XCTAssertEqual(bad.state,.unknown)
+    }
+
     func testLumaBeatAbsentAndRefusedCommandsNeverActivateLights() async throws {
         XCTAssertEqual(LumaBeatBridge.location.path, "/Applications/Mic Light.app")
         XCTAssertEqual(LumaBeatBridge.identifier, "com.ethansk.LumaBeat")
@@ -209,6 +325,55 @@ import XCTest
         XCTAssertEqual(rooms.state,.confirmed)
         client.disconnected()
         XCTAssertFalse(client.canEnable)
+    }
+
+    func testSharedLightsRenderProgressAndWaitingOnSmallHome() async throws {
+        let model = try fixture()
+        let light = model.micLight, app = Lights()
+        var resume: CheckedContinuation<Void,Never>?
+        let bridge = LumaBeatBridge { data, deadline in
+            if let obj = try JSONSerialization.jsonObject(with: data) as? [String:Any], obj["op"] as? String == "set" {
+                await withCheckedContinuation { resume = $0 }
+            }
+            return try await app.reply(data,deadline)
+        }
+        light.bind(bridge)
+        app.state["mic"] = true
+        app.state["active"] = true
+        app.state["voiceSource"] = "mic"
+        app.state["musicStatus"] = "waiting"
+        await bridge.send("status")
+        let pending = try XCTUnwrap(bridge.change("music",to:true))
+        defer { resume?.resume() }
+        for stage in ["loading","waiting"] {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 365, height: 250), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            let view = NSHostingView(rootView: Form {
+                Section("Extensions", symbol: "puzzlepiece.extension") {
+                    MicLightRow(light: light, model: model, bridge: bridge)
+                    MusicLightingRow(bridge: bridge, light: light)
+                }
+            }.hchatForm().environment(\.colorScheme, stage == "loading" ? .light : .dark))
+            window.contentView = view
+            for _ in 0..<5 { view.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(16)) }
+            XCTAssertFalse(window.isVisible)
+            XCTAssertEqual(bridge.explanation("music"),stage == "loading" ? "Turning on…" : "Waiting for audio")
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            if let dir = ProcessInfo.processInfo.environment["HCHAT_COMMAND_SETTINGS_CAPTURE_DIR"] {
+                let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("both-lights-"+stage+".png"))
+            }
+            if stage == "loading" {
+                let continuation = try XCTUnwrap(resume)
+                resume = nil
+                continuation.resume()
+                await pending.value
+            }
+        }
+        XCTAssertEqual(app.writes.count,1)
+        await model.notificationReplies.shutdown()
     }
 
     func testLightAndDarkRoomSettingsFitSmallHome() async throws {

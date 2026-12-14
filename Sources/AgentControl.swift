@@ -105,8 +105,12 @@ import Foundation
         ]) { [model] request in
             await model.lumaBeat.send("set", arguments: request.arguments, before: request.expires)
         }
-        add("micLight.status") { [model] _ in
-            .init(.confirmed, model.micLight.summary)
+        add("micLight.status") { [model] request in
+            if model.micLight.shared {
+                let read = await model.lumaBeat.send("status", before: request.expires)
+                guard read.state == .confirmed else { return read }
+            }
+            return .init(.confirmed, model.micLight.summary)
         }
         add("micLight.rooms") { [model] _ in
             let light = model.micLight
@@ -127,7 +131,7 @@ import Foundation
                 target = .room(room)
             }
             guard !light.busy else { return .init(.conflict, message: "Mic Light is still changing.") }
-            if target == .off && !light.enabled { return .init(.confirmed, light.summary) }
+            if target == .off && !light.shared && !light.enabled { return .init(.confirmed, light.summary) }
             guard light.installed else { return .init(.unavailable, light.summary, message: light.status) }
             let ok = await light.apply(target, before: request.expires)
             return .init(ok ? .confirmed : .unknown, light.summary, message: light.status)

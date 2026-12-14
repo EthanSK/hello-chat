@@ -60,15 +60,15 @@ struct HomeExtensions: View {
             DisclosureGroup(isExpanded: $expanded) {
                 if expanded {
                     MicLightRow(light: model.micLight, model: model)
-                    MusicLightingRow(bridge: model.lumaBeat)
+                    MusicLightingRow(bridge: model.lumaBeat, light: model.micLight)
                     IntegrationRows(model: model)
                     ReplyExtensionRow(settings: model.notificationReplies.settings, open: settings)
                 }
             } label: {
                 HChatSectionTitle(title: "Extensions", symbol: "puzzlepiece.extension")
+                    .help("Show commands and features that use other apps or devices.")
+                    .accessibilityIdentifier("homeExtensions")
             }
-            .help("Show commands and features that use other apps or devices.")
-            .accessibilityIdentifier("homeExtensions")
         }
     }
 }
@@ -149,17 +149,33 @@ struct MicLightRow: View {
     @State var expanded = false
     @State private var address = ""
     @State private var showSetup = false
+    @ObservedObject private var bridge: LumaBeatBridge
+    private var loadingRoom: Bool { light.busy || (light.shared && (!bridge.canEnable || !bridge.pending.isEmpty || bridge.report?.updating == true)) }
+    init(light: MicLight, model: GateModel, expanded: Bool = false, bridge: LumaBeatBridge? = nil) {
+        self.light = light
+        self.model = model
+        self.bridge = bridge ?? model.lumaBeat
+        _expanded = State(initialValue: expanded)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                ExtensionLabel(symbol: "lightbulb", title: "Mic Light", detail: "Philips Hue · " + light.status)
-                Toggle("Mic Light", isOn: Binding(get: { light.enabled }, set: { on in
+                let loading = light.busy || (light.shared && bridge.loading("mic"))
+                let detail = light.shared && (bridge.loading("mic") || bridge.errors["mic"] != nil)
+                    ? bridge.explanation("mic") : light.status
+                ExtensionLabel(symbol: "lightbulb", title: "Mic Light", detail: "Philips Hue · " + detail)
+                if loading { ProgressView().controlSize(.small).accessibilityLabel("Updating Mic Light") }
+                Toggle("Mic Light", isOn: Binding(get: {
+                    light.shared ? (bridge.pending["mic"] ?? (bridge.report?.mic == true)) : light.enabled
+                }, set: { on in
+                    if light.shared { bridge.change("mic", to: on); return }
                     if on && (!light.installed || light.rooms.isEmpty) { expanded = true }
                     Task {
                         if on { await light.turnOn() } else { await light.apply(.off) }
                     }
-                })).toggleStyle(.switch).labelsHidden().disabled(light.busy)
+                })).toggleStyle(.switch).labelsHidden()
+                    .disabled(loading || (light.shared && !bridge.canEnable && bridge.report?.mic != true))
                     .accessibilityIdentifier("micLightEnabled")
                     .help("Use your mic level to change the brightness of Hue lights. Turn off to restore them.")
                 CommandSettingsButton(title: "Mic Light") {
@@ -170,7 +186,8 @@ struct MicLightRow: View {
             if expanded {
                 Text("One light in each selected room follows your mic level. Mic Light picks a contrasting colour and stays on after a call. Changing the lights yourself takes priority.")
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Only the sound level goes to the local Hue controller. It gets no recordings or words.")
+                Text(light.shared ? "Choose a room in either app. Mic Light controls the lamps for both speech and music." :
+                     "Only the sound level goes to the local Hue controller. It gets no recordings or words.")
                     .font(.caption).foregroundStyle(.secondary)
                 if !light.installed {
                     Text("Install Node.js 22 or later on this Mac, then refresh to connect your Hue Bridge.")
@@ -184,7 +201,7 @@ struct MicLightRow: View {
                             Text(room.name + (room.protected ? " · protected" : room.available ? "" : " · unavailable"))
                                 .tag(MicLightAction.Target.room(room.id)).disabled(!room.selectable)
                         }
-                    }.disabled(light.busy).help("Choose a Hue room or use one light in each eligible room.")
+                    }.disabled(loadingRoom).help("Choose a Hue room or use one light in each eligible room.")
                         .accessibilityIdentifier("micLightRoom")
                     if let example = light.rooms.first(where: { $0.selectable && .room($0.id) == light.selected })
                         ?? light.rooms.first(where: \.selectable) {
@@ -213,7 +230,6 @@ struct MicLightRow: View {
                     Button("Refresh rooms") { Task { await light.refresh() } }
                         .help("Check the local Hue controller and refresh the list of rooms.")
                         .disabled(light.busy)
-                    if light.busy { ProgressView().controlSize(.small).accessibilityLabel("Checking Mic Light") }
                 }
             }
         }.padding(.vertical, 6)
@@ -221,21 +237,26 @@ struct MicLightRow: View {
 }
 
 // Music and reply lighting remain settings of the separate LumaBeat app.
-private struct MusicLightingRow: View {
+struct MusicLightingRow: View {
     @ObservedObject var bridge: LumaBeatBridge
+    @ObservedObject var light: MicLight
     @State private var open = false
     private func setting(_ key: String, value: Bool) -> Binding<Bool> {
-        Binding(get: { value }, set: { wanted in
-            Task { await bridge.send("set", arguments: [key:wanted]) }
+        Binding(get: { bridge.pending[key] ?? value }, set: { wanted in
+            bridge.change(key, to: wanted)
         })
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                ExtensionLabel(symbol: "music.note.house", title: "Music lights", detail: "Mic Light app · " + bridge.detail)
+                let summary = light.active != nil && bridge.instance != nil
+                    ? "Turn off H Chat’s mic effect first. Then you can use both switches together."
+                    : bridge.explanation("music")
+                ExtensionLabel(symbol: "music.note.house", title: "Music lights", detail: "Mic Light app · " + summary)
+                if bridge.loading("music") { ProgressView().controlSize(.small).accessibilityLabel("Updating music lights") }
                 Toggle("Music lights", isOn: setting("music", value: bridge.report?.music == true))
                     .toggleStyle(.switch).labelsHidden()
-                    .disabled(bridge.busy || (!bridge.canEnable && bridge.report?.music != true))
+                    .disabled(light.active != nil || bridge.loading("music") || (!bridge.canEnable && bridge.report?.music != true))
                     .help("Follow music from the apps you select in Mic Light. H Chat doesn’t play or record the music.")
                     .accessibilityIdentifier("musicLights")
                 CommandSettingsButton(title: "Music lights") {
@@ -244,11 +265,14 @@ private struct MusicLightingRow: View {
                 }
             }
             if open {
-                Text("Connect your Hue Bridge and choose music apps in Mic Light. Only one app can control the lights at a time.")
+                Text("Choose music apps in Mic Light. Turn on both switches to use separate lights for music and your mic.")
                     .fixedSize(horizontal: false, vertical: true)
                 Toggle("Use a different colour for Voice replies", isOn: setting("replies", value: bridge.report?.replies == true))
-                    .disabled(bridge.busy || (!bridge.canEnable && bridge.report?.replies != true))
+                    .disabled(light.active != nil || bridge.loading("replies") || (!bridge.canEnable && bridge.report?.replies != true))
                     .help("The Mic Light app checks for Codex audio during a confirmed Voice call.")
+                if bridge.loading("replies") || bridge.errors["replies"] != nil {
+                    Text(bridge.explanation("replies")).font(.caption)
+                }
                 if let report = bridge.report {
                     if report.musicActive, let name = report.musicAppName {
                         Text("Playing in \(name)").lineLimit(2)
@@ -258,23 +282,19 @@ private struct MusicLightingRow: View {
                             .font(.callout).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Button("Check connection") { Task { await bridge.send("status") } }
+                Button("Check connection") { Task { await bridge.recheck() } }
                     .disabled(bridge.busy)
                     .help("Check whether the Mic Light app is open and ready to control the lights.")
             }
         }
         .padding(.vertical, 5)
         .task {
-            if Bundle.main.bundleIdentifier == "com.ethansk.HeyChat" { await bridge.send("status") }
-        }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { note in
-            if (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == LumaBeatBridge.identifier {
-                bridge.disconnected()
-            }
-        }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { note in
-            if (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == LumaBeatBridge.identifier {
-                Task { await bridge.send("status") }
+            guard Bundle.main.bundleIdentifier == "com.ethansk.HeyChat" else { return }
+            while !Task.isCancelled {
+                if NSApp.windows.contains(where: { $0.occlusionState.contains(.visible) && $0.title.hasPrefix("Hello Chat") }) {
+                    await light.checkCompanion()
+                }
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
             }
         }
     }
