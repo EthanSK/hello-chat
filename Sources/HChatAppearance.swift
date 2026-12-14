@@ -199,6 +199,21 @@ struct VoiceMargin: View {
     static let breadth: CGFloat = 24
     @Environment(\.colorScheme) private var scheme
 
+    // Ethan's “scroll parallax” follows the page, never the live transcript.
+    // Only the two margins read this value. Keep the form, meter and floating
+    // squares out of the scroll update, with no timer or catch-up. — GPT-6.3 Astra
+    @Observable final class Scroll {
+        var phase: CGFloat = 0
+
+        static func phase(for geometry: ScrollGeometry, enabled: Bool) -> CGFloat {
+            guard enabled else { return 0 }
+            let insets = geometry.contentInsets
+            let end = geometry.contentSize.height + insets.top + insets.bottom - geometry.containerSize.height
+            let distance = max(0, min(geometry.contentOffset.y + insets.top, end))
+            return (distance * 0.35).truncatingRemainder(dividingBy: VoiceMargin.period)
+        }
+    }
+
     var body: some View {
         Canvas { context, size in
             let pieces = trailing ? Self.right : Self.left
@@ -344,12 +359,27 @@ struct HallDepth: NSViewRepresentable {
     }
 }
 
+// Translate the two strips together, with one extra repeat below the window.
+// Scrolling can then move the artwork without repainting its gradients. — GPT-6.3 Astra
+private struct MarginTravel: ViewModifier {
+    let scroll: VoiceMargin.Scroll
+    let height: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .frame(height: height + VoiceMargin.period)
+            .offset(y: -scroll.phase)
+            .frame(height: height, alignment: .top)
+    }
+}
+
 private struct HallWalls: View {
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.appearsActive) private var active
     @Environment(\.hchatMotion) private var motion
     @State private var offset = CGSize.zero
     let pointer: PassthroughSubject<CGPoint?, Never>
+    let scroll: VoiceMargin.Scroll
     var squares: Bool
 
     var body: some View {
@@ -372,6 +402,7 @@ private struct HallWalls: View {
                             .frame(width: VoiceMargin.breadth)
                     }
                 }
+                .modifier(MarginTravel(scroll: scroll, height: proxy.size.height))
             }
             .onReceive(pointer) { point in
                 guard !still && active && motion != nil else { return }
@@ -451,14 +482,29 @@ private struct HChatSurface: ViewModifier {
     enum Kind { case canvas, sheet, panel }
     let kind: Kind
     @State private var pointer = PassthroughSubject<CGPoint?, Never>()
+    @State private var scroll = VoiceMargin.Scroll()
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.hchatMotion) private var motion
     @Environment(\.colorSchemeContrast) var contrast
     @Environment(\.accessibilityReduceTransparency) var solid
+
+    @ViewBuilder private func page(_ content: Content) -> some View {
+        if kind == .canvas {
+            let enabled = !still && contrast != .increased
+            content.onScrollGeometryChange(for: CGFloat.self) { geometry in
+                VoiceMargin.Scroll.phase(for: geometry, enabled: enabled)
+            } action: { _, phase in
+                scroll.phase = phase
+            }
+        } else {
+            content
+        }
+    }
+
     func body(content: Content) -> some View {
         let accent = HChatInk.accent(scheme, contrast)
         let strong = contrast == .increased
-        content
+        page(content)
             .tint(accent)
             .onContinuousHover { phase in
                 guard motion != nil, kind == .canvas, !still, !strong else { return }
@@ -476,7 +522,7 @@ private struct HChatSurface: ViewModifier {
                     }
                     if !strong {
                         if kind == .canvas {
-                            HallWalls(pointer: pointer, squares: !solid)
+                            HallWalls(pointer: pointer, scroll: scroll, squares: !solid)
                         } else {
                             HChatPillar().fill(LinearGradient(
                                 gradient: VoiceMargin.gradient(dark: scheme == .dark, frame: HChatFrame()),

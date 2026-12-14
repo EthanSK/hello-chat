@@ -105,6 +105,82 @@ import XCTest
         XCTAssertTrue((4...8).contains(breadth(at: 0.9)))
     }
 
+    func testScrollParallaxClampsBounceAndWrapsWithoutAccumulatingTravel() {
+        func phase(_ y: CGFloat, height: CGFloat = 3600, enabled: Bool = true) -> CGFloat {
+            VoiceMargin.Scroll.phase(for: ScrollGeometry(contentOffset: CGPoint(x: 0, y: y),
+                contentSize: CGSize(width: 480, height: height),
+                contentInsets: EdgeInsets(top: 12, leading: 0, bottom: 8, trailing: 0),
+                containerSize: CGSize(width: 480, height: 620)), enabled: enabled)
+        }
+        XCTAssertEqual(phase(-42), 0)
+        XCTAssertEqual(phase(-12), 0)
+        XCTAssertEqual(phase(188), 70, accuracy: 0.01)
+        XCTAssertEqual(phase(188, enabled: false), 0)
+        XCTAssertEqual(phase(188, height: 300), 0)
+        XCTAssertEqual(phase(3100), 1050 - VoiceMargin.period, accuracy: 0.01)
+        XCTAssertEqual(phase(2988), phase(3100))
+    }
+
+    // Measure the actual blue tips, not just a scroll callback. A grouped form
+    // can contain a second scroll view for the transcript. — GPT-6.3 Astra
+    func testOnlyOuterFormScrollMovesBothPaintedMargins() async throws {
+        _ = NSApplication.shared
+        let workspace = NSWorkspace.shared
+        try XCTSkipIf(workspace.accessibilityDisplayShouldIncreaseContrast ||
+                      workspace.accessibilityDisplayShouldReduceMotion, "Decorative motion is disabled")
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 480, height: 620),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: Form {
+            ScrollView { Color.clear.frame(height: 450) }.frame(height: 100)
+            ForEach(0..<18) { _ in Color.clear.frame(height: 192) }
+        }.hchatForm().environment(\.colorScheme, .light))
+        window.contentView = view
+        func settle() async throws {
+            for _ in 0..<6 {
+                view.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(12))
+            }
+        }
+        func boxes(_ node: NSView) -> [NSScrollView] {
+            [node as? NSScrollView].compactMap { $0 } + node.subviews.flatMap(boxes)
+        }
+        func tips() throws -> [Int] {
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            return try [(3, 360), (476, 530)].map { x, end in
+                try XCTUnwrap((0..<end).last { y in
+                    guard let color = bitmap.colorAt(x: bitmap.pixelsWide * x / 480,
+                        y: bitmap.pixelsHigh * y / 620)?.usingColorSpace(.sRGB) else { return false }
+                    return color.blueComponent - color.redComponent > 0.32
+                })
+            }
+        }
+        func move(_ box: NSScrollView, to y: CGFloat) async throws {
+            box.contentView.scroll(to: CGPoint(x: 0, y: y))
+            box.reflectScrolledClipView(box.contentView)
+            try await settle()
+            XCTAssertEqual(box.documentVisibleRect.minY, y, accuracy: 1)
+        }
+        try await settle()
+        let scrolls = boxes(view)
+        let outer = try XCTUnwrap(scrolls.first { $0.bounds.height > 550 })
+        let inner = try XCTUnwrap(scrolls.first { $0.bounds.height < 150 })
+        let start = try tips()
+        try await move(inner, to: 100)
+        XCTAssertEqual(try tips(), start)
+        let nextRepeat = (VoiceMargin.period / 0.35).rounded()
+        for distance: CGFloat in [200, nextRepeat + 200, 0] {
+            try await move(outer, to: distance)
+            let after = try tips()
+            for (a, b) in zip(start, after) {
+                XCTAssertEqual(a - b, distance == 0 ? 0 : 70, accuracy: 2)
+            }
+        }
+        XCTAssertFalse(window.isVisible)
+    }
+
     func testBackgroundMotionHasOneCompositorAnimationPerSquare() throws {
         _ = NSApplication.shared
         let host = HallDepth.Host(frame: CGRect(x: 0, y: 0, width: 480, height: 640))

@@ -1,5 +1,9 @@
 # Hello Chat engineering notes
 
+## 14 December 2026 — Keep page motion separate from transcript scrolling
+
+On macOS the grouped Form reports its own displacement through onScrollGeometryChange. Add the top inset and clamp to the scrollable range so a bounce does not move the margins past the page. Move both strips together with one extra repeat below the viewport. A native check scrolls an inner view, the page, a full repeat farther and back, measuring the two painted edges after each step. This catches a wrong scroll owner or a blank repeat even if the arithmetic alone passes. Verified by GPT-6.3 Astra.
+
 ## 14 December 2026 — Test motion with the window active
 
 Home deliberately stops the decorative motion when its window is hidden. A scroll test in a hidden window missed continuous layout from the floating squares. For a controlled comparison, render the real header and background with the motion source disconnected, connected, then connected with `appearsActive` set. Compare process CPU over the entire interval, including time between meter updates. The time taken by a single meter update can look fine while the animation consumes substantial CPU between updates. Moving drift and opacity to Core Animation removed that recurring layout work in the isolated test. A hidden fixture cannot measure a user's displayed frame rate. Verified by GPT-6.3 Astra.
