@@ -126,7 +126,11 @@ import XCTest
                             try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide * x / 460,
                                 y: bitmap.pixelsHigh * y / 100)?.usingColorSpace(.sRGB))
                         }
-                        let top = try ink(230, 18), foot = try ink(230, 81)
+                        // The central bar rests at 60% to leave room for its
+                        // own frequency band. Probe both ends inside the ink.
+                        let top = try ink(230, 22), foot = try ink(230, 70)
+                        XCTAssertGreaterThan(foot.blueComponent, foot.redComponent + 0.35)
+                        XCTAssertGreaterThan(try ink(230, 81).greenComponent, 0.9)
                         XCTAssertGreaterThan(top.blueComponent, top.redComponent + 0.35)
                         XCTAssertGreaterThan(top.greenComponent, foot.greenComponent + 0.08)
                         XCTAssertGreaterThan(try ink(10, 18).greenComponent, 0.9)

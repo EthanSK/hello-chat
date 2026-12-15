@@ -352,7 +352,26 @@ import XCTest
         model.soundEffects = false
         model.commandFixtureRunningModel(.nemotron560)
         let bridge = LumaBeatBridge { _,_ in XCTFail("No live light operation"); throw LumaBeatBridge.Failure.unavailable }
+        let before = model.commandInventory(settingsRevision: "fixture")
+        XCTAssertFalse(before.rows.contains { $0.id == MicLightAction.key })
         model.fixtureLightSwitches(bridge)
+        let after = model.commandInventory(settingsRevision: "fixture")
+        let row = try XCTUnwrap(after.rows.first { $0.id == MicLightAction.key })
+        XCTAssertEqual(row.phrases.map(\.text), MicLightAction.switches.map(\.words))
+        XCTAssertEqual(row.phrases.count, 24)
+        XCTAssertEqual(row.sentenceTimingEnabled, true)
+        let voice = try after.result(profile: .local, view: .voice, cursor: nil)
+        let old = try before.result(profile: .local, view: .voice, cursor: nil)
+        XCTAssertNotEqual(old["commandRevision"] as? String, voice["commandRevision"] as? String)
+        var cursor: String?
+        var lines = [String]()
+        repeat {
+            let page = try after.result(profile: .local, view: .voice, cursor: cursor)
+            lines += try XCTUnwrap(page["text"] as? String).components(separatedBy: "\n")
+            cursor = page["nextCursor"] as? String
+        } while cursor != nil
+        let spoken = try XCTUnwrap(lines.first { $0.contains("\"owner\":\"micLight\"") })
+        for phrase in row.phrases { XCTAssertTrue(spoken.contains(phrase.text)) }
         for speech in MicLightAction.switches.map(\.words) + ["mod mic", "mic light", "mod mic spotify",
             "mic light speaker off later", "mic off", "spotify on", "mod mic voice record"] {
             runs.removeAll()
@@ -385,6 +404,16 @@ import XCTest
         model.fixtureMicLight(["Bathroom", "Living room"].map {
             .init(id: UUID(), name: $0, protected: false, available: true)
         })
+        let inventory = model.commandInventory(settingsRevision: "fixture")
+        let privateRow = try XCTUnwrap(inventory.rows.first { $0.id == MicLightAction.key })
+        XCTAssertTrue(privateRow.phrases.contains { $0.text == "Set mic light Living room" })
+        XCTAssertFalse(privateRow.phrases.contains { $0.text == "Mod Mic Spotify on" })
+        var cursor: String?
+        repeat {
+            let page = try inventory.result(profile: .shareable, view: .json, cursor: cursor)
+            XCTAssertFalse(String(decoding: try JSONSerialization.data(withJSONObject: page), as: UTF8.self).contains("Living room"))
+            cursor = page["nextCursor"] as? String
+        } while cursor != nil
         for (speech, expected) in [("set mic light bathroom", 1), ("set mic light living room", 1),
             ("set mic light all rooms", 1), ("stop mic light", 1), ("set mic light", 0),
             ("set mic light unknown", 0), ("set mic light bathroom please", 0)] {
@@ -1046,6 +1075,44 @@ import XCTest
     // OI-187 call binding still needs a measured host clock even under literal matching.
     // Supplied SDK spans without capturedAt/inputAudioTime lack that anchor. Actual native SDK
     // points are positive coverage in the separately guarded Chat-owner fixture. — GPT-6.1 Sol
+    func testVoiceAudioAfterCapturePauseKeepsOriginalWordTime() async throws {
+        // Dec 15. The ADC clock advanced less than uptime while listening.
+        // An old revision must stay old. Speech captured afterwards is fresh.
+        for (phrase, action) in [("Mute Chat", "muteChatPhrase"), ("Unmute Chat", "unmuteChatPhrase"),
+                                 ("Mute mic", "muteMicrophone"), ("Unmute mic", "unmuteMicrophone")] {
+            for old in [false, true] {
+                let effects = Effects(), model = try model(effects, timing: false)
+                var runs = [String]()
+                XCTAssertTrue(model.recordCommandFixtureDispatch { key, _, _ in runs.append(key) })
+                let boundary = try XCTUnwrap(model.armCommandFixtureIsolation())
+                model.soundEffects = false
+                model.commandFixtureRunningModel(.nemotron560)
+                let now = Diagnostics.now
+                // 2.1 s without new samples, then one second of live input.
+                XCTAssertTrue(model.commandFixtureFrame("ordinary", reset: true, timings: [("ordinary", 0.3, 0.7)],
+                    capturedAt: now - 3.4, inputAudioTime: 1, liveDeadline: now - 3.4 + 2.048, audioTime: 1))
+                for frame in 1...12 {
+                    let host = now - Double(13-frame) * 0.1 - (frame < 3 ? 2.1 : 0)
+                    model.commandFixtureQuiet(seconds: 0.1, capturedAt: host,
+                        inputTime: 1 + Double(frame) * 0.1, deadline: host + 2.048, level: 0.15)
+                }
+                let start: Double = old ? 0.93 : 1.69
+                let words = PhraseMatcher.words(phrase)
+                let spans: [SpeechOccurrenceTimings.Span] = [(words[0], start, start+0.14), (words[1], start+0.15, start+0.29)]
+                for n in 0...1 {
+                    let delay = Double(n) * 0.1
+                    XCTAssertTrue(model.commandFixtureFrame(phrase, timings: spans, capturedAt: now + delay,
+                        inputAudioTime: 2.3 + delay, liveDeadline: now + 2.048 + delay, audioTime: 2.3 + delay))
+                }
+                await model.commandFixtureEndingTask?.value
+                XCTAssertEqual(runs, old ? [] : [action], "\(phrase), old=\(old)")
+                XCTAssertEqual(boundary.expiredAdmissions.count, old ? 1 : 0, "\(phrase), old=\(old)")
+                XCTAssertTrue(effects.voiceCommands.isEmpty)
+                _ = await model.commandFixtureTeardown()
+            }
+        }
+    }
+
     func testCombinedChatRefusesMissingHostClockProvenance() async throws {
         for phrase in ["Mute Chat", "Unmute Chat"] {
             let effects = Effects(), model = try model(effects)

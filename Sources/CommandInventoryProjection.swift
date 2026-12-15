@@ -22,6 +22,20 @@ import Foundation
         }
         rows += inventoryCustom()
         rows += inventoryNotifications()
+        // “Mod Mic Spotify on” uses the extension detector. Publish only its
+        // currently admitted phrases, never a second list of rooms or aliases.
+        if !lightActions.isEmpty {
+            let key = MicLightAction.key
+            let rejection = commandRejectionWords.entry(for: key)
+            var row = CommandInventory.Row(kind: .independent, id: key, title: "Mic Light")
+            row.sentenceTimingKey = key
+            row.sentenceTiming = commandTiming.mode(for: key).rawValue
+            row.sentenceTimingEnabled = commandTiming.usesTiming(key, enabled: commandTimingEnabled)
+            row.rejectionWordsKey = key
+            row.rejectionWords = .init(before: rejection.before, after: rejection.after)
+            row.phrases = lightActions.map { .init(role: "primary", text: $0.words) }
+            rows.append(row)
+        }
         for index in rows.indices {
             guard let key = rows[index].rejectionWordsKey else { continue }
             let rule = commandRejectionWords.entry(for: key).sentence

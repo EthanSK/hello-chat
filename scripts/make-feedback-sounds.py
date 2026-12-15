@@ -170,3 +170,6 @@ write("SetZoom", [glide + 0.5 * tick for glide, tick in zip(set_zoom_glide, set_
 write("AgentFlowRecording", hits(0.3, (0.0, 0.09, 0.18), (440.0, 554.37, 659.25), WOOD, 23, 0.1))
 # Stop Agent Flow answers the rising Start cue with a short falling pair.
 write("AgentFlowStopped", hits(0.27, (0.0, 0.12), (659.25, 440.0), WOOD, 23, 0.1))
+# “Send Agent Flow” has its own short pickup and high final tap. The cue
+# signals the recording request. It cannot imply that the message was sent.
+write("AgentFlowSend", hits(0.31, (0.0, 0.055, 0.19), (587.33, 493.88, 987.77), WOOD, 24, 0.085))

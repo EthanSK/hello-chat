@@ -1,6 +1,7 @@
 // Actual selected-input amplitude for the Command microphone meter. Samples stay
 // in the existing capture path; only level and band summaries reach the UI. — GPT-6.1 Sol
 import Foundation
+import Accelerate
 
 struct InputAudioLevel: Equatable, Sendable {
     let rmsAmplitude: Double
@@ -9,7 +10,7 @@ struct InputAudioLevel: Equatable, Sendable {
     let windowStartedAt: Double
     let peakCapturedAt: Double
     let isValid: Bool
-    var bandPower = SIMD8<Double>.zero
+    var bandPower = VoicePowers.zero
 
     init(rmsAmplitude: Double, peakAmplitude: Double, capturedAt: Double,
          peakCapturedAt: Double? = nil, isValid: Bool = true, windowStartedAt: Double? = nil) {
@@ -64,25 +65,9 @@ enum MicrophoneMeterScale {
 // Accumulate every selected-channel sample between bounded meter
 // publications, so a short full-scale peak between callbacks is retained. — GPT-6.1 Sol
 struct InputAudioLevelAccumulator {
-    // Ethan’s wave runs from bass to treble. One vector of band-pass
-    // filters shares the existing meter pass. Keep only the delay values
-    // between windows, never samples. — GPT-6.3 Astra
-    private var gain = SIMD8<Double>.zero
-    private var feedback = SIMD8<Double>.zero
-    private var decay = SIMD8<Double>.zero
-    private var first = SIMD8<Double>.zero
-    private var second = SIMD8<Double>.zero
-    private var bands = SIMD8<Double>.zero
+    private let spectrum: MeterSpectrum?
     init(sampleRate: Double = 0) {
-        guard sampleRate.isFinite, sampleRate >= 8_000 else { return }
-        for (i, centre) in [100.0, 180, 320, 560, 980, 1800, 3300, 6100].enumerated() {
-            guard centre < sampleRate / 2 else { continue }
-            let omega = 2 * Double.pi * centre / sampleRate
-            let alpha = sin(omega) / 6
-            gain[i] = alpha / (1 + alpha)
-            feedback[i] = 2 * cos(omega) / (1 + alpha)
-            decay[i] = (alpha - 1) / (1 + alpha)
-        }
+        spectrum = MeterSpectrum(sampleRate: sampleRate)
     }
     private var energy = 0.0
     private var count = 0
@@ -95,13 +80,7 @@ struct InputAudioLevelAccumulator {
         count += 1
         guard sample.isFinite else { valid = false; return }
         let amplitude = Double(sample)
-        if gain[0] > 0 {
-            let input = gain * amplitude
-            let signal = input + first
-            first = feedback * signal + second
-            second = decay * signal - input
-            bands += signal * signal
-        }
+        spectrum?.add(sample)
         energy += amplitude * amplitude
         if abs(amplitude) >= peak { peak = abs(amplitude); peakAt = capturedAt }
     }
@@ -114,10 +93,85 @@ struct InputAudioLevelAccumulator {
         var level = InputAudioLevel(rmsAmplitude: count > 0 ? sqrt(energy / Double(count)) : 0,
             peakAmplitude: peak, capturedAt: capturedAt, peakCapturedAt: count > 0 ? peakAt : capturedAt,
             isValid: valid, windowStartedAt: count > 0 ? windowStart : capturedAt)
-        if level.isValid && count > 0 { level.bandPower = bands / Double(count) }
-        else { first = .zero; second = .zero }
-        // Retain the filters across windows, never the energy or peak.
-        count = 0; energy = 0; peak = 0; peakAt = 0; valid = true; bands = .zero
+        level.bandPower = spectrum?.take(valid: level.isValid) ?? .zero
+        count = 0; energy = 0; peak = 0; peakAt = 0; valid = true
         return level
+    }
+}
+
+// A 50 ms snapshot of Ethan's “frequency spectrum”. Accelerate reuses one FFT
+// plan per capture. No microphone, task, lock or per-frame allocation here.
+// Only 23 scalar powers leave the capture thread. — GPT-6.3 Astra
+typealias VoicePowers = SIMD32<Double>
+
+private final class MeterSpectrum {
+    static let edges = [80.0, 140, 200, 260, 320, 390, 470, 560, 660, 780, 920, 1090,
+                        1290, 1530, 1810, 2140, 2520, 2960, 3470, 4050, 4760, 5560, 6500, 7600]
+    let plan: FFTSetup
+    let exponent: vDSP_Length
+    let n: Int
+    let samples: UnsafeMutablePointer<Float>
+    let window: UnsafeMutablePointer<Float>
+    let real: UnsafeMutablePointer<Float>
+    let imaginary: UnsafeMutablePointer<Float>
+    let ranges: [Range<Int>]
+    private var filled = 0
+
+    init?(sampleRate: Double) {
+        guard sampleRate.isFinite, (8000...384000).contains(sampleRate) else { return nil }
+        let exponent = vDSP_Length(ceil(log2(0.05 * sampleRate)))
+        guard let plan = vDSP_create_fftsetup(exponent, FFTRadix(kFFTRadix2)) else { return nil }
+        self.plan = plan
+        self.exponent = exponent
+        let length = 1 << Int(exponent)
+        n = length
+        let bins = Self.edges.map { min(length / 2, max(1, Int(($0 * Double(length) / sampleRate).rounded()))) }
+        ranges = zip(bins, bins.dropFirst()).map { $0..<$1 }
+        samples = .allocate(capacity: length)
+        window = .allocate(capacity: length)
+        real = .allocate(capacity: length)
+        imaginary = .allocate(capacity: length)
+        samples.initialize(repeating: 0, count: length)
+        window.initialize(repeating: 0, count: length)
+        real.initialize(repeating: 0, count: length)
+        imaginary.initialize(repeating: 0, count: length)
+    }
+
+    deinit {
+        vDSP_destroy_fftsetup(plan)
+        for pointer in [samples, window, real, imaginary] {
+            pointer.deinitialize(count: n)
+            pointer.deallocate()
+        }
+    }
+
+    @inline(__always) func add(_ value: Float) {
+        if filled < n { samples[filled] = value; filled += 1 }
+    }
+
+    func take(valid: Bool) -> VoicePowers {
+        defer {
+            vDSP_vclr(samples, 1, vDSP_Length(filled))
+            filled = 0
+        }
+        var power = VoicePowers.zero
+        guard valid, filled >= 32 else { return power }
+        let count = vDSP_Length(filled)
+        vDSP_hann_window(window, count, Int32(vDSP_HANN_DENORM))
+        vDSP_vmul(samples, 1, window, 1, real, 1, count)
+        if n > filled { vDSP_vclr(real + filled, 1, vDSP_Length(n - filled)) }
+        vDSP_vclr(imaginary, 1, vDSP_Length(n))
+        var z = DSPSplitComplex(realp: real, imagp: imaginary)
+        vDSP_fft_zip(plan, &z, 1, exponent, FFTDirection(FFT_FORWARD))
+        vDSP_zvmags(&z, 1, window, 1, vDSP_Length(n / 2))
+        // One-sided power, including the Hann window's 3/8 mean square.
+        let scale = 16.0 / (3 * Double(n * filled))
+        for i in ranges.indices where !ranges[i].isEmpty {
+            let band = ranges[i]
+            var sum: Float = 0
+            vDSP_sve(window + band.lowerBound, 1, &sum, vDSP_Length(band.count))
+            power[i] = Double(sum) * scale
+        }
+        return power
     }
 }

@@ -36,7 +36,21 @@ import Foundation
                     let host = 10 + (quiet ?? 0) + 0.08 + new.last!.end - new.first!.start
                     _ = view.update(right, timings: new, capturedAt: host, inputTime: new.last!.end)
                     detector.audio(level: 0.2, seconds: 0.1, at: view.commandTime(new.last!.end))
-                    detector.update(view.text, at: host, timings: view.spans)
+                    let sequence = DirectCommandSequence(text: view.text, timings: view.spans,
+                        patterns: [pattern], timing: slot == .sendAgentFlowPhrase ? [slot.rawValue] : [])
+                    detector.update(view.text, at: host, timings: view.spans, commandSequence: sequence,
+                                    occurrenceTimings: view.occurrenceTimings)
+                    if slot == .sendAgentFlowPhrase {
+                        precondition(!detector.poll(at: host, phrase: pattern.text, similar: false,
+                                                    patterns: [pattern], utteranceEnded: true))
+                        detector.audio(level: 0, seconds: 0.7, at: view.commandTime(new.last!.end) + 0.7)
+                        if quiet != nil {
+                            precondition(!detector.poll(at: host + 0.7, phrase: pattern.text, similar: false,
+                                patterns: [pattern], utteranceEnded: true), "Do not join a dictation across a two-second break")
+                            checked += 1
+                            continue
+                        }
+                    }
                     #endif
                     let recognized = detector.poll(at: 14, phrase: pattern.text, similar: false, patterns: [pattern], utteranceEnded: true)
                     checked += 1
@@ -51,6 +65,7 @@ import Foundation
         precondition(missing == 0, "Missing \(missing) of \(checked) configured fixed-prefix witnesses")
         print("Common recognition context preserved all \(checked) split fixed-prefix witnesses.")
         checkNaturalPauses()
+        checkCapturePause()
         checkNativeVerificationProvenance()
         #endif
     }
@@ -72,6 +87,24 @@ import Foundation
         _ = estimated.update("Pause video", timings: left + right, capturedAt: 100, inputTime: 0.5)
         precondition(estimated.nativeWordTimings.count == 2 && estimated.nativeWordTimings.allSatisfy { $0 == nil })
         print("Exact native verification provenance: rollover clocks preserved; tracker estimates stay unavailable.")
+    }
+
+    static func checkCapturePause() {
+        var context = CommandRecognitionContext()
+        let words: [CommandRecognitionContext.Span] = [("mute", 0.6, 0.75), ("chat", 0.8, 0.95),
+                                                       ("unmute", 1.5, 1.65), ("chat", 1.67, 1.85)]
+        for n in 0...10 {
+            let t = Double(n) / 10
+            context.observeCapture(capturedAt: 100 + t + (n < 2 ? 0 : 2.1), inputTime: 1 + t, seconds: 0.1)
+        }
+        for revision in 0...1 {
+            let offset = Double(revision)
+            _ = context.update("mute chat unmute chat", timings: words,
+                capturedAt: 103.1 + offset, inputTime: 2 + offset)
+            precondition(abs(context.hostEnd(of: 0..<2)! - 99.95) < 1e-6, "Pre-pause words can never be refreshed")
+            precondition(abs(context.hostEnd(of: 2..<4)! - 102.95) < 1e-6, "Use the post-pause sample clock exactly once")
+        }
+        print("Measured voice clock preserves old and new word ages through revisions.")
     }
 
     static func checkNaturalPauses() {

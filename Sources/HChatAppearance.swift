@@ -25,18 +25,16 @@ enum HChatInk {
 // A level changes the two drawings, never the transcript or command list. — GPT-6.3 Astra
 @MainActor @Observable final class HChatMotion {
     let flashes = PassthroughSubject<Color, Never>()
-    private(set) var current = SIMD8<Double>.zero
+    private(set) var current = VoicePowers.zero
 
-    func read(_ incoming: SIMD8<Double>?) {
+    func read(_ incoming: VoicePowers?) {
         guard let power = incoming else { rest(); return }
-        // Quiet rooms stay still. Smooth the eight bands independently on the
-        // existing 50 ms cadence. The last step returns to the exact logo.
+        // A cymbal must not move the bass. Each bar gets its own energy,
+        // noise floor and attack/release, never the whole signal's maximum.
         var next = current
-        // Keep loud tones from pinning their quieter neighbours at full height.
-        let floor = max(-51, 10 * log10(max(1e-10, power.max())) - 24)
-        for i in 0..<power.scalarCount {
+        for i in 0..<23 {
             let db = power[i].isFinite && power[i] > 0 ? 10 * log10(power[i]) : -100
-            let target = min(1, max(0, (db - floor) / 24))
+            let target = min(1, max(0, (db + 57) / 39))
             let value = current[i] + (target - current[i]) * (target > current[i] ? 0.78 : 0.32)
             next[i] = value < 0.025 ? 0 : value
         }
@@ -61,7 +59,7 @@ extension EnvironmentValues {
 }
 
 struct HChatFrame {
-    var bands = SIMD8<Double>.zero
+    var bands = VoicePowers.zero
     var tint: Color = HChatInk.cobalt
     var pulse = 0.0
     var amplitude: Double { bands.max() }
@@ -72,13 +70,11 @@ struct HChatFrame {
         pulse == 0 ? HChatInk.gradient : Gradient(colors: [mix(HChatInk.sky), mix(HChatInk.cobalt), mix(HChatInk.deep)])
     }
     func height(_ original: CGFloat, position t: CGFloat) -> CGFloat {
-        // Each bar blends only its two nearest frequencies. The artwork
-        // retains both original crests at rest and between syllables.
-        let position = min(1, max(0, Double(t))) * Double(bands.scalarCount - 1)
-        let left = Int(position)
-        let right = min(left + 1, bands.scalarCount - 1)
-        let balance = bands[left] + (bands[right] - bands[left]) * (position - Double(left))
-        return original + (96 - original) * balance * (0.15 + original / 260)
+        // Preserve the uneven silhouette, leaving headroom even at its
+        // tallest crest. Each full-width bar reads one distinct FFT band.
+        let index = Int((min(1, max(0, Double(t))) * 22).rounded())
+        let base = 2.5 + original * 0.62
+        return base + (94 - base) * bands[index]
     }
 }
 
@@ -199,7 +195,6 @@ struct VoiceMargin: View {
     let trailing: Bool
     var frame = HChatFrame()
     var offset = CGSize.zero
-    var streaming = false
     static let period: CGFloat = 878
     static let breadth: CGFloat = 24
     @Environment(\.colorScheme) private var scheme
@@ -243,14 +238,6 @@ struct VoiceMargin: View {
                     startPoint: bounds.origin, endPoint: CGPoint(x: 0, y: bounds.maxY)))
             }
         }
-        .overlay {
-            if streaming {
-                GeometryReader { proxy in
-                    MarginGleam(rects: blades(proxy.size.height), trailing: trailing)
-                        .scaleEffect(x: trailing ? -1 : 1, y: 1)
-                }
-            }
-        }
         .clipped().allowsHitTesting(false).accessibilityHidden(true)
     }
 
@@ -269,68 +256,6 @@ struct VoiceMargin: View {
                                Piece(y: 491, height: 238, width: 10, travel: -5, band: 7)]
     private static let right = [Piece(y: 142, height: 349, width: 16, travel: -5, band: 7),
                                 Piece(y: 633, height: 205, width: 9, travel: 5, band: 4)]
-}
-
-// Ethan's slow, downward “gel” highlight. Only a narrow layer moves under
-// each blade's mask. Repeated sections share the same time origin, so a
-// parallax wrap doesn't restart the highlight or change its phase. — GPT-6.3 Astra
-struct MarginGleam: NSViewRepresentable {
-    let rects: [CGRect]
-    let trailing: Bool
-    func makeNSView(context: Context) -> Host { Host() }
-    func updateNSView(_ view: Host, context: Context) { view.update(rects, trailing: trailing) }
-
-    final class Host: NSView {
-        override var isFlipped: Bool { true }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        private var blades = [CALayer]()
-        override init(frame: NSRect) {
-            super.init(frame: frame)
-            wantsLayer = true
-            setAccessibilityElement(false)
-        }
-        required init?(coder: NSCoder) { nil }
-
-        func update(_ rects: [CGRect], trailing: Bool) {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            defer { CATransaction.commit() }
-            while blades.count > rects.count { blades.removeLast().removeFromSuperlayer() }
-            for (index, rect) in rects.enumerated() {
-                if index == blades.count {
-                    let blade = CALayer()
-                    blade.mask = CAShapeLayer()
-                    let shimmer = CAGradientLayer()
-                    let tint = NSColor(srgbRed: 0.77, green: 0.87, blue: 1, alpha: 1)
-                    shimmer.colors = [0, 0.035, 0.19, 0.33, 0.18, 0].map { tint.withAlphaComponent($0).cgColor }
-                    shimmer.locations = [0, 0.21, 0.55, 0.74, 0.84, 1]
-                    shimmer.frame = CGRect(x: 0, y: -rect.height, width: Self.stripWidth, height: rect.height * 0.86)
-                    blade.addSublayer(shimmer)
-                    layer?.addSublayer(blade)
-                    blades.append(blade)
-                    let wave = CAKeyframeAnimation(keyPath: "transform.translation.y")
-                    wave.values = [0, rect.height * 0.77, rect.height * 2.04, rect.height * 2.04]
-                    wave.keyTimes = [0, 0.28, 0.73, 1]
-                    wave.calculationMode = .cubic
-                    let slot = (index % 2) * 2 + (trailing ? 1 : 0)
-                    wave.duration = 9.5 + Double(slot) * 0.55
-                    wave.beginTime = 1
-                    wave.timeOffset = Double(slot) * 2.5
-                    wave.repeatCount = .infinity
-                    shimmer.add(wave, forKey: "stream")
-                }
-                let blade = blades[index]
-                guard blade.frame != rect else { continue }
-                let resized = blade.bounds.size != rect.size
-                blade.frame = rect
-                if resized, let mask = blade.mask as? CAShapeLayer {
-                    mask.frame = blade.bounds
-                    mask.path = HChatPillar().path(in: blade.bounds).cgPath
-                }
-            }
-        }
-        private static let stripWidth = VoiceMargin.breadth
-    }
 }
 
 // A few points of depth in the gaps around the cards. Use compositor
@@ -460,30 +385,38 @@ private struct HallWalls: View {
     let pointer: PassthroughSubject<CGPoint?, Never>
     let scroll: VoiceMargin.Scroll
     var squares: Bool
+    var foreground = false
+
+    @ViewBuilder private func wall(_ trailing: Bool, frame: HChatFrame) -> some View {
+        if foreground {
+            LavaMargin(trailing: trailing, frame: frame, offset: offset, moving: active)
+        } else {
+            VoiceMargin(trailing: trailing, frame: frame, offset: still ? .zero : offset)
+                .frame(width: VoiceMargin.breadth)
+        }
+    }
 
     var body: some View {
         GeometryReader { proxy in
             // Only the edges follow sound. The floating squares follow the
             // pointer and command colour, never the 20 Hz meter. — GPT-6.3 Astra
             ZStack {
-                if squares {
+                if squares && !foreground {
                     HChatArtwork { frame in
                         HallDepth(color: frame.mix(HChatInk.sky), offset: still ? .zero : offset,
                                   drift: !still && active && motion != nil)
                     }
                 }
-                HChatArtwork(sound: true) { frame in
-                    HStack(spacing: 0) {
-                        VoiceMargin(trailing: false, frame: frame, offset: still ? .zero : offset,
-                                    streaming: !still && active && motion != nil)
-                            .frame(width: VoiceMargin.breadth)
-                        Spacer(minLength: 0)
-                        VoiceMargin(trailing: true, frame: frame, offset: still ? .zero : offset,
-                                    streaming: !still && active && motion != nil)
-                            .frame(width: VoiceMargin.breadth)
+                if foreground || !squares || still || motion == nil {
+                    HChatArtwork(sound: true) { frame in
+                        HStack(spacing: 0) {
+                            wall(false, frame: frame)
+                            Spacer(minLength: 0)
+                            wall(true, frame: frame)
+                        }
                     }
+                    .modifier(MarginTravel(scroll: scroll, height: proxy.size.height))
                 }
-                .modifier(MarginTravel(scroll: scroll, height: proxy.size.height))
             }
             .onReceive(pointer) { point in
                 guard !still && active && motion != nil else { return }
@@ -615,7 +548,10 @@ private struct HChatSurface: ViewModifier {
                 }.clipped().accessibilityHidden(true).allowsHitTesting(false)
             }
             .overlay {
-                if kind == .panel {
+                if kind == .canvas && !strong && !still && !solid && motion != nil {
+                    HallWalls(pointer: pointer, scroll: scroll, squares: true, foreground: true)
+                        .clipped().allowsHitTesting(false).accessibilityHidden(true)
+                } else if kind == .panel {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .strokeBorder(strong ? accent : accent.opacity(0.28), lineWidth: strong ? 2 : 1)
                         .allowsHitTesting(false).accessibilityHidden(true)
@@ -700,9 +636,8 @@ struct HChatWindowHeader: View {
             .accessibilityElement(children: .ignore).accessibilityLabel(Text(title))
             .accessibilityAddTraits(.isHeader)
             GeometryReader { proxy in
-                let compact = proxy.size.width < 109
                 HChatArtwork(sound: true) { frame in
-                    VoiceWave(shape: compact ? .echo : .voice, response: frame)
+                    VoiceWave(shape: .voice, response: frame)
                 }
                     .brightness(scheme == .dark ? 0.14 : 0)
                     .frame(width: min(proxy.size.width, 162), height: 30)

@@ -1,4 +1,4 @@
-/* Native artwork: 6a48bb48e52cfa91d9b3a4281cee7e4289f3518336e1754fc08ae7689e7edd94 */
+/* Native artwork: f360e6d60403093e7101ba71ccf7d55b11e5f4b62538ccb00ebf09265d2e64b5 */
 /* The native app draws the voice and echo images, including their blue ink gradient. */
 :root {
   --ink: #0e174d;
@@ -367,7 +367,7 @@ kbd {
 }
 /* Each echo has a different relation to its heading. Keep the reading column clear. */
 #setup, #privacy, #help, .missing {
-  background: url("./echo.png?v=214b3d8cdded") no-repeat;
+  background: url("./echo.png?v=cc5076b3f02b") no-repeat;
 }
 #setup { background-position: 0 58px; background-size: 112px auto; }
 #privacy { background-position: 94% 30px; background-size: 154px auto; }

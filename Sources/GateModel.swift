@@ -1198,7 +1198,10 @@ extension GateModel {
         let expired = dispatchBefore.map({ Diagnostics.now <= $0 }) == false
         if expired {
             Diagnostics.shared.record("command.admission.expired", numbers: ["model_age_ms": age * 1000,
-                "finalization_pause_ms": finalizationPause * 1000], info: ["action": action])
+                "finalization_pause_ms": finalizationPause * 1000,
+                "frame_age_ms": listener.resultCapturedAt.map { max(0, Diagnostics.now - $0) * 1000 } ?? -1,
+                "input_age_ms": receiptWordEnds.indices.contains(index) ? (inputTime - receiptWordEnds[index]) * 1000 : -1],
+                info: ["action": action])
         }
         do {
             switch try receipts.begin(action, target: target, session: receiptSession, at: spokenAt) {
@@ -1636,7 +1639,7 @@ extension GateModel {
     let micLight = MicLight()
     let lumaBeat = LumaBeatBridge()
     private var lightDetector = StandaloneWake()
-    private var lightActions: [MicLightAction] = []
+    private(set) var lightActions: [MicLightAction] = []
     private var lightPatterns: [PhrasePattern] = []
     func connectMicLight() {
         micLight.onCommandsChanged = { [weak self] in self?.rebuildLightCommands() }
@@ -3265,7 +3268,8 @@ extension GateModel {
         listener.onInputNoiseReductionState = { [weak self] in self?.inputNoiseReductionState = $0 }
         listener.onAudioActivity = { [weak self] level, seconds, audioTime in
             self?.latestAudioTime = audioTime
-            self?.commandContext.anchorClock(capturedAt: self?.listener.resultCapturedAt, inputTime: self?.listener.resultInputAudioTime)
+            self?.commandContext.observeCapture(capturedAt: self?.listener.resultCapturedAt,
+                inputTime: self?.listener.resultInputAudioTime, seconds: seconds)
             let audioTime = self?.commandContext.commandTime(audioTime) ?? audioTime
             self?.commandContext.observePendingAudio(level: level, seconds: seconds, capturedAt: self?.listener.resultCapturedAt)
             self?.latestCommandLevel = level

@@ -336,6 +336,33 @@ import Foundation
             let highlighted = PhraseHighlights.runs(in: "Custom lantern. \(slot.defaultText).", phrase: "", similar: true, patterns: [pattern])
             check(highlighted.filter { $0.kind != nil }.count == 2, "Detection and highlighting share eligible patterns")
             var detector = StandaloneWake()
+            if slot == .sendAgentFlowPhrase {
+                // The saved alias has the same recipient protection as “Send
+                // Agent Flow”. A bare, untimed mention cannot start dictation.
+                for prefix in ["", "I said ", "Do not "] {
+                    let text = prefix + alias
+                    let words = PhraseMatcher.words(text)
+                    let spans: [SpeechOccurrenceTimings.Span] = words.enumerated().map { i, word in
+                        let end = 1 - Double(words.count - 1 - i) * 0.15
+                        return (word, end - 0.1, end)
+                    }
+                    let sequence = DirectCommandSequence(text: text, timings: spans, patterns: [pattern], timing: [slot.rawValue])
+                    var send = StandaloneWake()
+                    send.audio(level: 0.2, seconds: 0.1, at: 1)
+                    send.update(text, at: 1)
+                    func heard(_ at: Double) -> Bool {
+                        send.poll(at: at, phrase: pattern.text, similar: true, patterns: [pattern])
+                    }
+                    check(!heard(1), "No send without measured speech")
+                    send.update(text, at: 1, timings: spans, commandSequence: sequence)
+                    send.audio(level: 0, seconds: 0.649, at: 1.649)
+                    check(!heard(1.649), "Leave the destination open")
+                    send.audio(level: 0, seconds: 0.002, at: 1.651)
+                    check(heard(1.651) == prefix.isEmpty, "Only a standalone dictionary alias chooses Current")
+                    check(!heard(2), "No replay from the send alias")
+                }
+                continue
+            }
             detector.audio(level: 0.2, seconds: 0.1)
             detector.update(alias, at: 1)
             let finalOnly = slot == .rewindVideoPhrase

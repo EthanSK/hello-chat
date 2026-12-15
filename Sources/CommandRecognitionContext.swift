@@ -73,6 +73,12 @@ struct CommandRecognitionContext {
         spans.indices.contains(index) && Self.measured(spans[index], nativePoint: nativePointWords.contains(index))
     }
     private var anchor: Double?
+    // “Mute Chat” uses measured capture time to bind both shortcuts to a
+    // call. The input clock counts samples, so after capture stalls it can
+    // fall behind uptime even when no queued buffer was dropped. Keep the
+    // original mapping for old words, including later decoder revisions.
+    private var captureBreaks: [(after: Double, origin: Double)] = []
+    private var lastFrame: (input: Double, host: Double)?
     private var credit = 0.0
     private var previousCredit = 0.0
     private var eligibleStart = 0
@@ -489,6 +495,26 @@ struct CommandRecognitionContext {
         guard anchor == nil, let capturedAt, let inputTime, capturedAt.isFinite, inputTime.isFinite else { return }
         anchor = capturedAt - inputTime
     }
+    mutating func observeCapture(capturedAt: Double?, inputTime: Double?, seconds: Double) {
+        anchorClock(capturedAt: capturedAt, inputTime: inputTime)
+        guard let host = capturedAt, let input = inputTime, let anchor,
+              host.isFinite, input.isFinite, seconds.isFinite, seconds > 0 else {
+            lastFrame = nil
+            return
+        }
+        defer { lastFrame = (input, host) }
+        guard let prior = lastFrame, host > prior.host, input > prior.input,
+              abs(input - prior.input - seconds) < 0.002 else { return }
+        // Only a discontinuity between actual audio buffers can start a
+        // segment. Never use text arrival or a late polling callback. Leave
+        // the straddling buffer on the older, conservative clock. Ignore
+        // ordinary callback jitter and bound storage per decoder generation.
+        let origin = host - input
+        let previous = captureBreaks.last?.origin ?? anchor
+        guard abs(origin - previous) > 0.25, (captureBreaks.count < 32),
+              input > (captureBreaks.last?.after ?? 0) else { return }
+        captureBreaks.append((input, origin))
+    }
     func hostEnd(of range: Range<Int>) -> Double? {
         guard audioRange(range) != nil, hostWordEnds.indices.contains(range.upperBound - 1) else { return nil }
         return hostWordEnds[range.upperBound - 1]
@@ -690,7 +716,8 @@ struct CommandRecognitionContext {
         boundaryQuiet = eligibleForms == nil || pendingAppName ? 0 : max(0, min(quiet ?? 0, SpeechOnset.pauseSeconds))
         if !needsFreshWords { pendingQuiet = max(0, quiet ?? 0) }
         canCompleteFrozen = false; quietCompleted = false
-        anchor = nil; needsFreshWords = true; finalized = false; prefixCount = spans.count
+        anchor = nil; lastFrame = nil; captureBreaks.removeAll(keepingCapacity: true)
+        needsFreshWords = true; finalized = false; prefixCount = spans.count
         return true
     }
 
@@ -790,6 +817,9 @@ struct CommandRecognitionContext {
         }
         hostWordEnds = frozenHostEnds + timings.map { span in
             guard Self.measured(span, nativePoint: nativePoints) else { return nil }
+            if let segment = captureBreaks.last(where: { span.start >= $0.after }) {
+                return segment.origin + span.end
+            }
             return anchor.map { $0 + span.end }
         }
         if genuineStartAudio == nil, let start = genuineUtteranceStart,

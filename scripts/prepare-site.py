@@ -75,7 +75,7 @@ def artwork_revision(root: Path) -> str:
     # Pages deploys on docs changes. Keep the generated CSS tied to the app's
     # artwork even when someone updates only the native colours or wave path.
     digest = hashlib.sha256()
-    for path in ("Sources/HChatAppearance.swift", "scripts/render-site-image.swift", "Resources/AppIcon.svg"):
+    for path in ("Sources/HChatAppearance.swift", "Sources/LavaMargin.swift", "Sources/InputAudioLevel.swift", "scripts/render-site-image.swift", "Resources/AppIcon.svg"):
         digest.update((root / path).read_bytes())
     return f"/* Native artwork: {digest.hexdigest()} */"
 
@@ -97,6 +97,7 @@ def main() -> None:
             render = Path(temp) / "render"
             subprocess.run(["swiftc", "-parse-as-library", "-target", f"{platform.machine()}-apple-macosx15.0",
                             str(root / "Sources/HChatAppearance.swift"),
+                            str(root / "Sources/LavaMargin.swift"), str(root / "Sources/InputAudioLevel.swift"),
                             str(root / "scripts/render-site-image.swift"), "-o", str(render)], check=True)
             subprocess.run([str(render), str(icon), str(docs)], check=True)
     stale: list[str] = []

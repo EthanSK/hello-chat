@@ -695,6 +695,31 @@ import Foundation
         var shared = settings
         shared.destinations.append(.init(names: "Headphones", output: "Other fixture", command: relayStart))
         precondition(shared.issue == nil && shared.modeEndpoints.count == 1)
+        // Headset follows the relay's one saved choice. A transport name
+        // comes first so a streaming prefix can't select ordinary Headset.
+        var connections = settings
+        for (label, key) in [("USB", "usb"), ("Bluetooth", "bluetooth")] {
+            var choose = relayStart
+            choose.arguments += ["--destination", key]
+            connections.destinations.append(.init(names: "\(label) headset\n\(label) headphones",
+                                                   output: "Headset \(label)", command: choose))
+        }
+        precondition(connections.issue == nil && connections.modeEndpoints.count == 1)
+        for (name, expected) in [("Headset", "EPOS fixture"), ("EPOS", "EPOS fixture"),
+                                 ("USB headset", "Headset USB"), ("Bluetooth headset", "Headset Bluetooth"),
+                                 ("USB headphones", "Headset USB"), ("Bluetooth headphones", "Headset Bluetooth")] {
+            var detect = StandaloneWake()
+            var outputs: [String] = []
+            for phrase in ["Switch audio", "Switch audio " + name, "Switch audio " + name] {
+                detect.audio(level: 0.1, seconds: 0.1)
+                detect.update(phrase, at: 1)
+                detect.dispatchSpeaker(at: 1, commands: connections.commands, utteranceEnded: true) { output, _ in outputs.append(output) }
+            }
+            precondition(outputs == [expected])
+        }
+        var premature = connections
+        premature.destinations[4].names = "Headset USB"
+        precondition(premature.issue != nil)
         var twice = settings
         twice.destinations[1].command = SpeakerDestinationCommand(executable: "/fixture/../fixture/relayctl", arguments: ["start"], provider: "scarlettRelayV1")
         precondition(twice.modeEndpoints.count == 1, "The same standardized endpoint is consulted once")
