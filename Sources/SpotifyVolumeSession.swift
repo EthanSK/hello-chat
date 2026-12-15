@@ -242,9 +242,14 @@ final class SpotifyVolumeSession: @unchecked Sendable {
     struct SpokenWrite {
         let claim: () throws -> Void
         let admitPlayer: (String?) -> Bool
+        var step: AdjustmentStep? = nil
+        var occurrence: UUID? = nil
     }
     enum Result: String { case idle, lowered, unchanged, restored, manualChange, spotifyClosed, uncertain }
     private let access: Access
+    // Kept on Spotify's existing serial queue. Automatic ducking and
+    // restoration never become spoken changes in this history.
+    private var history = AdjustmentHistory<String, Int>()
     private var lease: SpotifyVolumeLease?
     private var loaded = false
 
@@ -277,7 +282,16 @@ final class SpotifyVolumeSession: @unchecked Sendable {
             // that the expected value and any policy save come from. — Claude Opus 5.5
             try admitPlayer(spoken)
             guard let current = try access.read() else { throw SpotifyControlError.unavailable }
-            guard let volume = adjustment.target(from: current) else { throw SpotifyControlError.invalidReply }
+            let player = spoken.flatMap { _ in access.player?() }
+            let volume: Int
+            if let step = spoken?.step {
+                guard let player, let move = history.transition(step, on: player) else { throw AdjustmentHistoryError.empty }
+                guard current == move.expected else { throw AdjustmentHistoryError.changed }
+                volume = move.target
+            } else {
+                guard let target = adjustment.target(from: current) else { throw SpotifyControlError.invalidReply }
+                volume = target
+            }
             try beforeWrite?()
             if var saved = lease ?? (preservingForCall
                 ? SpotifyVolumeLease(original: current, applied: current, confirmed: true, callIdentifier: callIdentifier, cap: 100) : nil) {
@@ -292,7 +306,16 @@ final class SpotifyVolumeSession: @unchecked Sendable {
             if current == volume { return current }
             try claimWrite(spoken, otherwise: beforeWrite)
             dispatched = true
-            return try access.write(volume, current, true)
+            let actual = try access.write(volume, current, true)
+            guard actual == volume else { throw SpotifyControlError.invalidReply }
+            if let player, access.player?() == player {
+                if let step = spoken?.step {
+                    history.confirm(step, on: player, from: current, to: actual)
+                } else if let occurrence = spoken?.occurrence {
+                    history.record(player, from: current, to: actual, occurrence: occurrence)
+                }
+            }
+            return actual
         } catch {
             throw SpotifyVolumeOperationFailure(underlying: error, beforeDispatch: !dispatched)
         }
@@ -312,6 +335,7 @@ final class SpotifyVolumeSession: @unchecked Sendable {
             guard let current = try access.read(), (0...100).contains(current), (0...100).contains(limit) else {
                 throw SpotifyControlError.unavailable
             }
+            let player = spoken.flatMap { _ in access.player?() }
             let original = lease?.original ?? current
             let microphoneMuted = microphoneMuted ?? lease?.microphoneMuted
             let outputSilenced = outputSilenced ?? lease?.outputSilenced
@@ -331,6 +355,9 @@ final class SpotifyVolumeSession: @unchecked Sendable {
             if normal { next.mutePhase = .restored }
             else { next = confirmedLease(next, applied: actual) }
             try keep(next)
+            if let player, let occurrence = spoken?.occurrence, actual == target, access.player?() == player {
+                history.record(player, from: current, to: actual, occurrence: occurrence)
+            }
             return actual
         } catch { throw SpotifyVolumeOperationFailure(underlying: error, beforeDispatch: !dispatched) }
     }

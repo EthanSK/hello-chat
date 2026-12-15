@@ -201,6 +201,46 @@ private final class MemoryDefaults: UserDefaults {
         check(PhraseSlot.outputVolumePhrase.savedValue(in: claimed) == "Volume"
             && claimedRows[.outputVolumePhrase] == ["Video volume", "Set volume"] && claimedRows[.youtubeVolumePhrase] == nil, "An existing exact phrase keeps its owner alongside the promoted Volume primary")
 
+        let historyCapabilities = ["youtubeAbsoluteVolume", "youtubeVolumeHistoryV1", "relayYouTubeVolumeHistoryV1"]
+        for step in [AdjustmentStep.undo, .redo] {
+            for omitted in historyCapabilities {
+                let transport = DeltaTransport()
+                let bridge = VideoBridge(transport: transport, schedule: { _, _ in {} })
+                var outcome: VideoCommandOutcome?
+                bridge.stepYouTubeVolume(step, shouldSend: { false }) { outcome = $0 }
+                bridge.receive(.init(requestId: transport.posts[0].id, action: "status", state: "available",
+                                     protocolVersion: 1, capabilities: historyCapabilities.filter { $0 != omitted }))
+                check(transport.posts.count == 1 && outcome == .unsupported, "Partial history support must not touch a player")
+            }
+            for mode in ["changed", "cancelled", "empty", "missing-before", "unchanged"] {
+                let transport = DeltaTransport()
+                let bridge = VideoBridge(transport: transport, schedule: { _, _ in {} })
+                var outcomes: [VideoCommandOutcome] = []
+                bridge.stepYouTubeVolume(step, shouldSend: { mode != "cancelled" }) { outcomes.append($0) }
+                bridge.receive(.init(requestId: transport.posts[0].id, action: "status", state: "available",
+                                     protocolVersion: 1, capabilities: historyCapabilities))
+                if mode == "cancelled" {
+                    check(transport.posts.count == 1 && outcomes == [.rejected], "Stale steps stop after the capability check")
+                    continue
+                }
+                let action = step == .undo ? "undoVolume" : "redoVolume"
+                check(transport.posts.count == 2 && transport.posts[1].action == action
+                      && transport.posts[1].delta == nil && transport.posts[1].value == nil, "Only the named step can run")
+                let after = step == .undo ? 0 : 37
+                let before = mode == "unchanged" ? after : 37 - after
+                let empty = mode == "empty"
+                let reply = VideoBridgeReply(requestId: transport.posts[1].id, action: action, state: "done",
+                    changed: !empty, reason: empty ? "volume-history-empty" : nil, protocolVersion: 1,
+                    volumePercent: after, playing: true, paused: false, muted: false, confirmed: !empty,
+                    previousVolumePercent: mode == "missing-before" ? nil : before)
+                bridge.receive(reply)
+                bridge.receive(reply)
+                let wanted: VideoCommandOutcome = empty ? .unchanged("volume-history-empty")
+                    : mode == "changed" ? .volume(after) : .unconfirmed
+                check(outcomes == [wanted], "Only one verified player transition counts")
+            }
+        }
+
         // MARK: Bridge negotiation: relative only with extension, relay and transport support.
         let relative: Set<String> = ["youtubeAbsoluteVolume", "youtubeRelativeVolume", "relayYouTubeRelativeVolume"]
         for capabilities in [nil, [], ["youtubeAbsoluteVolume"], ["youtubeAbsoluteVolume", "youtubeRelativeVolume"], ["youtubeAbsoluteVolume", "relayYouTubeRelativeVolume"],

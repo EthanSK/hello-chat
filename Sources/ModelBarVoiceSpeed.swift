@@ -73,6 +73,8 @@ enum ModelBarVoiceSpeed {
     @MainActor static func perform(call: VoicePeerCall, speed: CodexChatSpeed.Speed? = .ultrafast,
                                    modelPolicy: ModelPolicy = .preserve, target: NewVoiceDefaults? = nil, expiresAt: Date? = nil,
                                    expectedInput: [UInt32]? = nil, keepManualSpeed: Bool = false,
+                                   expectedSpeed: CodexSpeed? = nil,
+                                   didVerify: ((CodexSpeed, CodexSpeed) -> Void)? = nil,
                                    valid: @escaping () -> Bool = { true },
                                    environment: Environment? = nil) async -> CodexChatSpeed.Result {
         let e = environment ?? Environment()
@@ -136,6 +138,8 @@ enum ModelBarVoiceSpeed {
               modelPolicy != .preserve || resolvedModel == originalModel,
               !configured || target?.model == resolvedModel,
               let originalSpeed = before.observedSpeed else { return failed() }
+        // Undo never writes over a manual change to the selected call.
+        guard expectedSpeed == nil || expectedSpeed == originalSpeed else { return failed("speedChanged") }
         // keepManualSpeed is set only when the startup setup continued after
         // Ethan clicked during a slow Voice start (ModelBarStartupInputSettle).
         // A brand-new Voice chat opens on Standard, so any other speed here means
@@ -172,6 +176,7 @@ enum ModelBarVoiceSpeed {
             "model": resolvedModel, "reasoning": targetReasoning, "selected": targetSpeed.relayValue,
             "native_speed_default_may_change": String(applied.nativeSpeedDefaultMayChange),
             "effective_first_turn": "unverified"])
+        didVerify?(originalSpeed, targetSpeed)
         return .init(status: "confirmed", thread: call.thread, speed: targetSpeed, model: resolvedModel)
     }
 

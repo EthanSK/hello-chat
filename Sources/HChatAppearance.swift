@@ -34,8 +34,12 @@ enum HChatInk {
         var next = current
         for i in 0..<23 {
             let db = power[i].isFinite && power[i] > 0 ? 10 * log10(power[i]) : -100
-            let target = min(1, max(0, (db + 57) / 39))
-            let value = current[i] + (target - current[i]) * (target > current[i] ? 0.78 : 0.32)
+            // Ethan's “highest” speech should reach the top without raising
+            // mic gain. Keep the floor fixed. Softer upper harmonics get
+            // progressively more headroom on screen (full at -27…-34 dB).
+            let span = 30 - 7 * Double(i) / 22
+            let target = min(1, max(0, (db + 57) / span))
+            let value = current[i] + (target - current[i]) * (target > current[i] ? 0.90 : 0.32)
             next[i] = value < 0.025 ? 0 : value
         }
         guard next != current else { return }
@@ -145,7 +149,9 @@ struct VoiceWave: View {
                 let h = max(w * 0.88, size.height * height / 100)
                 let x = (CGFloat(i) + 0.5) * pitch - w / 2
                 let mid = size.height * (0.51 + 0.075 * sin(2 * .pi * (t + 0.08)))
-                let y = mid - h / 2
+                // Keep the uneven silhouette at rest. As a band peaks,
+                // move its centre only enough to keep both curved ends.
+                let y = max(0, min(size.height - h, mid - h / 2))
                 let r = min(w * 0.5, h * 0.38)
                 var path = Path()
                 path.move(to: CGPoint(x: x, y: y + h))
@@ -195,58 +201,72 @@ struct VoiceMargin: View {
     let trailing: Bool
     var frame = HChatFrame()
     var offset = CGSize.zero
-    var streaming = false
+    var scroll: Scroll?
+    var animated = false
+    var active = false
     static let period: CGFloat = 878
     static let breadth: CGFloat = 24
     @Environment(\.colorScheme) private var scheme
 
-    // Ethan's “scroll parallax” follows the page, never the live transcript.
-    // Only the two margins read this value. Keep the form, meter and floating
-    // squares out of the scroll update, with no timer or catch-up. — GPT-6.3 Astra
+    // Keep the page's real travel until each depth has applied its own
+    // rate. Wrapping first would make a distant blade jump at the seam.
     @Observable final class Scroll {
-        var phase: CGFloat = 0
+        var distance: CGFloat = 0
 
-        static func phase(for geometry: ScrollGeometry, enabled: Bool) -> CGFloat {
+        static func distance(for geometry: ScrollGeometry, enabled: Bool) -> CGFloat {
             guard enabled else { return 0 }
             let insets = geometry.contentInsets
             let end = geometry.contentSize.height + insets.top + insets.bottom - geometry.containerSize.height
-            let distance = max(0, min(geometry.contentOffset.y + insets.top, end))
-            return (distance * 0.35).truncatingRemainder(dividingBy: VoiceMargin.period)
+            return max(0, min(geometry.contentOffset.y + insets.top, end))
         }
     }
 
-    private func blades(_ height: CGFloat) -> [CGRect] {
-        let pieces = trailing ? Self.right : Self.left
-        let scale = 1 + (trailing ? -1 : 1) * offset.width / Self.breadth
-        return (0..<Int(ceil(height / Self.period))).flatMap { cycle in
-            pieces.map { piece in
-                let travel = (frame.bands[piece.band] * 0.75 + frame.amplitude * 0.25) * piece.travel
-                let y = CGFloat(cycle) * Self.period + piece.y + offset.height + travel
-                return CGRect(x: 0, y: y, width: piece.width * scale, height: piece.height)
-            }
+    struct Piece {
+        let y, height, width, travel: CGFloat
+        let band: Int
+        let depth, rise, surge, cycle: CGFloat
+        var near: Bool { depth > 0.3 }
+        var opacity: Double { near ? 1 : 0.74 }
+        var sway: CGFloat { near ? 1 : 0.45 }
+        func shift(_ distance: CGFloat) -> CGFloat {
+            (distance * depth).truncatingRemainder(dividingBy: VoiceMargin.period)
         }
     }
+
+    // Far shapes pass behind the darker, faster foreground shapes.
+    static let left = [
+        Piece(y: 491, height: 238, width: 10, travel: -5, band: 7, depth: 0.24, rise: 2.8, surge: 8, cycle: 29),
+        Piece(y: 24, height: 302, width: 14, travel: 5, band: 0, depth: 0.46, rise: 4.4, surge: 9, cycle: 17)
+    ]
+    static let right = [
+        Piece(y: 633, height: 205, width: 9, travel: 5, band: 4, depth: 0.20, rise: 2.4, surge: 5, cycle: 19),
+        Piece(y: 142, height: 349, width: 16, travel: -5, band: 7, depth: 0.52, rise: 5, surge: 12, cycle: 23)
+    ]
 
     var body: some View {
-        Canvas { context, size in
-            if trailing {
-                context.translateBy(x: size.width, y: 0)
-                context.scaleBy(x: -1, y: 1)
-            }
-            let ink = Self.gradient(dark: scheme == .dark, frame: frame)
-            for bounds in blades(size.height) where bounds.minY < size.height {
-                context.fill(HChatPillar().path(in: bounds), with: .linearGradient(ink,
-                    startPoint: bounds.origin, endPoint: CGPoint(x: 0, y: bounds.maxY)))
-            }
-        }
-        .overlay {
-            if streaming {
-                GeometryReader { proxy in
-                    MarginGleam(rects: blades(proxy.size.height), trailing: trailing)
-                        .scaleEffect(x: trailing ? -1 : 1, y: 1)
+        let pieces = trailing ? Self.right : Self.left
+        let distance = scroll?.distance ?? 0
+        let ink = Self.gradient(dark: scheme == .dark, frame: frame)
+        Group {
+            if animated {
+                RisingMargin(pieces: pieces, distance: distance, trailing: trailing, active: active,
+                             signal: frame, pointer: offset, dark: scheme == .dark)
+            } else {
+                Canvas { context, size in
+                    for piece in pieces {
+                        context.opacity = piece.opacity
+                        var y = piece.y - piece.shift(distance)
+                        while y < size.height {
+                            let rect = CGRect(x: 0, y: y, width: piece.width, height: piece.height)
+                            context.fill(HChatPillar().path(in: rect), with: .linearGradient(ink,
+                                startPoint: rect.origin, endPoint: CGPoint(x: 0, y: rect.maxY)))
+                            y += Self.period
+                        }
+                    }
                 }
             }
         }
+        .scaleEffect(x: trailing ? -1 : 1, y: 1)
         .clipped().allowsHitTesting(false).accessibilityHidden(true)
     }
 
@@ -256,15 +276,137 @@ struct VoiceMargin: View {
                                  frame.mix(dark ? HChatInk.sky : HChatInk.cobalt),
                                  frame.mix(ice)])
     }
+}
 
-    private struct Piece {
-        let y, height, width, travel: CGFloat
-        let band: Int
+// Ethan's “lava lamp” refers to the motion. Scale about the shoulder
+// to preserve the icon's angles and keep the edge attached to the wall.
+// Scrolling, speech and the compositor each own a separate transform.
+// No animation tick needs to update SwiftUI or read the microphone.
+struct RisingMargin: NSViewRepresentable {
+    let pieces: [VoiceMargin.Piece]
+    let distance: CGFloat
+    let trailing, active: Bool
+    let signal: HChatFrame
+    let pointer: CGSize
+    let dark: Bool
+    func makeNSView(context: Context) -> Host { Host(pieces: pieces, trailing: trailing) }
+    func updateNSView(_ view: Host, context: Context) { view.update(self) }
+
+    final class Host: NSView {
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        let flow = CALayer()
+        let lanes: [CAReplicatorLayer]
+        private var paint: (dark: Bool, tint: Color, pulse: Double)?
+        private var length: CGFloat?
+        private var distance: CGFloat?
+
+        init(pieces: [VoiceMargin.Piece], trailing: Bool) {
+            lanes = pieces.map { _ in CAReplicatorLayer() }
+            super.init(frame: .zero)
+            wantsLayer = true
+            setAccessibilityElement(false)
+            flow.anchorPoint = .zero
+            flow.beginTime = CACurrentMediaTime()
+            layer?.addSublayer(flow)
+            for (lane, piece) in zip(lanes, pieces) {
+                lane.anchorPoint = .zero
+                lane.instanceTransform = CATransform3DMakeTranslation(0, VoiceMargin.period, 0)
+                flow.addSublayer(lane)
+
+                let blade = CAGradientLayer()
+                blade.anchorPoint = CGPoint(x: 0, y: 0.36)
+                blade.bounds.size = CGSize(width: piece.width, height: piece.height)
+                blade.opacity = Float(piece.opacity)
+                let mask = CAShapeLayer()
+                mask.frame = blade.bounds
+                mask.path = HChatPillar().path(in: blade.bounds).cgPath
+                blade.mask = mask
+                lane.addSublayer(blade)
+                let slot = (piece.near ? 0 : 2) + (trailing ? 1 : 0)
+                blade.addSublayer(MarginGleam.stream(height: piece.height, slot: slot))
+
+                let rise = CABasicAnimation(keyPath: "position.y")
+                rise.fromValue = 0
+                rise.toValue = -VoiceMargin.period
+                rise.isAdditive = true
+                rise.duration = VoiceMargin.period / piece.rise
+                rise.repeatCount = .infinity
+                rise.timingFunction = CAMediaTimingFunction(name: .linear)
+                lane.add(rise, forKey: "rise")
+
+                // The surge's peak speed stays below the upward drift. Size
+                // leads by a quarter turn so the shape swells as it rises.
+                let angles = (0...32).map { Double($0) * .pi / 16 + Double(slot) * .pi / 2 }
+                let surge = CAKeyframeAnimation(keyPath: "position.y")
+                surge.values = angles.map { -piece.surge * sin($0) }
+                surge.duration = piece.cycle
+                surge.repeatCount = .infinity
+                surge.isAdditive = true
+                blade.add(surge, forKey: "surge")
+                let swell = CAKeyframeAnimation(keyPath: "transform.scale")
+                let amplitude = piece.near ? 0.11 : 0.15
+                swell.values = angles.map { 1.01 + amplitude * cos($0) }
+                swell.duration = piece.cycle
+                swell.repeatCount = .infinity
+                blade.add(swell, forKey: "swell")
+            }
+        }
+        required init?(coder: NSCoder) { nil }
+
+        override func layout() {
+            super.layout()
+            guard length != bounds.height else { return }
+            length = bounds.height
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            flow.bounds.size = bounds.size
+            for lane in lanes {
+                // Scroll and rise each consume up to one full period.
+                lane.instanceCount = 2 + Int(ceil(bounds.height / VoiceMargin.period))
+                lane.bounds.size = CGSize(width: VoiceMargin.breadth, height: VoiceMargin.period)
+            }
+            CATransaction.commit()
+        }
+
+        func update(_ value: RisingMargin) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            if value.active != (flow.speed != 0) {
+                let now = layer?.convertTime(CACurrentMediaTime(), from: nil) ?? CACurrentMediaTime()
+                if value.active {
+                    flow.beginTime = now - flow.timeOffset
+                    flow.timeOffset = 0
+                    flow.speed = 1
+                } else {
+                    flow.timeOffset = now - flow.beginTime
+                    flow.speed = 0
+                }
+            }
+            let signal = value.signal
+            var ink: [CGColor]?
+            if paint?.dark != value.dark || paint?.pulse != signal.pulse || paint?.tint != signal.tint {
+                ink = VoiceMargin.gradient(dark: value.dark, frame: signal).stops.map { NSColor($0.color).cgColor }
+                paint = (value.dark, signal.tint, signal.pulse)
+            }
+            for (lane, piece) in zip(lanes, value.pieces) {
+                if distance != value.distance { lane.position.y = -piece.shift(value.distance) }
+                guard let blade = lane.sublayers?.first as? CAGradientLayer else { continue }
+                if let ink { blade.colors = ink }
+                let sound = (signal.bands[piece.band] * 0.75 + signal.amplitude * 0.25) * piece.travel
+                let y = piece.y + piece.height * 0.36 + value.pointer.height * piece.sway + sound
+                if blade.position.y != y { blade.position.y = y }
+                let width = value.pointer.width * piece.sway * (value.trailing ? -1 : 1)
+                let scale = 1 + width / VoiceMargin.breadth
+                if lane.sublayerTransform.m11 != scale {
+                    lane.sublayerTransform = CATransform3DMakeScale(scale, 1, 1)
+                }
+            }
+            distance = value.distance
+        }
     }
-    private static let left = [Piece(y: 24, height: 302, width: 14, travel: 5, band: 0),
-                               Piece(y: 491, height: 238, width: 10, travel: -5, band: 7)]
-    private static let right = [Piece(y: 142, height: 349, width: 16, travel: -5, band: 7),
-                                Piece(y: 633, height: 205, width: 9, travel: 5, band: 4)]
 }
 
 // Ethan's slow, downward “gel” highlight. Only a narrow layer moves under
@@ -296,24 +438,10 @@ struct MarginGleam: NSViewRepresentable {
                 if index == blades.count {
                     let blade = CALayer()
                     blade.mask = CAShapeLayer()
-                    let shimmer = CAGradientLayer()
-                    let tint = NSColor(srgbRed: 0.77, green: 0.87, blue: 1, alpha: 1)
-                    shimmer.colors = [0, 0.035, 0.19, 0.33, 0.18, 0].map { tint.withAlphaComponent($0).cgColor }
-                    shimmer.locations = [0, 0.21, 0.55, 0.74, 0.84, 1]
-                    shimmer.frame = CGRect(x: 0, y: -rect.height, width: Self.stripWidth, height: rect.height * 0.86)
-                    blade.addSublayer(shimmer)
+                    let slot = (index % 2) * 2 + (trailing ? 1 : 0)
+                    blade.addSublayer(MarginGleam.stream(height: rect.height, slot: slot))
                     layer?.addSublayer(blade)
                     blades.append(blade)
-                    let wave = CAKeyframeAnimation(keyPath: "transform.translation.y")
-                    wave.values = [0, rect.height * 0.77, rect.height * 2.04, rect.height * 2.04]
-                    wave.keyTimes = [0, 0.28, 0.73, 1]
-                    wave.calculationMode = .cubic
-                    let slot = (index % 2) * 2 + (trailing ? 1 : 0)
-                    wave.duration = 9.5 + Double(slot) * 0.55
-                    wave.beginTime = 1
-                    wave.timeOffset = Double(slot) * 2.5
-                    wave.repeatCount = .infinity
-                    shimmer.add(wave, forKey: "stream")
                 }
                 let blade = blades[index]
                 guard blade.frame != rect else { continue }
@@ -325,7 +453,24 @@ struct MarginGleam: NSViewRepresentable {
                 }
             }
         }
-        private static let stripWidth = VoiceMargin.breadth
+    }
+
+    static func stream(height: CGFloat, slot: Int) -> CAGradientLayer {
+        let shimmer = CAGradientLayer()
+        let tint = NSColor(srgbRed: 0.77, green: 0.87, blue: 1, alpha: 1)
+        shimmer.colors = [0, 0.035, 0.19, 0.33, 0.18, 0].map { tint.withAlphaComponent($0).cgColor }
+        shimmer.locations = [0, 0.21, 0.55, 0.74, 0.84, 1]
+        shimmer.frame = CGRect(x: 0, y: -height, width: VoiceMargin.breadth, height: height * 0.86)
+        let wave = CAKeyframeAnimation(keyPath: "transform.translation.y")
+        wave.values = [0, height * 0.77, height * 2.04, height * 2.04]
+        wave.keyTimes = [0, 0.28, 0.73, 1]
+        wave.calculationMode = .cubic
+        wave.duration = 9.5 + Double(slot) * 0.55
+        wave.beginTime = 1
+        wave.timeOffset = Double(slot) * 2.5
+        wave.repeatCount = .infinity
+        shimmer.add(wave, forKey: "stream")
+        return shimmer
     }
 }
 
@@ -434,20 +579,6 @@ struct HallDepth: NSViewRepresentable {
     }
 }
 
-// Translate the two strips together, with one extra repeat below the window.
-// Scrolling can then move the artwork without repainting its gradients. — GPT-6.3 Astra
-private struct MarginTravel: ViewModifier {
-    let scroll: VoiceMargin.Scroll
-    let height: CGFloat
-
-    func body(content: Content) -> some View {
-        content
-            .frame(height: height + VoiceMargin.period)
-            .offset(y: -scroll.phase)
-            .frame(height: height, alignment: .top)
-    }
-}
-
 private struct HallWalls: View {
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.appearsActive) private var active
@@ -471,15 +602,14 @@ private struct HallWalls: View {
                 HChatArtwork(sound: true) { frame in
                     HStack(spacing: 0) {
                         VoiceMargin(trailing: false, frame: frame, offset: still ? .zero : offset,
-                                    streaming: !still && active && motion != nil)
+                                    scroll: still ? nil : scroll, animated: !still && motion != nil, active: active)
                             .frame(width: VoiceMargin.breadth)
                         Spacer(minLength: 0)
                         VoiceMargin(trailing: true, frame: frame, offset: still ? .zero : offset,
-                                    streaming: !still && active && motion != nil)
+                                    scroll: still ? nil : scroll, animated: !still && motion != nil, active: active)
                             .frame(width: VoiceMargin.breadth)
                     }
                 }
-                .modifier(MarginTravel(scroll: scroll, height: proxy.size.height))
             }
             .onReceive(pointer) { point in
                 guard !still && active && motion != nil else { return }
@@ -680,9 +810,9 @@ private struct HChatSurface: ViewModifier {
         if kind == .canvas {
             let enabled = !still && contrast != .increased
             content.onScrollGeometryChange(for: CGFloat.self) { geometry in
-                VoiceMargin.Scroll.phase(for: geometry, enabled: enabled)
-            } action: { _, phase in
-                scroll.phase = phase
+                VoiceMargin.Scroll.distance(for: geometry, enabled: enabled)
+            } action: { _, distance in
+                scroll.distance = distance
             }
         } else {
             content

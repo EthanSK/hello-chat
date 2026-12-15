@@ -62,6 +62,8 @@ For safe conversation about the app, call the helper **H Chat** and its End comm
 
 Speech recognition runs on your Mac, by default with the bundled Nemotron model through Core ML, using CPU and Neural Engine with GPU off. Hello Chat then drives Codex through its own Voice shortcut and End Voice control. Local phrase detection needs no Agent Flow, proxy, server, account or API key.
 
+Say **Volume undo** or **Volume redo** to move one change at a time. **Spotify volume**, **Zoom** in Chrome and **Set speed** in Codex Voice take the same endings. H Chat remembers up to 32 verified changes per target until it quits. A new change clears that target’s redo steps. **YouTube volume** and **Video volume** require an Agent Flow Bridge with player history support. They never change Mac volume.
+
 ## Requirements
 
 - A Mac with Apple Silicon. The Core ML speech models need a Neural Engine.

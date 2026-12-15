@@ -17,8 +17,8 @@ import XCTest
         let motion = HChatMotion()
         meter.artworkLevel = motion.read
         for rate in [16_000.0, 44_100, 48_000] {
-            let tones: [Double] = [100, 160, 220, 280, 360, 440, 520, 620, 720, 840, 1000, 1180,
-                                   1400, 1660, 1980, 2320, 2740, 3200, 3760, 4400, 5140, 6000, 7000]
+            let tones: [Double] = [100, 160, 220, 280, 360, 440, 520, 620, 720, 840, 960, 1090,
+                                   1230, 1390, 1560, 1750, 1950, 2200, 2430, 2730, 3050, 3410, 3920]
             for (index, hz) in tones.enumerated() {
                 let sample = tone(hz, rate: rate)
                 XCTAssertEqual(sample.rmsAmplitude, 0.15/sqrt(2), accuracy: 0.000001)
@@ -70,9 +70,27 @@ import XCTest
         high.read(frame(0).bandPower)
         mixed.read(frame(0.5).bandPower)
         XCTAssertGreaterThan(mixed.current[1], high.current[1] + 0.6)
-        XCTAssertEqual(mixed.current[19], high.current[19], accuracy: 0.005)
-        XCTAssertGreaterThan(high.current[19], 0.25)
+        XCTAssertEqual(mixed.current[22], high.current[22], accuracy: 0.005)
+        XCTAssertGreaterThan(high.current[22], 0.75)
         XCTAssertLessThan(mixed.current[12], 0.02)
+    }
+
+    func testSpeakingRangeFillsHeaderWithoutLiftingSilence() {
+        for (hz, amplitude, index) in [(160.0, 0.070, 1), (1390, 0.045, 13), (3920, 0.030, 22), (7000, 0.030, 22)] {
+            let motion = HChatMotion()
+            var meter = InputAudioLevelAccumulator(sampleRate: 48_000)
+            for n in 0..<2400 {
+                meter.add(Float(amplitude * sin(2 * .pi * hz * Double(n) / 48_000)), capturedAt: 1)
+            }
+            let reading = meter.take(capturedAt: 1)
+            for _ in 0..<2 { motion.read(reading.bandPower) }
+            XCTAssertEqual(reading.rmsAmplitude, amplitude / sqrt(2), accuracy: 0.0001)
+            XCTAssertGreaterThan(HChatFrame(bands: motion.current).height(5, position: CGFloat(index) / 22), 92)
+            XCTAssertEqual(motion.current[index == 1 ? 22 : 1], 0)
+            motion.rest()
+            motion.read(VoicePowers(repeating: 0.000001))
+            XCTAssertEqual(motion.current, .zero)
+        }
     }
 
     func testEachCommandUsesItsOwnSavedColourIncludingGroupsAndCustoms() throws {
@@ -132,17 +150,17 @@ import XCTest
 
     func testScrollParallaxClampsBounceAndWrapsWithoutAccumulatingTravel() {
         func phase(_ y: CGFloat, height: CGFloat = 3600, enabled: Bool = true) -> CGFloat {
-            VoiceMargin.Scroll.phase(for: ScrollGeometry(contentOffset: CGPoint(x: 0, y: y),
+            VoiceMargin.Scroll.distance(for: ScrollGeometry(contentOffset: CGPoint(x: 0, y: y),
                 contentSize: CGSize(width: 480, height: height),
                 contentInsets: EdgeInsets(top: 12, leading: 0, bottom: 8, trailing: 0),
                 containerSize: CGSize(width: 480, height: 620)), enabled: enabled)
         }
         XCTAssertEqual(phase(-42), 0)
         XCTAssertEqual(phase(-12), 0)
-        XCTAssertEqual(phase(188), 70, accuracy: 0.01)
+        XCTAssertEqual(phase(188), 200, accuracy: 0.01)
         XCTAssertEqual(phase(188, enabled: false), 0)
         XCTAssertEqual(phase(188, height: 300), 0)
-        XCTAssertEqual(phase(3100), 1050 - VoiceMargin.period, accuracy: 0.01)
+        XCTAssertEqual(phase(3100), 3000, accuracy: 0.01)
         XCTAssertEqual(phase(2988), phase(3100))
     }
 
@@ -195,15 +213,68 @@ import XCTest
         let start = try tips()
         try await move(inner, to: 100)
         XCTAssertEqual(try tips(), start)
-        let nextRepeat = (VoiceMargin.period / 0.35).rounded()
-        for distance: CGFloat in [200, nextRepeat + 200, 0] {
+        for distance: CGFloat in [100, 200, 100, 0] {
             try await move(outer, to: distance)
             let after = try tips()
-            for (a, b) in zip(start, after) {
-                XCTAssertEqual(a - b, distance == 0 ? 0 : 70, accuracy: 2)
+            for (idx, rate) in [0.46, 0.52].enumerated() {
+                XCTAssertEqual(CGFloat(start[idx] - after[idx]), distance * rate, accuracy: 2)
             }
         }
         XCTAssertFalse(window.isVisible)
+    }
+
+    func testDepthAndRiseKeepTheSameOutlineWithoutRebuildingOnScroll() throws {
+        for right in [false, true] {
+            let pieces = right ? VoiceMargin.right : VoiceMargin.left
+            let host = RisingMargin.Host(pieces: pieces, trailing: right)
+            host.frame = NSRect(x: 0, y: 0, width: 24, height: 759)
+            host.layout()
+            func move(_ distance: CGFloat, active: Bool = true) {
+                host.update(RisingMargin(pieces: pieces, distance: distance, trailing: right,
+                                        active: active, signal: HChatFrame(), pointer: .zero, dark: false))
+            }
+            move(0)
+            XCTAssertNil(host.hitTest(.zero))
+            XCTAssertEqual(host.lanes.count, 2)
+            let lanes = host.lanes
+            XCTAssertLessThan(pieces[0].depth, pieces[1].depth)
+            move(200)
+            for (lane, piece) in zip(lanes, pieces) {
+                XCTAssertEqual(lane.position.y, -200 * piece.depth, accuracy: 0.0001)
+                XCTAssertEqual(lane.instanceCount, 3)
+                let rise = try XCTUnwrap(lane.animation(forKey: "rise") as? CABasicAnimation)
+                XCTAssertTrue(rise.isAdditive && rise.repeatCount.isInfinite)
+                XCTAssertEqual(try XCTUnwrap(rise.toValue as? CGFloat), -lane.instanceTransform.m42)
+                XCTAssertEqual(VoiceMargin.period / rise.duration, piece.rise, accuracy: 0.001)
+                let blade = try XCTUnwrap(lane.sublayers?.first as? CAGradientLayer)
+                let path = try XCTUnwrap((blade.mask as? CAShapeLayer)?.path)
+                XCTAssertEqual(path, HChatPillar().path(in: blade.bounds).cgPath)
+                XCTAssertEqual(blade.anchorPoint, CGPoint(x: 0, y: 0.36))
+                XCTAssertEqual(blade.colors?.count, 3)
+                let scale = try XCTUnwrap(blade.animation(forKey: "swell") as? CAKeyframeAnimation)
+                let sizes = try XCTUnwrap(scale.values as? [NSNumber]).map(\.doubleValue)
+                XCTAssertEqual(sizes[0], sizes.last!, accuracy: 0.00001)
+                XCTAssertLessThan(sizes.min()!, 0.92)
+                XCTAssertGreaterThan(sizes.max()!, 1.10)
+                XCTAssertLessThan(sizes.max()! * piece.width * 1.07, VoiceMargin.breadth)
+                let bob = try XCTUnwrap(blade.animation(forKey: "surge") as? CAKeyframeAnimation)
+                let positions = try XCTUnwrap(bob.values as? [NSNumber]).map(\.doubleValue)
+                let drift = piece.rise * bob.duration / Double(positions.count - 1)
+                XCTAssertTrue(zip(positions, positions.dropFirst()).allSatisfy { $1 - $0 < drift })
+                XCTAssertEqual(positions.first!, positions.last!, accuracy: 0.00001)
+                XCTAssertNotNil(blade.sublayers?.first?.animation(forKey: "stream"))
+                move(VoiceMargin.period / piece.depth + 200)
+                XCTAssertEqual(lane.position.y, -200 * piece.depth, accuracy: 0.0001)
+                XCTAssertTrue(lane.sublayers?.first === blade)
+                move(200)
+            }
+            move(0, active: false)
+            XCTAssertEqual(host.flow.speed, 0)
+            XCTAssertTrue(host.lanes.allSatisfy { $0.position.y == 0 })
+            move(0)
+            XCTAssertEqual(host.flow.speed, 1)
+            XCTAssertEqual(host.lanes, lanes)
+        }
     }
 
     func testDownwardGleamSharesTheBladeAndRepeatsThroughScrollWrap() throws {

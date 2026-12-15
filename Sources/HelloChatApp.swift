@@ -1681,7 +1681,7 @@ private extension PhraseSlot {
         // the Bridge's tab-zoom support, never clamp, and send nothing elsewhere. — Claude Opus 5.5
         case .zoomInPhrase: return "Sends Zoom In to the app you’re using. With a number, it raises Google Chrome’s zoom by that percent of its current zoom, through Agent Flow Bridge. In other apps, a number sends nothing. A result outside 25% to 500% does nothing. Numbers require the updated bridge."
         case .zoomOutPhrase: return "Sends Zoom Out to the app you’re using. With a number, it lowers Google Chrome’s zoom by that percent of its current zoom, through Agent Flow Bridge. In other apps, a number sends nothing. A result outside 25% to 500% does nothing. Numbers require the updated bridge."
-        case .setZoomPhrase: return "Sets Google Chrome’s zoom to the percent you say, from 25 to 500, through Agent Flow Bridge. In other apps, nothing is sent. Outside that range, or without a number, it does nothing. Requires the updated bridge."
+        case .setZoomPhrase: return "Sets Google Chrome’s zoom to the percent you say, from 25 to 500, through Agent Flow Bridge. In other apps, nothing is sent. \(PhraseSlot.setZoomPhrase.historyHelp) Requires the updated bridge."
         case .showVoicePhrase: return "Opens the current Voice chat in Codex, or your last Voice chat if the call has ended."
         case .showChatPhrase: return "Say a phrase followed by an approximate chat name. H Chat opens one clear match in Codex. Searches pinned chats by default; change the scope in the gear."
         case .agentFlowPhrase: return "Starts dictation in Agent Flow. If it’s already recording, it keeps recording."
@@ -1689,13 +1689,13 @@ private extension PhraseSlot {
         case .sendAgentFlowPhrase: return "Dictate to the selected Codex chat. Add “new chat” at the end to send it to a new chat instead. Wait for recording to start before you speak."
         case .showTranscriptionPhrase: return "Brings H Chat to the front and scrolls Home to Live transcription. The transcript and your Voice call stay as they are."
         case .codexWidthHalfPhrase, .codexWidePhrase: return "Resizes the Codex window on your chosen display, aligned to its right edge. Half uses 50% of usable width; Wide uses your saved size. Height and vertical position stay the same when they fit."
-        case .setSpeedPhrase: return "Sets Standard, Fast or Ultrafast in the current Codex Voice chat through Model Bar. Model and reasoning stay the same. Codex may remember this speed for future chats. Without a speed name, it does nothing."
+        case .setSpeedPhrase: return "Sets Standard, Fast or Ultrafast in the current Codex Voice chat through Model Bar. Model and reasoning stay the same. Codex may remember this speed for future chats. \(PhraseSlot.setSpeedPhrase.historyHelp)"
         case .nextTrackPhrase: return "Sends one Next Track media-key press to the current media session."
         case .backPhrase: return "Say “Go back” to send the standard Back mouse button, like Agentic Mouse. The active app decides how to handle it."
         case .forwardPhrase: return "Say “Go forward” or “Go forth” to send the standard Forward mouse button, like Agentic Mouse. The active app decides how to handle it."
-        case .youtubeVolumePhrase: return "Sets the chosen YouTube player’s volume from 0 to 100 through Agent Flow. \(PhraseSlot.volumeChangeHelp) Playing, paused and mute states stay the same. Requires the updated bridge and extension."
-        case .outputVolumePhrase: return "Sets the current Mac output volume from 0 to 100. \(PhraseSlot.volumeChangeHelp) Microphone, alerts, playback and output selection aren’t changed. Outputs without software volume keep their own volume control."
-        case .spotifyVolumePhrase: return "Sets Spotify’s volume from 0 to 100. \(PhraseSlot.volumeChangeHelp) During Voice, Normal restores the saved pre-chat volume; Lower or Lowered uses your maximum volume during Voice. Spotify must already be running. System volume and playback aren’t changed."
+        case .youtubeVolumePhrase: return "Sets the chosen YouTube player’s volume from 0 to 100 through Agent Flow. \(PhraseSlot.volumeChangeHelp) \(PhraseSlot.youtubeVolumePhrase.historyHelp) Playing, paused and mute states stay the same. Requires the updated bridge and extension."
+        case .outputVolumePhrase: return "Sets the current Mac output volume from 0 to 100. \(PhraseSlot.volumeChangeHelp) \(PhraseSlot.outputVolumePhrase.historyHelp) Microphone, alerts, playback and output selection aren’t changed. Outputs without software volume keep their own volume control."
+        case .spotifyVolumePhrase: return "Sets Spotify’s volume from 0 to 100. \(PhraseSlot.volumeChangeHelp) \(PhraseSlot.spotifyVolumePhrase.historyHelp) During Voice, Normal restores the saved pre-chat volume; Lower or Lowered uses your maximum volume during Voice. Spotify must already be running. System volume and playback aren’t changed."
         }
     }
 }

@@ -35,6 +35,8 @@ struct SystemOutputVolume {
         // readback-only confirmation can't retire the spoken first-effect deadline. Agent
         // Control's responses don't include it. — Claude Opus 5.5
         var wrote = false
+        var before: [Control] = []
+        var confirmed: [Control] = []
         var adjustable: Bool { percent != nil }
     }
     // Unavailable relay proof is distinct from a changed device so feedback cannot invent a
@@ -84,7 +86,9 @@ struct SystemOutputVolume {
     // not rechecked, so a half-written pair still completes; each keeps its own route check.
     // A refusal is a failure before dispatch. Found by GPT-6.2 Astra. Fixed by
     // Claude Opus 5.5. — Claude Opus 5.5
-    func set(_ adjustment: VolumeAdjustment, on expected: Device, beforeFirstWrite: (@Sendable () throws -> Void)? = nil) throws -> Snapshot {
+    func set(_ adjustment: VolumeAdjustment, on expected: Device,
+             restore: (expected: [Control], target: [Control])? = nil,
+             beforeFirstWrite: (@Sendable () throws -> Void)? = nil) throws -> Snapshot {
         var dispatched = false
         do {
             guard adjustment.isValid else { throw Failure.invalidValue }
@@ -94,8 +98,22 @@ struct SystemOutputVolume {
             try validate(controls)
             guard let peak = controls.map(\.value).max() else { throw Failure.unsupported(expected.name) }
             guard let percent = adjustment.target(from: Int((peak * 100).rounded())) else { throw Failure.invalidValue }
-            let requested = Float(percent) / 100
-            let targets = controls.map { peak > 0 ? $0.value * requested / peak : requested }
+            let targets: [Float]
+            let requested: Float
+            if let restore {
+                // Keep the channel balance even when undoing a change to zero.
+                guard controls == restore.expected, controls.count == restore.target.count,
+                      zip(controls, restore.target).allSatisfy({ $0.selector == $1.selector && $0.element == $1.element }) else {
+                    throw AdjustmentHistoryError.changed
+                }
+                try validate(restore.target)
+                targets = restore.target.map(\.value)
+                guard let goal = targets.max() else { throw Failure.invalidRead }
+                requested = goal
+            } else {
+                requested = Float(percent) / 100
+                targets = controls.map { peak > 0 ? $0.value * requested / peak : requested }
+            }
             for (control, value) in zip(controls, targets) {
                 guard try hardware.current() == expected else { throw Failure.outputChanged }
                 // A preferred stereo pair keeps its relative balance. Zeroed channels have
@@ -112,7 +130,7 @@ struct SystemOutputVolume {
             guard actual.map({ ($0.selector, $0.element) }).elementsEqual(controls.map { ($0.selector, $0.element) }, by: ==),
                   zip(actual, targets).allSatisfy({ abs($0.0.value - $0.1) <= 0.005 }),
                   let readback = actual.map(\.value).max(), abs(readback - requested) <= 0.005 else { throw Failure.unconfirmed }
-            return Snapshot(device: expected, percent: Int((readback * 100).rounded()), muted: hardware.muted(expected), wrote: dispatched)
+            return Snapshot(device: expected, percent: Int((readback * 100).rounded()), muted: hardware.muted(expected), wrote: dispatched, before: controls, confirmed: actual)
         } catch {
             throw OperationFailure(underlying: error, beforeDispatch: !dispatched)
         }
@@ -206,6 +224,7 @@ extension SystemOutputVolume.Hardware {
     private let control: SystemOutputVolume
     private var tail: Task<Void, Never>?
     private var stopping = false
+    private var spokenHistory = AdjustmentHistory<SystemOutputVolume.Device, [SystemOutputVolume.Control]>()
     init(control: SystemOutputVolume = .init()) { self.control = control }
 
     func set(_ percent: Int, on device: SystemOutputVolume.Device,
@@ -216,6 +235,7 @@ extension SystemOutputVolume.Hardware {
     // writer (visible finding 6), so it must only touch a locked permit, never scheduler or
     // request state. — Claude Opus 5.5
     func set(_ adjustment: VolumeAdjustment, on device: SystemOutputVolume.Device,
+             step: AdjustmentStep? = nil, occurrence: UUID? = nil,
              beforeWrite: (() throws -> Void)? = nil, beforeFirstWrite: (@Sendable () throws -> Void)? = nil) async throws -> SystemOutputVolume.Snapshot {
         let previous = tail
         let operation = Task { [self] in
@@ -224,7 +244,21 @@ extension SystemOutputVolume.Hardware {
                 throw SystemOutputVolume.OperationFailure(underlying: CancellationError(), beforeDispatch: true)
             }
             try beforeWrite?()
-            return try await Task.detached { [control] in try control.set(adjustment, on: device, beforeFirstWrite: beforeFirstWrite) }.value
+            let restore = step.flatMap { spokenHistory.transition($0, on: device) }
+            if step != nil && restore == nil {
+                throw SystemOutputVolume.OperationFailure(underlying: AdjustmentHistoryError.empty, beforeDispatch: true)
+            }
+            let result = try await Task.detached { [control] in
+                try control.set(adjustment, on: device, restore: restore, beforeFirstWrite: beforeFirstWrite)
+            }.value
+            if result.wrote {
+                if let step {
+                    spokenHistory.confirm(step, on: device, from: result.before, to: result.confirmed)
+                } else if let occurrence {
+                    spokenHistory.record(device, from: result.before, to: result.confirmed, occurrence: occurrence)
+                }
+            }
+            return result
         }
         tail = Task { _ = try? await operation.value }
         return try await operation.value

@@ -269,8 +269,9 @@ private extension PhraseSlot {
         case .spotifyVolumePhrase, .outputVolumePhrase, .youtubeVolumePhrase:
             let level = VolumeAdjustment.percentRange, delta = VolumeAdjustment.relativeRange
             let directions = VolumeCommandGrammar.raiseWords.union(VolumeCommandGrammar.lowerWords).sorted().joined(separator: "/")
-            return "\(level.lowerBound)…\(level.upperBound)% or \(directions) (+/-/−) \(delta.lowerBound)…+\(delta.upperBound) percentage points"
-        case .setSpeedPhrase: return CodexSpeed.allCases.map(\.rawValue).joined(separator: "/") + " (also ultra fast)"
+            return "\(level.lowerBound)…\(level.upperBound)% or \(directions) (+/-/−) \(delta.lowerBound)…+\(delta.upperBound) percentage points, or undo/redo" + (self == .youtubeVolumePhrase ? " with compatible bridge" : "")
+        case .setSpeedPhrase: return CodexSpeed.allCases.map(\.rawValue).joined(separator: "/") + " (also ultra fast), or undo/redo"
+        case .setZoomPhrase: return "25…500% or undo/redo (Chrome tab)"
         case .switchAppPhrase, .openAppPhrase: return "app name, up to \(AppCommandDetector.maximumNameWords) words"
         case .showChatPhrase: return (model.showChatPinnedOnly ? "pinned " : "") + "chat title, up to \(ShowChatPhrase.maximumTitleWords) words"
         case .switchInputPhrase: return "[microphone name]"

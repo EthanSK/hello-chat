@@ -565,7 +565,127 @@ extension GateModel {
     private var repetitionDetails: [UUID: (String?, String?)] = [:]
     // OI194: the per-request cuePlayed flags are gone; a root's one start owns its cue, and a
     // same-root value correction returns to pending without another cue. — Claude Opus 5.5
+    // One history command per occurrence. The suffix is part of the value,
+    // never a global undo or a repeated shortcut. A partial correction may
+    // retire a pending step but cannot apply a second change.
+    private struct ZoomTrack: Equatable {
+        let provider: UUID
+        let window: Int
+        let tab: Int
+        @MainActor init(_ chain: TabZoomChain) {
+            provider = chain.providerInstanceID
+            window = chain.windowID
+            tab = chain.tabID
+        }
+    }
+    private var zoomHistory = AdjustmentHistory<ZoomTrack, Double>()
+    private var speedHistory = AdjustmentHistory<VoicePeerCall, CodexSpeed>()
+    private var stepReceipts: [UUID: (step: AdjustmentStep, root: UUID)] = [:]
+
+    private func adjustmentValue<Value>(_ command: SpokenValuePhrase<SpokenAdjustment<Value>>.Command,
+                                         _ slot: PhraseSlot, prior: UUID?) -> Value? {
+        if let previous = stepReceipts[command.id] {
+            if command.invalid || command.value != .step(previous.step) {
+                repetitions.invalidateValue(previous.root)
+            }
+            return nil
+        }
+        if case .value(let value) = command.value { return value }
+        if let prior { repetitions.invalidateValue(prior); return nil }
+        guard !command.revised, !command.invalid, case .step(let direction) = command.value else { return nil }
+        var run: ((UUID) -> Void)?
+        let accepted: (UUID) -> Void = { [self] root in
+            stepReceipts[command.id] = (direction, root)
+            switch slot {
+            case .spotifyVolumePhrase:
+                let request = SpotifySpokenVolume(.relative(0))
+                request.step = direction
+                request.root = root
+                run = { [weak self] in self?.requestSpotifyVolume(request, receipt: $0) }
+            case .outputVolumePhrase:
+                let request = SpokenOutputVolume(.relative(0), readDevice: readOutputVolumeDevice)
+                request.step = direction
+                request.root = root
+                run = { [weak self] in self?.requestOutputVolume(request, receipt: $0) }
+            case .youtubeVolumePhrase:
+                run = { [weak self] id in self?.requestYouTubeStep(direction, receipt: id) }
+            case .setSpeedPhrase:
+                let call = receiptSession.flatMap { session in
+                    readCodexApplicationPID().flatMap { VoicePeerCall(token: session + ":\($0)") }
+                }
+                run = { [weak self] id in self?.changeSpeed(step: direction, call: call, receipt: id) }
+            case .setZoomPhrase:
+                let pid = desktopCommands.zoomTarget
+                run = { [weak self] id in self?.restoreZoom(direction, pid: pid, receipt: id) }
+            default:
+                assertionFailure("Unknown adjustment owner")
+            }
+        }
+        if let id = reserveSpeech(slot.rawValue, target: direction.rawValue, range: command.range,
+                                  measuredFinalizationWait: command.finalizationWait,
+                                  serialGroup: slot == .setZoomPhrase ? "desktop.zoom" : nil, repeatCounts: false,
+                                  startsAtOwner: slot == .setZoomPhrase, onAccepted: accepted,
+                                  repeatAction: { run?($0) }) {
+            run?(id)
+        }
+        return nil
+    }
+
+    private func restoreZoom(_ direction: AdjustmentStep, pid: pid_t?, receipt id: UUID) {
+        guard let pid, let proof = chromeTabZoom.proof(for: pid), repetitions.shouldRun(id) else {
+            finishCommand(id, .failedBeforeDispatch, detail: "Zoom history is available for Chrome tabs."); return
+        }
+        chromeTabZoom.inspect(proof) { [weak self] result in
+            guard let self else { return }
+            guard !self.quitting, self.repetitions.shouldRun(id), self.commandAvailability.isEnabled(.setZoomPhrase),
+                  case .ready(let chain) = result else { self.finishCommand(id, .failedBeforeDispatch); return }
+            let key = ZoomTrack(chain)
+            guard let move = self.zoomHistory.transition(direction, on: key) else {
+                self.finishCommand(id, .failedBeforeDispatch, detail: AdjustmentHistoryError.empty.message); return
+            }
+            guard ChromeZoomMath.equal(move.expected, chain.originalFactor) else {
+                self.finishCommand(id, .failedBeforeDispatch, detail: AdjustmentHistoryError.changed.message); return
+            }
+            self.chromeTabZoom.set(chain, factor: move.target, willAttempt: { [weak self] in
+                self?.transferSpeech(id) == true
+            }) { [weak self] outcome in
+                guard let self else { return }
+                switch outcome {
+                case .confirmed(let actual, true) where ChromeZoomMath.equal(actual, move.target):
+                    self.zoomHistory.confirm(direction, on: key, from: move.expected, to: move.target)
+                    self.finishCommand(id, .confirmed, detail: ChromeZoomWording.confirmed(actual, changed: true))
+                case .refused: self.finishCommand(id, .failedBeforeDispatch, detail: ChromeZoomWording.refused)
+                default: self.finishCommand(id, .unknown, detail: ChromeZoomWording.uncertain)
+                }
+            }
+        }
+    }
+
+    private func requestYouTubeStep(_ direction: AdjustmentStep, receipt id: UUID) {
+        videoBridge.stepYouTubeVolume(direction, shouldSend: { [weak self] in
+            guard let self else { return false }
+            return !self.quitting && self.commandAvailability.isEnabled(.youtubeVolumePhrase) && self.repetitions.shouldRun(id)
+        }) { [weak self] outcome in
+            guard let self else { return }
+            let phase: SpokenCommandJournal.Phase
+            switch outcome {
+            case .volume: phase = .confirmed
+            case .rejected, .unavailable, .unsupported, .unchanged: phase = .failedBeforeDispatch
+            default: phase = .unknown
+            }
+            let message: String
+            if case .unsupported = outcome {
+                message = "This Agent Flow Bridge can’t undo or redo YouTube volume changes."
+            } else {
+                message = YouTubeVolumeReply.summary(outcome)
+            }
+            self.finishCommand(id, phase, message: message)
+            self.videoCommandStatus = message
+        }
+    }
+
     private final class SpotifySpokenVolume {
+        var step: AdjustmentStep?
         var value: SpotifyVolumeChoice
         var root: UUID?
         var valid = true
@@ -593,6 +713,7 @@ extension GateModel {
     }
     private var setZoomRequests: [UUID: SpokenAbsoluteZoom] = [:]
     private final class SpokenOutputVolume {
+        var step: AdjustmentStep?
         var value: VolumeAdjustment
         let device: Result<SystemOutputVolume.Device, Error>
         var root: UUID?
@@ -1488,7 +1609,7 @@ extension GateModel {
                 let spoken = SpotifyVolumeSession.SpokenWrite(claim: {
                     guard let permission else { throw CancellationError() }
                     try permission.claimDispatch()
-                }, admitPlayer: { binding?.admit($0) ?? false })
+                }, admitPlayer: { binding?.admit($0) ?? false }, step: request.step, occurrence: request.root)
                 switch choice {
                 case .percent(let volume): actual = try await self.spotifyVolume.setVolume(to: volume, beforeWrite: beforeWrite, spoken: spoken)
                 case .relative(let delta): actual = try await self.spotifyVolume.adjustVolume(by: delta, beforeWrite: beforeWrite, spoken: spoken)
@@ -1505,6 +1626,7 @@ extension GateModel {
                 let failure = error as? SpotifyVolumeOperationFailure
                 let phase: SpokenCommandJournal.Phase = failure?.beforeDispatch == true ? .failedBeforeDispatch : .unknown
                 switch failure?.underlying ?? error {
+                case let history as AdjustmentHistoryError: detail = history.message
                 case SpotifyControlError.unavailable: detail = "Open Spotify, then try again."
                 case SpotifyControlError.voiceUnavailable: detail = "Start Voice and turn on Set volume during Voice to use Normal or Lower."
                 case SpotifyControlError.permissionRequired: detail = "Allow Spotify control to set its volume."
@@ -1524,22 +1646,40 @@ extension GateModel {
     // “Set speed” binds to the call heard at admission. Serial native work cannot retarget
     // a revised phrase to a replacement call, and one cue follows confirmed readback. — GPT-6.1 Sol
     private func requestChatSpeed(_ request: SpokenSpeed, receipt id: UUID) {
+        changeSpeed(step: nil, call: request.call, receipt: id, request: request)
+    }
+
+    private func changeSpeed(step: AdjustmentStep?, call: VoicePeerCall?, receipt id: UUID, request: SpokenSpeed? = nil) {
         let previous = speedTail
         speedTail = Task { [weak self] in
             await previous?.value
-            guard let self, !self.quitting, self.repetitions.shouldRun(id), request.valid,
+            guard let self, !self.quitting, self.repetitions.shouldRun(id), request?.valid != false,
                   self.commandAvailability.isEnabled(.setSpeedPhrase) else {
                 self?.finishCommand(id, .superseded); return
             }
-            let speed = request.value
-            guard let call = request.call else {
+            guard let call else {
                 self.finishCommand(id, .failedBeforeDispatch, detail: "Open a Codex Voice chat, then try again.", skip: .voiceUnknown); return
             }
-            let result = await ModelBarVoiceSpeed.perform(call: call, speed: speed, valid: {
-                !self.quitting && self.enabled && request.valid
+            let move = step.flatMap { self.speedHistory.transition($0, on: call) }
+            guard let speed = move?.target ?? request?.value else {
+                self.finishCommand(id, .failedBeforeDispatch, detail: AdjustmentHistoryError.empty.message); return
+            }
+            let result = await ModelBarVoiceSpeed.perform(call: call, speed: speed, expectedSpeed: move?.expected,
+                didVerify: { before, after in
+                    if let step {
+                        self.speedHistory.confirm(step, on: call, from: before, to: after)
+                    } else {
+                        self.speedHistory.record(call, from: before, to: after, occurrence: request?.root)
+                    }
+                }, valid: {
+                !self.quitting && self.enabled && request?.valid != false
                     && self.commandAvailability.isEnabled(.setSpeedPhrase) && self.repetitions.shouldRun(id)
             })
-            self.finishCommand(id, result.succeeded ? .confirmed : .unknown, detail: result.message)
+            if result.status == "speedChanged" {
+                self.finishCommand(id, .failedBeforeDispatch, detail: AdjustmentHistoryError.changed.message)
+            } else {
+                self.finishCommand(id, result.succeeded ? .confirmed : .unknown, detail: result.message)
+            }
             Diagnostics.shared.record("voice.speed.command", info: ["requested": speed.relayValue, "status": result.status])
         }
     }
@@ -1587,7 +1727,7 @@ extension GateModel {
                     try permission.claimDispatch()
                 }
                 // CoreAudio's synchronous property calls run away from recognition/UI.
-                let actual = try await self.outputVolumeCommands.set(volume, on: device, beforeWrite: {
+                let actual = try await self.outputVolumeCommands.set(volume, on: device, step: request.step, occurrence: request.root, beforeWrite: {
                     guard request.valid, self.repetitions.shouldRun(id) else { throw SystemOutputVolume.OperationFailure(underlying: CancellationError(), beforeDispatch: true) }
                 }, beforeFirstWrite: claim)
                 guard let percent = actual.percent else {
@@ -1597,12 +1737,13 @@ extension GateModel {
                 // first-effect deadline for a later revision or count. Found by GPT-6.2 Astra.
                 // Fixed by Claude Opus 5.5. — Claude Opus 5.5
                 self.finishCommand(id, .confirmed, detail: "Output volume · \(percent)% · \(device.name)", hasDispatched: actual.wrote)
-                Diagnostics.shared.record("output.volume.command", numbers: ["requested": Double(volume.amount)], info: ["mode": volume.isRelative ? "relative" : "absolute"])
+                Diagnostics.shared.record("output.volume.command", numbers: request.step == nil ? ["requested": Double(volume.amount)] : ["actual": Double(percent)], info: ["mode": request.step?.rawValue ?? (volume.isRelative ? "relative" : "absolute")])
             } catch {
                 let failure = error as? SystemOutputVolume.OperationFailure
                 let detail: String
                 var skip: CommandSkipReason?
                 switch failure?.underlying ?? error {
+                case let history as AdjustmentHistoryError: detail = history.message
                 case SystemOutputVolume.Failure.unsupported(let name): skip = .unsupportedVolume; detail = "\(name) has no adjustable software volume. Use its volume control."
                 case SystemOutputVolume.Failure.outputChanged: skip = .outputChanged; detail = "Output changed. Volume wasn’t changed on the new output."
                 default: detail = "Couldn’t confirm output volume."
@@ -2560,12 +2701,12 @@ extension GateModel {
         if let command = HomeCommand.containing(.showChatPhrase)?.id { repetitions.cancelPending(command: command) }
         showChatTargets.removeAll()
     }
-    private var spotifyVolumeDetector = SpotifyCommandVolumePhrase()
-    private var outputVolumeDetector = OutputCommandVolumePhrase()
-    private var speedDetector = ChatSpeedPhrase()
+    private var spotifyVolumeDetector = SpotifyCommandVolumePhrase().includingHistory()
+    private var outputVolumeDetector = OutputCommandVolumePhrase().includingHistory()
+    private var speedDetector = ChatSpeedPhrase().includingHistory()
     // OI-178/OI-186: absolute “Set zoom N”, the same shared value detector as Set speed. — Claude Opus 5.5
-    private var setZoomDetector = SetZoomPhrase()
-    private var youtubeVolumeDetector = VolumeCommandPhrase()
+    private var setZoomDetector = SetZoomPhrase().includingHistory()
+    private var youtubeVolumeDetector = VolumeCommandPhrase().includingHistory()
     // Near misses stay in history only. An amount without a configured prefix never
     // replaces Ethan’s Last Command, which belongs to actual attempts. There is
     // no receipt, cue, repeat reservation or volume action, and the retained log keeps fixed
@@ -3841,6 +3982,7 @@ extension GateModel {
                 return
             }
             guard repetitions.shouldRun(step), commandAvailability.isEnabled(zoom.slot) else { finishCommand(step, .superseded); return }
+            let prior = chain.lastConfirmedFactor, key = ZoomTrack(chain), occurrence = repetitions.root(for: step)
             chromeTabZoom.set(chain, factor: factor, willAttempt: { [weak self] in self?.transferSpeech(step) == true }) { [weak self] result in
                 guard let self else { return }
                 let phase: SpokenCommandJournal.Phase
@@ -3849,7 +3991,10 @@ extension GateModel {
                 switch result {
                 case .confirmed(let actual, let changed):
                     zoom.confirmedOnce = true
-                    if changed { zoom.effects += 1 }
+                    if changed {
+                        zoom.effects += 1
+                        self.zoomHistory.record(key, from: prior, to: actual, occurrence: occurrence)
+                    }
                     phase = .confirmed; message = ChromeZoomWording.confirmed(actual, changed: changed); outcome = changed ? "confirmed" : "unchanged"
                     self.finishCommand(step, phase, detail: message, hasDispatched: changed)
                 case .refused(let reason):
@@ -4897,6 +5042,7 @@ extension GateModel {
         setZoomDetector.reset()
         outputVolumeDetector.reset()
         youtubeVolumeDetector.reset()
+        stepReceipts.removeAll()
         speakerOutputDetector.reset()
         appCommandDetector.reset()
     }
@@ -6459,6 +6605,7 @@ extension GateModel {
             onDecision: { Diagnostics.shared.record("volume.phrase.evaluated", info: ["slot": PhraseSlot.spotifyVolumePhrase.rawValue, "decision": $0]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: [command.pattern])
             starts.add(covering: command.range) { [self] in
+            guard let value = adjustmentValue(command, .spotifyVolumePhrase, prior: spotifyVolumeRequests[command.id]?.root) else { return }
             if command.revised {
                 guard let request = spotifyVolumeRequests[command.id], let root = request.root else { return }
                 if command.invalid {
@@ -6466,23 +6613,23 @@ extension GateModel {
                     repetitions.invalidateValue(root)
                     return
                 }
-                if VolumeAdjustment.revisionRetires(previousRelative: request.value.isRelative, nextRelative: command.value.isRelative, changed: request.value != command.value) {
+                if VolumeAdjustment.revisionRetires(previousRelative: request.value.isRelative, nextRelative: value.isRelative, changed: request.value != value) {
                     // A revised relative amount must never add another delta to a prior effect.
                     // Retire the same receipt; absolute-to-absolute correction stays idempotent.
                     request.valid = false; repetitionDetails[root] = nil
                     repetitions.invalidateValue(root)
                     return
                 }
-                _ = repetitions.reviseValue(root, range: command.range, reapply: request.value != command.value, finishingUtterance: finalValueFrame) {
-                    guard receipts.retarget(root, to: command.value.receiptTarget, revisingValue: true) else { return false }
-                    request.value = command.value
+                _ = repetitions.reviseValue(root, range: command.range, reapply: request.value != value, finishingUtterance: finalValueFrame) {
+                    guard receipts.retarget(root, to: value.receiptTarget, revisingValue: true) else { return false }
+                    request.value = value
                     repetitionDetails[root] = nil
                     return true
                 }
             } else {
-                let request = SpotifySpokenVolume(command.value)
+                let request = SpotifySpokenVolume(value)
                 spotifyVolumeRequests[command.id] = request
-                if let id = reserveSpeech(PhraseSlot.spotifyVolumePhrase.rawValue, target: command.value.receiptTarget, range: command.range, measuredFinalizationWait: command.finalizationWait,
+                if let id = reserveSpeech(PhraseSlot.spotifyVolumePhrase.rawValue, target: value.receiptTarget, range: command.range, measuredFinalizationWait: command.finalizationWait,
                     onReserved: { request.root = $0 },
                     repeatAction: { [weak self] id in self?.requestSpotifyVolume(request, receipt: id) }) {
                     requestSpotifyVolume(request, receipt: id)
@@ -6494,6 +6641,7 @@ extension GateModel {
             onDecision: { Diagnostics.shared.record("volume.phrase.evaluated", info: ["slot": PhraseSlot.outputVolumePhrase.rawValue, "decision": $0]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: [command.pattern])
             starts.add(covering: command.range) { [self] in
+            guard let value = adjustmentValue(command, .outputVolumePhrase, prior: outputVolumeRequests[command.id]?.root) else { return }
             if command.revised {
                 guard let request = outputVolumeRequests[command.id], let root = request.root else { return }
                 if command.invalid {
@@ -6501,16 +6649,16 @@ extension GateModel {
                     repetitions.invalidateValue(root)
                     return
                 }
-                if VolumeAdjustment.revisionRetires(request.value, command.value) {
+                if VolumeAdjustment.revisionRetires(request.value, value) {
                     // A revised relative amount must never add another delta to a prior effect.
                     // Retire the same receipt; absolute-to-absolute correction stays idempotent.
                     request.valid = false; repetitionDetails[root] = nil
                     repetitions.invalidateValue(root)
                     return
                 }
-                _ = repetitions.reviseValue(root, range: command.range, reapply: request.value != command.value, finishingUtterance: finalValueFrame) {
-                    guard receipts.retarget(root, to: command.value.receiptTarget, revisingValue: true) else { return false }
-                    request.value = command.value
+                _ = repetitions.reviseValue(root, range: command.range, reapply: request.value != value, finishingUtterance: finalValueFrame) {
+                    guard receipts.retarget(root, to: value.receiptTarget, revisingValue: true) else { return false }
+                    request.value = value
                     repetitionDetails[root] = nil
                     return true
                 }
@@ -6520,9 +6668,9 @@ extension GateModel {
                 // A queued first step retains this same baseline rather than reading it later.
                 // Found by Gemini 4 Neon. Fixed by GPT-6.1 Sol. — GPT-6.1 Sol
                 var request: SpokenOutputVolume?
-                if let id = reserveSpeech(PhraseSlot.outputVolumePhrase.rawValue, target: command.value.receiptTarget, range: command.range, measuredFinalizationWait: command.finalizationWait,
+                if let id = reserveSpeech(PhraseSlot.outputVolumePhrase.rawValue, target: value.receiptTarget, range: command.range, measuredFinalizationWait: command.finalizationWait,
                     onAccepted: { root in
-                        let accepted = SpokenOutputVolume(command.value, readDevice: readOutputVolumeDevice)
+                        let accepted = SpokenOutputVolume(value, readDevice: readOutputVolumeDevice)
                         accepted.root = root
                         outputVolumeRequests[command.id] = accepted
                         request = accepted
@@ -6540,23 +6688,24 @@ extension GateModel {
             onDecision: { Diagnostics.shared.record("speed.phrase.evaluated", info: ["decision": $0]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: [command.pattern])
             starts.add(covering: command.range) { [self] in
+            guard let value = adjustmentValue(command, .setSpeedPhrase, prior: speedRequests[command.id]?.root) else { return }
             if command.revised {
                 guard let request = speedRequests[command.id], let root = request.root else { return }
                 if command.invalid {
                     request.valid = false; repetitionDetails[root] = nil; repetitions.invalidateValue(root); return
                 }
-                _ = repetitions.reviseValue(root, range: command.range, reapply: request.value != command.value, finishingUtterance: finalValueFrame) {
-                    guard receipts.retarget(root, to: command.value.relayValue, revisingValue: true) else { return false }
-                    request.value = command.value; repetitionDetails[root] = nil; return true
+                _ = repetitions.reviseValue(root, range: command.range, reapply: request.value != value, finishingUtterance: finalValueFrame) {
+                    guard receipts.retarget(root, to: value.relayValue, revisingValue: true) else { return false }
+                    request.value = value; repetitionDetails[root] = nil; return true
                 }
             } else {
                 // The call identity is read when this request itself starts.
                 let call = receiptSession.flatMap { session in
                     readCodexApplicationPID().flatMap { VoicePeerCall(token: session + ":\($0)") }
                 }
-                let request = SpokenSpeed(command.value, call: call)
+                let request = SpokenSpeed(value, call: call)
                 speedRequests[command.id] = request
-                if let id = reserveSpeech(PhraseSlot.setSpeedPhrase.rawValue, target: command.value.relayValue, range: command.range, measuredFinalizationWait: command.finalizationWait,
+                if let id = reserveSpeech(PhraseSlot.setSpeedPhrase.rawValue, target: value.relayValue, range: command.range, measuredFinalizationWait: command.finalizationWait,
                     onReserved: { request.root = $0 },
                     repeatAction: { [weak self] id in self?.requestChatSpeed(request, receipt: id) }) {
                     requestChatSpeed(request, receipt: id)
@@ -6575,16 +6724,17 @@ extension GateModel {
             onDecision: { Diagnostics.shared.record("desktop.zoom.set.evaluated", info: ["decision": $0]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: [command.pattern])
             starts.add(covering: command.range) { [self] in
+            guard let value = adjustmentValue(command, .setZoomPhrase, prior: setZoomRequests[command.id]?.root) else { return }
             if command.revised {
                 // No root yet means the first value never reserved (refused or covered): nothing to revise.
                 guard let request = setZoomRequests[command.id], request.valid, let root = request.root else { return }
                 if command.invalid { request.valid = false; repetitionDetails[root] = nil }
-                reviseAbsoluteZoom(root: root, value: command.invalid ? nil : command.value.percent, range: command.range, trigger: command.trigger,
+                reviseAbsoluteZoom(root: root, value: command.invalid ? nil : value.percent, range: command.range, trigger: command.trigger,
                                    finishingUtterance: finalValueFrame)
             } else {
                 let request = SpokenAbsoluteZoom()
                 setZoomRequests[command.id] = request
-                requestAbsoluteZoom(command.value.percent, range: command.range, trigger: command.trigger, measuredFinalizationWait: command.finalizationWait,
+                requestAbsoluteZoom(value.percent, range: command.range, trigger: command.trigger, measuredFinalizationWait: command.finalizationWait,
                                     onReserved: { request.root = $0 })
             }
             }
@@ -6593,6 +6743,7 @@ extension GateModel {
             onDecision: { Diagnostics.shared.record("volume.phrase.evaluated", info: ["slot": PhraseSlot.youtubeVolumePhrase.rawValue, "decision": $0]) }) {
             standaloneWake.cancelPending(patterns: wakePatterns, endPatterns: [command.pattern])
             starts.add(covering: command.range) { [self] in
+            guard let value = adjustmentValue(command, .youtubeVolumePhrase, prior: youtubeVolumeRequests[command.id]?.root) else { return }
             if command.revised {
                 guard let request = youtubeVolumeRequests[command.id], let root = request.root else { return }
                 if command.invalid {
@@ -6600,23 +6751,23 @@ extension GateModel {
                     repetitions.invalidateValue(root)
                     return
                 }
-                if VolumeAdjustment.revisionRetires(request.value, command.value) {
+                if VolumeAdjustment.revisionRetires(request.value, value) {
                     // Same shared rule as Spotify and Output volume: a revised relative amount never adds
                     // a second delta to a prior effect. Retire the receipt; absolute-to-absolute stays idempotent.
                     request.valid = false; repetitionDetails[root] = nil
                     repetitions.invalidateValue(root)
                     return
                 }
-                _ = repetitions.reviseValue(root, range: command.range, reapply: request.value != command.value, finishingUtterance: finalValueFrame) {
-                    guard receipts.retarget(root, to: command.value.receiptTarget, revisingValue: true) else { return false }
-                    request.value = command.value
+                _ = repetitions.reviseValue(root, range: command.range, reapply: request.value != value, finishingUtterance: finalValueFrame) {
+                    guard receipts.retarget(root, to: value.receiptTarget, revisingValue: true) else { return false }
+                    request.value = value
                     repetitionDetails[root] = nil
                     return true
                 }
             } else {
-                let request = SpokenYouTubeVolume(command.value)
+                let request = SpokenYouTubeVolume(value)
                 youtubeVolumeRequests[command.id] = request
-                if let id = reserveSpeech(PhraseSlot.youtubeVolumePhrase.rawValue, target: command.value.receiptTarget, range: command.range, measuredFinalizationWait: command.finalizationWait,
+                if let id = reserveSpeech(PhraseSlot.youtubeVolumePhrase.rawValue, target: value.receiptTarget, range: command.range, measuredFinalizationWait: command.finalizationWait,
                     onReserved: { request.root = $0 },
                     repeatAction: { [weak self] id in self?.requestYouTubeVolume(request, receipt: id) }) {
                     requestYouTubeVolume(request, receipt: id)

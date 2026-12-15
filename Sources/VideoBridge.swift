@@ -168,6 +168,7 @@ enum YouTubeVolumeReply {
     static func summary(_ outcome: VideoCommandOutcome) -> String {
         switch outcome {
         case .volume(let value): return "YouTube volume · \(value)%"
+        case .unchanged("volume-history-empty"): return "No saved volume change for this video"
         case .unchanged("no-youtube-target"): return "No YouTube video found"
         case .unchanged("discovery-unconfirmed"): return "Couldn’t reach the YouTube tab, so nothing changed"
         case .unchanged("ambiguous-youtube-target"): return "More than one YouTube video could be meant, so nothing changed"
@@ -334,6 +335,7 @@ private enum HControlNumber {
     private var sequence = 0
     private var appliedSequence = 0
     private var supportsYouTubeVolume = false
+    private var supportsYouTubeHistory = false
     private var supportsRelativeYouTubeVolume = false
     private var supportsVideoMusicResume = false
     private var musicBridge: VideoMusicBridgeIdentity?
@@ -532,6 +534,19 @@ private enum HControlNumber {
         }
     }
 
+    // Only the Chrome side can bind a history to the exact page player.
+    // Older bridges have no such identity. Never guess a tab or use Mac volume.
+    func stepYouTubeVolume(_ step: AdjustmentStep, shouldSend: @escaping @MainActor () -> Bool,
+                           completion: @escaping @MainActor (VideoCommandOutcome) -> Void) {
+        start(action: "status", completion: { [weak self] status in
+            guard let self, status == .unchanged("connected") else { completion(.unavailable); return }
+            guard self.supportsYouTubeHistory else { completion(.unsupported); return }
+            guard shouldSend() else { completion(.rejected); return }
+            self.start(action: step == .undo ? "undoVolume" : "redoVolume",
+                       completion: completion, timeout: Self.commandTimeout)
+        }, timeout: Self.statusTimeout)
+    }
+
     // Capability is read from this exact fresh status reply; older bridge versions
     // never receive an absolute-volume action. No fallback to a relative volume key. — GPT-6.1 Sol
     func setYouTubeVolume(_ percent: Int, shouldSend: @escaping @MainActor () -> Bool = { true },
@@ -596,6 +611,8 @@ private enum HControlNumber {
         case ("available", true):
             apply(compatible ? .available : .unavailable(.incompatible), sequence: entry.sequence)
             supportsYouTubeVolume = compatible && reply.capabilities?.contains("youtubeAbsoluteVolume") == true
+            supportsYouTubeHistory = compatible && supportsYouTubeVolume &&
+                Set(["youtubeVolumeHistoryV1", "relayYouTubeVolumeHistoryV1"]).isSubset(of: reply.capabilities ?? [])
             supportsRelativeYouTubeVolume = compatible && supportsYouTubeVolume &&
                 YouTubeVolumeReply.relativeCapabilities.isSubset(of: reply.capabilities ?? [])
             if currentStatus {
@@ -606,7 +623,16 @@ private enum HControlNumber {
             entry.completion?(compatible ? .unchanged("connected") : .unavailable)
         case ("done", false) where compatible:
             apply(.available, sequence: entry.sequence)
-            if entry.action == "setVolume" || entry.action == "adjustVolume" {
+            if entry.action == "undoVolume" || entry.action == "redoVolume" {
+                if reply.changed == false, reply.confirmed != true, let reason = reply.reason,
+                   reason == "volume-history-empty" || reason == "stale-player-or-volume" {
+                    entry.completion?(.unchanged(reason))
+                } else if reply.changed == true, let before = reply.previousVolumePercent,
+                          let after = reply.volumePercent, before != after,
+                          VolumeAdjustment.percentRange.contains(before), VolumeAdjustment.percentRange.contains(after) {
+                    entry.completion?(Self.volumeOutcome(.absolute(after), reply))
+                } else { entry.completion?(.unconfirmed) }
+            } else if entry.action == "setVolume" || entry.action == "adjustVolume" {
                 entry.completion?(Self.volumeOutcome(entry.volume, reply))
             } else if reply.changed == true, let seconds = reply.movedSeconds, seconds.isFinite, seconds > 0 {
                 entry.completion?(.rewound(seconds))

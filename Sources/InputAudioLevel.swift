@@ -105,8 +105,10 @@ struct InputAudioLevelAccumulator {
 typealias VoicePowers = SIMD32<Double>
 
 private final class MeterSpectrum {
-    static let edges = [80.0, 140, 200, 260, 320, 390, 470, 560, 660, 780, 920, 1090,
-                        1290, 1530, 1810, 2140, 2520, 2960, 3470, 4050, 4760, 5560, 6500, 7600]
+    // Give speech more of the header's width. Each bar still measures a
+    // separate interval. The last one includes the airy top of a consonant.
+    static let edges = [80.0, 140, 200, 260, 320, 390, 470, 560, 660, 770, 890, 1020,
+                        1160, 1310, 1470, 1650, 1850, 2070, 2310, 2580, 2890, 3240, 3640, 7600]
     let plan: FFTSetup
     let exponent: vDSP_Length
     let n: Int

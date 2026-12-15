@@ -3407,6 +3407,34 @@ import XCTest
         let step = try XCTUnwrap(all.keys.first { row.engine.root(for: $0) == root })
         return try XCTUnwrap(row.engine.dispatchPermission(for: step))
     }
+    // Route synthetic speech through the actual parser, scheduler, duplicate
+    // suppression and output owner. The fixture has no real audio devices.
+    func testSpokenHistoryStepsOnlyTheNamedOutputOnce() async throws {
+        let probe = DeviceValueProbe(levels: [0.7])
+        try await withDeviceValueOwner("device-value-output-history", probe: probe) { row, speech, _ in
+            let examples: [(String, Int, Bool)] = [
+                ("Volume undo", 70, false), ("Set volume forty", 40, true),
+                ("Volume zero", 0, true), ("Volume undo", 40, true),
+                ("Set volume undo", 70, true), ("Volume redo", 40, true),
+                ("Set volume redo", 0, true), ("Volume undo", 40, true),
+                ("Volume plus ten", 50, true), ("Volume redo", 50, false),
+                ("Volume plus ninety", 100, true), ("Volume plus ten", 100, true),
+                ("Volume undo", 50, true)
+            ]
+            for (phrase, level, ran) in examples {
+                let root = try speech.say(phrase, row: row, action: PhraseSlot.outputVolumePhrase.rawValue, reset: true)
+                await self.settleDeviceValue(row)
+                let writes = probe.writes
+                speech.republish(row: row)
+                await self.settleDeviceValue(row)
+                XCTAssertEqual(probe.percents, [level], phrase)
+                XCTAssertEqual(probe.writes, writes, "A duplicate frame must not apply the command twice")
+                XCTAssertEqual(try self.speakerOwnerEntry(root, row: row).phase,
+                               ran ? .confirmed : .failedBeforeDispatch, phrase)
+            }
+        }
+    }
+
     private func assertOneStart(_ root: UUID, row: Row) {
         XCTAssertEqual(row.boundary.lifecycle.filter { $0.event == "start" }.map(\.root), [root], "One root, one start")
         XCTAssertEqual(row.boundary.startCues.map(\.root), [root], "One start cue request")

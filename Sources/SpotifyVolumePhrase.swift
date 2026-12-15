@@ -57,6 +57,7 @@ struct SpokenValuePhrase<Value: Equatable> {
     func argumentMayContinue(_ tail: ArraySlice<String>, vocabulary: Set<String>, numbers: Bool = true) -> Bool {
         let words = Array(tail)
         guard !words.isEmpty else { return true }
+        if words.count == 1, AdjustmentStep(rawValue: words[0]) != nil { return true }
         func lexical(from index: Int) -> Bool {
             (index..<words.count).allSatisfy { vocabulary.contains(words[$0]) || numbers && CommandNumber.read(words, at: $0) != nil }
         }
@@ -487,21 +488,21 @@ enum ValueArgumentEvidence {
     static func arguments(in text: String, timings: [(word: String, start: Double, end: Double)]? = nil,
                           patterns: [PhrasePattern]) -> [DirectCommandSequence.Argument] {
         func owned(_ slot: PhraseSlot) -> [PhrasePattern] { patterns.filter { $0.registeredSlot == slot } }
-        return SpotifyCommandVolumePhrase().completeArguments(in: text, timings: timings, prefixes: owned(.spotifyVolumePhrase))
-            + OutputCommandVolumePhrase().completeArguments(in: text, timings: timings, prefixes: owned(.outputVolumePhrase))
-            + VolumeCommandPhrase().completeArguments(in: text, timings: timings, prefixes: owned(.youtubeVolumePhrase))
-            + ChatSpeedPhrase().completeArguments(in: text, timings: timings, prefixes: owned(.setSpeedPhrase))
-            + SetZoomPhrase().completeArguments(in: text, timings: timings, prefixes: owned(.setZoomPhrase))
+        return SpotifyCommandVolumePhrase().includingHistory().completeArguments(in: text, timings: timings, prefixes: owned(.spotifyVolumePhrase))
+            + OutputCommandVolumePhrase().includingHistory().completeArguments(in: text, timings: timings, prefixes: owned(.outputVolumePhrase))
+            + VolumeCommandPhrase().includingHistory().completeArguments(in: text, timings: timings, prefixes: owned(.youtubeVolumePhrase))
+            + ChatSpeedPhrase().includingHistory().completeArguments(in: text, timings: timings, prefixes: owned(.setSpeedPhrase))
+            + SetZoomPhrase().includingHistory().completeArguments(in: text, timings: timings, prefixes: owned(.setZoomPhrase))
     }
     // OI-196: the same real parsers (Set zoom joined them for OI-178/OI-186), reporting each complete value's meaningful argument for
     // the transcript's shared argument colour. Presentation only. — Claude Opus 5.5
     static func presented(in text: String, patterns: [PhrasePattern]) -> [CommandArgumentSpan] {
         func owned(_ slot: PhraseSlot) -> [PhrasePattern] { patterns.filter { $0.registeredSlot == slot } }
-        return SpotifyCommandVolumePhrase().presentedArguments(in: text, prefixes: owned(.spotifyVolumePhrase))
-            + OutputCommandVolumePhrase().presentedArguments(in: text, prefixes: owned(.outputVolumePhrase))
-            + VolumeCommandPhrase().presentedArguments(in: text, prefixes: owned(.youtubeVolumePhrase))
-            + ChatSpeedPhrase().presentedArguments(in: text, prefixes: owned(.setSpeedPhrase))
-            + SetZoomPhrase().presentedArguments(in: text, prefixes: owned(.setZoomPhrase))
+        return SpotifyCommandVolumePhrase().includingHistory().presentedArguments(in: text, prefixes: owned(.spotifyVolumePhrase))
+            + OutputCommandVolumePhrase().includingHistory().presentedArguments(in: text, prefixes: owned(.outputVolumePhrase))
+            + VolumeCommandPhrase().includingHistory().presentedArguments(in: text, prefixes: owned(.youtubeVolumePhrase))
+            + ChatSpeedPhrase().includingHistory().presentedArguments(in: text, prefixes: owned(.setSpeedPhrase))
+            + SetZoomPhrase().includingHistory().presentedArguments(in: text, prefixes: owned(.setZoomPhrase))
     }
 }
 
@@ -556,4 +557,29 @@ extension SpokenValuePhrase where Value == SpotifyVolumeChoice {
         default: return nil
         }
     } }
+}
+
+// Keep the suffix inside the value parser so the prefix, complete span,
+// revision, command timing and highlight all refer to the same occurrence.
+enum SpokenAdjustment<Value: Equatable>: Equatable {
+    case value(Value)
+    case step(AdjustmentStep)
+}
+
+extension SpokenValuePhrase {
+    func includingHistory() -> SpokenValuePhrase<SpokenAdjustment<Value>> {
+        let parseValue = parse
+        let present = argumentIsPresentable
+        return .init(parse: { text, words, start, prefix in
+            if words.indices.contains(start), let step = AdjustmentStep(rawValue: words[start]),
+               VolumeCommandGrammar.unsignedWord(text, words, at: start, prefixStart: prefix) {
+                return (.step(step), start + 1, start, nil)
+            }
+            guard let normal = parseValue(text, words, start, prefix) else { return nil }
+            return (.value(normal.value), normal.end, normal.start, normal.signUTF16)
+        }, argumentIsPresentable: { input in
+            if case .value(let value) = input { return present(value) }
+            return true
+        })
+    }
 }

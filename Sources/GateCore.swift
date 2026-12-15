@@ -144,15 +144,19 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     // Shown under the field. App prefixes are followed by an app name; both bring an app forward,
     // opening it if needed (Ethan, 14 November 2026: "open should switch ... make it interchangeable").
     static let volumeChangeHelp = "Say plus ten or minus ten to raise or lower it by ten percentage points."
+    var historyHelp: String {
+        let action = "Say the phrase followed by undo or redo to go back or forward one change."
+        return self == .youtubeVolumePhrase ? action + " This needs a bridge with YouTube volume history." : action
+    }
     var example: String? {
         switch self {
         case .switchAppPhrase: return "Say a phrase followed by an app name."
         case .rewindVideoPhrase: return "A phrase with a duration uses that duration."
         case .spotifyVolumePhrase, .outputVolumePhrase, .youtubeVolumePhrase:
-            return "Say a phrase followed by a volume from 0 to 100. \(Self.volumeChangeHelp)"
-        case .setSpeedPhrase: return "Say a phrase followed by Standard, Fast or Ultrafast."
+            return "Say a phrase followed by a volume from 0 to 100. \(Self.volumeChangeHelp) \(historyHelp)"
+        case .setSpeedPhrase: return "Say a phrase followed by Standard, Fast or Ultrafast. \(historyHelp)"
         // Chrome's own zoom range (ChromeZoomMath.range); other apps refuse an exact amount. — Claude Opus 5.5
-        case .setZoomPhrase: return "Say a phrase followed by a zoom from 25 to 500 percent. Google Chrome only."
+        case .setZoomPhrase: return "Say a phrase followed by a zoom from 25 to 500 percent. Google Chrome only. \(historyHelp)"
         case .showChatPhrase: return "Say a phrase followed by the chat’s name. An approximate name works when it has one clear match."
 
         default: return nil
