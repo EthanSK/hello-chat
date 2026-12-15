@@ -76,6 +76,14 @@ import Foundation
             var detector = StandaloneWake()
             detector.audio(level: 0.2, seconds: 0.1, at: 0)
             detector.update(text, at: 1, commandSequence: DirectCommandSequence(text: text, patterns: exactPatterns))
+            if right == .sendAgentFlowPhrase {
+                // “Send Agent Flow” needs its own measured recipient window.
+                // Leave it in the cross-product and verify that an untimed
+                // partial cannot start recording into the wrong conversation.
+                check(!detector.poll(at: 1, phrase: target.text, similar: false, rejectNegated: true,
+                    patterns: [target], directOnly: true, collectOccurrences: true), "No premature dictation: " + text)
+                continue
+            }
             check(detector.poll(at: 1, phrase: target.text, similar: false, rejectNegated: true,
                 patterns: [target], directOnly: true, collectOccurrences: true), "No quiet gate between fixed commands: " + left.rawValue + " → " + right.rawValue)
         } } }
