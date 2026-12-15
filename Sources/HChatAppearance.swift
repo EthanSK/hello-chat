@@ -36,8 +36,8 @@ enum HChatInk {
             let db = power[i].isFinite && power[i] > 0 ? 10 * log10(power[i]) : -100
             // Ethan's “highest” speech should reach the top without raising
             // mic gain. Keep the floor fixed. Softer upper harmonics get
-            // progressively more headroom on screen (full at -27…-34 dB).
-            let span = 30 - 7 * Double(i) / 22
+            // a little lift, with room for louder consonants (-27…-32 dB).
+            let span = 30 - 5 * Double(i) / 22
             let target = min(1, max(0, (db + 57) / span))
             let value = current[i] + (target - current[i]) * (target > current[i] ? 0.90 : 0.32)
             next[i] = value < 0.025 ? 0 : value
@@ -130,13 +130,18 @@ struct VoiceWave: View {
     var monochrome = false
     var response = HChatFrame()
 
+    // Ethan’s “two bumps by default” are the resting outline. Speech can
+    // lift any of the 23 bars independently. — GPT-6.3 Astra
+    static let restingLevels: [CGFloat] = [
+        5, 9, 17, 30, 47, 61, 56, 38, 26, 33, 58, 84,
+        92, 79, 60, 46, 36, 28, 21, 15, 10, 7, 4
+    ]
+
     var body: some View {
         Canvas { context, size in
-            // Asymmetric attack, breath, second syllable, then decay. Each
-            // stroke turns into the same tapered foot as the H in the icon.
             let levels: [CGFloat]
             switch shape {
-            case .voice: levels = [6, 10, 18, 29, 40, 33, 18, 12, 23, 40, 69, 92, 81, 50, 28, 19, 28, 42, 35, 21, 13, 8, 5]
+            case .voice: levels = Self.restingLevels
             case .echo:  levels = [8, 17, 31, 62, 85, 69, 39, 22, 30, 45, 34, 19, 9]
             case .tail:  levels = [14, 32, 66, 95, 74, 38, 24, 29, 21, 10]
             }

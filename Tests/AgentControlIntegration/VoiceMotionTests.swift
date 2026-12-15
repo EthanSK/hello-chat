@@ -18,7 +18,7 @@ import XCTest
         meter.artworkLevel = motion.read
         for rate in [16_000.0, 44_100, 48_000] {
             let tones: [Double] = [100, 160, 220, 280, 360, 440, 520, 620, 720, 840, 960, 1090,
-                                   1230, 1390, 1560, 1750, 1950, 2200, 2430, 2730, 3050, 3410, 3920]
+                                   1230, 1390, 1560, 1750, 1950, 2200, 2490, 2790, 3170, 3680, 4300]
             for (index, hz) in tones.enumerated() {
                 let sample = tone(hz, rate: rate)
                 XCTAssertEqual(sample.rmsAmplitude, 0.15/sqrt(2), accuracy: 0.000001)
@@ -75,8 +75,42 @@ import XCTest
         XCTAssertLessThan(mixed.current[12], 0.02)
     }
 
+    func testRestingWaveHasTwoDistinctCrestsAndAFallingTail() {
+        let bars = VoiceWave.restingLevels
+        XCTAssertEqual(bars.count, 23)
+        let frame = HChatFrame()
+        let heights = bars.enumerated().map { i, bar in
+            frame.height(bar, position: CGFloat(i) / 22)
+        }
+        let peaks = (1..<(heights.count - 1)).filter { i in
+            heights[i] > heights[i - 1] && heights[i] > heights[i + 1]
+        }
+        XCTAssertEqual(peaks.count, 2)
+        guard let first = peaks.first, let second = peaks.last, first < second else { return }
+        XCTAssertLessThan(heights[first], heights[second])
+        XCTAssertLessThan(heights[first...second].min()!, heights[first] * 0.6)
+        for i in (second + 1)..<heights.count {
+            XCTAssertLessThan(heights[i], heights[i - 1])
+        }
+    }
+
+    func testUpperSpeechHasHeadroomAndStillReachesTheLastBar() {
+        for rate in [8000.0, 16000, 44100, 48000] {
+            let upper = tone(3760, rate: rate).bandPower
+            let treble = tone(3950, rate: rate).bandPower
+            XCTAssertEqual(upper[21], upper.max())
+            XCTAssertEqual(treble[22], treble.max())
+        }
+        let motion = HChatMotion()
+        var power = VoicePowers.zero
+        power[22] = pow(10.0, -3.4)
+        for _ in 0..<4 { motion.read(power) }
+        XCTAssertEqual(motion.current[22], 0.92, accuracy: 0.01)
+        XCTAssertEqual(motion.current[21], 0)
+    }
+
     func testSpeakingRangeFillsHeaderWithoutLiftingSilence() {
-        for (hz, amplitude, index) in [(160.0, 0.070, 1), (1390, 0.045, 13), (3920, 0.030, 22), (7000, 0.030, 22)] {
+        for (hz, amplitude, index) in [(160.0, 0.070, 1), (1390, 0.045, 13), (3950, 0.037, 22), (7000, 0.037, 22)] {
             let motion = HChatMotion()
             var meter = InputAudioLevelAccumulator(sampleRate: 48_000)
             for n in 0..<2400 {
