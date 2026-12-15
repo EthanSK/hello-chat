@@ -1024,7 +1024,8 @@ struct MainView: View {
                     // microphone icon”. Home passes the guide link into the row; the separate
                     // full-width Link row is gone. — Claude Opus 5.5
                     MicrophoneSettings(inputs: model.inputs, editingDisabled: model.commandEditor != nil,
-                                       setupURL: MicrophoneSettings.recommendedSetupURL) {
+                                       setupURL: MicrophoneSettings.recommendedSetupURL,
+                                       readBattery: homeRenderingVisible) {
                         editingMicrophonePriority = true
                     }
                     NativeMeter(meter: model.meter, active: model.detectionRunning,
@@ -2969,6 +2970,9 @@ struct MicrophoneSettings: View {
     // Optional equipment guide shown as a circled star under the left info icon. Only Home passes it;
     // Switch input's Mac input row keeps just its gear. — Claude Opus 5.5
     var setupURL: URL? = nil
+    var readBattery = false
+    var batteryPreview: Int? = nil
+    @State private var battery: (input: MicrophoneInput, percent: Int)?
     let editPriority: () -> Void
     var body: some View {
         // The title and gear follow the command rows' layout. With priority order on, the single
@@ -2999,24 +3003,43 @@ struct MicrophoneSettings: View {
                 }
             }
             Spacer(minLength: 12)
-            if inputs.priority.enabled {
-                Text(inputs.routeRule == .priorityFallback && inputs.selected != nil ? "System default (\(inputs.selectedName))" : inputs.selectedName)
-                    .lineLimit(1)
-                    .accessibilityIdentifier("microphonePriorityResolved")
-            } else {
-                let systemName = inputs.devices.first { $0.id == inputs.systemDefault }?.name
-                Picker(selection: $inputs.selectedUID) {
-                    Text(systemName.map { "System default (\($0))" } ?? "System default").tag("")
-                    ForEach(inputs.devices) { input in Text(input.name).tag(input.uid) }
-                    if !inputs.selectedUID.isEmpty && inputs.selected == nil {
-                        Text("Selected microphone isn't connected").tag(inputs.selectedUID)
+            // Stay within the info + star column's existing 46 points. The
+            // separate Mac input picker doesn't own a command battery. — GPT-6.3 Astra
+            let device = inputs.selected
+            let percent = batteryPreview ?? (battery?.input == device ? battery?.percent : nil)
+            VStack(alignment: .trailing, spacing: 2) {
+                if inputs.priority.enabled {
+                    Text(inputs.routeRule == .priorityFallback && inputs.selected != nil ? "System default (\(inputs.selectedName))" : inputs.selectedName)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("microphonePriorityResolved")
+                } else {
+                    let systemName = inputs.devices.first { $0.id == inputs.systemDefault }?.name
+                    Picker(selection: $inputs.selectedUID) {
+                        Text(systemName.map { "System default (\($0))" } ?? "System default").tag("")
+                        ForEach(inputs.devices) { input in Text(input.name).tag(input.uid) }
+                        if !inputs.selectedUID.isEmpty && inputs.selected == nil {
+                            Text("Selected microphone isn't connected").tag(inputs.selectedUID)
+                        }
+                    } label: {
+                        Text(title)
                     }
-                } label: {
-                    Text(title)
+                    .labelsHidden()
+                    .accessibilityIdentifier("microphonePicker")
+                    .help("Microphone H Chat uses to hear phrases. System default follows macOS.")
                 }
-                .labelsHidden()
-                .accessibilityIdentifier("microphonePicker")
-                .help("Microphone H Chat uses to hear phrases. System default follows macOS.")
+                if let percent, device != nil {
+                    MicrophoneBatteryLabel(percent: percent)
+                }
+            }
+            .task(id: readBattery ? device : nil) {
+                battery = nil
+                guard readBattery, let device else { return }
+                while !Task.isCancelled {
+                    let value = await Task.detached(priority: .utility) { MicrophoneBattery.read(device) }.value
+                    guard !Task.isCancelled, inputs.selected == device else { return }
+                    battery = value.map { (device, $0) }
+                    do { try await Task.sleep(for: .seconds(90)) } catch { return }
+                }
             }
             // The gear stays on the right on its own; the setup star moved under the info icon
             // (see RecommendedSetupStar). — Claude Opus 5.5
