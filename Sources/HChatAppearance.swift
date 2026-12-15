@@ -338,7 +338,11 @@ struct RisingMargin: NSViewRepresentable {
 
                 // The surge's peak speed stays below the upward drift. Size
                 // leads by a quarter turn so the shape swells as it rises.
-                let angles = (0...32).map { Double($0) * .pi / 16 + Double(slot) * .pi / 2 }
+                let phase = Double(slot) * Double.pi / 2.0
+                let angles: [Double] = (0...32).map { index in
+                    let angle = Double(index) * Double.pi / 16.0
+                    return angle + phase
+                }
                 let surge = CAKeyframeAnimation(keyPath: "position.y")
                 surge.values = angles.map { -piece.surge * sin($0) }
                 surge.duration = piece.cycle
