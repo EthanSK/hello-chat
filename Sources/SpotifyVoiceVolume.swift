@@ -125,6 +125,19 @@ enum SpotifyVolumeControl {
         // Address the existing process, so a quit race cannot launch Spotify.
         guard let app = application() else { throw SpotifyControlError.unavailable }
         guard processIdentifier == nil || processIdentifier == app.processIdentifier else { throw SpotifyControlError.volumeChanged }
+        return try sendProperty(to: app, eventID: eventID, volume: volume, property: propertyCode,
+                                containerProperty: containerProperty, timeout: timeout)
+    }
+
+    private static func getPlayerState(_ app: NSRunningApplication) throws -> NSAppleEventDescriptor {
+        guard !app.isTerminated else { throw SpotifyControlError.unavailable }
+        return try sendProperty(to: app, eventID: AEEventID(kAEGetData), volume: nil,
+                                property: playerStateProperty, containerProperty: nil, timeout: 0.25)
+    }
+
+    private static func sendProperty(to app: NSRunningApplication, eventID: AEEventID, volume: Int?,
+                                     property propertyCode: OSType, containerProperty: OSType?,
+                                     timeout: TimeInterval) throws -> NSAppleEventDescriptor {
         // Shared native property construction; current-track ID nests one property
         // under pTrk while existing volume/state reads retain a null container. — GPT-6.1 Sol
         func property(_ code: OSType, in container: NSAppleEventDescriptor) throws -> NSAppleEventDescriptor {
@@ -514,5 +527,30 @@ enum SpotifyVolumeControl {
                 continuation.resume()
             }
         }
+    }
+}
+
+// Read only already running, already authorised players. The Mac still decides where
+// media keys go. A paused background app must never be started by a targeted command.
+extension SpotifyVolumeControl {
+    static func observeMusic(includeTrack: Bool) -> MusicPlayback? {
+        if includeTrack {
+            guard let sample = try? readMusicSource(before: Int(Date().timeIntervalSince1970 * 1000) + 400) else { return nil }
+            return MusicPlayback(pid: sample.identity.pid, launch: sample.identity.launchUnixMicroseconds,
+                                 playing: sample.state == .playing, track: sample.identity.trackIdentifier)
+        }
+        for bundle in ["com.spotify.client", "com.apple.Music"] {
+            let matches = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).filter { !$0.isTerminated }
+            guard matches.count == 1, let app = matches.first, let date = app.launchDate,
+                  let launch = SpotifyMusicIdentity.launchMicroseconds(date.timeIntervalSince1970) else { continue }
+            let target = NSAppleEventDescriptor(processIdentifier: app.processIdentifier)
+            guard AEDeterminePermissionToAutomateTarget(target.aeDesc, AEEventClass(kAECoreSuite), AEEventID(kAEGetData), false) == noErr,
+                  let reply = try? getPlayerState(app),
+                  let code = reply.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.enumCodeValue,
+                  SpotifyPlayerState(code: code) == .playing,
+                  !app.isTerminated, app.launchDate == date else { continue }
+            return MusicPlayback(pid: app.processIdentifier, launch: launch, playing: true, track: nil)
+        }
+        return nil
     }
 }

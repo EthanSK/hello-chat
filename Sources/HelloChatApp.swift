@@ -1673,7 +1673,7 @@ private extension PhraseSlot {
         case .playVideoPhrase: return "Resumes the browser video through Agent Flow."
         case .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase: return "Jumps back in the browser video through Agent Flow. Say a phrase followed by a number of seconds."
         case .pauseMusicPhrase: return "Presses the Mac’s Play/Pause key. If the current media is already paused, it can resume."
-        case .playMusicPhrase: return "Presses the Mac’s Play/Pause key. If the current media is already playing, it can pause."
+        case .playMusicPhrase: return "Leaves Spotify or Apple Music playing when H Chat can check it. Otherwise, the Mac’s Play/Pause key can also pause playback."
         case .switchAppPhrase, .openAppPhrase: return "Say a phrase followed by an app name. H Chat opens it or brings it forward."
         case .switchInputPhrase: return "Switches the Mac microphone. Say a phrase followed by the name of a microphone you’ve added in this command’s settings. On its own, the phrase uses your command microphone or the choice in those settings. Speaker output stays the same."
         // OI-178/OI-186 (Chrome Zoom): drafted by Claude Sonnet per the product-copy guide's tooltip
@@ -1691,7 +1691,7 @@ private extension PhraseSlot {
         case .showTranscriptionPhrase: return "Brings H Chat to the front and scrolls Home to Live transcription. The transcript and your Voice call stay as they are."
         case .codexWidthHalfPhrase, .codexWidePhrase: return "Resizes the Codex window on your chosen display, aligned to its right edge. Half uses 50% of usable width; Wide uses your saved size. Height and vertical position stay the same when they fit."
         case .setSpeedPhrase: return "Sets Standard, Fast or Ultrafast in the current Codex Voice chat through Model Bar. Model and reasoning stay the same. Codex may remember this speed for future chats. \(PhraseSlot.setSpeedPhrase.historyHelp)"
-        case .nextTrackPhrase: return "Sends one Next Track media-key press to the current media session."
+        case .nextTrackPhrase: return "Presses Next Track once. If Spotify is playing, H Chat checks whether a different track starts."
         case .backPhrase: return "Say “Go back” to send the standard Back mouse button, like Agentic Mouse. The active app decides how to handle it."
         case .forwardPhrase: return "Say “Go forward” or “Go forth” to send the standard Forward mouse button, like Agentic Mouse. The active app decides how to handle it."
         case .youtubeVolumePhrase: return "Sets the chosen YouTube player’s volume from 0 to 100 through Agent Flow. \(PhraseSlot.volumeChangeHelp) \(PhraseSlot.youtubeVolumePhrase.historyHelp) Playing, paused and mute states stay the same. Requires the updated bridge and extension."
@@ -1733,7 +1733,7 @@ private struct RepeatCountToggle: View {
         self.command = command; self.example = example; self.draft = draft
         _saved = State(initialValue: CommandRepetition.enabled(command))
     }
-    // Rewind numbers can be a distance, and every music run is another Play/Pause press.
+    // Rewind numbers can be a distance. Play checks again for each repeat.
     private var tooltip: String {
         let first = "Say how many times after the command, such as “\(example) three times”. Up to 100."
         switch command {
@@ -1744,7 +1744,9 @@ private struct RepeatCountToggle: View {
         // OI-178/OI-186: a number after Set zoom is its zoom amount (repeatCountRequiresTimes). — Claude Opus 5.5
         case PhraseSlot.setZoomPhrase.rawValue:
             return first + " Always include “times”, since a number alone is the zoom."
-        case PhraseSlot.pauseMusicPhrase.rawValue, PhraseSlot.playMusicPhrase.rawValue:
+        case PhraseSlot.playMusicPhrase.rawValue:
+            return first + " H Chat checks each time. If it can’t read playback, another press can pause the music."
+        case PhraseSlot.pauseMusicPhrase.rawValue:
             return first + " Without a number, it runs once. Each run is another Play/Pause press, so an even number can leave playback as it was."
         default:
             return first + " Without a number, it runs once."

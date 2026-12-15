@@ -1763,6 +1763,117 @@ import XCTest
         XCTAssertEqual(effects.buttons.count, 10, "Listening-off cannot dispatch")
         await model.notificationReplies.shutdown()
     }
+    func testMusicDirectionPlayDoesNotPauseAlreadyPlayingTrack() async throws {
+        let effects = Effects(), model = try model(effects)
+        var playing = true
+        model.musicPlaybackRead = { _ in MusicPlayback(pid: 18, launch: 45, playing: playing, track: "track-b") }
+        effects.onMediaPair = { playing.toggle() }
+        XCTAssertTrue(model.commandFixtureFrame("Play music", reset: true))
+        for _ in 0..<100 where model.lastCommandMessage?.contains("Confirmed") != true {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(playing)
+        XCTAssertEqual(effects.mediaPairs, 0, "Play on a running player must not send Play/Pause")
+        XCTAssertTrue(model.lastCommandMessage?.contains("Confirmed") == true)
+        await model.notificationReplies.shutdown()
+    }
+
+    func testMusicDirectionSkipThenPlayDoesNotPauseTheNewSong() async throws {
+        let effects = Effects(), model = try model(effects)
+        var reads = 0
+        model.musicPlaybackRead = { includeTrack in
+            reads += 1
+            return MusicPlayback(pid: 18, launch: 45, playing: true,
+                                 track: includeTrack ? (reads == 1 ? "old" : "new") : nil)
+        }
+        XCTAssertTrue(model.commandFixtureFrame("Next track", reset: true))
+        for _ in 0..<200 where model.lastCommandMessage?.contains("Confirmed") != true {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(effects.mediaPairs, 1)
+        XCTAssertTrue(model.lastCommandMessage?.contains("Confirmed") == true)
+        XCTAssertTrue(model.commandFixtureFrame("Play music", reset: true))
+        for _ in 0..<100 where reads < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(reads, 3)
+        XCTAssertEqual(effects.mediaPairs, 1)
+        XCTAssertEqual(effects.cues, ["NextTrack", "MusicPlay"])
+        await model.notificationReplies.shutdown()
+    }
+
+    func testMusicDirectionMissingPlayerKeepsOneMacKeyAndChainOrder() async throws {
+        let effects = Effects(), model = try model(effects)
+        var requestedTrack = [Bool]()
+        model.musicPlaybackRead = { track in
+            requestedTrack.append(track)
+            await Task.yield()
+            return nil
+        }
+        var toggleOrder = [Int]()
+        effects.onMediaPair = { toggleOrder.append(effects.mediaPairs) }
+        XCTAssertTrue(model.commandFixtureFrame("Play music. Next track. Pause music.", reset: true))
+        for _ in 0..<200 where effects.mediaPairs < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(effects.mediaPairs, 3)
+        XCTAssertEqual(toggleOrder, [1, 3])
+        XCTAssertEqual(requestedTrack, [false, true])
+        XCTAssertTrue(model.commandFixtureFrame("Play music. Next track. Pause music."))
+        XCTAssertEqual(effects.mediaPairs, 3)
+        await model.notificationReplies.shutdown()
+    }
+
+    func testMusicDirectionReadbackDistinguishesStoppedFromUnchangedAndReplaced() async {
+        func sample(_ name: String, playing: Bool = true, launch: UInt64 = 45) -> MusicPlayback {
+            MusicPlayback(pid: 18, launch: launch, playing: playing, track: name)
+        }
+        let initial = sample("old")
+        for (after, expected) in [(initial, MusicPlayback.Next.unchanged),
+                                  (sample("new", playing: false), .paused),
+                                  (sample("new", launch: 50), .unverified),
+                                  (sample("new"), .advanced)] {
+            let result = await initial.verifyNext(read: { _ in after }, delays: [0, 0])
+            XCTAssertEqual(result, expected)
+        }
+        var index = 0
+        let result = await initial.verifyNext(read: { _ in
+            index += 1
+            return sample("new", playing: index == 2)
+        }, delays: [0, 0])
+        XCTAssertEqual(result, .advanced)
+    }
+
+    func testMusicDirectionExpiredDuringReadDoesNotSendAnything() async throws {
+        let effects = Effects(), engine = RepeatedCommands()
+        var expired = false
+        engine.clock = { expired ? .greatestFiniteMagnitude : 0 }
+        let model = try model(effects, repetitions: engine)
+        model.musicPlaybackRead = { _ in expired = true; return nil }
+        let now = Diagnostics.now
+        XCTAssertTrue(model.commandFixtureFrame("Play music", reset: true, capturedAt: now, liveDeadline: now + 2))
+        for _ in 0..<100 where engine.hasPendingWork { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(expired)
+        XCTAssertEqual(effects.mediaPairs, 0)
+        XCTAssertTrue(model.lastCommandMessage?.contains("came too late") == true)
+        XCTAssertFalse(engine.hasPendingWork)
+        await model.notificationReplies.shutdown()
+    }
+
+    func testMusicDirectionPausedThenPlayingSendsOnce() async throws {
+        let effects = Effects(), model = try model(effects)
+        var playing = false
+        var reads = 0
+        model.musicPlaybackRead = { _ in
+            reads += 1
+            return MusicPlayback(pid: 18, launch: 45, playing: playing, track: nil)
+        }
+        effects.onMediaPair = { playing.toggle() }
+        XCTAssertTrue(model.commandFixtureFrame("Play music. Play music.", reset: true))
+        for _ in 0..<100 where reads < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(playing)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(effects.mediaPairs, 1)
+        await model.notificationReplies.shutdown()
+    }
+
     func testCoalescedNextTrackAndMusicUseAllActualCallerOccurrences() async throws {
         let effects = Effects(), model = try model(effects)
         XCTAssertTrue(model.commandFixtureFrame("Next track. Next track.", reset: true))

@@ -3301,6 +3301,13 @@ extension GateModel {
         // R10: an injected app/zoom/media owner replaces the lazy live default before
         // updatePhrases() below first reads it. Production passes none. — Claude Opus 5.5
         if let suppliedDesktopCommands = owners.desktopCommands { desktopCommands = suppliedDesktopCommands }
+        else if enableSpotifyControl {
+            musicPlaybackRead = { includeTrack in
+                await Task.detached(priority: .userInitiated) {
+                    SpotifyVolumeControl.observeMusic(includeTrack: includeTrack)
+                }.value
+            }
+        }
         // Before the phrase batches, so a fresh install can't look like a 3 December upgrade.
         // Settings only; the live input route is never read or changed. — Claude Opus 5.5
         SwitchInputNamedMicrophones.upgradeStockHeadsetPhrase(in: .standard)
@@ -4304,7 +4311,10 @@ extension GateModel {
         finishCommand(id, sent ? .submitted : .failedBeforeDispatch,
             detail: sent ? direction.slot.settingsTitle + " sent to the active app." : "Couldn’t send navigation to the same active app.")
     }
+    // Nil for injected desktops unless a test supplies simulated playback.
+    var musicPlaybackRead: (@MainActor (_ includeTrack: Bool) async -> MusicPlayback?)?
     func sendNextTrack() -> HControlOutcome {
+        musicObservation?.cancel()
         spotifyVolume.videoMusicGate.invalidate()
         let result = desktopCommands.toggleCurrentMedia(nextTrack: true)
         return .init(result.diagnostic == "sent" ? .sent : .unavailable, message: result.message)
@@ -4313,11 +4323,68 @@ extension GateModel {
         guard !quitting else { finishCommand(receipt, .superseded); return }
         guard let id = receipt ?? reserveSpeech(slot.rawValue, range: range ?? (slot == .nextTrackPhrase ? nextTrackDetector.acceptedRange : musicPhraseDetector.acceptedRange),
             repeatAction: { [weak self] id in self?.requestMusic(slot, receipt: id) }) else { return }
+        dispatchMusic(slot, id: id)
+    }
+    // The short pre-send reads must not reverse a spoken chain. Post-send checks
+    // are independent: a skip in progress never holds up a later command.
+    private var musicDispatch: Task<Void, Never>?
+    private var musicGeneration: UInt64 = 0
+    private var musicObservation: Task<Void, Never>?
+
+    private func dispatchMusic(_ slot: PhraseSlot, id: UUID) {
+        if let read = musicPlaybackRead, slot != .pauseMusicPhrase || musicDispatch != nil {
+            let previous = musicDispatch
+            musicGeneration &+= 1
+            let generation = musicGeneration
+            musicDispatch = Task { @MainActor [weak self] in
+                await previous?.value
+                guard let self else { return }
+                defer { if generation == self.musicGeneration { self.musicDispatch = nil } }
+                guard self.musicCanRun(id) else { return }
+                let before = slot == .pauseMusicPhrase ? nil : await read(slot == .nextTrackPhrase)
+                guard self.musicCanRun(id) else { return }
+                self.sendMusic(slot, id: id, before: before)
+            }
+        } else {
+            sendMusic(slot, id: id, before: nil)
+        }
+    }
+
+    private func musicCanRun(_ id: UUID) -> Bool {
+        var expired = false
+        guard !quitting, repetitions.shouldRun(id, onExpired: { expired = true }) else {
+            finishCommand(id, expired ? .failedBeforeDispatch : .superseded, skip: expired ? .admissionExpired : nil)
+            return false
+        }
+        return true
+    }
+
+    private func sendMusic(_ slot: PhraseSlot, id: UUID, before: MusicPlayback?) {
+        musicObservation?.cancel()
         spotifyVolume.videoMusicGate.invalidate()
-        let result = desktopCommands.toggleCurrentMedia(nextTrack: slot == .nextTrackPhrase) // OI194: cued at its start.
-        finishCommand(id, result.diagnostic == "sent" ? .submitted : .failedBeforeDispatch, detail: result.message)
+        // Ethan's "Play music" while already playing must not stop the track.
+        if slot == .playMusicPhrase, before?.playing == true {
+            finishCommand(id, .confirmed, detail: "Music is already playing.")
+            Diagnostics.shared.record("media.play_pause", info: ["phrase_slot": slot.rawValue, "outcome": "already-playing"])
+            return
+        }
+        let result = desktopCommands.toggleCurrentMedia(nextTrack: slot == .nextTrackPhrase)
         Diagnostics.shared.record("media.play_pause", info: ["phrase_slot": slot.rawValue, "outcome": result.diagnostic])
         if let message = result.message { lastEvent = message; desktopCommandStatus = message }
+        guard result.diagnostic == "sent" else {
+            finishCommand(id, .failedBeforeDispatch, detail: result.message)
+            return
+        }
+        guard slot == .nextTrackPhrase, let before, before.playing, before.track != nil, let read = musicPlaybackRead else {
+            finishCommand(id, .submitted, detail: result.message)
+            return
+        }
+        musicObservation = Task { @MainActor [weak self] in
+            let outcome = await before.verifyNext(read: read)
+            guard let self else { return }
+            Diagnostics.shared.record("media.next_track", info: ["outcome": outcome.rawValue])
+            self.finishCommand(id, outcome == .advanced ? .confirmed : (outcome == .unverified ? .submitted : .unknown), detail: outcome.detail)
+        }
     }
     // App commands run one after another in spoken order; each heard occurrence acts once.
     private func pollAppCommands(_ detector: inout AppCommandDetector,

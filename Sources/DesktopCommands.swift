@@ -55,9 +55,8 @@ struct ZoomShortcut {
     }
 }
 
-// Ethan's Play music / Pause music both mean the hardware toggle, not a directional Spotify or
-// browser API. This is the same system-defined NSEvent pair as toggle-current-media, kept native
-// and self-contained in the public app. Build both halves before sending; never retry or add a delay.
+// The Mac chooses the player. Spoken Play checks for running music before calling this
+// raw key sender. Build both halves first, then send once. — GPT-6.3 Astra
 struct MediaPlayPauseShortcut {
     enum Failure: Error, Equatable {
         case desktopUnavailable(DesktopSessionState), accessibilityPermissionMissing, eventCreationFailed

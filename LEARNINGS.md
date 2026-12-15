@@ -1197,3 +1197,8 @@ A physical Previous output cannot encode whether the relay was running. The spea
 - A test sleeping 360 ms after delivering a phrase can finish before a 300 ms ending timer starts and completes on a busy main actor. A 140 ms delay before the task started reproduced missed assertions for all four complete lighting phrases. Await the real ending task in the isolated test home. Keep original timestamps, expiry, cancellation and once-only assertions.
 
 - The site artwork digest includes all drawing and meter sources listed in `artwork_revision` in `scripts/prepare-site.py`. Native display changes can invalidate the CSS header and every page’s cache key even when the resting PNGs are identical. Both Website and Release test the committed files before generation. For these inputs, run `python3 scripts/prepare-site.py`, then its `--check` and `python3 scripts/test-prepare-site.py` before pushing. Verified on 15 December 2026 after Website 49448144521 failed on the artwork revision.
+
+## Spoken music requests and skip evidence — 15 December 2026
+
+- A working Next Track can sound broken when a later Play music toggles the new song off. Compare the player's item changes, playback transitions and commands separately. One submitted key alone proves neither advancement nor playback.
+- Spoken Play now preserves a running Spotify or Apple Music session when readable. The existing media-key transport still chooses the system player, and the explicit agent toggle stays a toggle. Keep the shared occurrence detector, ordered dispatch, no permission prompts and no automatic retries. Verify a Spotify skip only against a different playing track on the same process and launch. Never retain track identifiers in diagnostics.
