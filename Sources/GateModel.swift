@@ -1188,6 +1188,9 @@ extension GateModel {
         commandFixtureIsolation?.lifecycle.append(("cue", action, root))
 #endif
         if action == PhraseSlot.sleepPhrase.rawValue { endFeedback.detectedEnd() } // One End cue per call epoch.
+        // For a rewind the existing sound belongs with the measured result. Never
+        // play it here as well, or when the player is already at the start.
+        if case .slot(let slot) = cue, slot.isRewind { return }
         if let cue { feedback.play(start: cue, valid: { [weak self] in self?.quitting == false }) }
     }
 
@@ -2904,6 +2907,7 @@ extension GateModel {
     }
     // Browser video control through Agent Flow Bridge. Independent of Codex Voice.
     let videoBridge: VideoBridge
+    private let showRewind: (String) -> Void
     @Published private(set) var videoCommandStatus: String?
     private var videoCommandRevision = 0
     private var videoPhraseDetectors = VideoPhraseDetectors()
@@ -3189,7 +3193,7 @@ extension GateModel {
     // it must not start the optional Spotify side effect.
     init(enableSpotifyControl: Bool = true, voice: NativeVoice? = nil,
          speechModels suppliedSpeechModels: SpeechModelLibrary? = nil,
-         videoBridge: VideoBridge? = nil,
+         videoBridge: VideoBridge? = nil, showRewind: ((String) -> Void)? = nil,
          listeningAccess: ListeningAccess = .init(),
          spotifyVolumeAccess: SpotifyVolumeSession.Access? = nil,
          spotifyAuthorization: @escaping @Sendable () throws -> Void = { try SpotifyVolumeControl.authorize(ask: true) },
@@ -3263,6 +3267,10 @@ extension GateModel {
         self.repetitions = repetitions ?? RepeatedCommands()
         self.feedback = feedback ?? FeedbackSounds()
         self.videoBridge = videoBridge ?? VideoBridge()
+        // Inert bridge fixtures never raise a window on the user's desktop.
+        if let showRewind { self.showRewind = showRewind }
+        else if videoBridge == nil { self.showRewind = RewindPulse().show }
+        else { self.showRewind = { _ in } }
         self.chromeTabZoom = owners.chromeTabZoom ?? ChromeTabZoom(transport: DistributedTabZoomTransport(),
             now: { Int(Date().timeIntervalSince1970 * 1000) }, schedule: VideoBridge.mainScheduler)
         self.listeningAccess = listeningAccess
@@ -3801,6 +3809,7 @@ extension GateModel {
         let musicTicket = spotifyVolume.videoMusicGate.ticket()
         let seconds = spokenSeconds ?? rewindVideoSeconds
         let command = requested.resolved(rewindSeconds: seconds)
+        let firstStep = receipt.map { repetitions.isFirst($0) } ?? true
         Diagnostics.shared.record("video.command.requested", info: ["action": command.rawValue,
             "bridge": videoBridge.availability.isAvailable ? "available" : "unavailable"])
         videoBridge.sendIfAvailable(command, seconds: seconds, shouldSend: { [weak self] in
@@ -3839,9 +3848,15 @@ extension GateModel {
             guard let self, !self.quitting else { return }
             self.lastEvent = outcome.summary(for: command)
             self.videoCommandStatus = outcome.summary(for: command)
-            // OI194: a spoken root's cue played at its start (the requested slot); confirmation is
-            // this result. Unspoken requests (receipt nil) keep their confirmed-state cue.
-            if receipt == nil, outcome.confirms(command) { self.feedback.play(requested.slot.cue) }
+            if requested.slot.isRewind {
+                guard case .rewound(let moved) = outcome else { return }
+                self.showRewind(RewindPulse.message(for: moved))
+                // Preserve the sound selected for the phrase, even when the generic
+                // command resolved to the five- or ten-second bridge action.
+                if firstStep { self.feedback.play(requested.slot.cue) }
+            } else if receipt == nil, outcome.confirms(command) {
+                self.feedback.play(requested.slot.cue)
+            }
         }
     }
     func refreshVideoBridge() { if !quitting { videoBridge.refresh() } }

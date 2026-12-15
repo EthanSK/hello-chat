@@ -142,10 +142,14 @@ extension VideoBridgeReply {
     init?(notificationFields info: [AnyHashable: Any]) {
         guard let requestId = info["requestId"] as? String, let action = info["action"] as? String,
               let state = info["state"] as? String else { return nil }
+        let isRewind = VideoCommand(rawValue: action)?.slot.isRewind == true
+        let changed = isRewind ? HControlNumber.boolean(info["changed"]) : (info["changed"] as? NSNumber)?.boolValue
         self.init(requestId: requestId, action: action, state: state,
-            changed: (info["changed"] as? NSNumber)?.boolValue, reason: info["reason"] as? String,
+            changed: changed, reason: info["reason"] as? String,
             protocolVersion: VideoMusicResumeContext.integer(info["protocolVersion"]),
-            movedSeconds: (info["movedSeconds"] as? NSNumber)?.doubleValue,
+            movedSeconds: (info["movedSeconds"] as? NSNumber).flatMap {
+                CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.doubleValue
+            },
             capabilities: info["capabilities"] as? [String], volumePercent: HControlNumber.integer(info["volumePercent"]),
             playing: HControlNumber.boolean(info["playing"]), paused: HControlNumber.boolean(info["paused"]),
             muted: HControlNumber.boolean(info["muted"]), confirmed: HControlNumber.boolean(info["confirmed"]),
@@ -309,6 +313,7 @@ private enum HControlNumber {
         let sequence: Int
         let issuedAt: Int
         let volume: VolumeAdjustment?
+        let seekSeconds: Int?
         let completion: (@MainActor (VideoCommandOutcome) -> Void)?
         let musicContext: (@MainActor (VideoMusicResumeContext, Int, VideoMusicBridgeIdentity) -> Void)?
         let musicBridge: VideoMusicBridgeIdentity?
@@ -634,8 +639,18 @@ private enum HControlNumber {
                 } else { entry.completion?(.unconfirmed) }
             } else if entry.action == "setVolume" || entry.action == "adjustVolume" {
                 entry.completion?(Self.volumeOutcome(entry.volume, reply))
-            } else if reply.changed == true, let seconds = reply.movedSeconds, seconds.isFinite, seconds > 0 {
-                entry.completion?(.rewound(seconds))
+            } else if let command = VideoCommand(rawValue: entry.action), command.slot.isRewind,
+                      reply.changed == true {
+                // Validate reported movement against this request, never infer it
+                // from the argument. A player near zero can rewind by much less.
+                let limit = command == .rewindFive ? 5 : command == .rewindTen ? 10 : entry.seekSeconds ?? 0
+                guard reply.reason == nil || reply.reason == "rewound",
+                      let moved = reply.movedSeconds, moved.isFinite, moved > 0,
+                      moved <= Double(limit) + 0.001 else {
+                    entry.completion?(.unconfirmed)
+                    return
+                }
+                entry.completion?(.rewound(moved))
             } else {
                 let outcome: VideoCommandOutcome = reply.changed == true ? .changed : .unchanged(reply.reason ?? "no-video")
                 entry.completion?(outcome)
@@ -697,7 +712,7 @@ private enum HControlNumber {
         if action == "play" || action == "pause" { latestPlaybackSequence = sequence }
         if action == "playbackStatus", homeReadSequence != nil { homeReadSequence = sequence }
         let preserve = action == "play" && preserveMusicState && supportsVideoMusicResume && transport.carriesMusicState
-        pending[id] = Pending(action: action, sequence: sequence, issuedAt: issuedAt, volume: volume, completion: completion,
+        pending[id] = Pending(action: action, sequence: sequence, issuedAt: issuedAt, volume: volume, seekSeconds: seconds, completion: completion,
                               musicContext: preserve ? musicContext : nil, musicBridge: preserve ? musicBridge : nil, musicProbe: musicProbe,
                               playbackProbe: playbackProbe)
         let cancel = schedule(timeout) { [weak self] in self?.expire(id) }

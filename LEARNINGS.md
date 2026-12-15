@@ -1,5 +1,9 @@
 # Hello Chat engineering notes
 
+## 15 December 2026 — Rewind feedback follows the video
+
+The browser can move less than requested near the start. Use the matching bridge reply’s measured distance for the message. Keep the sound attached to the original phrase even when a spoken five or ten resolves to a fixed bridge action. Play it only after a confirmed move. An unchanged player at the start can satisfy the command without moving.
+
 ## 14 December 2026 — A dictation destination needs time to settle
 
 “Send Agent Flow” can grow into “Send Agent Flow new chat”. Hold the recording request for the optional destination even during video playback. A partial “new”, a busy provider and an unrecognised response must never trigger ordinary Start. The isolated command test advances the recogniser’s speech clock separately from the input buffer clock. Waiting on input time alone does not simulate decoded silence.
