@@ -4,7 +4,9 @@ import Foundation
 @main enum CommandAvailabilityTests {
     static func main() {
         let commands = HomeCommand.all
-        precondition(commands.count == 31) // Agent Flow joins the directional Chat rows and Set zoom; personal window scripts have no built-in row.
+        precondition(commands.count == 32)
+        precondition(HomeCommand.containing(.sendAgentFlowPhrase)?.slots == [.sendAgentFlowPhrase])
+        precondition(HomeCommand.containing(.sendAgentFlowPhrase) != HomeCommand.containing(.agentFlowPhrase))
         precondition(HomeCommand.containing(.agentFlowPhrase)?.id == PhraseSlot.agentFlowPhrase.rawValue)
         precondition(HomeCommand.containing(.agentFlowPhrase)?.slots == [.agentFlowPhrase])
         precondition(Set(commands.map(\.id)).count == commands.count)
