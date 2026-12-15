@@ -656,9 +656,7 @@ struct HelloChatApp: App {
         }
         Window(AppVersion.settingsTitle, id: "settings") {
             SettingsView(model: model, zoom: zoom, updater: updater)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    HChatWindowHeader(title: AppVersion.settingsTitle)
-                }
+                .modifier(HChatHeaderBar(title: AppVersion.settingsTitle))
                 .modifier(SettingsArtwork(motion: model.artwork))
                 .ignoresSafeArea(.container, edges: .top)
                 .modifier(HControlWindow(control: agentControl))
@@ -1121,9 +1119,7 @@ struct MainView: View {
         }
         .frame(minWidth: 380, minHeight: 380)
         .modifier(CommandSettingsHost(model: model, origin: .home))
-        .safeAreaInset(edge: .top, spacing: 0) {
-            HChatWindowHeader(title: AppVersion.windowTitle, settings: openAppSettings)
-        }
+        .modifier(HChatHeaderBar(title: AppVersion.windowTitle, settings: openAppSettings))
         .environment(\.hchatMotion, homeRenderingVisible ? model.artwork : nil)
         .ignoresSafeArea(.container, edges: .top)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -1152,7 +1148,7 @@ struct LastCommandRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Last command").font(.system(.caption, design: .rounded, weight: .semibold)).foregroundStyle(.secondary)
+                Text("Last command").font(.system(.caption, design: .rounded, weight: .bold)).foregroundStyle(.tint)
                 Text(message ?? "None yet")
                     .foregroundStyle(message == nil ? .secondary : .primary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1863,7 +1859,7 @@ struct PhraseFields: View, Equatable {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
-                            Text(slot.settingsTitle)
+                            Text(slot.settingsTitle).fontWeight(.semibold)
                             CommandInfoButton(title: slot.settingsTitle, detail: help(for: slot))
                         }
                         let phrases = command.phrases(in: configuration)
@@ -1977,19 +1973,24 @@ struct CommandPhrasesView: View {
                 HChatSectionTitle(title: slots.first?.settingsTitle ?? "Phrases", symbol: "waveform")
                 Spacer()
                 // Rows save as you type, so Done only closes. Escape does the same.
-                Button("Done") { commitFocused(); dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Done") { commitFocused(); dismiss() }.buttonStyle(HChatButtonStyle(primary: true)).keyboardShortcut(.cancelAction)
             }
             if let first = slots.first, let command = HomeCommand.containing(first) {
-                CommandEnabledToggle(command: command, isOn: Binding(
-                    get: { model.commandAvailability.isEnabled(command) },
-                    set: { model.setCommandEnabled($0, command: command) }))
-                CommandTimingPicker(mode: Binding(
-                    get: { model.commandTiming.mode(for: command.id) },
-                    set: { model.setCommandTimingMode($0, key: command.id) }), appEnabled: model.commandTimingEnabled,
-                    isValid: model.commandTiming.loadValid)
-                CommandRejectionWordsEditor(entry: Binding(
-                    get: { model.commandRejectionWords.entry(for: command.id) },
-                    set: { model.setCommandRejectionWords($0, key: command.id) }), isValid: model.commandRejectionWords.loadValid)
+                VStack(alignment: .leading, spacing: 9) {
+                    CommandEnabledToggle(command: command, isOn: Binding(
+                        get: { model.commandAvailability.isEnabled(command) },
+                        set: { model.setCommandEnabled($0, command: command) }))
+                    Divider()
+                    CommandTimingPicker(mode: Binding(
+                        get: { model.commandTiming.mode(for: command.id) },
+                        set: { model.setCommandTimingMode($0, key: command.id) }), appEnabled: model.commandTimingEnabled,
+                        isValid: model.commandTiming.loadValid)
+                    Divider()
+                    CommandRejectionWordsEditor(entry: Binding(
+                        get: { model.commandRejectionWords.entry(for: command.id) },
+                        set: { model.setCommandRejectionWords($0, key: command.id) }), isValid: model.commandRejectionWords.loadValid)
+                }
+                .padding(12).hchatWell()
             }
             HStack {
                 if let first = slots.first {
@@ -2497,7 +2498,7 @@ private struct TriggerPhraseEditor: View, Equatable {
                 }
             }
         }
-        .padding(12).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+        .padding(12).hchatWell()
         .sheet(isPresented: $showingDictionary) {
             PhraseDictionaryEditor(slot: slot, phrase: value, dictionary: Binding(
                 get: { model.phraseDictionaries[slot.spellingKey(for: value)] },
@@ -3075,7 +3076,7 @@ struct MicrophonePriorityEditor: View {
                 HStack {
                     HChatSectionTitle(title: title, symbol: "mic.fill")
                     Spacer()
-                    Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Done") { dismiss() }.buttonStyle(HChatButtonStyle(primary: true)).keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("microphonePriorityDone")
                 }
                 Toggle("Priority order", isOn: Binding(get: { inputs.priority.enabled }, set: { inputs.setPriorityEnabled($0) }))

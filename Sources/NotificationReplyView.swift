@@ -192,7 +192,7 @@ struct NotificationReplyControlEditor: View {
                     .accessibilityIdentifier(control.rawValue + "NotificationPhrase")
                 SpellingCountButton(count: listed, unused: unused, identifier: control.identifier) { showingDictionary = true }
             }
-            .padding(12).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+            .padding(12).hchatWell()
             CommandSoundPicker(control: control.feedbackCommand.rawValue, title: "Sound",
                 defaultCue: control.feedbackCommand.cue, preview: preview)
             if let rejectionWords { CommandRejectionWordsEditor(entry: rejectionWords, isValid: rejectionLoadValid) }
@@ -934,7 +934,7 @@ struct NotificationReplyHUDContent: View {
                 NotificationReplyEditor(text: presentation.replyText, changed: { typedTextChanged?($0) },
                     submit: { submitTyped?() }, claim: { claimFocus?() }, attach: { attachEditor?($0) })
                     .frame(height: editorHeight)
-                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+                    .hchatWell()
             // The words stay up through sending and any interrupted ending, so Ethan sees what didn't go. — Claude Opus 5.5
             } else if !presentation.replyText.isEmpty {
                 ScrollViewReader { reader in
@@ -959,7 +959,7 @@ struct NotificationReplyHUDContent: View {
                         Spacer(minLength: 0)
                     }.font(.system(size: 13)).foregroundStyle(.secondary)
                         .padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
-                        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+                        .hchatWell()
                 }.buttonStyle(.plain).accessibilityIdentifier("notificationReplyTypeReply")
                     .help("Type the reply instead of saying it.")
             }

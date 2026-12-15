@@ -1,178 +1,166 @@
 import SwiftUI
 
-// Ethan's “lava lamp”. A travelling column and two slower returning pools
-// trade volume along each edge. Interpolate equal-topology contours on the
-// compositor, never tick the form, capture callback or speech recogniser.
-struct LavaMargin: View {
-    @Environment(\.colorScheme) private var scheme
-    let trailing: Bool
-    let frame: HChatFrame
-    let offset: CGSize
-    let moving: Bool
+// Keep the title-bar drag gesture off the waveform. A normal AppKit button
+// handles pointer, keyboard and accessibility activation on the same target.
+struct WaveformButton: NSViewRepresentable {
+    let action: () -> Void
+    final class Target: NSButton {
+        var onPress: (() -> Void)?
+        @objc func activate() { onPress?() }
+        override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+    }
+    func makeNSView(context: Context) -> Target {
+        let button = Target(frame: .zero)
+        button.title = ""
+        button.isBordered = false
+        button.isTransparent = true
+        button.setButtonType(.momentaryChange)
+        button.target = button
+        button.action = #selector(Target.activate)
+        button.setAccessibilityIdentifier("releaseVoiceBubbles")
+        button.setAccessibilityLabel("Show blue bubbles")
+        return button
+    }
+    func updateNSView(_ button: Target, context: Context) { button.onPress = action }
+}
 
-    static let width: CGFloat = 42
-    var body: some View {
-        let dark = scheme == .dark
-        // In light mode invert only under the actual blue silhouette. Screening
-        // the ink over that makes paper blue and the intersecting glyphs white.
-        // In dark mode the light lettering is already in the right direction.
-        ZStack {
-            if !dark {
-                Paint(trailing: trailing, moving: moving, tint: nil)
-                    .blendMode(.difference)
+// Ethan's waveform Easter egg. Only a click creates the centre bubbles.
+// There is no display link, additional meter, or running animation at rest.
+struct HChatHeaderBar: ViewModifier {
+    let title: String
+    var settings: (() -> Void)?
+    @State private var burst: UUID?
+    @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HChatWindowHeader(title: title, settings: settings, releaseBubbles: {
+                    burst = UUID()
+                })
             }
-            Paint(trailing: trailing, moving: moving, tint: frame.mix(HChatInk.cobalt))
-                .blendMode(.screen)
-        }
-        .frame(width: Self.width)
-        .scaleEffect(x: (trailing ? -1 : 1) * (1 + (trailing ? -1 : 1) * offset.width / 70),
-                     y: 1)
-        .offset(y: offset.height + frame.bands[trailing ? 15 : 4] * (trailing ? 5 : -5))
-        .allowsHitTesting(false).accessibilityHidden(true)
-    }
-
-    struct Paint: NSViewRepresentable {
-        let trailing: Bool
-        let moving: Bool
-        let tint: Color?
-        func makeNSView(context: Context) -> Host { Host() }
-        func updateNSView(_ view: Host, context: Context) {
-            view.update(trailing: trailing, moving: moving, tint: tint.map { NSColor($0).cgColor })
-        }
-    }
-
-    // Each pool has an elliptical cross section. Blend nearby fields before
-    // taking their outer edge so the neck rounds off as the pools separate.
-    static func edge(y: CGFloat, phase: CGFloat, trailing: Bool) -> CGFloat {
-        let h = VoiceMargin.period
-        let t = (phase + (trailing ? 0.39 : 0)) * .pi * 2
-        var field: CGFloat = -32
-        func pool(_ centre: CGFloat, _ span: CGFloat, _ radius: CGFloat) {
-            let d = (y - centre).remainder(dividingBy: h) / span
-            let score = radius * radius * (1 - d * d)
-            let overlap = max(0, 1 - abs(score - field) / 240)
-            field = max(field, score) + overlap * overlap * 60
-        }
-        pool(154 + 88 * sin(t), 99 + 17 * cos(t), 36 + 4 * sin(2*t))
-        pool(329 - 57 * sin(t + 0.24), 64 - 11 * cos(t), 24 - 5 * sin(t))
-        pool(588 - 115 * cos(t), 129 - 18 * sin(t), 39 + 3 * cos(2*t))
-        pool(787 + 55 * cos(t + 0.5), 61 + 12 * cos(t), 23 + 6 * sin(t))
-        pool(phase * -h + (trailing ? 598 : 14), 39, 16)
-        return sqrt(max(0, field)) - 3 + 1.6 * sin(t * 2 + y * (6 * .pi / h))
-    }
-
-    private static func contours(trailing: Bool) -> [CGPath] {
-        let h = VoiceMargin.period
-        return (0...80).map { step in
-            let phase = CGFloat(step) / 80
-            let shape = CGMutablePath()
-            shape.move(to: CGPoint(x: -8, y: 0))
-            var last = CGPoint(x: edge(y: 0, phase: phase, trailing: trailing), y: 0)
-            shape.addLine(to: last)
-            for row in 1...220 {
-                let y = h * CGFloat(row) / 220
-                let point = CGPoint(x: edge(y: y, phase: phase, trailing: trailing), y: y)
-                shape.addQuadCurve(to: CGPoint(x: (last.x + point.x)/2, y: (last.y + y)/2), control: last)
-                last = point
+            .overlay {
+                if let id = burst {
+                    let quiet = still || contrast == .increased
+                    BubbleBurst(still: quiet)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                        .padding(.top, 42).clipped()
+                        .task(id: quiet) {
+                            do { try await Task.sleep(for: .seconds(quiet ? 0.45 : BubbleBurst.duration)) }
+                            catch { return }
+                            if burst == id { burst = nil }
+                        }
+                        .id(id)
+                }
             }
-            shape.addLine(to: last)
-            shape.addLine(to: CGPoint(x: -8, y: h))
-            shape.closeSubpath()
-            // Small satellite droplets peel away and are reabsorbed. Clockwise
-            // winding matches the wall, keeping their intersections filled.
-            for i in 0...2 {
-                let t = 2 * CGFloat.pi * (phase + CGFloat(i)/3 + (trailing ? 0.31 : 0))
-                let x = 14 + 13 * sin(2*t)
-                let y = 150 + CGFloat(i) * 280 + 108 * cos(t)
-                let r = 5 + 2 * cos(t)
-                shape.addEllipse(in: CGRect(x: x-r, y: y-1.7*r, width: r*2, height: 3.4*r))
-            }
-            return shape
-        }
     }
-    private static let left = contours(trailing: false)
-    private static let right = contours(trailing: true)
+}
+
+// Split two circular pools along a slanted neck. Area transfers to the small
+// pool as it detaches. Both subpaths keep the same point count throughout.
+struct BubbleBurst: NSViewRepresentable {
+    static let duration = 5.6
+    let still: Bool
+    func makeNSView(context: Context) -> Host { Host() }
+    func updateNSView(_ view: Host, context: Context) { view.still = still }
+
+    static func contour(_ p: Double) -> CGPath {
+        let path = CGMutablePath()
+        let split = min(1, max(0, (p - 0.10) / 0.58))
+        let u = split * split * (3 - 2 * split)
+        let small = 0.16 + 0.38 * min(1, u * 2)
+        let big = sqrt(1 - small * small)
+        let distance = 0.76 + 1.60 * u
+        let a = -distance * small * small, b = a + distance
+        let cut = (a + b + (big * big - small * small) / distance) * 0.5
+        let seam = min(b + small, cut)
+        let ends = [(a - big, min(a + big + 0.08, seam)), (max(b - small - 0.08, seam), b + small)]
+        for (lo, hi) in ends {
+            for i in 0..<80 {
+                let theta = Double(i) * .pi / 40
+                let x = lo + (hi-lo) * (1 - cos(theta)) * 0.5
+                let lhs = big * big - (x-a)*(x-a), rhs = small * small - (x-b)*(x-b)
+                let mix = max(0, 0.44 - abs(lhs-rhs))
+                let y = sqrt(max(0, max(lhs, rhs) + mix * mix / 1.76)) * (i <= 40 ? 1.0 : -1.0)
+                let point = CGPoint(x: x, y: y)
+                if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            path.closeSubpath()
+        }
+        return path
+    }
 
     final class Host: NSView {
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        private let tiles = CAReplicatorLayer()
-        private let ink = CAGradientLayer()
-        private let mask = CAShapeLayer()
-        private let glint = CAGradientLayer()
-        private var side: Bool?
-        private var animated = false
-        private var colour: CGColor?
-
-        override init(frame: CGRect) {
+        var still = false { didSet { if oldValue != still { needsLayout = true } } }
+        private var drawn: Bool?
+        override init(frame: NSRect) {
             super.init(frame: frame)
-            setAccessibilityElement(false)
             wantsLayer = true
-            let h = VoiceMargin.period
-            tiles.instanceTransform = CATransform3DMakeTranslation(0, h, 0)
-            layer?.addSublayer(tiles)
-            ink.frame = CGRect(x: 0, y: 0, width: LavaMargin.width, height: h)
-            ink.startPoint = CGPoint(x: 0, y: 0.5)
-            ink.endPoint = CGPoint(x: 1, y: 0.5)
-            ink.locations = [0, 0.27, 0.7, 1]
-            ink.masksToBounds = true
-            mask.frame = ink.bounds
-            ink.mask = mask
-            tiles.addSublayer(ink)
-            glint.frame = CGRect(x: 0, y: -180, width: LavaMargin.width, height: 180)
-            glint.colors = [0, 0.05, 0.18, 0].map { NSColor.white.withAlphaComponent($0).cgColor }
-            glint.locations = [0, 0.42, 0.68, 1]
-            ink.addSublayer(glint)
+            layer?.masksToBounds = true
         }
         required init?(coder: NSCoder) { nil }
+        private static let shapes = (0...32).map { BubbleBurst.contour(Double($0) / 32) }
         override func layout() {
             super.layout()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            tiles.frame = bounds
-            tiles.instanceCount = max(1, Int(ceil(bounds.height / VoiceMargin.period)))
-            CATransaction.commit()
-        }
-
-        func update(trailing: Bool, moving: Bool, tint: CGColor?) {
-            guard side != trailing || moving != animated || colour != tint else { return }
+            guard bounds.width > 0, bounds.height > 0, let layer, drawn != still else { return }
+            drawn = still
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             defer { CATransaction.commit() }
-            if side == nil || colour != tint {
-                if let tint {
-                    let base = NSColor(cgColor: tint) ?? .systemBlue
-                    let deep = NSColor(srgbRed: 0.025, green: 0.06, blue: 0.43, alpha: 1)
-                    ink.colors = [0.26, 0.02, 0.38, 0.82].map { (base.blended(withFraction: $0, of: deep) ?? base).cgColor }
-                } else {
-                    ink.colors = Array(repeating: NSColor.white.cgColor, count: 4)
+            layer.sublayers = nil
+            let clock = layer.convertTime(CACurrentMediaTime(), from: nil)
+            let count = still ? 3 : 6
+            for i in 0..<count {
+                let radius: CGFloat = (still ? 5 : [23.0, 11, 33, 14, 20, 8][i]) * min(1, bounds.width / 470)
+                let drop = CAGradientLayer()
+                drop.bounds = CGRect(x: -2.6, y: -2.6, width: 5.2, height: 5.2)
+                drop.startPoint = CGPoint(x: 0.26, y: 0.19)
+                drop.endPoint = CGPoint(x: 0.72, y: 0.81)
+                drop.colors = [NSColor(srgbRed: 0.5, green: 0.82, blue: 1, alpha: 1).cgColor,
+                               NSColor(srgbRed: 0.13, green: 0.33, blue: 1, alpha: 1).cgColor,
+                               NSColor(srgbRed: 0.06, green: 0.09, blue: 0.72, alpha: 1).cgColor]
+                drop.contentsScale = 2 * radius
+                let skin = CAShapeLayer()
+                skin.bounds = drop.bounds
+                skin.position = .zero
+                skin.contentsScale = drop.contentsScale
+                skin.path = Self.shapes[0]
+                drop.mask = skin
+                let tilt = i % 2 == 0 ? 0.55 : 2.5
+                drop.setAffineTransform(CGAffineTransform(rotationAngle: tilt).scaledBy(x: radius, y: radius))
+                layer.addSublayer(drop)
+                if still {
+                    drop.position = CGPoint(x: bounds.midX + CGFloat(i-1)*15, y: 12)
+                    drop.opacity = 0.72
+                    continue
                 }
-                colour = tint
-            }
-            guard side != trailing || moving != animated else { return }
-            side = trailing
-            animated = moving
-            let shapes = trailing ? LavaMargin.right : LavaMargin.left
-            mask.path = shapes[0]
-            if moving {
-                let drift = CAKeyframeAnimation(keyPath: "path")
-                drift.values = shapes
-                drift.duration = 36
-                drift.beginTime = 1
-                drift.repeatCount = .infinity
-                mask.add(drift, forKey: "flow")
-                if tint != nil {
-                    let shine = CABasicAnimation(keyPath: "transform.translation.y")
-                    shine.fromValue = 0
-                    shine.toValue = VoiceMargin.period + glint.bounds.height
-                    shine.duration = trailing ? 16 : 13
-                    shine.beginTime = 1
-                    shine.repeatCount = .infinity
-                    glint.add(shine, forKey: "stream")
+                drop.opacity = 0
+                let start = clock + Double(i) * 0.21
+                let duration = 3.35 + 0.19 * Double((i*3)%5)
+                let lane = CGFloat.random(in: -0.09...0.09)
+                let path = CAKeyframeAnimation(keyPath: "position")
+                path.values = (0...32).map { j -> NSValue in
+                    let t = Double(j) / 32
+                    let x = bounds.midX + bounds.width * (lane + 0.064 * sin(t*5 + Double(i)*1.7))
+                    let y = -radius * 2 + (bounds.height + 4*radius) * t
+                    return NSValue(point: CGPoint(x: x, y: y))
                 }
-            } else {
-                mask.removeAnimation(forKey: "flow")
-                glint.removeAnimation(forKey: "stream")
+                let divide = CAKeyframeAnimation(keyPath: "path")
+                divide.values = Self.shapes
+                let alpha = CAKeyframeAnimation(keyPath: "opacity")
+                alpha.values = [0.0, 0.51, 0.33, 0.48, 0.0]
+                alpha.keyTimes = [0, 0.09, 0.42, 0.84, 1]
+                for animation in [path, divide, alpha] {
+                    animation.beginTime = start
+                    animation.duration = duration
+                    animation.isRemovedOnCompletion = true
+                }
+                drop.add(path, forKey: "descend")
+                skin.add(divide, forKey: "divide")
+                drop.add(alpha, forKey: "fade")
             }
         }
     }

@@ -2013,11 +2013,27 @@ extension GateModel {
             }
         }.map(\.deadline).min()
     }
+    // Repeated timing checks on one speech frame used to rebuild the entire
+    // list, including every custom sound identity. Reuse only while all four
+    // inputs are equal. Playback and the per-utterance clock are still live.
+    private struct TimingInputs: Equatable {
+        let enabled: Bool
+        let settings: CommandTimingSettings
+        let hasLights: Bool
+        let custom: [CustomScriptPhrases.Command]?
+    }
+    private static let builtInKeys = Set(HomeCommand.all.map(\.id))
+    private var lastTiming: (inputs: TimingInputs, keys: Set<String>)?
     private var timedCommandKeys: Set<String> {
-        var keys = Set(HomeCommand.all.map(\.id))
-        if !lightPatterns.isEmpty { keys.insert(MicLightAction.key) }
-        for command in customCommands ?? [] { if let key = customTimingKey(command) { keys.insert(key) } }
-        return keys.filter { commandTiming.usesTiming($0, enabled: commandTimingEnabled) }
+        let inputs = TimingInputs(enabled: commandTimingEnabled, settings: commandTiming,
+                                  hasLights: !lightPatterns.isEmpty, custom: customCommands)
+        if let lastTiming, lastTiming.inputs == inputs { return lastTiming.keys }
+        var keys = Self.builtInKeys
+        if inputs.hasLights { keys.insert(MicLightAction.key) }
+        for command in inputs.custom ?? [] { if let key = customTimingKey(command) { keys.insert(key) } }
+        keys = keys.filter { inputs.settings.usesTiming($0, enabled: inputs.enabled) }
+        lastTiming = (inputs, keys)
+        return keys
     }
     private func commandBoundaryAllows(_ key: String, range: Range<Int>) -> Bool {
         guard timedCommandKeys.contains(key) || !commandRejectionWords.entry(for: key).isEmpty else { return true }

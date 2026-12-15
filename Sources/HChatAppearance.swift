@@ -195,6 +195,7 @@ struct VoiceMargin: View {
     let trailing: Bool
     var frame = HChatFrame()
     var offset = CGSize.zero
+    var streaming = false
     static let period: CGFloat = 878
     static let breadth: CGFloat = 24
     @Environment(\.colorScheme) private var scheme
@@ -238,6 +239,14 @@ struct VoiceMargin: View {
                     startPoint: bounds.origin, endPoint: CGPoint(x: 0, y: bounds.maxY)))
             }
         }
+        .overlay {
+            if streaming {
+                GeometryReader { proxy in
+                    MarginGleam(rects: blades(proxy.size.height), trailing: trailing)
+                        .scaleEffect(x: trailing ? -1 : 1, y: 1)
+                }
+            }
+        }
         .clipped().allowsHitTesting(false).accessibilityHidden(true)
     }
 
@@ -256,6 +265,68 @@ struct VoiceMargin: View {
                                Piece(y: 491, height: 238, width: 10, travel: -5, band: 7)]
     private static let right = [Piece(y: 142, height: 349, width: 16, travel: -5, band: 7),
                                 Piece(y: 633, height: 205, width: 9, travel: 5, band: 4)]
+}
+
+// Ethan's slow, downward “gel” highlight. Only a narrow layer moves under
+// each blade's mask. Repeated sections share the same time origin, so a
+// parallax wrap doesn't restart the highlight or change its phase. — GPT-6.3 Astra
+struct MarginGleam: NSViewRepresentable {
+    let rects: [CGRect]
+    let trailing: Bool
+    func makeNSView(context: Context) -> Host { Host() }
+    func updateNSView(_ view: Host, context: Context) { view.update(rects, trailing: trailing) }
+
+    final class Host: NSView {
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        private var blades = [CALayer]()
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            setAccessibilityElement(false)
+        }
+        required init?(coder: NSCoder) { nil }
+
+        func update(_ rects: [CGRect], trailing: Bool) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            while blades.count > rects.count { blades.removeLast().removeFromSuperlayer() }
+            for (index, rect) in rects.enumerated() {
+                if index == blades.count {
+                    let blade = CALayer()
+                    blade.mask = CAShapeLayer()
+                    let shimmer = CAGradientLayer()
+                    let tint = NSColor(srgbRed: 0.77, green: 0.87, blue: 1, alpha: 1)
+                    shimmer.colors = [0, 0.035, 0.19, 0.33, 0.18, 0].map { tint.withAlphaComponent($0).cgColor }
+                    shimmer.locations = [0, 0.21, 0.55, 0.74, 0.84, 1]
+                    shimmer.frame = CGRect(x: 0, y: -rect.height, width: Self.stripWidth, height: rect.height * 0.86)
+                    blade.addSublayer(shimmer)
+                    layer?.addSublayer(blade)
+                    blades.append(blade)
+                    let wave = CAKeyframeAnimation(keyPath: "transform.translation.y")
+                    wave.values = [0, rect.height * 0.77, rect.height * 2.04, rect.height * 2.04]
+                    wave.keyTimes = [0, 0.28, 0.73, 1]
+                    wave.calculationMode = .cubic
+                    let slot = (index % 2) * 2 + (trailing ? 1 : 0)
+                    wave.duration = 9.5 + Double(slot) * 0.55
+                    wave.beginTime = 1
+                    wave.timeOffset = Double(slot) * 2.5
+                    wave.repeatCount = .infinity
+                    shimmer.add(wave, forKey: "stream")
+                }
+                let blade = blades[index]
+                guard blade.frame != rect else { continue }
+                let resized = blade.bounds.size != rect.size
+                blade.frame = rect
+                if resized, let mask = blade.mask as? CAShapeLayer {
+                    mask.frame = blade.bounds
+                    mask.path = HChatPillar().path(in: blade.bounds).cgPath
+                }
+            }
+        }
+        private static let stripWidth = VoiceMargin.breadth
+    }
 }
 
 // A few points of depth in the gaps around the cards. Use compositor
@@ -385,38 +456,30 @@ private struct HallWalls: View {
     let pointer: PassthroughSubject<CGPoint?, Never>
     let scroll: VoiceMargin.Scroll
     var squares: Bool
-    var foreground = false
-
-    @ViewBuilder private func wall(_ trailing: Bool, frame: HChatFrame) -> some View {
-        if foreground {
-            LavaMargin(trailing: trailing, frame: frame, offset: offset, moving: active)
-        } else {
-            VoiceMargin(trailing: trailing, frame: frame, offset: still ? .zero : offset)
-                .frame(width: VoiceMargin.breadth)
-        }
-    }
 
     var body: some View {
         GeometryReader { proxy in
             // Only the edges follow sound. The floating squares follow the
             // pointer and command colour, never the 20 Hz meter. — GPT-6.3 Astra
             ZStack {
-                if squares && !foreground {
+                if squares {
                     HChatArtwork { frame in
                         HallDepth(color: frame.mix(HChatInk.sky), offset: still ? .zero : offset,
                                   drift: !still && active && motion != nil)
                     }
                 }
-                if foreground || !squares || still || motion == nil {
-                    HChatArtwork(sound: true) { frame in
-                        HStack(spacing: 0) {
-                            wall(false, frame: frame)
-                            Spacer(minLength: 0)
-                            wall(true, frame: frame)
-                        }
+                HChatArtwork(sound: true) { frame in
+                    HStack(spacing: 0) {
+                        VoiceMargin(trailing: false, frame: frame, offset: still ? .zero : offset,
+                                    streaming: !still && active && motion != nil)
+                            .frame(width: VoiceMargin.breadth)
+                        Spacer(minLength: 0)
+                        VoiceMargin(trailing: true, frame: frame, offset: still ? .zero : offset,
+                                    streaming: !still && active && motion != nil)
+                            .frame(width: VoiceMargin.breadth)
                     }
-                    .modifier(MarginTravel(scroll: scroll, height: proxy.size.height))
                 }
+                .modifier(MarginTravel(scroll: scroll, height: proxy.size.height))
             }
             .onReceive(pointer) { point in
                 guard !still && active && motion != nil else { return }
@@ -479,8 +542,10 @@ struct HChatSectionTitle: View {
                             in: UnevenRoundedRectangle(topLeadingRadius: 8, bottomLeadingRadius: 2,
                                                        bottomTrailingRadius: 8, topTrailingRadius: 8))
                 .accessibilityHidden(true)
-            Text(title).fontDesign(.rounded).fontWeight(.semibold).foregroundStyle(scheme == .dark ? Color.white : HChatInk.midnight)
-        }.textCase(nil).accessibilityAddTraits(.isHeader)
+            Text(title).font(.system(.headline, design: .rounded, weight: .bold)).foregroundStyle(scheme == .dark ? Color.white : HChatInk.midnight)
+        }
+        .padding(.vertical, 2)
+        .textCase(nil).accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -488,6 +553,115 @@ struct HChatSectionTitle: View {
 extension Section where Parent == HChatSectionTitle, Content: View, Footer == EmptyView {
     init(_ name: String, symbol: String, @ViewBuilder content: () -> Content) {
         self.init(content: content, header: { HChatSectionTitle(title: name, symbol: symbol) })
+    }
+}
+
+// The command list, settings and popovers share the same surface. Keep native
+// Form sections for focus, keyboard access and scroll restoration. The edge
+// artwork has its own lifetime, so a spectrum frame never rebuilds these rows.
+private struct HChatPorcelain: View {
+    @Environment(\.colorScheme) var scheme
+    @Environment(\.colorSchemeContrast) var contrast
+    @Environment(\.accessibilityReduceTransparency) var opaque
+    var body: some View {
+        let dark = scheme == .dark
+        if contrast == .increased {
+            dark ? Color.black : Color.white
+        } else {
+            LinearGradient(colors: dark
+                ? [Color(red: 0.104, green: 0.144, blue: 0.28), Color(red: 0.083, green: 0.105, blue: 0.218)]
+                : [.white, Color(red: 0.972, green: 0.983, blue: 1)],
+                startPoint: .leading, endPoint: .trailing)
+                .opacity(opaque ? 1 : 0.96)
+        }
+    }
+}
+
+// Keep the original section and row IDs. Text is always composited last.
+// The translucent paper limits the amount of blue under small type.
+private struct HChatFormStyle: FormStyle {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    func makeBody(configuration: Configuration) -> some View {
+        ScrollView {
+            // Deep links and the transcript need offscreen section positions
+            // on first layout, before a user has scrolled to those sections.
+            VStack(alignment: .leading, spacing: 17) {
+                ForEach(sections: configuration.content) { section in
+                    VStack(alignment: .leading, spacing: 8) {
+                        if !section.header.isEmpty {
+                            section.header
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if !section.content.isEmpty {
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(section.content) { row in
+                                    if row.id != section.content.first?.id {
+                                        Rectangle().fill(HChatInk.accent(scheme, contrast)
+                                            .opacity(contrast == .increased ? 0.6 : 0.13))
+                                            .frame(height: 1).padding(.horizontal, 12)
+                                            .accessibilityHidden(true)
+                                    }
+                                    row
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(10)
+                                }
+                            }
+                            .hchatWell()
+                        }
+                        section.footer.font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 21).padding(.vertical, 16)
+        }
+        .labeledContentStyle(HChatValueStyle())
+        .toggleStyle(HChatSwitchStyle())
+    }
+}
+private struct HChatWell: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    func body(content: Content) -> some View {
+        let edge = HChatInk.accent(scheme, contrast)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        content
+            .background { HChatPorcelain().clipShape(shape) }
+            .overlay { shape.strokeBorder(edge.opacity(contrast == .increased ? 0.8 : 0.19))
+                .allowsHitTesting(false).accessibilityHidden(true) }
+    }
+}
+
+extension View {
+    func hchatWell() -> some View { modifier(HChatWell()) }
+}
+
+// The top notification gets the same swept edges and slow stream as Home.
+// No meter subscription, mouse events or centre bubbles on a reply panel.
+private struct NotificationEdges: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var still
+    var body: some View {
+        GeometryReader { proxy in
+            ForEach([false, true], id: \.self) { right in
+                let h = min(178, proxy.size.height * (right ? 0.65 : 0.78))
+                let w: CGFloat = right ? 5 : 6
+                HChatPillar().fill(LinearGradient(
+                    gradient: VoiceMargin.gradient(dark: scheme == .dark, frame: HChatFrame()),
+                    startPoint: .top, endPoint: .bottom))
+                    .frame(width: w, height: h)
+                    .overlay {
+                        if !still {
+                            MarginGleam(rects: [CGRect(x: 0, y: 0, width: w, height: h)], trailing: right)
+                        }
+                    }
+                    .scaleEffect(x: right ? -1 : 1, y: 1)
+                    .position(x: right ? proxy.size.width - w/2 : w/2,
+                              y: h/2 + (proxy.size.height - h) * (right ? 0.78 : 0.24))
+            }
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
@@ -520,6 +694,8 @@ private struct HChatSurface: ViewModifier {
         let strong = contrast == .increased
         page(content)
             .tint(accent)
+            .fontDesign(.rounded)
+            .buttonStyle(HChatButtonStyle())
             .onContinuousHover { phase in
                 guard motion != nil, kind == .canvas, !still, !strong else { return }
                 switch phase {
@@ -537,6 +713,8 @@ private struct HChatSurface: ViewModifier {
                     if !strong {
                         if kind == .canvas {
                             HallWalls(pointer: pointer, scroll: scroll, squares: !solid)
+                        } else if kind == .panel {
+                            NotificationEdges()
                         } else {
                             HChatPillar().fill(LinearGradient(
                                 gradient: VoiceMargin.gradient(dark: scheme == .dark, frame: HChatFrame()),
@@ -548,10 +726,7 @@ private struct HChatSurface: ViewModifier {
                 }.clipped().accessibilityHidden(true).allowsHitTesting(false)
             }
             .overlay {
-                if kind == .canvas && !strong && !still && !solid && motion != nil {
-                    HallWalls(pointer: pointer, scroll: scroll, squares: true, foreground: true)
-                        .clipped().allowsHitTesting(false).accessibilityHidden(true)
-                } else if kind == .panel {
+                if kind == .panel {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .strokeBorder(strong ? accent : accent.opacity(0.28), lineWidth: strong ? 2 : 1)
                         .allowsHitTesting(false).accessibilityHidden(true)
@@ -562,7 +737,7 @@ private struct HChatSurface: ViewModifier {
 
 extension View {
     func hchatForm() -> some View {
-        formStyle(.grouped).scrollContentBackground(.hidden).modifier(HChatSurface(kind: .canvas))
+        formStyle(HChatFormStyle()).modifier(HChatSurface(kind: .canvas))
     }
     func hchatSheet() -> some View { modifier(HChatSurface(kind: .sheet)) }
     func hchatPanel() -> some View {
@@ -618,6 +793,7 @@ struct HChatWindowHeader: View {
     @Environment(\.colorSchemeContrast) private var contrast
     let title: String
     var settings: (() -> Void)?
+    var releaseBubbles: () -> Void = {}
     var body: some View {
         let parts = title.components(separatedBy: " · ")
         HStack(spacing: 10) {
@@ -639,19 +815,25 @@ struct HChatWindowHeader: View {
                 HChatArtwork(sound: true) { frame in
                     VoiceWave(shape: .voice, response: frame)
                 }
-                    .brightness(scheme == .dark ? 0.14 : 0)
-                    .frame(width: min(proxy.size.width, 162), height: 30)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                .brightness(scheme == .dark ? 0.24 : 0)
+                .frame(width: min(proxy.size.width, 162), height: 30)
+                .overlay { WaveformButton(action: releaseBubbles) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             }
         }
         .padding(.leading, 78).padding(.trailing, settings == nil ? 16 : 60)
         .frame(height: 42)
-        .background(scheme == .dark ? HChatInk.night : Color.white)
+        .background {
+            LinearGradient(colors: scheme == .dark
+                ? [HChatInk.night, Color(red: 0.09, green: 0.13, blue: 0.27)]
+                : [.white, Color(red: 0.937, green: 0.955, blue: 1)],
+                startPoint: .leading, endPoint: .trailing)
+                .contentShape(Rectangle())
+                .gesture(WindowDragGesture())
+        }
         .overlay(alignment: .bottom) {
             Rectangle().fill(HChatInk.accent(scheme, contrast).opacity(0.15)).frame(height: 1).allowsHitTesting(false)
         }
-        .contentShape(Rectangle())
-        .gesture(WindowDragGesture())
         .overlay(alignment: .trailing) {
             if let settings {
                 Button(action: settings) { HChatGear() }
@@ -660,5 +842,67 @@ struct HChatWindowHeader: View {
                     .padding(.trailing, 12)
             }
         }
+    }
+}
+
+// Leave the switch itself to macOS. A common trailing column lets a long
+// label or a larger interface zoom wrap without pushing controls offscreen.
+private struct HChatSwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            configuration.label
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle(configuration).labelsHidden().toggleStyle(.switch).fixedSize()
+        }
+    }
+}
+
+private struct HChatValueStyle: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                configuration.label.fixedSize()
+                Spacer(minLength: 0)
+                configuration.content.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                configuration.label
+                configuration.content
+            }
+        }
+    }
+}
+
+struct HChatButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.controlSize) private var size
+    @State private var hovering = false
+    var primary = false
+    func makeBody(configuration: Configuration) -> some View {
+        let ink = configuration.role == .destructive ? Color.red : HChatInk.accent(scheme, contrast)
+        let compact = size == .mini || size == .small
+        let shape = RoundedRectangle(cornerRadius: compact ? 6 : 9, style: .continuous)
+        let tint = configuration.isPressed ? 0.22 : (enabled && hovering ? 0.14 : 0.075)
+        return configuration.label
+            .fontWeight(.medium)
+            .padding(.horizontal, compact ? 7 : 10)
+            .padding(.vertical, compact ? 3 : 5)
+            .foregroundStyle(primary ? Color.white : ink)
+            .background {
+                if primary {
+                    shape.fill(LinearGradient(colors: [HChatInk.cobalt, HChatInk.deep],
+                                              startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .brightness(configuration.isPressed ? -0.09 : (hovering ? 0.05 : 0))
+                } else {
+                    shape.fill(ink.opacity(tint))
+                }
+                shape.strokeBorder(ink.opacity(contrast == .increased ? 0.9 : 0.21))
+            }
+            .contentShape(shape)
+            .opacity(enabled ? 1 : 0.55)
+            .onHover { hovering = $0 }
     }
 }

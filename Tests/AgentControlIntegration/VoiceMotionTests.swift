@@ -206,42 +206,106 @@ import XCTest
         XCTAssertFalse(window.isVisible)
     }
 
-    func testDownwardGleamAndLavaWrapWithoutMovingTheForm() throws {
-        let h = VoiceMargin.period
-        for trailing in [false, true] {
-            let host = LavaMargin.Host(frame: CGRect(x: 0, y: 0, width: LavaMargin.width, height: 2*h))
-            host.update(trailing: trailing, moving: true, tint: NSColor.blue.cgColor)
+    func testDownwardGleamSharesTheBladeAndRepeatsThroughScrollWrap() throws {
+        let host = MarginGleam.Host()
+        let blade = CGRect(x: 0, y: 24, width: 14, height: 302)
+        let rects = [blade, blade.offsetBy(dx: 0, dy: 450), blade.offsetBy(dx: 0, dy: VoiceMargin.period)]
+        host.update(rects, trailing: false)
+        let layers = try XCTUnwrap(host.layer?.sublayers)
+        XCTAssertEqual(layers.count, 3)
+        XCTAssertNil(host.hitTest(.init(x: 3, y: 56)))
+        let waves = try layers.map { part -> CAKeyframeAnimation in
+            let mask = try XCTUnwrap(part.mask as? CAShapeLayer)
+            XCTAssertEqual(mask.path, HChatPillar().path(in: part.bounds).cgPath)
+            let band = try XCTUnwrap(part.sublayers?.first as? CAGradientLayer)
+            XCTAssertEqual(band.animationKeys(), ["stream"])
+            let wave = try XCTUnwrap(band.animation(forKey: "stream") as? CAKeyframeAnimation)
+            XCTAssertEqual(wave.keyPath, "transform.translation.y")
+            XCTAssertGreaterThan(wave.duration, 8)
+            XCTAssertTrue(wave.repeatCount.isInfinite)
+            let points = try XCTUnwrap(wave.values as? [NSNumber]).map { CGFloat($0.doubleValue) }
+            XCTAssertEqual(points.sorted(), points)
+            XCTAssertGreaterThan(try XCTUnwrap(points.last), blade.height * 2)
+            return wave
+        }
+        XCTAssertEqual(waves[0].timeOffset, waves[2].timeOffset)
+        XCTAssertNotEqual(waves[0].timeOffset, waves[1].timeOffset)
+        host.update([blade.offsetBy(dx: 0, dy: 3)], trailing: false)
+        XCTAssertTrue(host.layer?.sublayers?.first === layers[0])
+        XCTAssertEqual(host.layer?.sublayers?.count, 1)
+    }
+
+    func testReplyUsesTwoSharedStreamsOutsideTheControls() async throws {
+        _ = NSApplication.shared
+        let panel = NotificationReplyCoordinator.Presentation(event: UUID(), phase: .waiting, reason: "",
+            spokenText: "The export is ready.", replyText: "", replyAccepted: false, media: .none)
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 440, height: 176),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        for dark in [false, true] {
+            let view = NSHostingView(rootView: NotificationReplyHUDContent(presentation: panel)
+                .padding(12).frame(width: 440, height: 176).hchatPanel().environment(\.colorScheme, dark ? .dark : .light))
+            window.contentView = view
+            view.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(125))
+            func streams(_ node: NSView) -> [MarginGleam.Host] {
+                if let stream = node as? MarginGleam.Host { return [stream] }
+                return node.subviews.flatMap { streams($0) }
+            }
+            let reduced = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ||
+                          NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            XCTAssertEqual(streams(view).count, reduced ? 0 : 2)
+            for stream in streams(view) {
+                XCTAssertNil(stream.hitTest(.zero))
+                XCTAssertLessThanOrEqual(stream.bounds.width, 6)
+                XCTAssertNotNil(stream.layer?.sublayers?.first?.sublayers?.first?.animation(forKey: "stream"))
+            }
+            XCTAssertFalse(window.isVisible)
+            let env = ProcessInfo.processInfo.environment
+            if let dir = env["HCHAT_COMMAND_SETTINGS_CAPTURE_DIR"], let root = env["HCHAT_CONTROL_FIXTURE_HOME"],
+               root == env["CFFIXED_USER_HOME"], FileManager.default.fileExists(atPath: root + "/control-fixture-owner") {
+                let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: image)
+                try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to:
+                    URL(fileURLWithPath: dir).appendingPathComponent(dark ? "panel-night.png" : "panel-day.png"))
+            }
+        }
+    }
+
+    func testWaveformOnlyDeliversOneBoundedFallingBurst() throws {
+        XCTAssertTrue(BubbleBurst.contour(0).contains(.zero))
+        let split = BubbleBurst.contour(1)
+        XCTAssertTrue(split.contains(CGPoint(x: -0.7, y: 0)))
+        XCTAssertTrue(split.contains(CGPoint(x: 1.68, y: 0)))
+        XCTAssertFalse(split.contains(CGPoint(x: 0.75, y: 0)))
+        for width: CGFloat in [380, 565, 930] {
+            let host = BubbleBurst.Host(frame: NSRect(x: 0, y: 0, width: width, height: 580))
+            XCTAssertNil(host.hitTest(.zero))
+            XCTAssertTrue(host.layer?.sublayers?.isEmpty ?? true)
             host.needsLayout = true
             host.layoutSubtreeIfNeeded()
-            XCTAssertNil(host.hitTest(.zero))
-            let tiles = try XCTUnwrap(host.layer?.sublayers?.first as? CAReplicatorLayer)
-            XCTAssertEqual(tiles.instanceCount, 2)
-            XCTAssertEqual(tiles.instanceTransform.m42, h)
-            let ink = try XCTUnwrap(tiles.sublayers?.first)
-            let gleam = try XCTUnwrap(ink.sublayers?.first)
-            let stream = try XCTUnwrap(gleam.animation(forKey: "stream") as? CABasicAnimation)
-            XCTAssertTrue(stream.repeatCount.isInfinite)
-            XCTAssertGreaterThan(try XCTUnwrap(stream.toValue as? CGFloat), h)
-            let flow = try XCTUnwrap(ink.mask?.animation(forKey: "flow") as? CAKeyframeAnimation)
-            XCTAssertEqual(flow.keyPath, "path")
-            XCTAssertTrue(flow.repeatCount.isInfinite)
-            var counts = Set<Int>()
-            for step in 0...80 {
-                let t = CGFloat(step) / 80
-                func x(_ y: CGFloat) -> CGFloat { LavaMargin.edge(y: y, phase: t, trailing: trailing) }
-                XCTAssertEqual(x(0), x(h), accuracy: 0.001)
-                var crossings = 0
-                for y in stride(from: CGFloat(0), to: h, by: 4) {
-                    XCTAssertLessThan(x(y), LavaMargin.width)
-                    if x(y) < 0 && x(y+4) >= 0 { crossings += 1 }
-                    if step == 80 { XCTAssertEqual(x(y), LavaMargin.edge(y: y, phase: 0, trailing: trailing), accuracy: 0.001) }
-                }
-                counts.insert(crossings)
+            let drops = try XCTUnwrap(host.layer?.sublayers)
+            XCTAssertEqual(drops.count, 6)
+            for item in drops {
+                let fall = try XCTUnwrap(item.animation(forKey: "descend") as? CAKeyframeAnimation)
+                let points = try XCTUnwrap(fall.values as? [NSValue]).map(\.pointValue)
+                XCTAssertLessThan(points.first!.y, 0)
+                XCTAssertGreaterThan(points.last!.y, host.bounds.height)
+                XCTAssertEqual(points.map(\.y), points.map(\.y).sorted())
+                XCTAssertTrue(points.allSatisfy { abs($0.x - width / 2) < width * 0.16 })
+                XCTAssertNotNil(item.mask?.animation(forKey: "divide"))
+                XCTAssertEqual(fall.repeatCount, 0)
+                XCTAssertTrue(fall.isRemovedOnCompletion)
+                XCTAssertLessThan(fall.duration, BubbleBurst.duration)
             }
-            XCTAssertGreaterThan(counts.count, 1)
-            host.update(trailing: trailing, moving: false, tint: NSColor.blue.cgColor)
-            XCTAssertNil(ink.mask?.animation(forKey: "flow"))
-            XCTAssertNil(gleam.animation(forKey: "stream"))
+            host.still = true
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.layer?.sublayers?.count, 3)
+            for item in host.layer?.sublayers ?? [] {
+                XCTAssertNil(item.animationKeys())
+                XCTAssertNil(item.mask?.animationKeys())
+            }
         }
     }
 
@@ -296,8 +360,7 @@ import XCTest
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let view = NSHostingView(rootView: VStack(spacing: 0) {
-            HChatWindowHeader(title: "Hello Chat", settings: { XCTFail() })
+        let view = NSHostingView(rootView: Group {
             Form {
                 Section {
                     TranscriptionPanel {
@@ -318,7 +381,7 @@ import XCTest
                         CommandSettingsButton(title: "Switch audio") { XCTFail() }
                     }
                 }
-            }.hchatForm()
+            }.hchatForm().modifier(HChatHeaderBar(title: "Hello Chat", settings: { XCTFail() }))
         }.environment(\.hchatMotion, motion).environment(\.colorScheme, dark ? .dark : .light)
             .environment(\.appearsActive, true))
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
