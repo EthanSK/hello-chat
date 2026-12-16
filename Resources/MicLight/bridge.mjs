@@ -11,14 +11,19 @@ export function local(address){
 export function transport(config){
   const hostname=config.bridge_ip;
   assert(local(hostname));
+  // Bonjour can return an unscoped link-local IPv6 address that stalls until
+  // the request deadline. Resolve the saved name over IPv4 on every new
+  // connection; never pin a DHCP address or change the bridge's trust policy.
+  // Found and fixed by GPT-6.1 Sol.
+  const family=4;
   if(!config.certificate){
     // A configured, externally owned transport may have its own trust policy.
     assert(config.external===true);
-    return {hostname,rejectUnauthorized:false};
+    return {hostname,family,rejectUnauthorized:false};
   }
   const agent=new Agent({keepAlive:false});
   agent.createConnection=(options,done)=>{
-    const socket=connect({...options,rejectUnauthorized:false,host:hostname});
+    const socket=connect({...options,family,rejectUnauthorized:false,host:hostname});
     const fail=error=>{socket.destroy();done(error)};
     socket.once('error',fail);
     socket.once('secureConnect',()=>{
@@ -27,7 +32,7 @@ export function transport(config){
       done(null,socket);
     });
   };
-  return {hostname,agent};
+  return {hostname,family,agent};
 }
 export function api(config,resource,body){
   return new Promise((resolve,reject)=>{
