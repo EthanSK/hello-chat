@@ -79,3 +79,17 @@ test('Request failures identify the phase without saving the app key, lamp ID or
     });
   }finally{https.request=original;syncBuiltinESMExports()}
 });
+
+test('Diagnostics do not add connection listeners to reused TLS sockets',async()=>{
+  const original=https.request,socket=new EventEmitter();socket.connecting=false;
+  https.request=()=>{
+    const req=new EventEmitter();
+    req.end=()=>queueMicrotask(()=>{req.emit('socket',socket);req.emit('error',new Error('test'))});
+    return req;
+  };
+  syncBuiltinESMExports();
+  try{
+    for(let i=0;i<20;i++)await assert.rejects(api({bridge_ip:'hue-test.local',external:true},'light'));
+    assert.equal(socket.listenerCount('connect'),0);assert.equal(socket.listenerCount('secureConnect'),0);
+  }finally{https.request=original;syncBuiltinESMExports()}
+});

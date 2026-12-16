@@ -68,9 +68,12 @@ export function api(config,resource,body){
       }catch(err){fail(err)}});
     });
     req.on('socket',socket=>{
-      if(!socket.connecting)phase='request';
-      socket.once('connect',()=>{phase='tls'});
-      socket.once('secureConnect',()=>{phase='request'});
+      if(socket.connecting){
+        socket.once('connect',()=>{phase='tls'});
+        socket.once('secureConnect',()=>{phase='request'});
+      }else if(socket.secureConnecting){
+        phase='tls';socket.once('secureConnect',()=>{phase='request'});
+      }else phase='request';
     });
     req.on('error',fail);req.end(body?JSON.stringify(body):undefined);
   });
