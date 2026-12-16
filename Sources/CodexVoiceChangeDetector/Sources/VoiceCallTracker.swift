@@ -5,7 +5,7 @@
 // ================================================================
 import Foundation
 
-public enum VoiceCallPresence: String { case active, inactive, unknown }
+public enum VoiceCallPresence: String, Sendable { case active, inactive, unknown }
 
 public struct VoiceCallObservation: Equatable {
     public init(presence: VoiceCallPresence, callIdentifier: String?, verifiedCallIdentifier: String? = nil,
