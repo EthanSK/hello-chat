@@ -158,6 +158,17 @@ import XCTest
         let replies: NotificationReplyCoordinator
         let replyVideo: InertReplyVideo
         let directory: URL
+
+        // Ethan’s rewind sound follows measured movement. This sink only observes
+        // dispatch, so every rewind must still own its cue but stay silent here.
+        // RewindCommandIntegrationTests exercises the reply and actual playback request.
+        @MainActor var expectedStartSounds: [String] {
+            boundary.startCues.compactMap { entry in
+                guard let cue = entry.cue, PhraseSlot(rawValue: entry.action)?.isRewind != true else { return nil }
+                if cue.hasPrefix("customScript.") { return FeedbackSounds.Cue.customScript.rawValue }
+                return FeedbackSounds.DedicatedCommand(rawValue: cue)?.cue.rawValue ?? cue
+            }
+        }
     }
     fileprivate typealias Spans = [(word: String, start: Double, end: Double)]
     // The same conventions as Tests/CommandRegressionTests.swift's RegressionSpeech.
@@ -417,7 +428,7 @@ import XCTest
         counters.syntheticCues = row.ledger.cues.count
         counters.startedRoots = row.boundary.lifecycle.filter { $0.event == "start" }.count
         counters.sinkRoots = Set(row.boundary.lifecycle.filter { $0.event == "sink" }.map { $0.root }).count
-        counters.staticCueRequests = row.boundary.startCues.filter { $0.cue != nil }.count
+        counters.staticCueRequests = row.expectedStartSounds.count
         counters.staticCues = row.ledger.cues.count
         counters.teardownDismissals = row.boundary.teardownDismissals
         counters.voiceAudioTaskLaunches = row.boundary.voiceAudioTaskLaunches
@@ -1572,9 +1583,7 @@ import XCTest
             })
             problems += Self.lifecycleProblems(events: row.boundary.lifecycle, cues: row.boundary.startCues,
                 slot: item.prefix.hasPrefix("Open app") ? PhraseSlot.openAppPhrase.rawValue : "", customCues: expectedCustom)
-            let requested = row.boundary.startCues.compactMap { $0.cue }
-                .map { $0.hasPrefix("customScript.") ? FeedbackSounds.Cue.customScript.rawValue
-                    : FeedbackSounds.DedicatedCommand(rawValue: $0)?.cue.rawValue ?? $0 }
+            let requested = row.expectedStartSounds
             if row.ledger.cues != requested { problems.append("bundled cues played \(row.ledger.cues) for starts \(requested)") }
             let teardown = await teardownProblems(row, runs: runs)
             problems += teardown.problems
@@ -1758,15 +1767,13 @@ import XCTest
                     commandPrefix: model.transcriptCommandPrefix).filter(\.argument).map(\.text)
                 if shown != expectedArguments { problems.append("argument highlights expected \(expectedArguments), got \(shown)") }
             }
-            // OI194/OI199: admitted → started → cue requested → sink → outcome, by root.
+            // OI194/OI199: admitted → started → cue selected → sink → outcome, by root.
             let expectedCustom = Dictionary(uniqueKeysWithValues: runs.reservations.compactMap { entry in
                 customControls[entry.target].map { (entry.id, $0) }
             })
             problems += Self.lifecycleProblems(events: row.boundary.lifecycle, cues: row.boundary.startCues,
                 slot: item.slot, customCues: expectedCustom)
-            let requested = row.boundary.startCues.compactMap { $0.cue }
-                .map { $0.hasPrefix("customScript.") ? FeedbackSounds.Cue.customScript.rawValue
-                    : FeedbackSounds.DedicatedCommand(rawValue: $0)?.cue.rawValue ?? $0 }
+            let requested = row.expectedStartSounds
             let played = row.ledger.cues
             if played != requested { problems.append("bundled cues played \(played) for start requests \(requested)") }
             if let target = item.refusedTarget {
