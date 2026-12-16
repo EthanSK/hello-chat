@@ -16,6 +16,14 @@ struct CustomScriptPhrases {
     let entries: [Command]
     var count: Int { entries.count }
 
+    // “Stop Skydive” and “End Skydive” share one directional helper. Only reuse
+    // its registered stop invocation, never a display name or a spoken alias. — GPT-6.3 Astra
+    var skydiveStop: Command? {
+        let helper = AppPaths.support.appendingPathComponent("Scripts/StartSkydive").path
+        let matches = entries.filter { $0.executable == helper && $0.arguments == ["--stop"] && $0.workingDirectory == nil }
+        return matches.count == 1 ? matches.first : nil
+    }
+
     init(data: Data = Data("[]".utf8)) throws {
         try self.init(entries: JSONDecoder().decode([Command].self, from: data))
     }
@@ -177,6 +185,38 @@ extension CustomScriptPhrases.Command {
         process.terminationHandler = { onExit($0.terminationStatus) }
         try process.run()
         return process
+    }
+}
+
+// Wait for the helper's real exit without blocking recognition. Only this child
+// belongs to the opening. A stalled helper must not strand Voice. — GPT-6.3 Astra
+@MainActor final class SkydiveStopAttempt {
+    private var child: Process?
+    private var pending: CheckedContinuation<String, Never>?
+
+    func run(_ command: CustomScriptPhrases.Command, timeout: TimeInterval) async -> String {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                pending = continuation
+                guard !Task.isCancelled, timeout > 0 else { finish("cancelled"); return }
+                do {
+                    child = try command.launch { [weak self] status in
+                        Task { @MainActor in self?.finish(status == 0 ? "idle_or_submitted" : "exit_\(status)") }
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in self?.finish("timeout") }
+                } catch { finish("launch_failed") }
+            }
+        } onCancel: {
+            Task { @MainActor in self.finish("cancelled") }
+        }
+    }
+
+    private func finish(_ result: String) {
+        guard let pending else { return }
+        self.pending = nil
+        if let child, child.isRunning { child.terminate() }
+        child = nil
+        pending.resume(returning: result)
     }
 }
 

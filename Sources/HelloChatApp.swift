@@ -2649,6 +2649,12 @@ struct SettingsView: View {
             VoiceClaritySettingsSection(clarity: model.voiceClarity)
             Section("Voice chats", symbol: "phone.fill") {
                 VoiceChatReuseSettingsRows(enabled: $reuseVoiceChat, pinnedOnly: $reuseVoiceChatOnlyIfPinned)
+                if model.skydiveStopConfigured || model.stopSkydiveBeforeVoice {
+                    Toggle("Stop Skydive before a new Voice call", isOn: $model.stopSkydiveBeforeVoice)
+                        .accessibilityIdentifier("stopSkydiveBeforeVoice")
+                    Text(model.skydiveStopConfigured ? "Only when you say the start phrase." : "The Stop Skydive custom command is missing.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Button(settingUltrafast ? "Setting Ultrafast…" : "Set Voice to Ultrafast") { setUltrafast() }
                     .disabled(model.busy || settingUltrafast).accessibilityIdentifier("setVoiceUltrafast")
                     .help("Set the current Codex Voice chat to Ultrafast.")

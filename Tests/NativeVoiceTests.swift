@@ -80,13 +80,42 @@ import Foundation
                 var s = state(); s.savedVoiceActive = directActive; s.savedCallConfirmed = directActive
                 s.controlsComplete = false; return s
             }, physicalInput: { directInput }))
-        _ = try await directShortcutVoice.start()
+        let spoken = VoiceStartContext()
+        var events: [String] = []
+        spoken.prepareNewCall = { events.append("mailbox") }
+        spoken.beforeSpokenStart = {
+            precondition(directPosts.isEmpty)
+            events.append("stop")
+        }
+        _ = try await directShortcutVoice.start(context: spoken)
+        precondition(events == ["mailbox", "stop"])
         precondition(directShortcutVoice.connected && directPosts == [VoiceBridge.startCommand])
-        _ = try await directShortcutVoice.start()
+        let alreadyOpen = VoiceStartContext()
+        alreadyOpen.beforeSpokenStart = { fatalError("Never stop Skydive on an existing call") }
+        _ = try await directShortcutVoice.start(context: alreadyOpen)
         precondition(directPosts == [VoiceBridge.startCommand], "Wake an existing call without toggling it")
         let directEnded = try await directShortcutVoice.endIfPresent()
         precondition(directEnded)
         precondition(directShortcutVoice.endSentUnverified && directPosts == [VoiceBridge.startCommand, VoiceBridge.endCommand])
+        // A call or expiry during mailbox publication wins over the optional stop.
+        for change in ["call", "unknown", "expired", "cancelled-during-stop"] {
+            var published = false, invalid = false, stops = 0
+            let context = VoiceStartContext()
+            context.prepareNewCall = { published = true; invalid = change == "expired" }
+            context.beforeRemoteDispatch = { if invalid { throw CancellationError() } }
+            context.beforeSpokenStart = { stops += 1; invalid = true }
+            let guarded = NativeVoice(transport: .init(snapshot: { fatalError("No AX") },
+                send: { _, _ in fatalError("No Start") }, activate: { _ in fatalError("No activation") },
+                requestEnd: { fatalError("No End") }, guardedShortcut: { _, _, check in try check(); fatalError("No post") },
+                savedCallStatus: { .init(status: .inactive) }, shortcutSnapshot: {
+                    var fresh = state()
+                    fresh.savedVoiceActive = published && change == "unknown" ? nil : (published && change == "call")
+                    return fresh
+                }))
+            do { _ = try await guarded.start(context: context); preconditionFailure("Stale opening") }
+            catch { await guarded.recoverFromStartFailure(error, context: context) }
+            precondition(published && stops == (change == "cancelled-during-stop" ? 1 : 0))
+        }
         // A suspended preparation behaves like the real detached sender. The
         // owning cancellation must invalidate its exact edge guard before release.
         for action in ["audio", "start"] {
@@ -159,6 +188,11 @@ import Foundation
             var globalStarts = 0, presses = 0, preparations = 0, ends = 0, handoffs = 0, input: UInt32 = 1
             var active = scenario == "already-active"
             let context = VoiceStartContext()
+            var stops = 0
+            context.beforeSpokenStart = {
+                precondition(preparations == 1 && globalStarts == 0 && presses == 0)
+                stops += 1
+            }
             let native = NativeVoice(transport: .init(snapshot: { state(active ? .listening : nil) },
                 send: { _, _ in globalStarts += 1; active = true }, activate: { _ in fatalError("No activation") },
                 requestEnd: { ends += 1; return nil }, prepareReuse: { _, _ in
@@ -187,6 +221,7 @@ import Foundation
                 await native.recoverFromStartFailure(error, context: context)
             }
             precondition(ends == 0, "No uncertain reuse result may end a working or replacement call")
+            precondition(stops == (scenario == "already-active" ? 0 : 1))
             if scenario == "new" {
                 precondition(globalStarts == 1 && presses == 0 && handoffs == 1 && context.reusedThread == nil)
             } else {

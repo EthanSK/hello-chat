@@ -30,6 +30,7 @@ import Foundation
         return error
     }
     var prepareNewCall: (() async -> Void)?
+    var beforeSpokenStart: (@MainActor () async throws -> Void)?
     var sentAt: Date?
     var defaultsExecutable: URL?
     private(set) var requestedNewCall = false
@@ -407,6 +408,19 @@ import Foundation
                     if reuse != nil { opening.preserveCallOnCancellation = true }
                     await opening.prepareNewCall?()
                     try checkStartAllowed()
+                    // Mailbox publication can suspend. Check ownership again before
+                    // stopping Skydive. Both actual Start routes recheck at send. — GPT-6.3 Astra
+                    if let beforeStart = opening.beforeSpokenStart {
+                        opening.beforeSpokenStart = nil
+                        let fresh = await dispatchSnapshot()
+                        try checkStartAllowed()
+                        guard fresh.pid == pid, fresh.accessibilityAllowed, !fresh.endControlAvailable,
+                              fresh.savedVoiceActive == false || (transport.savedCallStatus == nil && fresh.savedVoiceActive == nil)
+                        else { throw opening.keepCall(refusing: SpokenCallReplaced()) }
+                        try opening.beforeRemoteDispatch?()
+                        try await beforeStart()
+                        try checkStartAllowed()
+                    }
                     opening.sentAt = Date()
                     opening.dispatchInput = transport.physicalInput()
                     let openingAttempt = ChatAudioPostAttempt()

@@ -465,6 +465,10 @@ extension GateModel {
     private(set) var customLoadStatus: CommandInventory.Load = .notLoaded
     private(set) var customGeneration: UInt64 = 0
     var customCommands: [CustomScriptPhrases.Command]? { customScriptPhrases?.entries }
+    var skydiveStopConfigured: Bool { customScriptPhrases?.skydiveStop != nil }
+    @Published var stopSkydiveBeforeVoice = UserDefaults.standard.bool(forKey: "stopSkydiveBeforeVoice") {
+        didSet { UserDefaults.standard.set(stopSkydiveBeforeVoice, forKey: "stopSkydiveBeforeVoice") }
+    }
     private var customScript: Process?
     private var customCommandNames: [UUID: String] = [:]
     @Published private(set) var detail = "Start listening for Hello Chat."
@@ -5688,7 +5692,10 @@ extension GateModel {
         finishStartupSpeech(preserveRequested: true)
         finishedStartupObservation = nil
         let context = opening ?? VoiceStartContext()
-        if let receipt { armSpokenOpening(context, receipt: receipt) }
+        if let receipt {
+            armSpokenOpening(context, receipt: receipt)
+            armSkydiveStop(context, receipt: receipt)
+        }
         voiceStartContext = context
         startupUsesCommandContext = commandContext.hasPrefix && wakeRange != nil
         startupSpeech = StartupSpeechBuffer(id: context.id, text: startupUsesCommandContext ? commandContext.startupText(with: transcript) : transcript, wakeRange: wakeRange, patterns: patterns(for: .wakePhrase), repeatCounts: CommandRepetition.enabled("wakePhrase"))
@@ -5703,6 +5710,32 @@ extension GateModel {
             if saved { Diagnostics.shared.record("voice.startup_speech.started", info: ["request": context.id.uuidString]) }
         }
         voiceTask = Task { await openVoice(trigger: trigger, context: context, receipt: receipt) }
+    }
+    // Ethan wants Skydive stopped just before a spoken Wake starts a new call.
+    // A button, shortcut, repeat, or returning to an existing call never owns this action. — GPT-6.3 Astra
+    private func armSkydiveStop(_ context: VoiceStartContext, receipt: UUID) {
+        guard stopSkydiveBeforeVoice, let command = customScriptPhrases?.skydiveStop else { return }
+#if DEBUG
+        guard !Diagnostics.hasControlFixtureEnvironment else { return }
+#endif
+        context.beforeSpokenStart = { [weak self, weak context] in
+            guard let self, let context, self.voiceStartContext === context,
+                  self.enabled, self.detectionRunning, !self.quitting, !Task.isCancelled else { throw CancellationError() }
+            guard self.stopSkydiveBeforeVoice, self.customScriptPhrases?.skydiveStop == command,
+                  !self.commandFixtureRefuses("customScript") else { return }
+            guard !self.runningCustomScript else {
+                Diagnostics.shared.record("voice.skydive.stop", info: ["result": "busy"])
+                return
+            }
+            let start = Diagnostics.now
+            // Leave at least half of any remaining first-dispatch budget for Voice. — GPT-6.3 Astra
+            let timeout = min(0.6, self.repetitions.dispatchDeadline(for: receipt).map { ($0 - start) / 2 } ?? 0.6)
+            self.runningCustomScript = true
+            defer { self.runningCustomScript = false }
+            let result = await SkydiveStopAttempt().run(command, timeout: timeout)
+            Diagnostics.shared.record("voice.skydive.stop", numbers: ["ms": (Diagnostics.now - start) * 1000],
+                                      info: ["result": result])
+        }
     }
     // A spoken Wake step's permission and effect hooks, shared by its first step (beginVoice) and
     // each repeat (repeatWake). Moved from beginVoice; finding 8 adds the repeat use and marks the

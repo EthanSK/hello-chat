@@ -5,6 +5,32 @@ import XCTest
 @testable import HelloChat
 
 final class AgentControlIntegrationTests: XCTestCase {
+    @MainActor func testStopSkydiveBeforeVoiceUsesTheSavedOptIn() async throws {
+        try requireIsolatedHome()
+        let key = "stopSkydiveBeforeVoice"
+        let old = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(old, forKey: key) }
+        UserDefaults.standard.removeObject(forKey: key)
+        let model = GateModel(enableSpotifyControl: false)
+        let control = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
+        func perform(_ operation: String, _ arguments: [String: Any] = [:]) async throws -> HControlOutcome {
+            try await control.handle(HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
+                "expiresAt": Date().timeIntervalSince1970 + 20, "operation": operation, "arguments": arguments])))
+        }
+        let read = try await perform("settings.read")
+        let before = try XCTUnwrap(read.result as? [String: Any])
+        let revision = try XCTUnwrap(before["revision"] as? String)
+        let settings = try XCTUnwrap(before["settings"] as? [String: Any])
+        XCTAssertEqual(settings[key] as? Bool, false)
+        XCTAssertEqual(settings["skydiveStopConfigured"] as? Bool, false)
+        let saved = try await perform("settings." + key, ["value": true, "revision": revision])
+        XCTAssertEqual(saved.state, .confirmed)
+        XCTAssertTrue(model.stopSkydiveBeforeVoice)
+        XCTAssertTrue(GateModel(enableSpotifyControl: false).stopSkydiveBeforeVoice)
+        do { _ = try await perform("settings." + key, ["value": false, "revision": revision]); XCTFail("Stale edit accepted") }
+        catch HControlFailure.conflict {}
+    }
+
     @MainActor func testAppNameExclusionsUseRevisionedSettingsAndPrivateInventory() async throws {
         try requireIsolatedHome()
         let keys = [AppNameSpellings.defaultsKey, AppNameSpellings.exclusionsDefaultsKey]
@@ -723,7 +749,8 @@ extension AgentControlIntegrationTests {
         let catalog = try await read([:], "capabilities")
         let operations = try XCTUnwrap(catalog["operations"] as? [String: Object])
         XCTAssertEqual(operations["commands.list"]?["kind"] as? String, "read")
-        XCTAssertEqual(operations.count, 139)
+        XCTAssertEqual(operations.count, 140)
+        XCTAssertEqual(operations["settings.stopSkydiveBeforeVoice"]?["kind"] as? String, "settings")
         for operation in ["lumaBeat.status","lumaBeat.rooms","micLight.status","micLight.rooms"] {
             XCTAssertEqual(operations[operation]?["kind"] as? String, "read")
         }

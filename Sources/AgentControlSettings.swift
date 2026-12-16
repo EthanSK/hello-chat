@@ -42,6 +42,7 @@ extension HAgentControl {
             "soundEffects": \.soundEffects, "lowerSpotifyDuringChat": \.lowerSpotifyDuringChat, "saveTranscripts": \.saveTranscripts,
             "darkTheme": \.darkTheme,
             "automaticListening": \.automaticListening, "similarPhrases": \.similarPhrases, "bringHomeForward": \.bringHomeForward,
+            "stopSkydiveBeforeVoice": \.stopSkydiveBeforeVoice,
             "showChatPinnedOnly": \.showChatPinnedOnly, "restoreVideoMusicState": \.restoreVideoMusicState,
             "switchInputUseCommandMicrophone": \.switchInputUseCommandMicrophone
         ]
@@ -363,6 +364,7 @@ extension HAgentControl {
             "saveTranscripts": model.saveTranscripts, "automaticListening": model.automaticListening, "similarPhrases": model.similarPhrases,
             "darkTheme": model.darkTheme,
             "bringHomeForward": model.bringHomeForward, "showChatPinnedOnly": model.showChatPinnedOnly,
+            "stopSkydiveBeforeVoice": model.stopSkydiveBeforeVoice, "skydiveStopConfigured": model.skydiveStopConfigured,
             "restoreVideoMusicState": model.restoreVideoMusicState,
             "switchInputUseCommandMicrophone": model.switchInputUseCommandMicrophone,
             "switchInputMicrophone": model.switchInputMicrophones.selectedUID,

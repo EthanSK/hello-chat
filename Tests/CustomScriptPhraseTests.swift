@@ -1,7 +1,7 @@
 import Foundation
 
 @main enum CustomScriptPhraseTests {
-    static func main() throws {
+    @MainActor static func main() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -13,6 +13,30 @@ import Foundation
             "arguments": [script.path, "one literal; argument"], "workingDirectory": directory.path
         ]
         let config = try CustomScriptPhrases(data: JSONSerialization.data(withJSONObject: [entry]))
+        let helper = AppPaths.support.appendingPathComponent("Scripts/StartSkydive").path
+        let directional = CustomScriptPhrases.Command(name: "Renamed", phrases: ["Stop Skydive", "End Skydive"],
+            executable: helper, arguments: ["--stop"], workingDirectory: nil)
+        let startOnly = CustomScriptPhrases.Command(name: "Stop Skydive", phrases: ["Start Skydive"],
+            executable: helper, arguments: ["--start"], workingDirectory: nil)
+        let alias = CustomScriptPhrases.Command(name: "Other", phrases: ["Other action"],
+            executable: helper, arguments: ["--stop"], workingDirectory: nil)
+        let registered = try CustomScriptPhrases(entries: [directional, startOnly])
+        let ambiguous = try CustomScriptPhrases(entries: [directional, alias])
+        let startConfig = try CustomScriptPhrases(entries: [startOnly])
+        precondition(registered.skydiveStop == directional && ambiguous.skydiveStop == nil && startConfig.skydiveStop == nil)
+        for phrase in directional.phrases { precondition(registered.command(for: phrase) == registered.skydiveStop) }
+        // No actual Skydive helper, application, or menu is touched.
+        func fixture(_ program: String, _ args: [String] = [], limit: Double = 1) async -> String {
+            let command = CustomScriptPhrases.Command(name: "Fixture", phrases: ["Test"], executable: program,
+                arguments: args, workingDirectory: nil)
+            return await SkydiveStopAttempt().run(command, timeout: limit)
+        }
+        let success = await fixture("/usr/bin/true"), failure = await fixture("/usr/bin/false")
+        let missing = await fixture(directory.appendingPathComponent("missing").path)
+        let stalled = await fixture("/bin/sleep", ["5"], limit: 0.04)
+        let cancelled = await fixture("/usr/bin/true", limit: 0)
+        precondition(success == "idle_or_submitted" && failure == "exit_1" && missing == "launch_failed")
+        precondition(stalled == "timeout" && cancelled == "cancelled")
         for form in ["Fingerbot", "Fingerbots", "finger bot", "finger bots.", "finger-bot", "finger-bots",
                      "fingerboard", "Finger board", "finger boards", "finger bought", "finger both", "finger but", "finger butt"] {
             precondition(config.command(for: form)?.name == "Fixture", form)
