@@ -207,12 +207,61 @@ struct NotificationReplyControlEditor: View {
     }
 }
 
+/// Skydive floats above the usual Reply position. WindowServer supplies visible bounds even for
+/// panels omitted from AXWindows, without reading the conversation or activating either app. — GPT-6.3 Astra
+enum NotificationReplyPlacement {
+    @MainActor static func visibleSkydiveFrames() -> [CGRect] {
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.sky.dive")
+        let owners = Set(apps.filter { !$0.isHidden && !$0.isTerminated }.map(\.processIdentifier))
+        guard !owners.isEmpty, let top = NSScreen.screens.first?.frame.maxY,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                       kCGNullWindowID) as? [[String: Any]] else { return [] }
+        return frames(in: windows, owners: owners, desktopTop: top)
+    }
+
+    static func frames(in windows: [[String: Any]], owners: Set<pid_t>, desktopTop: CGFloat) -> [CGRect] {
+        windows.compactMap { row in
+            guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, owners.contains(pid),
+                  row[kCGWindowIsOnscreen as String] as? Bool == true,
+                  let layer = row[kCGWindowLayer as String] as? Int, layer >= CGWindowLevelForKey(.overlayWindow),
+                  (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let data = row[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: data), !bounds.isEmpty else { return nil }
+            return CGRect(x: bounds.minX, y: desktopTop - bounds.maxY, width: bounds.width, height: bounds.height)
+        }
+    }
+
+    /// Move only an overlapping panel. Try right, then left, then below or above on a narrow
+    /// display. Ignore Skydive's transparent full-screen drawing layers. — GPT-6.3 Astra
+    static func avoidingSkydive(_ preferred: CGRect, in area: CGRect, frames: [CGRect]) -> CGRect {
+        let obstacles = frames.filter { $0.intersects(area) && !$0.contains(area) }
+        guard obstacles.contains(where: { $0.intersects(preferred) }) else { return preferred }
+        let room = area.insetBy(dx: 8, dy: 8)
+        func shifted(_ move: (inout CGRect, CGRect) -> Void) -> CGRect? {
+            var frame = preferred
+            while let obstacle = obstacles.first(where: { $0.intersects(frame) }) {
+                move(&frame, obstacle)
+                guard room.contains(frame) else { return nil }
+            }
+            return frame
+        }
+        let gap: CGFloat = 12
+        return shifted { $0.origin.x = $1.maxX + gap }
+            ?? shifted { $0.origin.x = $1.minX - gap - preferred.width }
+            ?? shifted { $0.origin.y = $1.minY - gap - preferred.height }
+            ?? shifted { $0.origin.y = $1.maxY + gap }
+            ?? preferred
+    }
+}
+
 /// Native nonactivating panels accept a first-click drag/cancel, without taking keyboard focus. — GPT-6.1 Sol
 @MainActor final class NotificationReplyHUD {
     final class Panel: NSPanel, NSWindowDelegate {
         let host: FirstMouseHost
         var moved: ((NSRect) -> Void)?
         var positioning = false
+        var placedFrame: NSRect?
+        var dragged = false
         // Ethan asked to click the panel and type a reply when he isn't at his monitors. Only the
         // display he clicked may take keyboard focus, only while the app admits typing, and as a
         // nonactivating panel it never activates H Chat. Main status stays off. — Claude Opus 5.5
@@ -236,7 +285,12 @@ struct NotificationReplyControlEditor: View {
             material.wantsLayer = true; material.layer?.cornerRadius = 16; material.layer?.masksToBounds = true
             host.autoresizingMask = [.width, .height]; material.addSubview(host); contentView = material
         }
-        func windowDidMove(_ notification: Notification) { if !positioning { moved?(frame) } }
+        func windowDidMove(_ notification: Notification) {
+            guard !positioning, frame != placedFrame else { return }
+            dragged = true
+            placedFrame = nil
+            moved?(frame)
+        }
     }
     final class FirstMouseHost: NSHostingView<AnyView> {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -252,6 +306,8 @@ struct NotificationReplyControlEditor: View {
     private let isPreview: Bool, showsWindows: Bool
     private let defaults: UserDefaults
     private var positions: [String: [Double]]
+    var skydiveFrames: @MainActor () -> [CGRect]
+    private var obstacles: [CGRect] = []
     private var observers: [NSObjectProtocol] = []
     private var hideTask: Task<Void, Never>?
     var onDismiss: ((UUID) -> Void)?
@@ -283,16 +339,26 @@ struct NotificationReplyControlEditor: View {
     }
     init(isPreview: Bool = false, defaults: UserDefaults = .standard, showsWindows: Bool = true) {
         self.isPreview = isPreview; self.defaults = defaults; self.showsWindows = showsWindows
+        skydiveFrames = { showsWindows ? NotificationReplyPlacement.visibleSkydiveFrames() : [] }
         positions = defaults.dictionary(forKey: "notificationReplyHUDPositions") as? [String: [Double]] ?? [:]
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+            Task { @MainActor in
+                guard let self, self.presentation != nil else { return }
+                self.obstacles = self.skydiveFrames()
+                self.refresh()
+            }
         })
     }
     deinit { hideTask?.cancel(); observers.forEach { NotificationCenter.default.removeObserver($0) } }
     func show(_ value: NotificationReplyCoordinator.Presentation?) {
         guard var value else { release(); return }
         if value.event == dismissedEvent { return }
-        if value.event != presentation?.event { dismissedEvent = nil; resetTyping() }
+        if value.event != presentation?.event {
+            dismissedEvent = nil; resetTyping()
+            for panel in panels.values { panel.dragged = false }
+            // One snapshot shared by all displays and transcript updates for this notification.
+            obstacles = skydiveFrames()
+        }
         // The first terminal outcome names the actual cause; a later re-cancel cannot replace it.
         // Queued is pending, so it must still reach a warning or confirmed arrival. Only actual
         // arrival replaces a terminal outcome. Found and fixed by GPT-6.1 Sol.
@@ -524,12 +590,15 @@ struct NotificationReplyControlEditor: View {
             panel.host.rootView = view
             let height = min(cap, max(88, panel.host.fittingSize.height))
             let saved = positions[key]
-            let x = existing?.frame.minX ?? (saved?.count == 2 ? saved![0] : area.midX - width / 2)
-            let top = existing?.frame.maxY ?? (saved?.count == 2 ? saved![1] : area.maxY - 20)
+            let x = saved?.count == 2 ? saved![0] : area.midX - width / 2
+            let top = saved?.count == 2 ? saved![1] : area.maxY - 20
+            let preferred = NSRect(x: min(area.maxX - width - 8, max(area.minX + 8, x)),
+                                   y: min(area.maxY - height - 8, max(area.minY + 8, top - height)),
+                                   width: width, height: height)
             panel.positioning = true
-            panel.setFrame(NSRect(x: min(area.maxX - width - 8, max(area.minX + 8, x)),
-                                  y: min(area.maxY - height - 8, max(area.minY + 8, top - height)),
-                                  width: width, height: height), display: true)
+            let frame = panel.dragged ? preferred : NotificationReplyPlacement.avoidingSkydive(preferred, in: area, frames: obstacles)
+            panel.setFrame(frame, display: true)
+            panel.placedFrame = panel.frame
             panel.host.frame = panel.contentView?.bounds ?? .zero
             panel.positioning = false
             panel.moved = { [weak self] frame in

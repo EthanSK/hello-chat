@@ -1215,3 +1215,11 @@ The [detector package](Sources/CodexVoiceChangeDetector) owns call transitions a
 The host still scopes native controls and owns action permissions. A saved replacement start
 cannot inherit the previous call's active state. A Steer composer can establish presence
 without granting control identity. The package tests and VoiceTimelineTests cover these cases.
+
+## 16 December 2026 · Reply panel placement
+
+The native macOS completion banner and H Chat’s movable Reply panel have separate owners.
+Skydive can retain hidden panel frames and full-display drawing layers. Use only its visible
+overlay bounds and flip Quartz coordinates once against the primary screen, even on displays
+above it. A temporary offset must never become the user’s saved drag position. The offscreen
+NotificationReplyPlacementTests cover both geometry and native panel updates.

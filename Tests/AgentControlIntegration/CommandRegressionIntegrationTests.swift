@@ -345,7 +345,7 @@ import XCTest
             feedback: feedback, repetitions: engine, microphoneInputs: inputs,
             voiceCalls: VoiceCallMonitor(home: profile.home, read: { _, _ in
                 ledger.deny("voiceCalls.read")
-                return (VoiceCallRead(controlsPresent: false, controlsComplete: false, applicationAbsent: true), nil, [], 0, [])
+                return (VoiceCallRead(controlsPresent: false, controlsComplete: false, applicationAbsent: true, process: nil), nil, [], 0, [])
             }),
             dock: DockMonitor(fixedOnPower: docked, externalDisplays: docked ? 1 : 0),
             desktopSession: DesktopSessionMonitor(readState: { .interactive }, observe: false),
