@@ -75,7 +75,7 @@ def verify_local_release_source(root: Path, installed: Path) -> str:
     head = git('rev-parse', 'HEAD')
     if subprocess.run(['git', 'merge-base', '--is-ancestor', 'origin/main', head], cwd=root).returncode:
         raise RuntimeError('Reconcile origin/main through Git before building a signed H Chat update.')
-    if git('status', '--porcelain', '--untracked-files=normal', '--', 'Info.plist',
+    if git('status', '--porcelain', '--untracked-files=normal', '--', 'LICENSE', 'LICENSING.md', 'Info.plist',
            'Package.swift', 'Package.resolved', 'Sources', 'Resources', 'scripts'):
         raise RuntimeError('Commit H Chat build inputs before signing so the release records their exact revision.')
     if installed.exists():

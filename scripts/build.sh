@@ -81,6 +81,7 @@ if [[ -d "$resource_bundle" ]]; then
   rm -rf "$resource_bundle"
 fi
 install -m 644 "$build_dir/checkouts/FluidAudio/LICENSE" "$app/Contents/Resources/FluidAudio-LICENSE.txt"
+install -m 644 LICENSE LICENSING.md "$app/Contents/Resources/"
 cp Resources/THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/"
 install -m 644 Resources/VoiceStartup.md "$app/Contents/Resources/VoiceStartup.md"
 mkdir -p "$app/Contents/Resources/MicLight"
@@ -154,7 +155,7 @@ fi
 codesign --verify --deep --strict "$app"
 if $local_release; then
   [[ "$(git rev-parse HEAD)" == "$source_commit" ]] || { echo 'H Chat source changed during compilation. Rebuild before installing.' >&2; exit 1; }
-  [[ -z "$(git status --porcelain --untracked-files=normal -- Info.plist Package.swift Package.resolved Sources Resources scripts)" ]] ||
+  [[ -z "$(git status --porcelain --untracked-files=normal -- LICENSE LICENSING.md Info.plist Package.swift Package.resolved Sources Resources scripts)" ]] ||
     { echo 'H Chat build inputs changed during compilation. Rebuild before installing.' >&2; exit 1; }
   python3 - Info.plist "$build_dir/SourceInfo.plist" "$app/Contents/Info.plist" <<'PY'
 from pathlib import Path
