@@ -1223,3 +1223,11 @@ Skydive can retain hidden panel frames and full-display drawing layers. Use only
 overlay bounds and flip Quartz coordinates once against the primary screen, even on displays
 above it. A temporary offset must never become the user’s saved drag position. The offscreen
 NotificationReplyPlacementTests cover both geometry and native panel updates.
+
+### Run the native settings and command suites separately
+
+On the same Mac login, run `scripts/test-control-integration.sh` and `scripts/test-command-regressions.sh`
+one at a time. Their disposable homes isolate files, but XCTest still wrote fixture keys into the
+same `com.apple.dt.xctest.tool` preferences. Overlapping suites lost aliases, cues and command
+settings. Alone, the unchanged alias check and all 253 command cases passed. Keep the receipt
+checks and deadlines intact. — GPT-6.3 Astra
