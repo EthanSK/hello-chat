@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {isIPv4} from 'node:net';
 import {connect} from 'node:tls';
 import {Agent,request} from 'node:https';
+import {lookup} from 'node:dns';
 
 export function local(address){
   return (typeof address==="string" && /^[a-z0-9][a-z0-9-]{0,62}\.local$/i.test(address)) || isIPv4(address) && /^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)/.test(address);
@@ -11,19 +12,15 @@ export function local(address){
 export function transport(config){
   const hostname=config.bridge_ip;
   assert(local(hostname));
-  // Bonjour can return an unscoped link-local IPv6 address that stalls until
-  // the request deadline. Resolve the saved name over IPv4 on every new
-  // connection; never pin a DHCP address or change the bridge's trust policy.
-  // Found and fixed by GPT-6.1 Sol.
-  const family=4;
+  const connection={hostname,lookup:bridgeLookup,autoSelectFamily:true};
   if(!config.certificate){
     // A configured, externally owned transport may have its own trust policy.
     assert(config.external===true);
-    return {hostname,family,rejectUnauthorized:false};
+    return {...connection,rejectUnauthorized:false};
   }
   const agent=new Agent({keepAlive:false});
   agent.createConnection=(options,done)=>{
-    const socket=connect({...options,family,rejectUnauthorized:false,host:hostname});
+    const socket=connect({...options,...connection,rejectUnauthorized:false,host:hostname});
     const fail=error=>{socket.destroy();done(error)};
     socket.once('error',fail);
     socket.once('secureConnect',()=>{
@@ -32,22 +29,50 @@ export function transport(config){
       done(null,socket);
     });
   };
-  return {hostname,family,agent};
+  return {...connection,agent};
+}
+// Bonjour can return link-local IPv6 without the required interface scope.
+// Exclude only that unusable route; let Node choose between the remaining
+// IPv4 and IPv6 addresses, resolving the saved name for every new connection.
+// Never pin a DHCP address. Found and fixed by GPT-6.1 Sol.
+function bridgeLookup(hostname,options,callback){
+  lookup(hostname,{...options,all:true},(error,addresses)=>{
+    if(error)return callback(error);
+    const usable=addresses.filter(a=>!/^fe[89ab][0-9a-f]:/i.test(a.address)||a.address.includes('%'));
+    if(!usable.length)return callback(Object.assign(new Error('No usable bridge address'),{code:'ENOTFOUND'}));
+    if(options.all)callback(null,usable);
+    else callback(null,usable[0].address,usable[0].family);
+  });
 }
 export function api(config,resource,body){
   return new Promise((resolve,reject)=>{
+    const started=performance.now(),method=body?'PUT':'GET';
+    let phase='connecting',bytes=0,status;
+    // Keep connection evidence without retaining credentials, payloads or IDs.
+    // Found and fixed by GPT-6.1 Sol.
+    const fail=error=>{
+      error.bridgeRequest={method,resource:resource.split('/')[0],phase,bytes,status,
+        elapsedMs:Math.round(performance.now()-started)};
+      reject(error);
+    };
     const req=request({...transport(config),path:'/clip/v2/resource/'+resource,
-      method:body?'PUT':'GET',signal:AbortSignal.timeout(3500),
+      method,signal:AbortSignal.timeout(3500),
       headers:{'hue-application-key':config.app_key,'content-type':'application/json'}},res=>{
-      let data='';res.on('data',b=>{data+=b;if(data.length>8388608)res.destroy(Error('Response too large'))});res.on('error',reject);
+      phase='response';status=res.statusCode;
+      let data='';res.on('data',b=>{bytes+=b.length;data+=b;if(data.length>8388608)res.destroy(Error('Response too large'))});res.on('error',fail);
       res.on('end',()=>{try{
         const result=JSON.parse(data);
         if(res.statusCode!==200 || result.errors.length || !Array.isArray(result.data) ||
           (body && result.data[0]?.rid!==resource.split('/')[1]))throw Error('Bridge unavailable');
         resolve(result.data);
-      }catch(err){reject(err)}});
+      }catch(err){fail(err)}});
     });
-    req.on('error',reject);req.end(body?JSON.stringify(body):undefined);
+    req.on('socket',socket=>{
+      if(!socket.connecting)phase='request';
+      socket.once('connect',()=>{phase='tls'});
+      socket.once('secureConnect',()=>{phase='request'});
+    });
+    req.on('error',fail);req.end(body?JSON.stringify(body):undefined);
   });
 }
 export function pair(bridge_ip){
