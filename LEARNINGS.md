@@ -1208,3 +1208,10 @@ A physical Previous output cannot encode whether the relay was running. The spea
 
 - A working Next Track can sound broken when a later Play music toggles the new song off. Compare the player's item changes, playback transitions and commands separately. One submitted key alone proves neither advancement nor playback.
 - Spoken Play now preserves a running Spotify or Apple Music session when readable. The existing media-key transport still chooses the system player, and the explicit agent toggle stays a toggle. Keep the shared occurrence detector, ordered dispatch, no permission prompts and no automatic retries. Verify a Spotify skip only against a different playing track on the same process and launch. Never retain track identifiers in diagnostics.
+
+## 16 December 2026 · Standalone call detection
+
+The [detector package](Sources/CodexVoiceChangeDetector) owns call transitions and change events.
+The host still scopes native controls and owns action permissions. A saved replacement start
+cannot inherit the previous call's active state. A Steer composer can establish presence
+without granting control identity. The package tests and VoiceTimelineTests cover these cases.

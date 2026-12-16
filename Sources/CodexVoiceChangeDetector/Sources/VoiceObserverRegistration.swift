@@ -1,3 +1,8 @@
+// ================================================================
+// **MOVED FROM — MOVE HISTORY**
+// 2026-12-16 • VoiceObserverRegistration.swift
+// Extraction of existing native observer registration for the Codex Voice change detector.
+// ================================================================
 // Rebind native Voice notifications off the UI/recognition thread. This changes no
 // call evidence, polling interval or control action. — GPT-6.1 Sol
 import ApplicationServices

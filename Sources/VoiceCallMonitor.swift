@@ -3,22 +3,13 @@
 import AppKit
 import ApplicationServices
 import Foundation
-
 import SQLite3
+import CodexVoiceChangeDetector
 
-struct VoiceTimeline {
-    static func databaseURL(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
-        let codex = ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) }
-            ?? home.appendingPathComponent(".codex", isDirectory: true)
-        return codex.appendingPathComponent("sqlite/codex.db")
-    }
+typealias VoiceTimeline = CodexVoiceChangeDetector.VoiceTimeline
 
-    // This private schema is supplementary evidence, not a public Codex API.
-    // Temporary calls can be memory-only, so their actual controls still win.
-    static func hasActiveCall(database: URL, since: Date) -> Bool? {
-        activeSessions(database: database, since: since).map { !$0.isEmpty }
-    }
-
+// Chat selection stays in the host. The detector reads only session boundaries.
+extension VoiceTimeline {
     enum RecentChat: Equatable { case thread(UUID), none, unknown }
 
     // "Last known Voice chat" means the most recently started saved local call.
@@ -81,53 +72,6 @@ struct VoiceTimeline {
         default: return nil
         }
     }
-
-    static func activeSessions(database: URL, since: Date) -> Set<String>? {
-        sessions(database: database, since: since)?.active
-    }
-
-    // Also report each exact session's own End record. Absence from the
-    // active set alone is not proof that a call closed.
-    static func sessions(database: URL, since: Date) -> VoiceLedgerSessions? {
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(database.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
-              let db else { if let db { sqlite3_close(db) }; return nil }
-        defer { sqlite3_close(db) }
-        let sql = """
-            SELECT thread_id, json_extract(payload_json, '$.sessionId'),
-                   json_extract(payload_json, '$.type'), json_extract(payload_json, '$.occurredAtMs')
-            FROM thread_timeline_ledger
-            WHERE host_id = 'local' AND json_valid(payload_json)
-              AND json_extract(payload_json, '$.occurredAtMs') >= ?
-              AND json_extract(payload_json, '$.type') IN ('session-started', 'session-ended')
-            ORDER BY thread_id, sequence LIMIT 2000
-            """
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return nil }
-        defer { sqlite3_finalize(statement) }
-        sqlite3_bind_double(statement, 1, since.timeIntervalSince1970 * 1000)
-        var starts: [String: Int64] = [:], ended = Set<String>(), count = 0
-        while true {
-            let result = sqlite3_step(statement)
-            if result == SQLITE_DONE {
-                return count < 2000 ? VoiceLedgerSessions(startedAtMilliseconds: starts, ended: ended) : nil
-            }
-            guard result == SQLITE_ROW,
-                  let thread = sqlite3_column_text(statement, 0),
-                  let session = sqlite3_column_text(statement, 1),
-                  let kind = sqlite3_column_text(statement, 2) else { return nil }
-            count += 1
-            let key = String(cString: thread) + ":" + String(cString: session)
-            switch String(cString: kind) {
-            case "session-started":
-                guard sqlite3_column_type(statement, 3) == SQLITE_INTEGER else { return nil }
-                let startedAt = sqlite3_column_int64(statement, 3)
-                starts[key] = min(starts[key] ?? startedAt, startedAt)
-            case "session-ended": starts.removeValue(forKey: key); ended.insert(key)
-            default: return nil
-            }
-        }
-    }
 }
 
 @MainActor final class VoiceCallMonitor {
@@ -157,14 +101,9 @@ struct VoiceTimeline {
     typealias ReadEvidence = (VoiceCallRead, pid_t?, [AXUIElement], TimeInterval, [AXUIElement])
     private let readEvidence: ((URL, Bool) async -> ReadEvidence)?
     private var admissionReads: [(TimeInterval, CheckedContinuation<Void, Never>)] = []
-    private var metadataTask: Task<Void, Never>?
-    private var metadataAgain = false
-    private var workspace: [NSObjectProtocol] = []
-    private var observer: AXObserver?
-    private var observedPID: pid_t?
-    private var registrations: [(AXUIElement, CFString)] = []
-    private var fileSources: [String: DispatchSourceFileSystemObject] = [:]
-    private let fileQueue = DispatchQueue(label: "HelloChat.voice-call-files", qos: .utility)
+    private lazy var events = VoiceChangeEvents(database: database, launchDate: { VoiceBridge.currentApplication()?.launchDate }) {
+        [weak self] _ in self?.refresh()
+    }
     private let database: URL
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -180,14 +119,8 @@ struct VoiceTimeline {
         // connect inert fixtures to live app or database notifications.
         // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
         if readEvidence == nil {
-            for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification,
-                         NSWorkspace.didActivateApplicationNotification, NSWorkspace.didWakeNotification] {
-                workspace.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
-                    Task { @MainActor [weak self] in
-                        self?.refresh()
-                    }
-                })
-            }
+            events.onMetadataChanged = { [weak self] in self?.onMetadataChanged?() }
+            events.start()
         }
         refresh()
     }
@@ -197,11 +130,7 @@ struct VoiceTimeline {
         refreshTask?.cancel(); refreshTask = nil
         let waiting = admissionReads; admissionReads.removeAll()
         for (_, continuation) in waiting { continuation.resume() }
-        metadataTask?.cancel(); metadataTask = nil; metadataAgain = false
-        for token in workspace { NSWorkspace.shared.notificationCenter.removeObserver(token) }
-        workspace.removeAll(); removeAccessibilityObserver()
-        for source in fileSources.values { source.cancel() }
-        fileSources.removeAll()
+        events.stop()
     }
 
     // Notification prepare must not reject solely on an older cached unknown.
@@ -246,9 +175,13 @@ struct VoiceTimeline {
                     let launch = state.pid != nil && app?.processIdentifier == state.pid ? app?.launchDate : nil
                     let ledger = launch.flatMap { VoiceTimeline.sessions(database: database, since: $0) }
                     let sameCall = readAudio && ledger?.active.count == 1 && previousLedger?.active == ledger?.active
-                    let read = VoiceCallRead(controlsPresent: state.endControlAvailable || state.microphone != nil,
-                        controlsComplete: state.controlsComplete, applicationAbsent: absent, process: state.pid,
+                    let native = state.endControlAvailable || state.microphone != nil
+                    let composer = !native && readAudio && state.controlsComplete
+                        ? Self.liveComposer(audioElements, deadline: observedAt + 2) : false
+                    let read = VoiceCallRead(controlsPresent: native || composer == true,
+                        controlsComplete: state.controlsComplete && composer != nil, applicationAbsent: absent, process: state.pid,
                         ledger: ledger, ledgerResolved: launch != nil, accessibilityAllowed: state.accessibilityAllowed,
+                        identityEligible: native,
                         microphoneMuted: sameCall ? state.microphone.map { $0 == .muted } : nil,
                         outputSilenced: sameCall ? state.outputMuted : nil)
                     return (read, state.pid, callElements, observedAt, audioElements)
@@ -273,104 +206,54 @@ struct VoiceTimeline {
                 self.refreshAgain = self.refreshAgain || result.readAgain
                 guard !Task.isCancelled, self.started, self.generation == generation else { break }
                 if self.readEvidence == nil {
-                    await self.installAccessibilityObserver(pid: evidence.1, callElements: evidence.2, audioElements: evidence.4)
+                    await self.events.bind(pid: evidence.1, callElements: evidence.2, audioElements: evidence.4,
+                                           observesAudioState: readAudio)
                     guard !Task.isCancelled, self.started, self.generation == generation else { break }
-                    self.installFileObservers()
                 }
             } while self.refreshAgain && !Task.isCancelled && self.started
             if self.generation == generation { self.refreshTask = nil }
         }
     }
 
+    // When audio observation is enabled, a missing End discards both mute
+    // states. Steer can occupy that slot. Reuse the two scoped controls from
+    // this read without granting a new command or mute-state permission.
+    nonisolated static func liveComposer(_ audio: [AXUIElement], deadline: Double,
+                                         environment e: VoiceBridge.ControlReadEnvironment = .init()) -> Bool? {
+        guard audio.count == 2 else { return false }
+        var failed = false
+        func field(_ key: String, _ node: AXUIElement) -> CFTypeRef? {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { failed = true; return nil }
+            e.timeout(node, Float(min(0.04, remaining)))
+            let (status, value) = e.attribute(key, node)
+            if status == .success { return value }
+            if status != .attributeUnsupported && status != .noValue { failed = true }
+            return nil
+        }
+        guard let parent = field(kAXParentAttribute, audio[0]),
+              CFGetTypeID(parent) == AXUIElementGetTypeID(),
+              let other = field(kAXParentAttribute, audio[1]) else { return nil }
+        let group = parent as! AXUIElement
+        guard CFEqual(parent, other), field(kAXRoleAttribute, group) as? String == kAXGroupRole,
+              let children = field(kAXChildrenAttribute, group) as? [AXUIElement],
+              children.count <= 32, audio.allSatisfy({ key in children.contains { CFEqual($0, key) } }) else { return nil }
+        var actions: [String] = [], hasEditor = false
+        for child in children {
+            guard let role = field(kAXRoleAttribute, child) as? String else { return nil }
+            if role == kAXTextAreaRole { hasEditor = true }
+            guard role == kAXButtonRole else { continue }
+            let title = field(kAXTitleAttribute, child) as? String ?? ""
+            let label = title.isEmpty ? field(kAXDescriptionAttribute, child) as? String ?? "" : title
+            if label.lowercased().contains("voice chat") { return false }
+            if field(kAXEnabledAttribute, child) as? Bool == true,
+               field("AXHidden", child) as? Bool != true { actions.append(label) }
+        }
+        return failed ? nil : VoiceComposer.isLive(buttons: actions, hasEditor: hasEditor)
+    }
+
     var eventSourceCounts: (workspace: Int, controls: Int, files: Int) {
-        (workspace.count, registrations.count, fileSources.count)
-    }
-
-    private func metadataChanged() {
-        guard started else { return }
-        if metadataTask != nil { metadataAgain = true; return }
-        let generation = self.generation
-        metadataTask = Task { [weak self] in
-            guard let self else { return }
-            repeat {
-                self.metadataAgain = false
-                let database = self.database
-                let value = await Task.detached(priority: .utility) {
-                    guard let app = VoiceBridge.currentApplication(), let launched = app.launchDate else { return Optional<Set<String>>.none }
-                    return VoiceTimeline.activeSessions(database: database, since: launched)
-                }.value
-                guard !Task.isCancelled, self.started, self.generation == generation else { break }
-                // Most SQLite writes are unrelated to call boundaries. They
-                // must not cause repeated AX scans of a busy conversation.
-                if let value, value != self.tracker.activeSessions { self.refresh() }
-                self.onMetadataChanged?()
-            } while self.metadataAgain && !Task.isCancelled && self.started
-            if self.generation == generation { self.metadataTask = nil }
-        }
-    }
-
-    private func installAccessibilityObserver(pid: pid_t?, callElements: [AXUIElement], audioElements: [AXUIElement]) async {
-        guard let pid, AXIsProcessTrusted() else { removeAccessibilityObserver(); return }
-        if observedPID != pid {
-            removeAccessibilityObserver()
-            var created: AXObserver?
-            guard AXObserverCreate(pid, { _, _, _, context in
-                guard let context else { return }
-                let monitor = Unmanaged<VoiceCallMonitor>.fromOpaque(context).takeUnretainedValue()
-                Task { @MainActor [weak monitor] in monitor?.refresh() }
-            }, &created) == .success, let created else { return }
-            observer = created; observedPID = pid
-            CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
-        }
-        guard let observer else { return }
-        // The existing refresh task serializes rebinding, but remote AX work must
-        // not stall speech frames or UI. A stopped/replaced observer sheds only its
-        // own late registrations. Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
-        let previous = registrations, expectedGeneration = generation
-        registrations.removeAll()
-        let entries = await VoiceObserverRegistration().replace(observer: observer, pid: pid,
-            previous: previous, call: callElements, audio: audioElements, readAudio: observesAudioState,
-            context: Unmanaged.passUnretained(self).toOpaque())
-        guard started, generation == expectedGeneration, observedPID == pid,
-              self.observer.map({ CFEqual($0, observer) }) == true else {
-            await Task.detached(priority: .utility) {
-                for (element, name) in entries { AXObserverRemoveNotification(observer, element, name) }
-            }.value
-            return
-        }
-        registrations = entries
-    }
-
-    private func removeAccessibilityObserver() {
-        if let observer {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
-            let retiring = registrations
-            // Detach the run-loop callback synchronously; only this retired observer's
-            // remote removals continue off-main. — GPT-6.1 Sol
-            Task { await VoiceObserverRegistration().retire(observer: observer, entries: retiring) }
-        }
-        registrations.removeAll(); observer = nil; observedPID = nil
-    }
-
-    private func installFileObservers() {
-        let paths = [database.deletingLastPathComponent().path, database.path, database.path + "-wal"]
-        for path in paths where fileSources[path] == nil {
-            let descriptor = open(path, O_EVTONLY)
-            guard descriptor >= 0 else { continue }
-            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor,
-                eventMask: [.write, .extend, .rename, .delete, .revoke], queue: fileQueue)
-            source.setEventHandler { [weak self, weak source] in
-                let replaced = source?.data.contains(.rename) == true || source?.data.contains(.delete) == true
-                Task { @MainActor [weak self] in
-                    guard let self, self.started else { return }
-                    if replaced { self.fileSources.removeValue(forKey: path)?.cancel() }
-                    self.installFileObservers()
-                    self.metadataChanged()
-                }
-            }
-            source.setCancelHandler { close(descriptor) }
-            fileSources[path] = source; source.resume()
-        }
+        events.eventSourceCounts
     }
 }
 

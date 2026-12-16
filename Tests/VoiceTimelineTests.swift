@@ -2,6 +2,7 @@
 // No real Codex database or transcript content is opened by this test.
 import Foundation
 import SQLite3
+import ApplicationServices
 
 @main enum VoiceTimelineTests {
     // Actual monitor admission waits are driven by its injected existing read,
@@ -60,7 +61,38 @@ import SQLite3
         stoppedRelease?.resume(); stoppedBegan.continuation.finish()
         print("Voice admission: fresh/coalesced/two-negative/unknown/stopped checks passed without native reads")
     }
+    // The real passive fallback with synthetic siblings. Never query a live window.
+    static func composer() {
+        let group = AXUIElementCreateApplication(510)
+        let children = (511...515).map { AXUIElementCreateApplication(pid_t($0)) }
+        var labels = ["Mute microphone", "Unmute speakers", "Steer", "Add files and more"]
+        var environment = VoiceBridge.ControlReadEnvironment()
+        environment.timeout = { _, _ in }
+        environment.attribute = { name, item in
+            let index = children.firstIndex { CFEqual(item, $0) }
+            switch name {
+            case kAXParentAttribute: return (.success, group)
+            case kAXChildrenAttribute: return (.success, children as CFArray)
+            case kAXRoleAttribute:
+                let role = index == nil ? kAXGroupRole : index == 4 ? kAXTextAreaRole : kAXButtonRole
+                return (.success, role as CFString)
+            case kAXTitleAttribute: return (.success, labels[index!] as CFString)
+            case kAXEnabledAttribute: return (.success, kCFBooleanTrue)
+            default: return (.attributeUnsupported, nil)
+            }
+        }
+        func inspect() -> Bool? {
+            VoiceCallMonitor.liveComposer(Array(children.prefix(2)), deadline: ProcessInfo.processInfo.systemUptime + 2,
+                                          environment: environment)
+        }
+        precondition(inspect() == true)
+        labels[2] = "Cancel voice chat"
+        precondition(inspect() == false)
+        environment.attribute = { _, _ in (.cannotComplete, nil) }
+        precondition(inspect() == nil)
+    }
     static func main() async throws {
+        composer()
         await admissionReads()
         let url = URL(fileURLWithPath: CommandLine.arguments[1])
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
