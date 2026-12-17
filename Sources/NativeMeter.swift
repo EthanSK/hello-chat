@@ -63,9 +63,10 @@ private struct MicrophoneMeterReadout: View {
                     // sample peak remains exact. No extra capture/UI publisher. — GPT-6.1 Sol
                     if active, let peak = display.peakDBFS {
                         GeometryReader { geometry in
-                            Rectangle().fill(.primary).frame(width: 1.5)
-                                .offset(x: min(geometry.size.width - 1.5,
-                                    max(0, MicrophoneMeterScale.fraction(peak) * geometry.size.width)))
+                            Rectangle().fill(.white).frame(width: 1.5)
+                                .background(Color.black.opacity(0.75).padding(.horizontal, -0.75))
+                                .offset(x: min(geometry.size.width - 2.25,
+                                    max(0.75, MicrophoneMeterScale.fraction(peak) * geometry.size.width)))
                         }.allowsHitTesting(false)
                     }
                 }.frame(height: 12)
@@ -95,6 +96,43 @@ private struct MicrophoneMeterReadout: View {
     }
 }
 
+// Ethan’s “microphone level slider” displays level only. Keep the native
+// capacity control, thresholds and fall animation. Paint with the same ink
+// as Home, brightening towards the live edge. — GPT-6.3 Astra
+private final class MicrophoneLevelCell: NSLevelIndicatorCell {
+    private static let ink: NSGradient? = {
+        let stops = HChatInk.gradient.stops
+        return NSGradient(colors: stops.map { NSColor($0.color) }, atLocations: stops.map(\.location), colorSpace: .sRGB)
+    }()
+
+    override func draw(withFrame frame: NSRect, in view: NSView) {
+        guard let ink = Self.ink, !frame.isEmpty else {
+            super.draw(withFrame: frame, in: view)
+            return
+        }
+        let track = frame.insetBy(dx: 0, dy: max(0, (frame.height - 10) / 2))
+        let radius = track.height / 2
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(roundedRect: track, xRadius: radius, yRadius: radius).addClip()
+        NSColor.labelColor.withAlphaComponent(0.11).setFill()
+        track.fill()
+        let width = track.width * MicrophoneMeterScale.fraction(doubleValue)
+        guard width > 0 else { return }
+        var fill = track
+        fill.size.width = width
+        let tip = min(radius, width / 2)
+        NSBezierPath(roundedRect: fill, xRadius: tip, yRadius: radius).addClip()
+        ink.draw(in: fill, angle: 180)
+        for (threshold, color) in [(warningValue, NSColor.systemOrange), (criticalValue, NSColor.systemRed)]
+            where doubleValue > threshold {
+            let start = track.width * MicrophoneMeterScale.fraction(threshold)
+            color.setFill()
+            NSRect(x: track.minX + start, y: track.minY, width: width - start, height: track.height).fill()
+        }
+    }
+}
+
 // NSLevelIndicator is macOS's native read-only capacity/level bar. Keep the
 // actual dBFS range and thresholds, rather than passing a scaled percentage. — GPT-6.1 Sol
 struct MicrophoneLevelIndicator: NSViewRepresentable {
@@ -109,6 +147,7 @@ struct MicrophoneLevelIndicator: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> MicrophoneLevelView {
         let indicator = MicrophoneLevelView()
+        indicator.cell = MicrophoneLevelCell()
         indicator.levelIndicatorStyle = .continuousCapacity
         indicator.isEditable = false
         indicator.minValue = MicrophoneMeterScale.minimumDBFS

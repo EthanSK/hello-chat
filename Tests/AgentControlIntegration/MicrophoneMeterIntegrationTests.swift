@@ -68,6 +68,8 @@ import XCTest
         let meter = AudioMeter()
         for (name, rms, peak, active, scheme) in [
             ("quiet", 0.015, 0.04, true, ColorScheme.dark),
+            ("voice", 0.125, 0.25, true, .light),
+            ("hot", 0.94, 1.0, true, .dark),
             ("clip", 0.7, 1.0, true, .light),
             ("silence", 0.0, 0.0, true, .dark),
             ("off", 0.0, 0.0, false, .light)] {
@@ -77,6 +79,22 @@ import XCTest
             let (owned, view) = window(NativeMeter(meter: meter, active: active), width: 360, scheme: scheme)
             await settle(view)
             try capture(view, name: "meter-" + name)
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let blues = (0..<bitmap.pixelsHigh).map { y in
+                (0..<bitmap.pixelsWide).compactMap { x -> NSColor? in
+                    guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          c.blueComponent - c.redComponent > 0.45 else { return nil }
+                    return c
+                }
+            }.max { $0.count < $1.count } ?? []
+            if rms > 0 {
+                let first = try XCTUnwrap(blues.first), last = try XCTUnwrap(blues.last)
+                XCTAssertGreaterThan(blues.count, bitmap.pixelsWide / 4)
+                XCTAssertGreaterThan(last.greenComponent - first.greenComponent, 0.08)
+            } else {
+                XCTAssertTrue(blues.isEmpty)
+            }
             XCTAssertFalse(owned.isVisible)
             if rms > 0 { XCTAssertEqual(meter.display.rmsDBFS!, 20 * log10(rms), accuracy: 0.00001) }
             owned.close()

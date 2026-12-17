@@ -1456,7 +1456,8 @@ struct PhraseDictionaries: Equatable {
         }
     }
     subscript(_ key: String) -> [String]? { spellings[key] }
-    func contains(_ candidate: String, for key: String) -> Bool { normalized[key]?.contains(candidate) == true }
+    fileprivate func forms(for key: String) -> Set<String>? { normalized[key] }
+    func contains(_ candidate: String, for key: String) -> Bool { forms(for: key)?.contains(candidate) == true }
     func maximumSpan(for key: String) -> Int { spans[key] ?? 0 }
 }
 
@@ -1504,6 +1505,7 @@ struct PhrasePattern: Equatable {
     let ending: Bool
     let dictionaries: PhraseDictionaries
     private let slot: PhraseSlot?
+    private let prepared: PhraseMatcher.Prepared
     private let targetOwner: String?
     // Formerly customRewindOwners/customRewindKeys; duration and new video-volume arguments share ownership. — GPT-6.1 Sol
     private var customArgumentOwners: [[String]] = []
@@ -1517,6 +1519,7 @@ struct PhrasePattern: Equatable {
     var finalizedOccurrence: Range<Int>?
     init(text: String, similar: Bool, ending: Bool = false, dictionaries: PhraseDictionaries = .init(), slot: PhraseSlot? = nil, targetOwner: String? = nil) {
         self.text = text; self.similar = similar; self.ending = ending; self.dictionaries = dictionaries; self.slot = slot; self.targetOwner = targetOwner
+        prepared = .init(text, similar: similar, ending: ending, dictionaries: dictionaries)
     }
     init(slot: PhraseSlot, text: String, similar: Bool, dictionaries: PhraseDictionaries) {
         if !slot.isDefault(text), let entries = dictionaries[slot.spellingKey(for: text)] {
@@ -1578,7 +1581,7 @@ struct PhrasePattern: Equatable {
     private func reservingCustomArguments(_ phrases: [String], allowEmbeddedPrefix: Bool = false, accepts: ([String], (start: Int, end: Int)) -> Bool) -> Self {
         var result = self
         result.customArgumentOwners = phrases.map(PhraseMatcher.words).filter { words in
-            PhraseMatcher.matches(in: words, phrase: text, similar: similar, ending: ending, dictionaries: dictionaries).contains { prefix in
+            PhraseMatcher.matches(in: words, prepared: prepared).contains { prefix in
                 (allowEmbeddedPrefix || prefix.start == 0) && accepts(words, prefix)
             }
         }
@@ -1632,8 +1635,8 @@ struct PhrasePattern: Equatable {
                 return end
             }
         }
-        return PhraseMatcher.matches(in: tokens, phrase: text, similar: similar, ending: ending, timings: timings,
-                                     dictionaries: dictionaries, blockSplitUn: blockSplitUn, startingAt: startingAt).filter { match in
+        return PhraseMatcher.matches(in: tokens, prepared: prepared, timings: timings,
+                                     blockSplitUn: blockSplitUn, startingAt: startingAt).filter { match in
             if let finalizedOccurrence, match.start..<match.end != finalizedOccurrence { return false }
             switch slot {
             case .rewindVideoPhrase:
@@ -1653,20 +1656,18 @@ struct PhrasePattern: Equatable {
     // few patterns deliberately keep full scans. Detection still starts at zero. — GPT-6.1 Sol
     var highlightContextWords: Int? {
         guard customArgumentKeys.isEmpty, slot != .rewindVideoPhrase else { return nil }
-        return PhraseMatcher.maximumMatchSpan(expected: PhraseMatcher.words(text), similar: similar, ending: ending, dictionaries: dictionaries) + 1
+        return prepared.maxSpan + 1
     }
     // Ethan's “rewind video <any number of seconds>” is an argument, not a list of
     // new phrases. Keep legacy fixed-distance owners and their cues. — GPT-6.1 Sol
     // First word after this rewind trigger, for the amount-only sign check.
     func rewindAmountStart(in words: [String], range: Range<Int>) -> Int? {
         guard slot == .rewindVideoPhrase else { return nil }
-        return PhraseMatcher.matches(in: words, phrase: text, similar: similar, ending: ending,
-            dictionaries: dictionaries).first(where: { $0.start == range.lowerBound && $0.end <= range.upperBound })?.end
+        return PhraseMatcher.matches(in: words, prepared: prepared).first(where: { $0.start == range.lowerBound && $0.end <= range.upperBound })?.end
     }
     func rewindArgument(in words: [String], range: Range<Int>) -> RewindDuration.Argument? {
         guard slot == .rewindVideoPhrase,
-              let prefix = PhraseMatcher.matches(in: words, phrase: text, similar: similar, ending: ending,
-                  dictionaries: dictionaries).first(where: { $0.start == range.lowerBound && $0.end <= range.upperBound }) else { return nil }
+              let prefix = PhraseMatcher.matches(in: words, prepared: prepared).first(where: { $0.start == range.lowerBound && $0.end <= range.upperBound }) else { return nil }
         let command = range.upperBound > prefix.end ? Array(words.prefix(range.upperBound)) : words
         return RewindDuration.argument(command, after: prefix.end)
     }
@@ -1700,8 +1701,7 @@ struct PhrasePattern: Equatable {
     // amount; an amount closed by the next command is the same validated amount. — Claude Opus 5.5
     func rewindAmount(in tokens: [String], start: Int, end: Int) -> (triggerEnd: Int, amount: Range<Int>)? {
         guard slot == .rewindVideoPhrase, start >= 0, end <= tokens.count,
-              let trigger = PhraseMatcher.matches(in: Array(tokens.prefix(end)), phrase: text, similar: similar, ending: ending,
-                  dictionaries: dictionaries).first(where: { $0.start == start && $0.end <= end }), trigger.end < end else { return nil }
+              let trigger = PhraseMatcher.matches(in: Array(tokens.prefix(end)), prepared: prepared).first(where: { $0.start == start && $0.end <= end }), trigger.end < end else { return nil }
         let amountStart = RewindDuration.amountStart(tokens, after: trigger.end)
         guard amountStart < end else { return nil }
         return (trigger.end, amountStart..<end)
@@ -1713,8 +1713,7 @@ struct PhrasePattern: Equatable {
     // Gemini 4 Neon, timed-scan aspect by Claude Opus 5.5; fixed by Claude Opus 5.5. — Claude Opus 5.5
     func highlightKind(in tokens: [String], start: Int, end: Int) -> PhraseMatcher.MatchKind? {
         if slot == .rewindVideoPhrase,
-           let trigger = PhraseMatcher.matches(in: Array(tokens.prefix(end)), phrase: text, similar: similar, ending: ending,
-               dictionaries: dictionaries).first(where: { $0.start == start && $0.end <= end }) {
+           let trigger = PhraseMatcher.matches(in: Array(tokens.prefix(end)), prepared: prepared).first(where: { $0.start == start && $0.end <= end }) {
             return kind(for: tokens[start..<trigger.end].joined())
         }
         return kind(for: tokens[start..<end].joined())
@@ -2076,24 +2075,59 @@ struct PhraseMatcher {
     }
     private static func equivalentCompact(_ actual: String, expected: [String], compact: String, similar: Bool, allowEndAddressEdit: Bool, dictionaries: PhraseDictionaries = .init()) -> Bool {
         if actual == compact { return !compact.isEmpty }
-        if similar, dictionaries[compact] != nil {
-            return dictionaries.contains(actual, for: compact)
-        }
-        guard defaultEndings[compact] == allowEndAddressEdit else { return false }
-        let naturalVideoVariant = videoVariants[expected.joined(separator: " ")]?.contains(actual) == true &&
-            !actual.hasPrefix("paws")
-        if !similar { return naturalVideoVariant }
-        if usesWakeDictionary(expected, similar: similar, ending: allowEndAddressEdit) {
-            return wakeVariants.contains(actual) || weakWakeVariants.contains(actual)
-        }
-        if similar, expected == ["bye", "chat"], allowEndAddressEdit {
-            return endVariants.contains(actual)
-        }
-        if let variants = audioVariants[expected.joined(separator: " ")] { return variants.contains(actual) }
-        // Ordinary variants such as "pause the video" work even without similar
-        // spellings. Edited/custom phrases never acquire generated alternatives.
-        return videoVariants[expected.joined(separator: " ")]?.contains(actual) == true
+        return alternativeForms(expected, compact: compact, similar: similar, ending: allowEndAddressEdit,
+                                dictionaries: dictionaries).contains(actual)
     }
+    private static let allWakeVariants = wakeVariants.union(weakWakeVariants)
+    private static let literalVideoVariants = videoVariants.mapValues { $0.filter { !$0.hasPrefix("paws") } }
+
+    // An edited dictionary (including one deliberately emptied) overrides stock spellings.
+    // Single comparisons and the live listener use this same rule. — GPT-6.3 Astra
+    private static func alternativeForms(_ expected: [String], compact: String, similar: Bool, ending: Bool,
+                                         dictionaries: PhraseDictionaries) -> Set<String> {
+        if similar, let entries = dictionaries.forms(for: compact) { return entries }
+        guard defaultEndings[compact] == ending else { return [] }
+        let key = expected.joined(separator: " ")
+        if !similar { return literalVideoVariants[key] ?? [] }
+        if usesWakeDictionary(expected, similar: similar, ending: ending) { return allWakeVariants }
+        if ending, expected == ["bye", "chat"] { return endVariants }
+        return audioVariants[key] ?? videoVariants[key] ?? []
+    }
+
+    // Scrolling and command recognition share the main thread. Derive immutable
+    // spelling and span data when its owning pattern changes, once for all the
+    // speech updates and transcript highlights using that pattern. — GPT-6.3 Astra
+    fileprivate struct Prepared: Equatable {
+        let compact: String
+        let maxSpan: Int
+        let alternatives: Set<String>
+        let guardSplit, inverse, exactASCII: Bool
+        let initials: Set<UInt8>?
+
+        init(_ text: String, similar: Bool, ending: Bool, dictionaries: PhraseDictionaries) {
+            let expected = words(text)
+            let key = expected.joined(separator: " ")
+            compact = expected.joined()
+            maxSpan = maximumMatchSpan(expected: expected, similar: similar, ending: ending, dictionaries: dictionaries)
+            alternatives = alternativeForms(expected, compact: compact, similar: similar, ending: ending, dictionaries: dictionaries)
+            guardSplit = controlPhrases.contains(key) || videoPhrases.contains(key)
+            inverse = expected.first?.hasPrefix("un") == true
+            exactASCII = !similar && videoVariants[key] == nil && compact.utf8.allSatisfy { $0 < 128 }
+
+            // A non-ASCII form can start with a decomposed letter. Keep the
+            // original Unicode comparison whenever the byte shortcut is unsafe.
+            var leads = Set<UInt8>()
+            for form in [compact] + alternatives {
+                guard let first = form.utf8.first, form.utf8.allSatisfy({ $0 < 128 }) else {
+                    initials = nil
+                    return
+                }
+                leads.insert(first)
+            }
+            initials = leads
+        }
+    }
+
     // Extraction of the existing matches scan bound, shared with transcript
     // invalidation so longer dictionary/spelled-letter aliases cannot be missed. — GPT-6.1 Sol
     enum LiteralPrefix { case partial, complete, different }
@@ -2116,27 +2150,27 @@ struct PhraseMatcher {
     static func matches(in tokens: [String], phrase: String, similar: Bool, ending: Bool = false,
                         timings: [(word: String, start: Double, end: Double)]? = nil, dictionaries: PhraseDictionaries = .init(),
                         blockSplitUn: Bool = false, startingAt: Int = 0) -> [(start: Int, end: Int)] {
-        let expected = words(phrase)
-        guard !expected.isEmpty else { return [] }
-        let compact = expected.joined()
-        let maxSpan = maximumMatchSpan(expected: expected, similar: similar, ending: ending, dictionaries: dictionaries)
-        // Exact-mode phrases without a natural video variant (every Switch audio and named Switch
-        // input phrase) match only their own compact words. For plain ASCII text, equal strings
-        // are equal bytes, so once an ASCII candidate stops being a byte prefix of the phrase no
-        // longer candidate can equal it: stop growing it there. Name plurals nearly doubled these
-        // phrases on every recognition update. Non-ASCII words keep the full scan, where
-        // canonical equivalence could still join them. PluralPhraseTests compares the results
-        // with the full scan. Found and fixed by Claude Opus 5.5. — Claude Opus 5.5
-        let exactASCII = !similar && videoVariants[expected.joined(separator: " ")] == nil && compact.utf8.allSatisfy { $0 < 0x80 }
+        matches(in: tokens, prepared: Prepared(phrase, similar: similar, ending: ending, dictionaries: dictionaries),
+                timings: timings, blockSplitUn: blockSplitUn, startingAt: startingAt)
+    }
+
+    fileprivate static func matches(in tokens: [String], prepared: Prepared,
+                                    timings: [(word: String, start: Double, end: Double)]? = nil,
+                                    blockSplitUn: Bool = false, startingAt: Int = 0) -> [(start: Int, end: Int)] {
+        let compact = prepared.compact, maxSpan = prepared.maxSpan, exactASCII = prepared.exactASCII
+        guard !compact.isEmpty else { return [] }
         var result: [(start: Int, end: Int)] = [], start = min(tokens.count, max(0, startingAt))
         while start < tokens.count {
+            if let initials = prepared.initials, let first = tokens[start].utf8.first, first < 128,
+               !initials.contains(first) {
+                start += 1
+                continue
+            }
             // A letter-split inverse cannot execute its embedded silence command.
             // Found and fixed by GPT-6.1 Sol.
             let splitUn = start > 0 && tokens[start - 1] == "un"
                 || start > 1 && tokens[start - 2] == "u" && tokens[start - 1] == "n"
-            if splitUn,
-               blockSplitUn || controlPhrases.contains(expected.joined(separator: " ")) || videoPhrases.contains(expected.joined(separator: " ")),
-               expected.first?.hasPrefix("un") == false {
+            if splitUn, blockSplitUn || prepared.guardSplit, !prepared.inverse {
                 start += 1; continue // A split "un mute" / "un silence" / "un pause" must never also match the opposite command.
             }
             var found = false
@@ -2156,8 +2190,7 @@ struct PhraseMatcher {
                     continue
                 }
                 if firstVariantEnd == nil,
-                   equivalentCompact(candidate, expected: expected, compact: compact,
-                                     similar: similar, allowEndAddressEdit: ending, dictionaries: dictionaries),
+                   prepared.alternatives.contains(candidate),
                    closeInTime(start: start, end: end, tokens: tokens, timings: timings) {
                     firstVariantEnd = end
                 }

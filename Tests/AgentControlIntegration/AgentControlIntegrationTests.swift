@@ -782,7 +782,10 @@ extension AgentControlIntegrationTests {
         let catalog = try await read([:], "capabilities")
         let operations = try XCTUnwrap(catalog["operations"] as? [String: Object])
         XCTAssertEqual(operations["commands.list"]?["kind"] as? String, "read")
-        XCTAssertEqual(operations.count, 140)
+        // Compare every advertised name with the registered handlers. A stale total
+        // missed the new Agent Flow interval and blocked publication. — GPT-6.3 Astra
+        XCTAssertEqual(Set(operations.keys), Set(control.operations.keys))
+        XCTAssertEqual(operations["settings.agentFlowRecordingIntervalMilliseconds"]?["kind"] as? String, "settings")
         XCTAssertEqual(operations["settings.stopSkydiveBeforeVoice"]?["kind"] as? String, "settings")
         for operation in ["lumaBeat.status","lumaBeat.rooms","micLight.status","micLight.rooms"] {
             XCTAssertEqual(operations[operation]?["kind"] as? String, "read")

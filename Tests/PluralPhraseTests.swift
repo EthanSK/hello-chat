@@ -399,6 +399,24 @@ import Foundation
             }
         }
         check(mismatches == 0, "The exact-phrase early stop matches the full scan (\(mismatches) of \(compared) differ)")
+        // A prepared pattern must never outlive its own settings snapshot or
+        // lose an initial introduced by an optional spelling. — GPT-6.3 Astra
+        let custom = PhrasePattern(text: "Pause video", similar: true,
+                                   dictionaries: .init(["pausevideo": ["freeze screen", "Zzz", "écran"]]))
+        let empty = PhrasePattern(text: "Pause video", similar: true, dictionaries: .init(["pausevideo": []]))
+        let same = ["ignore", "freeze", "screen", "zzz", "e\u{301}cran", "pause", "video"]
+        check(custom.matches(in: same).map { $0.start..<$0.end } == [1..<3, 3..<4, 4..<5, 5..<7]
+              && custom.matches(in: same, startingAt: 3).map(\.start) == [3, 4, 5],
+              "Distinct, non-ASCII and revised starting words remain visible")
+        check(empty.matches(in: same).map(\.start) == [5] && empty.matches(in: ["paws", "video"]).isEmpty,
+              "An emptied dictionary keeps its exact phrase and has no stock fallthrough")
+        let spoken = PhrasePattern(text: "Pause video", similar: true)
+        check(!spoken.matches(in: ["paws", "video"]).isEmpty && spoken.matches(in: ["un", "pause", "video"]).isEmpty,
+              "Stock spellings still work and the split inverse cannot fire")
+        let earlier = PhrasePattern(text: "Play video", similar: true, dictionaries: .init(["playvideo": ["play"]]))
+        let timed = [("play", 0.0, 0.1), ("video", 10.0, 10.1)]
+        check(earlier.matches(in: ["play", "video"], timings: timed).isEmpty,
+              "A late exact phrase cannot revive its shorter alternative")
         let joined = ["switch", "audio", "to", "cafe", "\u{301}"]
         check(PhraseMatcher.matches(in: joined, phrase: "Switch audio to Café", similar: false).count == 1
               && fullScan(joined, "Switch audio to Café", timings: nil).count == 1,

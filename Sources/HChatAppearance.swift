@@ -251,12 +251,12 @@ struct VoiceMargin: View {
     var body: some View {
         let pieces = trailing ? Self.right : Self.left
         let distance = scroll?.distance ?? 0
-        let ink = Self.gradient(dark: scheme == .dark, frame: frame)
         Group {
             if animated {
                 RisingMargin(pieces: pieces, distance: distance, trailing: trailing, active: active,
                              signal: frame, pointer: offset, dark: scheme == .dark)
             } else {
+                let ink = Self.gradient(dark: scheme == .dark, frame: frame)
                 Canvas { context, size in
                     for piece in pieces {
                         context.opacity = piece.opacity
@@ -608,14 +608,16 @@ private struct HallWalls: View {
                                   drift: !still && active && motion != nil)
                     }
                 }
+                // Drift while Home is visible, including when another app has focus.
+                // Visibility already removes motion when hidden. — GPT-6.3 Astra
                 HChatArtwork(sound: true) { frame in
                     HStack(spacing: 0) {
                         VoiceMargin(trailing: false, frame: frame, offset: still ? .zero : offset,
-                                    scroll: still ? nil : scroll, animated: !still && motion != nil, active: active)
+                                    scroll: still ? nil : scroll, animated: !still && motion != nil, active: motion != nil)
                             .frame(width: VoiceMargin.breadth)
                         Spacer(minLength: 0)
                         VoiceMargin(trailing: true, frame: frame, offset: still ? .zero : offset,
-                                    scroll: still ? nil : scroll, animated: !still && motion != nil, active: active)
+                                    scroll: still ? nil : scroll, animated: !still && motion != nil, active: motion != nil)
                             .frame(width: VoiceMargin.breadth)
                     }
                 }
