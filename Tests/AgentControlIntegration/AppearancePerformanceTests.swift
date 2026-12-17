@@ -37,7 +37,7 @@ import XCTest
         let sides = find(RisingMargin.Host.self, in: view)
         XCTAssertEqual(sides.count, 2)
         let lanes = sides.flatMap(\.lanes)
-        let start = lanes.compactMap { $0.presentation()?.position.y }
+        let start = sides.compactMap { $0.flow.presentation()?.position.y }
         let cpu = clock()
         var times = [Double]()
         for i in 0..<72 {
@@ -56,14 +56,14 @@ import XCTest
         let duration = 1000 * Double(clock() - cpu) / Double(CLOCKS_PER_SEC)
         try await Task.sleep(for: .milliseconds(80))
         flush()
-        let end = lanes.compactMap { $0.presentation()?.position.y }
+        let end = sides.compactMap { $0.flow.presentation()?.position.y }
         print("HCHAT_MOVING p50_ms", times.sorted()[36], "p95_ms", times.sorted()[68], "cpu_ms", duration,
               "speed", sides.map { $0.flow.speed }, "start", start, "end", end)
         XCTAssertEqual(scroll.documentVisibleRect.minY, 0, accuracy: 1)
         XCTAssertEqual(lanes.count, 4)
         XCTAssertTrue(sides.allSatisfy { $0.flow.speed == 1 })
-        XCTAssertEqual(start.count, 4)
-        XCTAssertEqual(end.count, 4)
+        XCTAssertEqual(start.count, 2)
+        XCTAssertEqual(end.count, 2)
         for (old, current) in zip(start, end) { XCTAssertLessThan(current, old) }
         XCTAssertFalse(window.isVisible)
     }

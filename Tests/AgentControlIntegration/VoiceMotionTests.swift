@@ -257,29 +257,65 @@ import XCTest
         XCTAssertFalse(window.isVisible)
     }
 
+    // Use each blade's real animation extrema, even if those extrema would
+    // never coincide. Check its neighbour on either side of the repeat seam.
+    func testBlueQueueKeepsBreathingRoomAtEveryScrollPhase() throws {
+        for right in [false, true] {
+            let stream = right ? VoiceMargin.right : VoiceMargin.left
+            let host = RisingMargin.Host(stream: stream, trailing: right)
+            let far = stream.pieces[0], near = stream.pieces[1]
+            let bounds = try zip(stream.pieces, host.lanes).map { piece, lane -> ClosedRange<CGFloat> in
+                XCTAssertNil(lane.animation(forKey: "rise"))
+                let blade = try XCTUnwrap(lane.sublayers?.first)
+                func peak(_ key: String) throws -> CGFloat {
+                    let animation = try XCTUnwrap(blade.animation(forKey: key) as? CAKeyframeAnimation)
+                    let values = try XCTUnwrap(animation.values as? [NSNumber])
+                    return CGFloat(try XCTUnwrap(values.map { abs($0.doubleValue) }.max()))
+                }
+                let cursor = HallDepth.parallax(.zero, size: CGSize(width: 480, height: 640))
+                let motion = try peak("surge") + abs(piece.travel) + abs(cursor.height * piece.sway)
+                let swell = try (peak("swell") - 1) * piece.height
+                let top = piece.y - swell * blade.anchorPoint.y - motion
+                let bottom = piece.y + piece.height + swell * (1 - blade.anchorPoint.y) + motion
+                XCTAssertLessThan(bottom, VoiceMargin.period)
+                return top...bottom
+            }
+            var minimum = VoiceMargin.period
+            for i in 0...4096 {
+                let distance = VoiceMargin.period * CGFloat(i) / (4096 * stream.depth)
+                let lead = stream.shift(distance, for: near) - stream.shift(distance, for: far)
+                minimum = min(minimum, bounds[0].lowerBound - bounds[1].upperBound + lead,
+                              VoiceMargin.period + bounds[1].lowerBound - bounds[0].upperBound - lead)
+            }
+            print("HCHAT_QUEUE", right ? "right" : "left", "minimum_gap", minimum)
+            XCTAssertGreaterThan(minimum, 40)
+        }
+    }
+
     func testDepthAndRiseKeepTheSameOutlineWithoutRebuildingOnScroll() throws {
         for right in [false, true] {
-            let pieces = right ? VoiceMargin.right : VoiceMargin.left
-            let host = RisingMargin.Host(pieces: pieces, trailing: right)
+            let stream = right ? VoiceMargin.right : VoiceMargin.left
+            let pieces = stream.pieces
+            let host = RisingMargin.Host(stream: stream, trailing: right)
             host.frame = NSRect(x: 0, y: 0, width: 24, height: 759)
             host.layout()
             func move(_ distance: CGFloat, active: Bool = true) {
-                host.update(RisingMargin(pieces: pieces, distance: distance, trailing: right,
+                host.update(RisingMargin(stream: stream, distance: distance, trailing: right,
                                         active: active, signal: HChatFrame(), pointer: .zero, dark: false))
             }
             move(0)
             XCTAssertNil(host.hitTest(.zero))
             XCTAssertEqual(host.lanes.count, 2)
             let lanes = host.lanes
-            XCTAssertLessThan(pieces[0].depth, pieces[1].depth)
+            let rise = try XCTUnwrap(host.flow.animation(forKey: "rise") as? CABasicAnimation)
+            XCTAssertTrue(rise.isAdditive && rise.repeatCount.isInfinite)
+            XCTAssertEqual(VoiceMargin.period / rise.duration, stream.rise, accuracy: 0.001)
+            XCTAssertLessThan(stream.shift(200, for: pieces[0]), stream.shift(200, for: pieces[1]))
             move(200)
             for (lane, piece) in zip(lanes, pieces) {
-                XCTAssertEqual(lane.position.y, -200 * piece.depth, accuracy: 0.0001)
+                XCTAssertEqual(lane.position.y, -stream.shift(200, for: piece), accuracy: 0.0001)
                 XCTAssertEqual(lane.instanceCount, 3)
-                let rise = try XCTUnwrap(lane.animation(forKey: "rise") as? CABasicAnimation)
-                XCTAssertTrue(rise.isAdditive && rise.repeatCount.isInfinite)
                 XCTAssertEqual(try XCTUnwrap(rise.toValue as? CGFloat), -lane.instanceTransform.m42)
-                XCTAssertEqual(VoiceMargin.period / rise.duration, piece.rise, accuracy: 0.001)
                 let blade = try XCTUnwrap(lane.sublayers?.first as? CAGradientLayer)
                 let path = try XCTUnwrap((blade.mask as? CAShapeLayer)?.path)
                 XCTAssertEqual(path, HChatPillar().path(in: blade.bounds).cgPath)
@@ -293,12 +329,12 @@ import XCTest
                 XCTAssertLessThan(sizes.max()! * piece.width * 1.07, VoiceMargin.breadth)
                 let bob = try XCTUnwrap(blade.animation(forKey: "surge") as? CAKeyframeAnimation)
                 let positions = try XCTUnwrap(bob.values as? [NSNumber]).map(\.doubleValue)
-                let drift = piece.rise * bob.duration / Double(positions.count - 1)
+                let drift = stream.rise * bob.duration / Double(positions.count - 1)
                 XCTAssertTrue(zip(positions, positions.dropFirst()).allSatisfy { $1 - $0 < drift })
                 XCTAssertEqual(positions.first!, positions.last!, accuracy: 0.00001)
                 XCTAssertNotNil(blade.sublayers?.first?.animation(forKey: "stream"))
-                move(VoiceMargin.period / piece.depth + 200)
-                XCTAssertEqual(lane.position.y, -200 * piece.depth, accuracy: 0.0001)
+                move(VoiceMargin.period / stream.depth + 200)
+                XCTAssertEqual(lane.position.y, -stream.shift(200, for: piece), accuracy: 0.0001)
                 XCTAssertTrue(lane.sublayers?.first === blade)
                 move(200)
             }
