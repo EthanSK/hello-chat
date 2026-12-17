@@ -977,12 +977,14 @@ struct VoiceKeyCombination {
 
 enum BridgeError: LocalizedError {
     case message(String)
+    case unidentifiedVoiceCall
     case endUnconfirmed
     case outputUnconfirmed
     case desktopUnavailable(DesktopSessionState)
     var errorDescription: String? {
         switch self {
         case .message(let text): return text
+        case .unidentifiedVoiceCall: return "Couldn’t identify the current Voice call."
         case .endUnconfirmed: return "Couldn't confirm Voice ended. Check Codex."
         case .outputUnconfirmed: return "Sent the speaker shortcut. Couldn't confirm the change in Codex."
         case .desktopUnavailable(let session): return session.message

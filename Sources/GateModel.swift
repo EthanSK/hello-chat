@@ -3125,7 +3125,30 @@ extension GateModel {
             if oldValue != similarPhrases { notificationReplies.interrupted("settings-changed") }
         }
     }
-    @Published private(set) var error: String?
+    // A missing call is a result for this request. Keep it available to the shortcut
+    // caller without reserving a permanent warning row on Home. — GPT-6.3 Astra
+    @Published private var reportedError: BridgeError?
+    private(set) var error: String? {
+        get {
+            if case .unidentifiedVoiceCall? = reportedError { return nil }
+            return reportedError?.localizedDescription
+        }
+        set { reportedError = newValue.map(BridgeError.message) }
+    }
+
+    private func reportVoiceFailure(_ failure: Error, receipt: UUID? = nil) {
+        guard case BridgeError.unidentifiedVoiceCall = failure else {
+            error = failure.localizedDescription
+            return
+        }
+        if let receipt {
+            finishCommand(receipt, .failedBeforeDispatch, detail: failure.localizedDescription, hasDispatched: false)
+        } else {
+            reportedError = .unidentifiedVoiceCall
+            lastEvent = failure.localizedDescription
+        }
+    }
+
     // Shortcut activation is independent of microphone/model preparation, which
     // clears ordinary errors. Keep the restart notice until an explicit refresh.
     @Published private(set) var shortcutNotice: String?
@@ -5567,7 +5590,7 @@ extension GateModel {
                     guard generation == token else { return }
                     // The operation's own cancellation is kept, not turned into success below. — Claude Opus 5.5
                     if error is CancellationError { record.cancel(); return }
-                    self.error = error.localizedDescription
+                    reportVoiceFailure(error)
                 }
             }
         case .status: break // Read-only status returned before reserving any control work.
@@ -5588,7 +5611,7 @@ extension GateModel {
             throw HControlFailure.unavailable("This shortcut was cancelled before H Chat sent it.")
         }
         guard generation == completionGeneration, !quitting else { throw CancellationError() }
-        if let error { throw BridgeError.message(error) }
+        if let reportedError { throw BridgeError.message(reportedError.localizedDescription) }
         if action == .start, !voice.connected { throw BridgeError.message("Couldn't confirm Codex Voice. Check Voice in Codex.") }
         Diagnostics.shared.record("shortcut.completed", info: ["action": action.rawValue])
         // Keep actual configured wake/end phrases out of Siri's spoken result.
@@ -5626,7 +5649,7 @@ extension GateModel {
                         finishCommand(receipt, voice.endSentUnverified ? .submitted : .confirmed, hasDispatched: ended)
                     }
                 }
-                catch { if generation == token { self.error = error.localizedDescription } }
+                catch { if generation == token { reportVoiceFailure(error, receipt: receipt) } }
                 await previous?.value
                 guard generation == token, enabled || force else { return }
                 showListening()
@@ -5846,7 +5869,7 @@ extension GateModel {
             showListening()
             // A refused repeat (finding 8) sent nothing and left the call alone; its receipt reports
             // it, without an error banner. — Claude Opus 5.5
-            if !(error is CancellationError), !(error is SpokenCallReplaced) { self.error = error.localizedDescription }
+            if !(error is CancellationError), !(error is SpokenCallReplaced) { reportVoiceFailure(error, receipt: receipt) }
         }
     }
     // Ethan's AFTER-launch model/speed setup is separate from starting Voice. Reuse the
@@ -6055,7 +6078,7 @@ extension GateModel {
             // NativeVoice already retried its exact End control. Starting a
             // second whole stop cycle delays the error and doubles the wait.
             guard generation == token else { return }
-            showListening(); self.error = error.localizedDescription
+            showListening(); reportVoiceFailure(error, receipt: receipt)
             if case BridgeError.endUnconfirmed = error {
                 microphone = nil
                 voiceText = "Codex Voice status unknown"
@@ -7530,8 +7553,13 @@ extension GateModel {
                             guard generation == token, observedVoicePresence == .active, let call = audio.call,
                                   receiptSession == call else { throw failure }
                             Diagnostics.shared.failure("voice.audio.failed", failure)
-                            self.error = failure.localizedDescription
                             continue
+                        } catch let failure where senderGuard.entered && !(failure is CancellationError) && !Task.isCancelled {
+                            // Delivery may have happened. Keep the explanation on this command
+                            // only, and never retry an uncertain shortcut. — GPT-6.3 Astra
+                            guard generation == token else { return }
+                            finishCommand(id, .unknown, detail: failure.localizedDescription)
+                            throw failure
                         }
                         guard generation == token else { return }
                         guard sent else { finishCommand(id, .failedBeforeDispatch); continue }
@@ -7548,7 +7576,7 @@ extension GateModel {
                     return
                 } catch {
                     guard generation == token else { return }
-                    self.error = error.localizedDescription
+                    // The command already owns the reason in Last command. — GPT-6.3 Astra
                     Diagnostics.shared.failure("voice.audio.failed", error)
                 }
             }

@@ -236,7 +236,7 @@ import Foundation
         connected = false
         var state = await dispatchSnapshot()
         if transport.savedCallStatus != nil, !state.applicationAbsent, state.savedVoiceActive == nil {
-            throw BridgeError.message("Couldn’t identify the current Voice call.")
+            throw BridgeError.unidentifiedVoiceCall
         }
         try checkStartAllowed()
         // Retry a missing process, but don't spend the spoken Start's deadline
@@ -618,7 +618,7 @@ import Foundation
         let expected = transport.savedCallStatus?()
         if transport.savedCallStatus != nil {
             guard expected?.status == .active, expected?.call?.pid == pid else {
-                throw BridgeError.message("Couldn’t identify the current Voice call.")
+                throw BridgeError.unidentifiedVoiceCall
             }
         }
         let readSaved = transport.savedCallStatus
@@ -1258,7 +1258,7 @@ import Foundation
             return false
         }
         guard observed.status == .active, let call = observed.call,
-              let started = observed.startedAtMilliseconds else { throw BridgeError.message("Couldn’t identify the current Voice call.") }
+              let started = observed.startedAtMilliseconds else { throw BridgeError.unidentifiedVoiceCall }
         if let request {
             guard request.binding.admit(call.token) else { throw SpokenCallReplaced() }
             guard request.permission != nil else { throw CancellationError() }
@@ -1484,7 +1484,7 @@ struct VoiceChatAudioOutcome: Equatable {
         case .desktopUnavailable: parts.append("The Mac desktop wasn’t available.")
         case .unsupported: parts.append("Couldn’t read Voice controls in Codex.")
         case .expired: parts.append("The request expired.")
-        case .noCall: parts.append("Couldn’t identify the current Voice call.")
+        case .noCall: parts.append(BridgeError.unidentifiedVoiceCall.localizedDescription)
         case .callChanged: parts.append("The Voice call changed, so H Chat stopped.")
         case .controlChanged: parts.append("The Voice controls changed, so H Chat stopped.")
         case .tooNew: parts.append("That Voice call started after you spoke, so H Chat left it as it is.")

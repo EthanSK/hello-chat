@@ -3128,6 +3128,23 @@ import XCTest
         guard let profile = try regressionProfile() else { return }
         Diagnostics.beginCommandFixtureScope()
         defer { Diagnostics.shared.flush(); Diagnostics.endCommandFixtureScope() }
+        // Ethan's Last command should own this reason, even when there's no next command.
+        // A separate app error would keep the same message on Home indefinitely. — GPT-6.3 Astra
+        for afterGuard in [false, true] {
+            let runs = Runs(), probe = ChatOwnerProbe()
+            let reason = afterGuard ? "Fixture delivery uncertain" : "Couldn’t identify the current Voice call."
+            if afterGuard { probe.rawPostFailureAfterGuard = BridgeError.message(reason) }
+            else { probe.rawPreparationFailure = BridgeError.unidentifiedVoiceCall }
+            let row = try makeMixedOwner(afterGuard ? "speaker-uncertain" : "speaker-missing-call",
+                                         profile: profile, probe: probe, runs: runs)
+            ChatOwnerSpeech().say("Silence Voice", row: row)
+            await drainChatOwner(row)
+            XCTAssertEqual(probe.rawSpeakerPosts.count, afterGuard ? 1 : 0)
+            XCTAssertEqual(try chatOwnerRows(row).map(\.phase), [afterGuard ? .unknown : .failedBeforeDispatch])
+            XCTAssertEqual(row.model.lastCommandDetail, reason)
+            XCTAssertNil(row.model.error)
+            await finishChatOwner(row, probe: probe, runs: runs, tasks: 1)
+        }
         let bindingFailure = Denied(name: "fixture-speaker-binding-needs-restart")
         // Joined in a later frame, and both orders inside one frame.
         for shape in ["joined", "same-frame"] {
@@ -3141,6 +3158,8 @@ import XCTest
                 ChatOwnerSpeech().say("Mute mic Silence Voice Unmute mic", row: row)
             }
             await drainChatOwner(row)
+            XCTAssertNil(row.model.error, shape)
+            XCTAssertEqual(row.model.lastCommandDetail, "The microphone is now on.", shape + ": the later mic command owns the row")
             XCTAssertTrue(probe.rawSpeakerPosts.isEmpty, shape)
             XCTAssertEqual(probe.events, ["microphone-key", "microphone-key"], shape + ": the later mic step still runs")
             XCTAssertEqual(probe.microphone, false, shape)
@@ -3173,6 +3192,7 @@ import XCTest
             _ = await holdMicThen("Silence Voice Unmute mic", row: row, probe: probe)
             probe.releaseRead()
             await drainChatOwner(row)
+            XCTAssertNil(row.model.error, stop)
             XCTAssertEqual(probe.events, stop == "after-guard" ? ["microphone-key", "speaker-raw"] : ["microphone-key"], stop)
             XCTAssertEqual(probe.microphone, true, stop + ": the pending unmute never ran")
             let rows = try chatOwnerRows(row)

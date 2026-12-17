@@ -68,6 +68,23 @@ import Foundation
         }
         // Start and explicit End use the same metadata lane; no AX, activation,
         // second key, confirmation poll or automatic End retry is possible.
+        // Ethan's Last command uses one missing-call reason on all three native paths.
+        // None of them can post a shortcut to an unidentified call. — GPT-6.3 Astra
+        for action in ["start", "end", "speaker"] {
+            let missing = NativeVoice(transport: .init(snapshot: { fatalError("No AX") },
+                send: { _, _ in fatalError("No fallback") }, activate: { _ in fatalError("No focus") },
+                guardedShortcut: { _, _, _ in fatalError("No shortcut without a call") },
+                audioTargetPID: { 123 }, savedCallStatus: { .init(status: .unknown) },
+                shortcutSnapshot: { state() }))
+            do {
+                switch action {
+                case "start": try await missing.start()
+                case "end": try await missing.endIfPresent()
+                default: try await missing.setAudio(.silenceSpeakers)
+                }
+                preconditionFailure("Expected an unidentified call for " + action)
+            } catch BridgeError.unidentifiedVoiceCall {}
+        }
         var directActive = false, directPosts: [String] = [], directInput: [UInt32] = [0, 0, 0, 0]
         func directReceipt() -> VoicePeerReceipt { .init(status: directActive ? .active : .inactive,
             call: directActive ? directCall : nil, startedAtMilliseconds: directActive ? 1_000 : nil) }
