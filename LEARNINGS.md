@@ -1242,3 +1242,21 @@ call should still fail for shortcut callers without occupying a second Home row.
 Exercise the real command owner before and after the shortcut guard. Before it,
 check zero posts. After it, preserve uncertain delivery and never retry. Check
 that an independent command can own the next result. — GPT-6.3 Astra
+
+## 17 December 2026 — Separate visibility, focus and command work
+
+A visible Home window can lose focus while someone reads another app. The side
+layers should keep rising there. Use the window visibility signal and Reduce
+Motion to decide whether to run them. Keep pointer work tied to focus. Check
+the actual presentation positions on both sides after scrolling down and back.
+
+Measure speech matching and scrolling together as well as separately. Repeated
+phrase splitting and spelling lookups on the main thread cost more here than
+the animated edges. Derive them from the immutable phrase pattern so settings
+edits replace the whole snapshot. A starting-byte shortcut must handle every
+accepted spelling and fall back to full matching for Unicode. Keep the meter
+read-only and check the real level bar in both appearances.
+
+The recording interval added a settings operation. A fixed catalogue count
+then rejected a working app in CI. Compare the complete advertised key set to
+the registered handlers and check new operations by name and kind. — GPT-6.3 Astra
