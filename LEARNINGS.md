@@ -1231,3 +1231,14 @@ one at a time. Their disposable homes isolate files, but XCTest still wrote fixt
 same `com.apple.dt.xctest.tool` preferences. Overlapping suites lost aliases, cues and command
 settings. Alone, the unchanged alias check and all 253 command cases passed. Keep the receipt
 checks and deadlines intact. — GPT-6.3 Astra
+
+## 17 December 2026 — One place for a Voice command failure
+
+The spoken speaker shortcut could put its failure in Last command and also set a
+persistent Home warning. The warning stayed even after a different command took
+over the row. Keep the reason on the command receipt. An unidentified Voice
+call should still fail for shortcut callers without occupying a second Home row.
+
+Exercise the real command owner before and after the shortcut guard. Before it,
+check zero posts. After it, preserve uncertain delivery and never retry. Check
+that an independent command can own the next result. — GPT-6.3 Astra
