@@ -2764,6 +2764,18 @@ struct SettingsView: View {
                 }.disabled(!model.soundEffects)
                 Text("Choose each command’s sound from its gear on Home.").foregroundStyle(.secondary)
             }
+            Section("Agent Flow", symbol: "waveform") {
+                LabeledContent("Minimum time between recording commands") {
+                    Stepper(value: $model.agentFlowRecordingIntervalMilliseconds, in: AgentFlowRecording.intervalRange, step: 50) {
+                        let milliseconds = model.agentFlowRecordingIntervalMilliseconds
+                        Text(milliseconds == 0 ? "Off" : "\(milliseconds) ms").monospacedDigit()
+                    }
+                    .accessibilityLabel("Minimum time between recording commands")
+                    .accessibilityIdentifier(AgentFlowRecording.intervalKey)
+                }
+                Text("The first command runs straight away. If you say Start or Stop again during the wait, H Chat keeps only the last request.")
+                    .foregroundStyle(.secondary)
+            }
             Section("Spotify", symbol: "music.note") { SpotifyVolumeSettings(model: model) }
             Section("Transcript Archive", symbol: "archivebox.fill") {
                 Toggle("Save transcripts", isOn: $model.saveTranscripts).accessibilityIdentifier("saveTranscripts").help("Save what H Chat hears as local JSON files. Audio isn’t saved.")

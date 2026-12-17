@@ -4620,6 +4620,23 @@ extension CommandRegressionIntegrationTests {
                 XCTAssertEqual(starts, expected, "Same recorded occurrence cannot dispatch twice")
                 XCTAssertEqual(stops, stop ? 1 : 0, "Never send Stop twice")
             }
+            if text == "Start Agent Flow" || text == "Stop Agent Flow" {
+                // Mix a real spoken admission with explicit control of the same
+                // recorder. No command may escape to a real provider or toggle.
+                let expires = Date().timeIntervalSince1970 + 3
+                let reversal = Task { @MainActor in await row.model.controlAgentFlowRecording(stop: !stop, before: expires) }
+                try await Task.sleep(for: .milliseconds(10))
+                let last = await row.model.controlAgentFlowRecording(stop: stop, before: expires)
+                let intermediate = await reversal.value
+                XCTAssertEqual(intermediate.state, .unavailable)
+                XCTAssertEqual(last.state, .confirmed)
+                XCTAssertEqual(recording, !stop)
+                XCTAssertEqual(starts + stops, 1, "Rapid reversal skipped both redundant writes")
+                let opposite = await row.model.controlAgentFlowRecording(stop: !stop, before: expires)
+                XCTAssertEqual(opposite.state, .confirmed)
+                XCTAssertEqual(recording, stop)
+                XCTAssertEqual(starts + stops, 2, "One effective change per direction")
+            }
             _ = await row.model.commandFixtureTeardown()
             XCTAssertTrue(row.ledger.denied.isEmpty)
         }

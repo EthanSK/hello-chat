@@ -5,6 +5,39 @@ import XCTest
 @testable import HelloChat
 
 final class AgentControlIntegrationTests: XCTestCase {
+    @MainActor func testAgentFlowRecordingIntervalPersistsAndChecksRevision() async throws {
+        try requireIsolatedHome()
+        let key = AgentFlowRecording.intervalKey
+        let old = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(old, forKey: key) }
+        UserDefaults.standard.removeObject(forKey: key)
+        let model = GateModel(enableSpotifyControl: false)
+        let control = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
+        func perform(_ operation: String, _ arguments: [String: Any] = [:]) async throws -> HControlOutcome {
+            try await control.handle(HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
+                "expiresAt": Date().timeIntervalSince1970 + 20, "operation": operation, "arguments": arguments])))
+        }
+        let read = try await perform("settings.read")
+        let before = try XCTUnwrap(read.result as? [String: Any])
+        let revision = try XCTUnwrap(before["revision"] as? String)
+        let settings = try XCTUnwrap(before["settings"] as? [String: Any])
+        XCTAssertEqual(settings[key] as? Int, 450)
+        for value in [-1, 1001] {
+            do { _ = try await perform("settings." + key, ["value": value, "revision": revision]); XCTFail("Bad interval accepted") }
+            catch HControlFailure.invalid {}
+        }
+        let saved = try await perform("settings." + key, ["value": 0, "revision": revision])
+        XCTAssertEqual(saved.state, .confirmed)
+        XCTAssertEqual(model.agentFlowRecordingIntervalMilliseconds, 0)
+        XCTAssertEqual(GateModel(enableSpotifyControl: false).agentFlowRecordingIntervalMilliseconds, 0)
+        do { _ = try await perform("settings." + key, ["value": 500, "revision": revision]); XCTFail("Stale edit accepted") }
+        catch HControlFailure.conflict {}
+        model.agentFlowRecordingIntervalMilliseconds = 1000
+        XCTAssertEqual(AgentFlowRecording.savedInterval(), 1000)
+        UserDefaults.standard.set(-1, forKey: key)
+        XCTAssertEqual(AgentFlowRecording.savedInterval(), 450)
+    }
+
     @MainActor func testStopSkydiveBeforeVoiceUsesTheSavedOptIn() async throws {
         try requireIsolatedHome()
         let key = "stopSkydiveBeforeVoice"

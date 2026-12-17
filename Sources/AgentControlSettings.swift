@@ -101,6 +101,9 @@ extension HAgentControl {
         }
         write("settings.notificationReplyIdleSeconds", ["value": .integer(10...180)]) { [model] request in model.notificationReplies.settings.idleSeconds = request.integer("value") }
         write("settings.notificationReplySeconds", ["value": .integer(10...180)]) { [model] request in model.notificationReplies.settings.replySeconds = request.integer("value") }
+        write("settings." + AgentFlowRecording.intervalKey, ["value": .integer(AgentFlowRecording.intervalRange)]) { [model] request in
+            model.agentFlowRecordingIntervalMilliseconds = request.integer("value")
+        }
         write("settings.rewindVideoSeconds", ["value": .integer(VideoCommand.durationRange)]) { [model] request in model.rewindVideoSeconds = request.integer("value") }
         write("settings.nemotronEnglish", ["value": .oneOf(NemotronEnglish.allCases.map(\.rawValue))]) { [model] request in
             guard let english = NemotronEnglish(rawValue: request.string("value")) else { throw HControlFailure.invalid("Unknown English variant.") }
@@ -417,6 +420,7 @@ extension HAgentControl {
             // Include the same owner state in the revision so a newer priority edit cannot be
             // overwritten by a stale agent request. Found by Claude Opus 5.5. Fixed by GPT-6.1 Sol.
             "microphonePriority": model.inputs.priority.saved,
+            AgentFlowRecording.intervalKey: model.agentFlowRecordingIntervalMilliseconds,
             "display": UserDefaults.standard.string(forKey: WindowDisplay.preferenceKey) ?? "", "rewindVideoSeconds": model.rewindVideoSeconds,
             "automaticChecks": updater.automaticChecks, "automaticDownloads": updater.automaticDownloads,
             "phrases": phrases, "appSpellings": model.appNameSpellings.overrides,

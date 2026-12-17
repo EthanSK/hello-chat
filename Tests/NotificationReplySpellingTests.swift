@@ -29,6 +29,23 @@ import Foundation
             endReplySpellings: ["And reply", "AND REPLY!", ""])
         check(normalized.replyForms == [["reply"], ["respond", "now"]], "Normalize/deduplicate exact token forms")
         check(normalized.endReplyForms == [["end", "reply"], ["and", "reply"]], "Canonical remains with configured end forms")
+        let send = NotificationReplyCore.Commands(endReplySpellings: ["And reply", "Send reply"])
+        for finish in ["Send reply", "End reply", "And reply"] {
+            let utterance = UUID()
+            var draft = waiting(send)
+            draft.observe(heard("Reply yes " + finish, batch: utterance, stable: 2), now: 12)
+            check(!draft.canDispatch && draft.draftText == "yes", "Wait for a complete finish phrase")
+            draft.observe(heard("Reply yes " + finish, batch: utterance), now: 12.1)
+            check(draft.canDispatch && draft.body == "yes", "Each finish phrase submits the same body")
+            draft.queued()
+            draft.observe(heard("Reply yes " + finish, batch: utterance), now: 12.2)
+            check(!draft.canDispatch && draft.phase == .queued, "Never submit the same notification twice")
+        }
+        for text in ["Send reply", "Reply Send reply", "Reply I said Send reply yesterday", "Reply do not send reply"] {
+            var draft = waiting(send)
+            draft.observe(heard(text), now: 13)
+            check(!draft.canDispatch, "No empty, negated or embedded Send reply submission")
+        }
         let batch = UUID()
         var core = waiting()
         core.observe(heard("Reply yes And reply", batch: batch, stable: 2), now: 12)

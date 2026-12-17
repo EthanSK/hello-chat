@@ -2307,7 +2307,13 @@ extension GateModel {
     private var stopAgentFlowDetector = StandaloneWake()
     private var sendAgentFlowDetector = StandaloneWake()
     private var agentFlowRecording: AgentFlowRecording?
-    private var agentFlowTask: Task<Void, Never>?
+    private var agentFlowTasks: [UUID: Task<Void, Never>] = [:]
+    @Published var agentFlowRecordingIntervalMilliseconds = AgentFlowRecording.savedInterval() {
+        didSet {
+            UserDefaults.standard.set(agentFlowRecordingIntervalMilliseconds, forKey: AgentFlowRecording.intervalKey)
+            agentFlowRecording?.intervalMilliseconds = agentFlowRecordingIntervalMilliseconds
+        }
+    }
     private var agentFlowGeneration = UUID()
     private var notificationChatDetector = StandaloneWake()
     private var notificationChatPatterns: [PhrasePattern] {
@@ -2411,12 +2417,12 @@ extension GateModel {
         didSet { UserDefaults.standard.set(sendAgentFlowPhrase, forKey: PhraseSlot.sendAgentFlowPhrase.rawValue); updatePhrases() }
     }
     private func requestAgentFlowRecording(_ slot: PhraseSlot, receipt: UUID, recipient: AgentFlowRecording.Recipient?) {
-        guard agentFlowTask == nil else { finishCommand(receipt, .failedBeforeDispatch); return }
         guard let client = agentFlowClient() else { finishCommand(receipt, .failedBeforeDispatch); return }
         let deadline = repetitions.dispatchDeadline(for: receipt) ?? (Diagnostics.now + 5)
         let generation = agentFlowGeneration
-        agentFlowTask = Task { @MainActor [weak self] in
+        agentFlowTasks[receipt] = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { self.agentFlowTasks[receipt] = nil }
             var sent = false
             let outcome = await client.control(stop: slot == .stopAgentFlowPhrase, recipient: recipient, before: deadline,
                 valid: { !Task.isCancelled && self.agentFlowGeneration == generation && !self.quitting && self.enabled && self.detectionRunning
@@ -2429,7 +2435,10 @@ extension GateModel {
             guard self.agentFlowGeneration == generation else {
                 self.finishCommand(receipt, sent ? .unknown : .superseded); return
             }
-            self.agentFlowTask = nil
+            if outcome == .superseded {
+                self.finishCommand(receipt, .superseded, detail: outcome.message, hasDispatched: false)
+                return
+            }
             let phase: SpokenCommandJournal.Phase = [.recording, .idle, .stopped].contains(outcome) ? .confirmed
                 : [.starting, .stopping].contains(outcome) ? .submitted : sent ? .unknown : .failedBeforeDispatch
             self.finishCommand(receipt, phase, detail: outcome.message)
@@ -2437,9 +2446,12 @@ extension GateModel {
     }
     private func cancelAgentFlowRecording() {
         agentFlowGeneration = UUID()
-        agentFlowTask?.cancel(); agentFlowRecording?.cancel(); agentFlowTask = nil
+        agentFlowTasks.values.forEach { $0.cancel() }
+        agentFlowRecording?.cancel()
+        agentFlowTasks.removeAll()
     }
     private func agentFlowClient() -> AgentFlowRecording? {
+        defer { agentFlowRecording?.intervalMilliseconds = agentFlowRecordingIntervalMilliseconds }
 #if DEBUG
         if case .agentFlowOwner(let injected) = commandFixtureExecution { agentFlowRecording = injected; return injected }
         guard !commandFixtureRefuses("agentFlow.recording") else { return nil }
@@ -2470,7 +2482,7 @@ extension GateModel {
         case .recording, .idle, .stopped: state = .confirmed
         case .starting, .stopping: state = .accepted
         case .uncertain, .failed: state = .unknown
-        case .unavailable, .stopUnavailable, .sendUnavailable, .busy, .expired: state = .unavailable
+        case .unavailable, .stopUnavailable, .sendUnavailable, .busy, .expired, .superseded: state = .unavailable
         }
         return .init(state, message: result.message)
     }
@@ -6993,7 +7005,7 @@ extension GateModel {
                 } else { recipient = nil }
                 starts.add(covering: words) { [self] in
                     if let id = reserveSpeech(slot.rawValue, range: words,
-                        serialGroup: "agentFlowRecording", repeatCounts: recipient == nil ? nil : false, startsAtOwner: true,
+                        repeatCounts: recipient == nil ? nil : false, startsAtOwner: true,
                         repeatAction: { [weak self] id in self?.requestAgentFlowRecording(slot, receipt: id, recipient: recipient) }) {
                         requestAgentFlowRecording(slot, receipt: id, recipient: recipient)
                     }
@@ -7923,9 +7935,9 @@ extension GateModel {
         await notificationReplies.shutdown()
         showVoiceTask?.cancel()
         cancelShowChat()
-        let pendingAgentFlow = agentFlowTask
+        let pendingAgentFlow = Array(agentFlowTasks.values)
         cancelAgentFlowRecording()
-        await pendingAgentFlow?.value
+        for task in pendingAgentFlow { await task.value }
         let pendingSpeed = speedTail; pendingSpeed?.cancel()
         let pendingModelBar = modelBarLaunchTask
         modelBarLaunch.cancel(); pendingModelBar?.cancel(); modelBarLaunchExpiry?.cancel()
