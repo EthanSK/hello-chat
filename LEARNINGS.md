@@ -1260,3 +1260,12 @@ read-only and check the real level bar in both appearances.
 The recording interval added a settings operation. A fixed catalogue count
 then rejected a working app in CI. Compare the complete advertised key set to
 the registered handlers and check new operations by name and kind. — GPT-6.3 Astra
+
+## 17 December 2026 — Keep the side shapes in order
+
+Independent upward speeds let a shape catch its neighbour even when the page
+stays still. Different unbounded scroll rates cause the same problem on a long
+page. Use one rising layer for each edge. Keep the relative movement bounded
+and continuous at the repeat seam. Test the gap on both sides of every copy
+with the largest swell, pointer offset, speech movement and vertical surge.
+Check the running app as the next shape enters. — GPT-6.3 Astra
