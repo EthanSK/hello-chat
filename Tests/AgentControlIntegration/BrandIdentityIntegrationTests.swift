@@ -151,11 +151,13 @@ import XCTest
                 if let container = scrollViews(view).max(by: { $0.bounds.height < $1.bounds.height }),
                    let document = container.documentView, document.bounds.height > container.contentView.bounds.height {
                     let distance = document.bounds.height - container.contentView.bounds.height
-                    for portion in [0.46, 1.0] {
+                    // Include the recording interval between Sounds and Spotify.
+                    let stops = id == "settings" ? [0.46, 0.72, 1.0] : [0.46, 1.0]
+                    for portion in stops {
                         container.contentView.scroll(to: CGPoint(x: 0, y: distance * portion))
                         container.reflectScrolledClipView(container.contentView)
                         try await settle()
-                        try paint(portion == 1 ? "-end" : "-middle")
+                        try paint(portion == 1 ? "-end" : portion == 0.72 ? "-recording" : "-middle")
                     }
                 }
             }
