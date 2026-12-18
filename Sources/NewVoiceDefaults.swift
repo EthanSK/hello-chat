@@ -120,11 +120,13 @@ extension VoiceDefaultsHandoff {
     mutating func finish(_ result: CodexChatSpeed.Result) {
         guard result.thread == call.thread else { remaining = [:]; return }
         if result.status == "modelBarUnavailable" { delegateUnattempted(); return }
-        guard result.status == "confirmed", result.model == target.model, let actual = result.speed else {
+        guard result.status == "confirmed", result.model == target.model else {
             // Never repeat a setup whose outcome could be ambiguous.
             unconfirmed = true
             return
         }
-        remaining = target.speed != "preserve" && actual.relayValue != target.speed ? ["speed": target.speed] : [:]
+        // An independently confirmed model and effort leave only the per-chat speed
+        // to the startup skill. A nil tier is never evidence of Standard or Fast.
+        remaining = target.speed != "preserve" && result.speed?.relayValue != target.speed ? ["speed": target.speed] : [:]
     }
 }

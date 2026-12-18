@@ -13,6 +13,9 @@ enum MicrophoneState: String, Codable {
         }
     }
 }
+// Keep Ethan's directional requests distinct through matching, feedback and dispatch.
+// A toggle is a limitation of today's Codex shortcut. If Codex offers directional
+// controls, connect them here without changing what the spoken commands mean.
 enum VoiceAudioAction: String, CaseIterable, Hashable {
     case muteMicrophone, unmuteMicrophone, silenceSpeakers, unsilenceSpeakers
     var targetMuted: Bool {
@@ -396,7 +399,8 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
             .filter { $0.count <= 120 }
         // Ethan's “un-shut up”, including ASR's “U N” split, restores the same
         // Voice speaker channel. Keep it in Unshush's editable spelling owner. — GPT-6.1 Sol
-        rows[.unsilencePhrase, default: [:]]["Unshush", default: []] += ["Unshut up", "Un shut up", "U N shut up"]
+        rows[.unsilencePhrase, default: [:]]["Unshush", default: []] +=
+            ["Unshut up", "Un shut up", "U N shut up"] + PhraseMatcher.dePrefixes.map { $0 + " shut up" }
         return rows.mapValues { forms in Dictionary(uniqueKeysWithValues: forms.map { (PhraseList.key($0.key), $0.value) }) }
     }()
     func savedValue(in defaults: UserDefaults = .standard) -> String {
@@ -2154,6 +2158,19 @@ struct PhraseMatcher {
                 timings: timings, blockSplitUn: blockSplitUn, startingAt: startingAt)
     }
 
+    // Ethan's “de-shut up” restores Voice sound. Phrase matching joins words, so
+    // D-E, D E and De share one editable spelling. A shorter “shut up” must never
+    // take the opposite action, even in notification speech or after an edit.
+    fileprivate static let dePrefixes = ["D", "De", "Dee"]
+    private static let restorePrefixes = Set(dePrefixes.map { $0.lowercased() } + ["un"])
+    static func isEmbeddedSilence(_ words: [String], range: Range<Int>) -> Bool {
+        let start = range.lowerBound
+        guard start > 0, words[start].first == "s", words[range].joined() == "shutup" else { return false }
+        return (1...min(start, 3)).contains { length in
+            restorePrefixes.contains(words[(start - length)..<start].joined())
+        }
+    }
+
     fileprivate static func matches(in tokens: [String], prepared: Prepared,
                                     timings: [(word: String, start: Double, end: Double)]? = nil,
                                     blockSplitUn: Bool = false, startingAt: Int = 0) -> [(start: Int, end: Int)] {
@@ -2196,7 +2213,8 @@ struct PhraseMatcher {
                 }
             }
             if let end = exactEnd ?? firstVariantEnd,
-               closeInTime(start: start, end: end, tokens: tokens, timings: timings) {
+               closeInTime(start: start, end: end, tokens: tokens, timings: timings),
+               !isEmbeddedSilence(tokens, range: start..<end) {
                 result.append((start, end)); start = end; found = true
             }
             // "Good bye Chat" must be one command, not a second nested "bye Chat".

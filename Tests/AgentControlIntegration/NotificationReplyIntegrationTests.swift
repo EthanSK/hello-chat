@@ -919,6 +919,24 @@ import SwiftUI
         XCTAssertEqual(f.calls.count, 1, "A pending file append does not create another broker or send")
         await m.shutdown()
     }
+    func testVoiceRestoreDoesNotCancelTheSpeakingNotification() async throws {
+        for text in ["D shut up", "D-E shut up", "dee shut up", "De-shut up", "un shut up"] {
+            let f = try fixture(), m = f.coordinator, event = UUID()
+            _ = try await m.prepare(event: event, thread: f.origin.thread, turn: nil, question: "",
+                spokenText: "Fixture notification ready.", manualFinish: true, stopSpeaking: true)
+            f.clock.time = 100.1
+            _ = try m.audioStarted(event: event, instance: m.instance, uptime: f.clock.time, wall: f.clock.wallBase + f.clock.time)
+            let words = PhraseMatcher.words(text).enumerated().map { index, word -> NotificationReplyCore.Word in
+                let time = 100.3 + Double(index) * 0.15
+                return .init(text: word, start: time, end: time + 0.1)
+            }
+            f.clock.time = 101.1
+            m.recognized(.init(batch: UUID(), text: text, words: words, stableWords: words.count))
+            XCTAssertEqual(try m.status(event: event, instance: m.instance)["phase"] as? String, "announcing", text)
+            XCTAssertEqual(f.calls.count, 0)
+            await m.shutdown()
+        }
+    }
     func testStopSpeakingUsesNegotiatedAudioAndNeverDispatches() async throws {
         for supported in [false, true] {
             let f = try fixture(), event = UUID(), m = f.coordinator

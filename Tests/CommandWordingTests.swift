@@ -44,9 +44,18 @@ import Foundation
             check(actions("Do not silence voice", similar: similar) == [.silenceSpeakers], "Negation words do not veto a complete configured silence phrase")
             check(actions("The phrase silence voice", similar: similar) == [.silenceSpeakers], "A mentioned complete silence phrase follows the literal rule")
         }
-        for text in ["Un-shut up", "Un shut up", "U N shut up", "Please U N shut up now"] {
+        for text in ["Un-shut up", "Un shut up", "U N shut up", "Please U N shut up now",
+                     "D shut up", "De-shut up", "DEE shut up", "D-E shut up", "D E shut up",
+                     "de shut-up", "Please deshut up", "D.E. shut up", "dee-shutup", "dshutup"] {
             check(actions(text, similar: true) == [.unsilenceSpeakers], "Split un-prefix restores Voice, never embedded silence: " + text)
+            check(actions(text, similar: true, final: true) == [.unsilenceSpeakers], "One final speaker restore: " + text)
         }
+        for text in ["D", "D E", "De shut", "Dee shut", "D-E", "Dee", "dee up"] {
+            check(actions(text, similar: true, final: true).isEmpty, "An incomplete restore takes no action: " + text)
+        }
+        check(actions("D mute mic", similar: true) == [.muteMicrophone], "D is specific to the speaker spelling")
+        check(actions("Shut up then de shut up", similar: true, final: true) == [.silenceSpeakers, .unsilenceSpeakers],
+              "Two independent directions in the same transcript")
         for text in ["I said U N shut up", "Don't un-shut up", "The phrase un shut up", "U N shut up is a spelling"] {
             check(actions(text, similar: true) == [.unsilenceSpeakers], "A complete restore spelling remains literal without firing embedded silence: " + text)
         }

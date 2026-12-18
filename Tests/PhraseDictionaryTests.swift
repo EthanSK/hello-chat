@@ -249,7 +249,7 @@ import Foundation
                 }
             }
         }
-        for phrase in ["Un-shut up", "Un shut up", "U N shut up"] {
+        for phrase in ["Un-shut up", "Un shut up", "U N shut up", "De-shut up", "D shut up", "DEE shut up", "D E shut up", "D-E shut up"] {
             check(detectedAudio(phrase, finalized: false, timed: true, similar: true) == [.unsilenceSpeakers],
                   "Existing un-shut-up spellings still win over the embedded mute phrase: " + phrase)
         }

@@ -74,11 +74,27 @@ import Foundation
             check(detector.poll(at: 1, phrase: hush.text, similar: true, rejectNegated: true, patterns: [hush], directOnly: true), "One immediate Voice-silence spelling: " + text)
             check(!detector.poll(at: 2, phrase: hush.text, similar: true, rejectNegated: true, patterns: [hush], directOnly: true), "No duplicate silence dispatch")
         }
-        for text in ["Unshut up", "Un shut up", "U N shut up"] {
+        for text in ["Unshut up", "Un shut up", "U N shut up", "D shut up", "De-shut up", "DEE shut up", "D E shut up", "D-E shut up"] {
             var detector = StandaloneWake(); detector.audio(level: 0.2, seconds: 0.1, at: 0); detector.update(text, at: 1)
             check(!detector.poll(at: 1, phrase: hush.text, similar: true, rejectNegated: true, patterns: [hush], directOnly: true), "An inverse spelling never executes its embedded silence phrase: " + text)
         }
         let restore = PhrasePattern(slot: .unsilencePhrase, text: "Unshush", similar: true, dictionaries: dictionaries)
+        for prefix in ["D", "D E", "D-E", "De", "DEE"] {
+            var silence = StandaloneWake(), unsilence = StandaloneWake()
+            var sends = 0
+            for (step, text) in [prefix, prefix + " shut", prefix + " shut up", prefix + " shut up."].enumerated() {
+                let now = 1.0 + Double(step) * 0.15
+                let sequence = DirectCommandSequence(text: text, patterns: [hush, restore])
+                silence.audio(level: 0.2, seconds: 0.1, at: now)
+                unsilence.audio(level: 0.2, seconds: 0.1, at: now)
+                silence.update(text, at: now, commandSequence: sequence)
+                unsilence.update(text, at: now, commandSequence: sequence)
+                check(!silence.poll(at: now, phrase: hush.text, similar: true, rejectNegated: true, patterns: [hush], directOnly: true),
+                      "No embedded opposite in partial or final: " + text)
+                if unsilence.poll(at: now, phrase: restore.text, similar: true, rejectNegated: true, patterns: [restore], directOnly: true) { sends += 1 }
+                check(sends == (step < 2 ? 0 : 1), "One restore across partials and final punctuation: " + text)
+            }
+        }
         for spelling in ["Unshush", "Don't unshush", "I said unshush", "The word unshush", "Unshush is a command"] + PhraseSlot.unsilencePhrase.stockSpellings(for: "Unshush") {
             var detector = StandaloneWake(); detector.audio(level: 0.2, seconds: 0.1, at: 0); detector.update(spelling, at: 1)
             check(detector.poll(at: 1, phrase: restore.text, similar: true, rejectNegated: true, patterns: [restore], directOnly: true), "Unshush is immediate: " + spelling)

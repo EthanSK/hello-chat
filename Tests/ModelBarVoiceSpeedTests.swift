@@ -12,6 +12,7 @@ import Foundation
     var now = Date(timeIntervalSince1970: 1_800_000_000)
     var title = "Exact test Voice", badReply = "", opens = 0, mutations = 0
     var onRequest: ((ModelBarVoiceSpeed.Request) -> Void)?
+    var supportsIndependentEffort = false
     var requests: [ModelBarVoiceSpeed.Request] = []
     var environment: ModelBarVoiceSpeed.Environment {
         var e = ModelBarVoiceSpeed.Environment()
@@ -25,11 +26,12 @@ import Foundation
             self.requests.append(r); self.onRequest?(r)
             if self.badReply == "no-receipt" { return nil }
             let beforeModel = self.model, beforeReasoning = self.reasoning, beforeSpeed = self.selected.relayValue
+            let separate = self.supportsIndependentEffort && r.modelAndReasoningOnly == true
             let resolved = r.targetModel ?? (r.modelPolicy == .preserve ? self.model : self.latest)
             var outcome = r.phase == .inspect ? "inspected" : "verified"
             if r.phase == .apply {
                 guard r.expectedModel == self.model, r.expectedReasoning == self.reasoning,
-                      r.expectedSpeed == self.selected.relayValue else {
+                      r.expectedSpeed == (separate ? nil : self.selected.relayValue) else {
                     return .init(requestId: r.requestId, callToken: r.callToken, expiresAtMs: r.expiresAtMs,
                         phase: r.phase, result: "refused", beforeModel: self.model, beforeReasoning: self.reasoning,
                         beforeSpeed: beforeSpeed, afterModel: self.model, afterReasoning: self.reasoning,
@@ -49,13 +51,14 @@ import Foundation
                 result: corrupt == "refused" ? "refused" : outcome,
                 beforeModel: corrupt == "missing-model" ? nil : beforeModel,
                 beforeReasoning: corrupt == "missing-effort" ? nil : beforeReasoning,
-                beforeSpeed: beforeSpeed, afterModel: corrupt == "wrong-model" ? "another" : self.model,
+                beforeSpeed: separate ? nil : beforeSpeed, afterModel: corrupt == "wrong-model" ? "another" : self.model,
                 afterReasoning: corrupt == "wrong-effort" ? "low" : self.reasoning,
-                selectedSpeed: self.selected.relayValue,
-                displaySpeed: corrupt == "wrong-display" ? "wrong" : self.selected.relayValue,
+                selectedSpeed: separate ? nil : self.selected.relayValue,
+                displaySpeed: corrupt == "wrong-display" ? "wrong" : (separate ? nil : self.selected.relayValue),
                 resolvedModel: corrupt == "wrong-resolved" ? "another" : resolved, reason: nil,
                 effectiveFirstTurn: corrupt == "claims-first-turn" ? "confirmed" : "unverified",
-                nativeSpeedDefaultMayChange: r.phase == .apply && r.speed != "preserve")
+                nativeSpeedDefaultMayChange: r.phase == .apply && r.speed != "preserve",
+                modelAndReasoningOnly: separate && corrupt != "drop-mode" ? true : nil)
         }
         return e
     }
@@ -90,6 +93,28 @@ import Foundation
         let configured = await ModelBarVoiceSpeed.perform(call: user.call, speed: nil, modelPolicy: .configured, target: target, environment: user.environment)
         check(configured.succeeded && user.model == target.model && user.reasoning == "high" && user.selected == .standard, "Set only the exact model and effort")
         check(user.requests.map(\.phase) == [.inspect,.apply,.verify] && user.requests.allSatisfy { $0.speed == "preserve" }, "Read back actual tier without touching shared defaults")
+        // At 23:20 the closed button reported Extra High but the speed menu had
+        // no readable choice. Only an explicit per-phase acknowledgement can omit it.
+        let medium = Defaults(model: target.model, speed: "fast", reasoning: "medium")
+        for error in ["", "inspect:drop-mode", "apply:drop-mode", "verify:drop-mode", "inspect:missing-effort", "apply:wrong-effort", "verify:wrong-effort", "verify:wrong-display"] {
+            let f = Fixture()
+            f.supportsIndependentEffort = true
+            f.model = target.model
+            f.badReply = error
+            let result = await ModelBarVoiceSpeed.perform(call: f.call, speed: nil, modelPolicy: .configured,
+                target: medium, environment: f.environment)
+            check(result.succeeded == error.isEmpty && result.speed == nil, "Independent verification " + error)
+            check(f.mutations <= 1 && f.requests.allSatisfy { $0.expectedSpeed == nil && $0.modelAndReasoningOnly == true }, "No speed write or replay")
+            var setup = VoiceDefaultsHandoff(call: f.call, input: f.input, deadline: f.now.addingTimeInterval(30), preferences: medium, target: medium)
+            setup.finish(result)
+            check(setup.take(for: f.call, input: f.input, at: f.now, preferences: medium) == (error.isEmpty ? ["speed":"fast"] : nil), "Hand off only speed after verified change")
+            if error.isEmpty { check(f.reasoning == "medium" && f.mutations == 1 && f.requests.map(\.phase) == [.inspect,.apply,.verify], "One Medium apply") }
+        }
+        let edited = Fixture()
+        edited.supportsIndependentEffort = true
+        edited.onRequest = { [weak edited] request in if request.phase == .apply { edited?.reasoning = "low" } }
+        let changed = await ModelBarVoiceSpeed.perform(call: edited.call, speed: nil, modelPolicy: .configured, target: medium, environment: edited.environment)
+        check(!changed.succeeded && edited.reasoning == "low" && edited.mutations == 0, "Keep a newer manual effort")
         let handoff = VoiceDefaultsHandoff(call: user.call, input: user.input, deadline: user.now.addingTimeInterval(30), preferences: target, target: target)
         var pending = handoff
         func take(_ item: inout VoiceDefaultsHandoff) -> [String:String]? {

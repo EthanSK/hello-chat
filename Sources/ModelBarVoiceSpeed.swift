@@ -19,6 +19,7 @@ enum ModelBarVoiceSpeed {
         let expectedSpeed: String?
         var targetModel: String? = nil
         var targetReasoning: String? = nil
+        var modelAndReasoningOnly: Bool? = nil
     }
     struct Receipt: Codable {
         let requestId: UUID
@@ -37,6 +38,7 @@ enum ModelBarVoiceSpeed {
         let reason: String?
         let effectiveFirstTurn: String
         let nativeSpeedDefaultMayChange: Bool
+        var modelAndReasoningOnly: Bool? = nil
 
         func matches(_ request: Request, at now: Date) -> Bool {
             requestId == request.requestId && VoicePeerCall(token: callToken) == VoicePeerCall(token: request.callToken)
@@ -46,10 +48,15 @@ enum ModelBarVoiceSpeed {
         var observedSpeed: CodexChatSpeed.Speed? {
             CodexSpeed.allCases.first { $0.relayValue == selectedSpeed }
         }
-        var isConsistentObservation: Bool {
+        func consistentSpeed(omitted: Bool) -> Bool {
+            guard (modelAndReasoningOnly == true) == omitted else { return false }
+            if omitted { return beforeSpeed == nil && selectedSpeed == nil && displaySpeed == nil && !nativeSpeedDefaultMayChange }
+            return selectedSpeed == displaySpeed && observedSpeed != nil
+        }
+        func consistentObservation(omitted: Bool) -> Bool {
             beforeModel?.isEmpty == false && beforeReasoning?.isEmpty == false
                 && beforeModel == afterModel && beforeReasoning == afterReasoning
-                && beforeSpeed == selectedSpeed && selectedSpeed == displaySpeed && observedSpeed != nil
+                && beforeSpeed == selectedSpeed && consistentSpeed(omitted: omitted)
         }
     }
 
@@ -111,11 +118,17 @@ enum ModelBarVoiceSpeed {
         guard await current() else { return failed(ownershipFailure) }
         guard await e.open(call) else { return failed("unavailable") }
         guard await current() else { return failed(ownershipFailure) }
+        // New Voice chats have a thread-scoped speed owner. An unreadable speed menu
+        // used to prevent even the independent effort choice. Negotiate on inspect only.
+        // A legacy receiver still has to prove the entire original speed contract.
+        let independent = configured && !keepManualSpeed && expectedSpeed == nil
+        var omitSpeed = independent
         func request(_ phase: Phase, model: String? = nil, reasoning: String? = nil, baselineSpeed: String? = nil) -> Request {
             .init(requestId: UUID(), callToken: call.token, expiresAtMs: expiresAtMs, chatTitle: title,
                   phase: phase, modelPolicy: modelPolicy, speed: speed?.relayValue ?? "preserve",
                   expectedModel: model, expectedReasoning: reasoning, expectedSpeed: baselineSpeed,
-                  targetModel: target?.model, targetReasoning: target?.reasoning)
+                  targetModel: target?.model, targetReasoning: target?.reasoning,
+                  modelAndReasoningOnly: omitSpeed ? true : nil)
         }
         func send(_ request: Request) async -> Receipt? {
             guard await current(), e.available(), (try? e.title(call.thread)) == title else { return nil }
@@ -132,12 +145,14 @@ enum ModelBarVoiceSpeed {
             return receipt
         }
         let inspection = request(.inspect)
-        guard let before = await send(inspection), before.result == "inspected", before.isConsistentObservation,
+        guard let before = await send(inspection), before.result == "inspected" else { return failed() }
+        omitSpeed = independent && before.modelAndReasoningOnly == true
+        guard before.consistentObservation(omitted: omitSpeed),
               let originalModel = before.beforeModel, let reasoning = before.beforeReasoning,
               let resolvedModel = before.resolvedModel, !resolvedModel.isEmpty,
               modelPolicy != .preserve || resolvedModel == originalModel,
-              !configured || target?.model == resolvedModel,
-              let originalSpeed = before.observedSpeed else { return failed() }
+              !configured || target?.model == resolvedModel else { return failed() }
+        let originalSpeed = before.observedSpeed
         // Undo never writes over a manual change to the selected call.
         guard expectedSpeed == nil || expectedSpeed == originalSpeed else { return failed("speedChanged") }
         // keepManualSpeed is set only when the startup setup continued after
@@ -147,7 +162,7 @@ enum ModelBarVoiceSpeed {
         // (no model or speed apply) instead of overwriting their choice.
         // Choosing Standard by hand is indistinguishable from the default and is
         // the one case this cannot protect. Added by Claude Opus 5.5. — Claude Opus 5.5
-        if keepManualSpeed, originalSpeed != .standard {
+        if keepManualSpeed, let originalSpeed, originalSpeed != .standard {
             Diagnostics.shared.record("voice.model_bar.manual_speed_kept", info: ["speed": originalSpeed.relayValue])
             return .init(status: "manualSpeedKept", thread: call.thread, speed: originalSpeed, model: originalModel)
         }
@@ -155,28 +170,27 @@ enum ModelBarVoiceSpeed {
         var targetSpeed = speed ?? originalSpeed
         var applied = before
         if originalModel != resolvedModel || originalSpeed != targetSpeed || reasoning != targetReasoning {
-            let mutation = request(.apply, model: originalModel, reasoning: reasoning, baselineSpeed: originalSpeed.relayValue)
+            let mutation = request(.apply, model: originalModel, reasoning: reasoning, baselineSpeed: originalSpeed?.relayValue)
             guard let receipt = await send(mutation), ["applied", "already-selected"].contains(receipt.result),
                   receipt.beforeModel == originalModel, receipt.beforeReasoning == reasoning,
-                  receipt.beforeSpeed == originalSpeed.relayValue,
+                  receipt.beforeSpeed == originalSpeed?.relayValue,
                   receipt.afterModel == resolvedModel, receipt.resolvedModel == resolvedModel,
-                  receipt.afterReasoning == targetReasoning, let observed = receipt.observedSpeed,
-                  receipt.displaySpeed == observed.relayValue,
-                  configured ? !receipt.nativeSpeedDefaultMayChange : observed == targetSpeed else { return failed() }
-            targetSpeed = observed
+                  receipt.afterReasoning == targetReasoning, receipt.consistentSpeed(omitted: omitSpeed),
+                  configured ? !receipt.nativeSpeedDefaultMayChange : receipt.observedSpeed == targetSpeed else { return failed() }
+            targetSpeed = receipt.observedSpeed
             applied = receipt
         }
         // Verification never repeats a mutation, including an unknown/partial apply. It
         // receives the confirmed after-state, not the obsolete pre-model baseline. — GPT-6.1 Sol
-        let verification = request(.verify, model: resolvedModel, reasoning: targetReasoning, baselineSpeed: targetSpeed.relayValue)
-        guard let receipt = await send(verification), receipt.result == "verified", receipt.isConsistentObservation,
+        let verification = request(.verify, model: resolvedModel, reasoning: targetReasoning, baselineSpeed: targetSpeed?.relayValue)
+        guard let receipt = await send(verification), receipt.result == "verified", receipt.consistentObservation(omitted: omitSpeed),
               receipt.afterModel == resolvedModel, receipt.resolvedModel == resolvedModel,
-              receipt.afterReasoning == targetReasoning, receipt.selectedSpeed == targetSpeed.relayValue else { return failed() }
+              receipt.afterReasoning == targetReasoning, receipt.selectedSpeed == targetSpeed?.relayValue else { return failed() }
         Diagnostics.shared.record("voice.model_bar.setup", info: ["model_policy": modelPolicy.rawValue,
-            "model": resolvedModel, "reasoning": targetReasoning, "selected": targetSpeed.relayValue,
+            "model": resolvedModel, "reasoning": targetReasoning, "selected": targetSpeed?.relayValue ?? "not-read",
             "native_speed_default_may_change": String(applied.nativeSpeedDefaultMayChange),
             "effective_first_turn": "unverified"])
-        didVerify?(originalSpeed, targetSpeed)
+        if let originalSpeed, let targetSpeed { didVerify?(originalSpeed, targetSpeed) }
         return .init(status: "confirmed", thread: call.thread, speed: targetSpeed, model: resolvedModel)
     }
 

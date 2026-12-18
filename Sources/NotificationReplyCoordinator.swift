@@ -544,6 +544,7 @@ import Foundation
         let settings = commandRejectionWords(), key = candidate.control.spellingKey
         let words = candidate.words.map(\.text), range = candidate.range
         guard range.lowerBound >= 0, !range.isEmpty, range.upperBound <= words.count else { return .reject }
+        if candidate.control == .stop, PhraseMatcher.isEmbeddedSilence(words, range: range) { return .reject }
         let span = Array(candidate.words[range])
         let nativeClock = span.first?.nativeClock
         let measured = nativeClock != nil && span.allSatisfy {
