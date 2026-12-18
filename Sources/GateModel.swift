@@ -6223,9 +6223,20 @@ extension GateModel {
               let capturedAt = listener.resultCapturedAt, capturedAt.isFinite else { return nil }
         let call = receiptSession, input = listener.resultInputAudioTime, decoded = ending.hasDecodedProgress
         let pause = CommandEnding.TailPause(candidate)
+        let delay = ending.destinationDelay(candidate)
         let task = Task { @MainActor [weak self] in
-            do { try await Task.sleep(nanoseconds: UInt64(ending.destinationDelay(candidate) * 1_000_000_000)) }
-            catch { return }
+            do {
+                let start = Diagnostics.now
+                try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                // A playing reply may arrive after the one-shot check was armed.
+                // Wait only the remainder on this same task, with the original
+                // owner and deadline. Browser replies never send commands.
+                if !CommandTimingSettings.bypassesDuringPlayback(candidate.key),
+                   let current = self?.commandContext.sequence?.ending, current.tailPause === pause {
+                    let remaining = current.tailDelay(candidate, clock: clock) - (Diagnostics.now - start)
+                    if remaining > 0 { try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
+                }
+            } catch { return }
             guard let self, !Task.isCancelled, self.pendingPause?.pause === pause,
                   self.commandContext.sequence?.ending.tailPause === pause,
                   !self.quitting, self.enabled, self.detectionRunning, !self.notificationReplies.interceptsSpeech,

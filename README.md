@@ -21,9 +21,9 @@ Say **Send Agent Flow** to dictate to the Codex chat selected when recording sta
 
 ## How It Works
 
-Sentence timing is on by default. You can start a command mid-sentence. Pause for 0.3 seconds after the command and any argument. Another word within that time continues the sentence and cancels the pending command. Complete chained commands need no gaps before, between or after them. A fresh read of a playing video removes the pause. If playback cannot be read, normal timing stays in effect. Find the switch and explanation in **Settings → Recognition**. Each command’s gear can follow the app setting or override it. Notification Reply and speech dismissal keep their own current-notification rules.
+Sentence timing is on by default. You can start a command mid-sentence. Pause for 0.3 seconds after the command and any argument. Another word within that time continues the sentence and cancels the pending command. Complete chained commands need no gaps before, between or after them. When Agent Flow Bridge confirms a video is playing, pause for 0.6 seconds after **Go back** or its repeat count. Most other commands need no pause during playback. If playback cannot be read, normal timing stays in effect. Find the switch and explanation in **Settings → Recognition**. Each command’s gear can follow the app setting or override it. Notification Reply and speech dismissal keep their own current-notification rules.
 
-Sentence detection is a separate, local choice in each command’s gear. Back starts On for phrases such as “you can” and “you can’t” immediately before the command. “Can you” in the opposite order doesn’t match. A new utterance or measured gap of at least 0.3 seconds breaks the comparison. Other commands start Off. Edit Before and After as comma-separated phrases. An active After list needs the matching words, a mismatch or an observed speech ending. Trial shows recent matches in Legend without holding or skipping commands. Rejection words, manual spellings and timing still apply independently. Playback only relaxes timing.
+Sentence detection is a separate, local choice in each command’s gear. Back starts On for phrases such as “you can” and “you can’t” immediately before the command. “Can you” in the opposite order doesn’t match. A new utterance or measured gap of at least 0.3 seconds breaks the comparison. Other commands start Off. Edit Before and After as comma-separated phrases. An active After list needs the matching words, a mismatch or an observed speech ending. Trial shows recent matches in Legend without holding or skipping commands. Rejection words, manual spellings and timing still apply independently. Playback changes the pause, leaving the sentence rules in place.
 
 | Say | What happens |
 | --- | --- |
@@ -453,7 +453,7 @@ The app's shortcut editor can also look different between presentations. The sav
 ## Limits
 
 - It isn't speaker-locked or voice-identified: anyone the microphone can hear, including a video, can wake or end Voice.
-- Command matching is literal within the configured sentence boundaries. Timing can reject a phrase embedded in continuing speech; it cannot identify the speaker or classify intent. A confirmed playing-video read bypasses the gaps, so complete configured phrases from played audio can also match.
+- Command matching is literal within the configured sentence boundaries. Timing can reject a phrase embedded in continuing speech; it cannot identify the speaker or classify intent. Video playback increases the pause for Back and removes it for most other commands. A phrase in the video can still match if it meets those conditions.
 - Matching leans towards waking, so it can hear a phrase nobody said, or miss one.
 - Listening always uses some CPU. Resources in Settings shows Hello Chat's share; Neural Engine use isn't measured.
 - Detection is local, but Hello Chat isn't an offline assistant: Codex Voice needs internet.

@@ -624,6 +624,48 @@ import XCTest
             await model.notificationReplies.shutdown()
         }
     }
+    // A delayed video reply used to turn "maybe go back to the nineteen nineties"
+    // from a timing rejection into a navigation. These ports only record attempted effects.
+    func testVideoCannotPromoteEmbeddedBackToNavigation() async throws {
+        for text in ["maybe go back to the nineteen nineties", "go back to the beginning", "go back twice to the beginning"] {
+            let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
+            let spans: [SpeechOccurrenceTimings.Span] = PhraseMatcher.words(text).enumerated().map { i, word in
+                let start = 1 + Double(i) * 0.12
+                return (word, start, start + 0.10)
+            }
+            let audio = try XCTUnwrap(spans.last?.end)
+            XCTAssertTrue(model.commandFixtureFrame(text, reset: true, timings: spans, capturedAt: now,
+                inputAudioTime: audio, liveDeadline: now + 3))
+            XCTAssertTrue(effects.buttons.isEmpty)
+            effects.playback.reply(true)
+            XCTAssertTrue(model.commandFixtureFrame(text, timings: spans, capturedAt: now,
+                inputAudioTime: audio, liveDeadline: now + 3))
+            XCTAssertTrue(model.commandFixtureFrame(text, timings: spans, finalized: true, capturedAt: now,
+                inputAudioTime: audio, liveDeadline: now + 3))
+            model.commandFixtureQuiet(seconds: 0.8, capturedAt: now, inputTime: audio + 0.8, deadline: now + 3)
+            XCTAssertEqual(effects.buttons, [], text)
+            XCTAssertEqual(effects.cues, [], text)
+            XCTAssertTrue(timingRuns(model).contains(where: \.skipped), text)
+            XCTAssertEqual(effects.playback.reads.count, 1)
+            _ = await model.commandFixtureTeardown()
+        }
+    }
+    func testPlayingVideoBackTailWaitsLongerAndFiresJustOnceWithNoMoreWords() async throws {
+        let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
+        let spans: [SpeechOccurrenceTimings.Span] = [("go",1,1.1),("back",1.12,1.22)]
+        XCTAssertTrue(model.commandFixtureFrame("go back", reset: true, timings: spans, finalized: true, capturedAt: now,
+            inputAudioTime: 1.22, liveDeadline: now + 3))
+        effects.playback.reply(true)
+        let timer = try XCTUnwrap(model.commandFixtureEndingTask)
+        await timer.value
+        XCTAssertGreaterThanOrEqual(Diagnostics.now - now, CommandEnding.videoBackGap - 0.001)
+        XCTAssertEqual(effects.buttons, [3])
+        XCTAssertTrue(model.commandFixtureFrame("go back", timings: spans, finalized: true, capturedAt: now,
+            inputAudioTime: 2.12, liveDeadline: now + 3))
+        XCTAssertEqual(effects.buttons, [3])
+        XCTAssertEqual(effects.cues, ["Back"])
+        _ = await model.commandFixtureTeardown()
+    }
     func testPlayingVideoBypassesTrailingPauseOnlyOnARealListenerFrame() async throws {
         let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
         let text = "ordinary Pause music continuing"

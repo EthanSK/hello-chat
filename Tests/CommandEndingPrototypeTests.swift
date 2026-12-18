@@ -364,6 +364,49 @@ import Foundation
         _ = beginningContext.update("Pause music",timings:Array(completeClock.dropFirst()),capturedAt:10,inputTime:2)
         check(beginningContext.sentenceBeginnings.isEmpty, "ASR deleting earlier conversation cannot manufacture a new beginning")
         let backKey = PhraseSlot.backPhrase.rawValue
+        var backTiming = CommandTimingSettings()
+        check(backTiming.usesTiming(backKey, videoPlaying: true), "playing video still protects Back by default")
+        check(!backTiming.usesTiming(backKey, enabled: false, videoPlaying: true), "global Off still applies")
+        backTiming.set(.timed, for: backKey)
+        check(backTiming.usesTiming(backKey, enabled: false, videoPlaying: true), "explicit Back timing survives playback")
+        backTiming.set(.literal, for: backKey)
+        check(!backTiming.usesTiming(backKey, videoPlaying: true), "explicit Back Off still applies")
+        func backDuringVideo(_ text: String, playing: Bool?, gap: Double, decoded: Bool = true,
+                             checkedAt: Int = 1100, timed: Bool = true, chain: Bool = false) -> CommandEnding.Decision {
+            let words = PhraseMatcher.words(text)
+            let base = CommandTimingCandidate(key: backKey, range: 0..<2)
+            let spans = spans(text, gapAt: words.contains("times") ? 4 : 2, gap: gap)
+            let clock = SpeechOccurrenceTimings(spans: spans)
+            var evidence = CommandPlaybackEvidence()
+            let read = evidence.observe([base], scope: scope, words: words, clock: clock, now: 1000)[0]
+            evidence.complete(read, playing: playing, now: 1010)
+            var ending = CommandEnding(enabled: timed ? [backKey] : [], counts: [backKey], words: words, completed: [base])
+            if chain { ending.completed.append(.init(key: pause.endKey, range: 2..<4)) }
+            ending.playback = evidence
+            ending.hasDecodedProgress = decoded
+            if let tail = ending.measuredTail(clock: clock) {
+                check(ending.tailDelay(tail, clock: clock, checkedAt: checkedAt) ==
+                      (playing == true && checkedAt <= 3500 ? 0.600 : 0.300), "one-shot pause includes complete count")
+            }
+            return ending.decision(backKey, range: base.range, valueCountWords: nil, clock: clock, logical: spans,
+                progress: spans.last!.end + gap, quiet: decoded ? 0 : gap, checkedAt: checkedAt)
+        }
+        for playing: Bool? in [false, nil, true] {
+            let limit = playing == true ? 0.600 : 0.300
+            for text in ["go back to work", "go back two times to work"] {
+                check(backDuringVideo(text, playing: playing, gap: limit - 0.001) == .continued, "continuation \(text) before \(limit)")
+                check(backDuringVideo(text, playing: playing, gap: limit) == .measuredGap, "boundary \(text) at \(limit)")
+            }
+            for text in ["go back", "go back two times"] {
+                for decoded in [true, false] {
+                    check(backDuringVideo(text, playing: playing, gap: limit - 0.001, decoded: decoded) == .pending, "short tail \(text)")
+                    check(backDuringVideo(text, playing: playing, gap: limit, decoded: decoded) == .quietTail, "complete tail \(text)")
+                }
+            }
+        }
+        check(backDuringVideo("go back to work", playing: true, gap: 0.300, checkedAt: 3501) == .measuredGap, "expired proof uses normal timing")
+        check(backDuringVideo("go back to work", playing: true, gap: 0, timed: false) == .literal, "Back Off remains literal")
+        check(backDuringVideo("go back pause music", playing: true, gap: 0, chain: true) == .nextCommand, "complete adjacent command still counts")
         var rejects = CommandRejectionWords()
         func checkContext(_ text: String, gapAt: Int? = nil, gap: Double = 0, expected: Bool) {
             let words = PhraseMatcher.words(text)

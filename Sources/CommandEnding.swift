@@ -11,6 +11,19 @@ extension PhrasePattern {
 }
 struct CommandEnding {
     static let threshold = 0.300
+    static let videoBackGap = 2 * threshold
+    // Playback is evidence about the command itself. A count extends the
+    // measured tail but is not part of the playback lookup. — GPT-6.3 Astra
+    private func playing(_ candidate: CommandTimingCandidate, clock: SpeechOccurrenceTimings, at time: Int) -> Bool {
+        playback?.permits(candidate.key, range: candidate.range, words: words, clock: clock, now: time) == true
+    }
+    func tailDelay(_ tail: CommandTimingCandidate, clock: SpeechOccurrenceTimings,
+                   checkedAt: Int = Int(Date().timeIntervalSince1970 * 1000)) -> Double {
+        guard !CommandTimingSettings.bypassesDuringPlayback(tail.key),
+              let base = completed.first(where: { $0.key == tail.key && $0.range.lowerBound == tail.range.lowerBound }),
+              playing(base, clock: clock, at: checkedAt) else { return destinationDelay(tail) }
+        return Self.videoBackGap
+    }
     // “Send Agent Flow … new chat” changes who receives the recording.
     // Always let Ethan finish the destination, including during playback.
     // A fragment, continuation or mention must never silently become Current.
@@ -119,30 +132,32 @@ struct CommandEnding {
         }
         guard enabled.contains(key) else { return .literal }
         let clock = fullClock ?? clock
-        if playback?.permits(key, range: range, words: words, clock: clock, now: checkedAt) == true { return .literal }
+        let candidate = CommandTimingCandidate(key: key, range: range)
+        let video = playing(candidate, clock: clock, at: checkedAt)
+        if video && CommandTimingSettings.bypassesDuringPlayback(key) { return .literal }
+        let gap = video ? Self.videoBackGap : Self.threshold
         // Ethan's sentence timing only checks the pause AFTER the complete command.
         // Complete neighboring commands still need no pause. — GPT-6.3 Astra
-        let candidate = CommandTimingCandidate(key: key, range: range)
         if let chain = adjoiningChain(candidate, clock: clock) { return chain }
         guard clock.spans.map(\.word) == words, clock.hasMeasuredWords(in: (end - 1)..<end) else { return .pending }
         if end < words.count {
             guard clock.hasMeasuredWords(in: end..<(end + 1)) else { return .pending }
             let pause = clock.spans[end].start - clock.spans[end - 1].end
-            return pause + 1e-9 >= Self.threshold ? .measuredGap : .continued
+            return pause + 1e-9 >= gap ? .measuredGap : .continued
         }
         if elapsed { return .quietTail }
-        guard trailingSpeechGap(after: end, logical: logical, progress: progress, quiet: quiet) else { return .pending }
+        guard trailingSpeechGap(after: end, logical: logical, progress: progress, quiet: quiet, delay: gap) else { return .pending }
         return .quietTail
     }
 
     // The final word's trailing boundary: progress on the same command clock as its word
     // span, plus measured quiet unless that progress is the decoder's own (see hasDecodedProgress).
     private func trailingSpeechGap(after end: Int, logical: [SpeechOccurrenceTimings.Span]?,
-                                   progress: Double?, quiet: Double) -> Bool {
+                                   progress: Double?, quiet: Double, delay: Double = Self.threshold) -> Bool {
         guard end > 0, end <= words.count, let logical, logical.map(\.word) == words, let progress,
               progress.isFinite, logical[end - 1].end.isFinite,
-              progress - logical[end - 1].end + 1e-9 >= Self.threshold else { return false }
-        return hasDecodedProgress || (quiet.isFinite && quiet + 1e-9 >= Self.threshold)
+              progress - logical[end - 1].end + 1e-9 >= delay else { return false }
+        return hasDecodedProgress || (quiet.isFinite && quiet + 1e-9 >= delay)
     }
 
     func rejectionMatch(_ key: String, range: Range<Int>, valueCountWords: Int? = nil) -> CommandRejectionWords.Match? {

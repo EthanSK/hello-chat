@@ -718,6 +718,7 @@ struct StandaloneWake {
         // later real refusal shows which rule held it. Formerly every hold logged one collapsed
         // "waiting_for_pause". An argument or required-pause wait keeps that name. — Claude Opus 5.5
         var waitReason: String?
+        var backAdmission: String?
         for (index, match) in candidates.enumerated() {
             let range = match.start..<match.end
             let pattern = patternByRange[range].map { patterns[$0.index] }
@@ -872,6 +873,14 @@ struct StandaloneWake {
                     break // Keep this occurrence pending; another audio frame can satisfy its pause.
                 }
             }
+            if pattern?.endKey == PhraseSlot.backPhrase.rawValue {
+                // The legacy pause alone cannot explain the sentence timing gate.
+                switch ending {
+                case .measuredGap?, .quietTail?: backAdmission = "accepted_after_trailing_gap"
+                case .nextCommand?, .chainedTail?: backAdmission = "accepted_command_chain"
+                default: backAdmission = nil
+                }
+            }
             accepted = match
             acceptedIndices.append(index)
             // acceptedRange is the latest accepted occurrence; collecting callers receive every one in order.
@@ -910,7 +919,7 @@ struct StandaloneWake {
             pendingSiblings = pending
         }
         if evaluatedFreshOccurrence, let onDecision {
-            let decision = directAddress ? (requiredPause > 0 ? "accepted_after_pause" : "accepted_without_pause") : (waitingForPause ? waitReason ?? "waiting_for_pause" : rejection)
+            let decision = directAddress ? (backAdmission ?? (requiredPause > 0 ? "accepted_after_pause" : "accepted_without_pause")) : (waitingForPause ? waitReason ?? "waiting_for_pause" : rejection)
             // A pending value can be polled on every audio frame. Keep changed
             // decisions, without repeating the same diagnostic hundreds of times.
             // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol

@@ -194,7 +194,8 @@ enum CommandTimingCopy {
     static let loadFailure = "Command timing settings couldn’t be read. Saved choices have been kept."
     static var detail: String {
         let gap = CommandEnding.threshold.formatted(.number.precision(.fractionLength(1)))
-        return "Pause for \(gap) seconds after a command and its volume, duration or name. You can start a command mid-sentence. If you keep talking before the pause ends, H Chat skips it.\n\nComplete commands spoken together need no pause. Neither do commands spoken while Agent Flow Bridge confirms a video is playing. If playback is unknown, the pause still applies. Each command’s gear can follow the app setting or choose On or Off."
+        let videoGap = CommandEnding.videoBackGap.formatted(.number.precision(.fractionLength(1)))
+        return "Pause for \(gap) seconds after a command and its volume, duration or name. You can start a command mid-sentence. If you keep talking before the pause ends, H Chat skips it.\n\nComplete commands spoken together need no pause. When Agent Flow Bridge confirms a video is playing, pause for \(videoGap) seconds after Go back. Most other commands need no pause during playback. If H Chat can’t tell whether a video is playing, the usual pause applies. Each command’s gear can follow the app setting or choose On or Off."
     }
 }
 

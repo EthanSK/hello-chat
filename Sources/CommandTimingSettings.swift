@@ -22,8 +22,13 @@ struct CommandTimingSettings: Equatable {
     func mode(for command: String) -> Mode {
         overrides[command].flatMap(Mode.init(rawValue:)) ?? .inherited
     }
+    // Ethan wants Go back harder to trigger during a video. A playing
+    // video must never relax this command's configured timing. — GPT-6.3 Astra
+    static func bypassesDuringPlayback(_ key: String) -> Bool {
+        key != PhraseSlot.backPhrase.rawValue
+    }
     func usesTiming(_ command: String, enabled: Bool = Self.defaultEnabled, videoPlaying: Bool = false) -> Bool {
-        guard !videoPlaying else { return false }
+        guard !videoPlaying || !Self.bypassesDuringPlayback(command) else { return false }
         let mode = mode(for: command)
         return mode == .inherited ? enabled : mode == .timed
     }
