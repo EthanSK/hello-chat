@@ -43,6 +43,7 @@ extension HAgentControl {
             "darkTheme": \.darkTheme,
             "automaticListening": \.automaticListening, "similarPhrases": \.similarPhrases, "bringHomeForward": \.bringHomeForward,
             "stopSkydiveBeforeVoice": \.stopSkydiveBeforeVoice,
+            "commandLightPulse": \.commandLightPulse,
             "showChatPinnedOnly": \.showChatPinnedOnly, "restoreVideoMusicState": \.restoreVideoMusicState,
             "switchInputUseCommandMicrophone": \.switchInputUseCommandMicrophone
         ]
@@ -373,6 +374,7 @@ extension HAgentControl {
             "saveTranscripts": model.saveTranscripts, "automaticListening": model.automaticListening, "similarPhrases": model.similarPhrases,
             "darkTheme": model.darkTheme,
             "bringHomeForward": model.bringHomeForward, "showChatPinnedOnly": model.showChatPinnedOnly,
+            "commandLightPulse": model.commandLightPulse,
             "stopSkydiveBeforeVoice": model.stopSkydiveBeforeVoice, "skydiveStopConfigured": model.skydiveStopConfigured,
             "restoreVideoMusicState": model.restoreVideoMusicState,
             "switchInputUseCommandMicrophone": model.switchInputUseCommandMicrophone,

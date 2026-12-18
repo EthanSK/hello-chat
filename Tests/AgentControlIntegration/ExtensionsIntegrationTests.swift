@@ -19,19 +19,23 @@ import XCTest
     // Ethan: “keep the same scroll position”. Checking only the scroll bar missed
     // a whole panel disappearing *above* the clicked header. — GPT-6.3 Astra
     func testKeepPlaceWhenOpeningAnotherExtension() async throws {
-        let model = try fixture()
         let defaults = UserDefaults.standard
-        let previous = defaults.object(forKey: "extensionsExpanded")
-        defer { defaults.set(previous, forKey: "extensionsExpanded") }
-        defaults.set(true, forKey: "extensionsExpanded")
+        let keys = ["extensionsExpanded", CommandAvailability.preferenceKey, HomeIntegration.video.savedGroup, "commandLightPulse"]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        for key in keys { defaults.removeObject(forKey: key) }
+        let model = try fixture()
         let window = NSPanel(contentRect: NSRect(x: -20000, y: -20000, width: 474, height: 600),
                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let view = NSHostingView(rootView: Form {
-            Section { Color.clear.frame(height: 650) }
-            HomeExtensions(model: model, settings: { XCTFail("Unexpected settings action") })
-        }.hchatForm())
+        func content(large: Bool) -> some View {
+            Form {
+                Section { Color.clear.frame(height: 650) }
+                HomeExtensions(model: model)
+            }.hchatForm().font(.system(size: large ? 23.4 : 13)).controlSize(large ? .large : .regular)
+        }
+        let view = NSHostingView(rootView: content(large: false))
         window.contentView = view
         window.orderBack(nil)
         func descendants<T>(_ v: NSView, _: T.Type) -> [T] {
@@ -46,19 +50,22 @@ import XCTest
         try await settle()
         let box = try XCTUnwrap(descendants(view, NSScrollView.self).first)
         let doc = try XCTUnwrap(box.documentView)
-        func bottom() async throws {
-            box.contentView.scroll(to: CGPoint(x: 0, y: doc.bounds.height - box.contentView.bounds.height))
-            box.reflectScrolledClipView(box.contentView)
-            try await settle()
-        }
-        func switchFrames() -> [NSRect] {
+        func switches() -> [NSRect] {
             descendants(doc, NSSwitch.self).map { $0.convert($0.bounds, to: view) }.sorted { $0.midY < $1.midY }
         }
-        // Deliver clicks only to this offscreen panel, beside the actual row
-        // switches. Never use the system cursor or actuate a switch.
-        func gear(beside frame: NSRect) async throws {
-            let point = view.convert(NSPoint(x: frame.maxX + 26, y: frame.midY), to: nil)
-            guard window.contentLayoutRect.contains(point) else { return XCTFail("Gear outside window") }
+        func reveal(_ index: Int, at y: CGFloat) async throws -> NSRect {
+            let before = switches()
+            _ = try XCTUnwrap(before.indices.contains(index) ? index : nil, "Missing requested switch")
+            box.contentView.scroll(to: CGPoint(x: 0, y: box.contentView.bounds.minY + before[index].midY - y))
+            box.reflectScrolledClipView(box.contentView)
+            try await settle()
+            return try XCTUnwrap(switches().dropFirst(index).first)
+        }
+        // Deliver events only inside the fixture. The disclosure and switch
+        // must be independent targets, even on the smallest Home window. — GPT-6.3 Astra
+        func click(x: CGFloat, y: CGFloat) async throws {
+            let point = view.convert(NSPoint(x: x, y: y), to: nil)
+            guard window.contentLayoutRect.contains(point) else { return XCTFail("Target outside window") }
             for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let event = try XCTUnwrap(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -67,42 +74,118 @@ import XCTest
             }
             try await settle()
         }
-        try await bottom()
-        let closed = switchFrames()
-        let original = doc.frame.height
-        // Mic Light and Music lights precede the integration groups. Replies follows.
-        let groups = HomeIntegration.allCases
-        let bridge = 2 + (try XCTUnwrap(groups.firstIndex(of: .video)))
-        guard closed.count == HomeIntegration.allCases.count + 3 else { return XCTFail("Unexpected extension rows") }
-        try await gear(beside: closed[bridge])
-        let taller = doc.frame.height
-        XCTAssertGreaterThan(taller, original)
-        let bridgeOpen = switchFrames()
-        guard bridgeOpen.count == closed.count + HomeIntegration.video.commands.count else { return XCTFail("Bridge didn't open") }
-        XCTAssertEqual(bridgeOpen[bridge].midY, closed[bridge].midY, accuracy: 1)
-        try await bottom()
-        let voice = 2 + (try XCTUnwrap(groups.firstIndex(of: .codex))) + HomeIntegration.video.commands.count
-        let rows = switchFrames()
-        guard rows.indices.contains(voice) else { return XCTFail("Missing Voice row") }
-        let header = rows[voice]
-        let scrollY = box.contentView.bounds.minY
-        try await gear(beside: header)
-        XCTAssertEqual(box.contentView.bounds.minY, scrollY, accuracy: 1)
-        let both = switchFrames()
-        guard both.count == bridgeOpen.count + HomeIntegration.codex.commands.count else {
-            return XCTFail("Opening Voice removed rows above it")
+        func capture(_ name: String) throws {
+            guard let dir = ProcessInfo.processInfo.environment["HCHAT_COMMAND_SETTINGS_CAPTURE_DIR"] else { return }
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                .write(to: URL(fileURLWithPath: dir).appendingPathComponent("groups-\(name).png"))
         }
-        XCTAssertEqual(both[voice].midY, header.midY, accuracy: 1)
-        try await gear(beside: header)
-        XCTAssertEqual(doc.frame.height, taller, accuracy: 1)
-        XCTAssertEqual(box.contentView.bounds.minY, scrollY, accuracy: 1)
-        let remaining = switchFrames()
-        guard remaining.count == bridgeOpen.count else { return XCTFail("Closing Voice affected another panel") }
-        XCTAssertEqual(remaining[voice].midY, header.midY, accuracy: 1)
-        try await gear(beside: remaining[bridge])
+        try await settle()
+        let before = model.commandAvailability
+        let groups = HomeIntegration.allCases
+        func count(_ group: HomeIntegration) -> Int { group.commands.count > 1 ? group.commands.count : 0 }
+        func index(_ group: HomeIntegration) -> Int { groups.prefix { $0 != group }.reduce(0) { $0 + 1 + count($1) } }
+        let expanded = 4 + groups.reduce(0) { $0 + 1 + count($1) }
+        let bridge = index(.video)
+        let voice = index(.codex)
+        guard switches().count == expanded else { return XCTFail("Expected all \(expanded) toggles, got \(switches())") }
+        let original = doc.frame.height
+        let header = try await reveal(bridge, at: 135)
+        try capture("bridge")
+        let offset = box.contentView.bounds.minY
+        try await click(x: 45, y: header.midY)
+        let folded = expanded - count(.video)
+        guard switches().count == folded else { return XCTFail("Bridge did not fold \(switches().count)") }
+        XCTAssertLessThan(doc.frame.height, original)
+        XCTAssertEqual(box.contentView.bounds.minY, offset, accuracy: 1)
+        XCTAssertEqual(switches()[bridge].midY, header.midY, accuracy: 1)
+        try capture("folded")
+        let first = try await reveal(voice, at: 80)
+        try await click(x: 65, y: first.midY)
+        XCTAssertEqual(switches().count, folded - count(.codex))
+        try await click(x: 65, y: first.midY)
+        XCTAssertEqual(switches().count, folded)
+        let active = try await reveal(bridge, at: 230)
+        try await click(x: 45, y: active.midY)
+        XCTAssertEqual(switches().count, expanded)
         XCTAssertEqual(doc.frame.height, original, accuracy: 1)
-        XCTAssertEqual(box.contentView.bounds.maxY, original, accuracy: 1)
+        XCTAssertEqual(switches()[bridge].midY, active.midY, accuracy: 1)
+        XCTAssertEqual(before, model.commandAvailability)
+        let child = try await reveal(bridge + 1, at: 135)
+        try await click(x: view.bounds.width - 50, y: child.midY)
+        XCTAssertEqual(model.commandEditor?.command, HomeIntegration.video.commands.first)
+        model.closeCommandSettings(from: .home)
+        try await settle()
+        // Use native switches in this disposable profile. A partial group must
+        // restore the same subset, and stay editable while off. — GPT-6.3 Astra
+        func toggle(_ index: Int) async throws {
+            let frame = try await reveal(index, at: 90)
+            try await click(x: frame.midX, y: frame.midY)
+            XCTAssertEqual(CommandAvailability.load(), model.commandAvailability)
+            XCTAssertEqual(switches().count, expanded)
+            let states = descendants(doc, NSSwitch.self).sorted {
+                $0.convert($0.bounds, to: view).midY < $1.convert($1.bounds, to: view).midY
+            }.map { $0.state == .on }
+            let expected = HomeIntegration.video.commands.map(model.commandAvailability.isEnabled)
+            XCTAssertEqual(Array(states.dropFirst(bridge).prefix(1 + expected.count)), [expected.contains(true)] + expected)
+        }
+        try await toggle(bridge + 1)
+        var subset = before
+        subset.setEnabled(false, for: try XCTUnwrap(HomeIntegration.video.commands.first))
+        XCTAssertEqual(model.commandAvailability, subset)
+        try await toggle(bridge)
+        XCTAssertTrue(HomeIntegration.video.commands.allSatisfy { !model.commandAvailability.isEnabled($0) })
+        try capture("off")
+        try await toggle(bridge)
+        XCTAssertEqual(model.commandAvailability, subset)
+        try capture("partial")
+        try await toggle(bridge + 1)
+        XCTAssertEqual(model.commandAvailability, before)
+        _ = try await reveal(index(.agentFlow), at: 92)
+        try capture("dictation")
+        _ = try await reveal(expanded - 4, at: 99)
+        try capture("lighting")
+        let flash = switches()[expanded - 4]
+        let restingHeight = doc.frame.height
+        try await click(x: flash.midX, y: flash.midY)
+        XCTAssertTrue(model.commandLightPulse)
+        XCTAssertTrue(defaults.bool(forKey: "commandLightPulse"))
+        XCTAssertFalse(model.micLight.enabled)
+        XCTAssertGreaterThan(doc.frame.height, restingHeight, "Show the connection guidance as soon as the switch changes")
+        try capture("flash")
+        let current = switches()[expanded - 4]
+        try await click(x: current.midX, y: current.midY)
+        XCTAssertFalse(model.commandLightPulse)
+        XCTAssertEqual(doc.frame.height, restingHeight, accuracy: 1)
+        _ = try await reveal(expanded - 1, at: 55)
+        try capture("replies")
+        if ProcessInfo.processInfo.environment["HCHAT_COMMAND_SETTINGS_CAPTURE_DIR"] != nil {
+            window.setContentSize(NSSize(width: 380, height: 640))
+            view.rootView = content(large: true)
+            try await settle()
+            _ = try await reveal(bridge, at: 86)
+            try capture("compact")
+            _ = try await reveal(expanded - 4, at: 105)
+            try capture("compact-lighting")
+        }
+        XCTAssertFalse(model.enabled)
         await model.notificationReplies.shutdown()
+    }
+
+    func testEveryCommandHasOneHomeAndMixedCommandsStayIndependent() throws {
+        let all = HomeIntegration.allCases.flatMap(\.commands) + MacCommandGroup.allCases.flatMap(\.commands)
+        XCTAssertEqual(all.map(\.id).sorted(), HomeCommand.all.map(\.id).sorted())
+        XCTAssertEqual(all.first?.slots.first, .wakePhrase)
+        XCTAssertEqual(HomeIntegration.audio.commands, [.speakerOutput])
+        XCTAssertEqual(HomeIntegration.agentFlow.commands.flatMap(\.slots),
+                       [.agentFlowPhrase, .stopAgentFlowPhrase, .sendAgentFlowPhrase])
+        XCTAssertEqual(HomeIntegration.spotify.commands.flatMap(\.slots), [.spotifyVolumePhrase])
+        XCTAssertEqual(Set(HomeIntegration.video.commands.flatMap(\.slots)), Set(PhraseSlot.videoSlots + [.setZoomPhrase]))
+        XCTAssertEqual(Set(MacCommandGroup.music.commands.flatMap(\.slots)), [.pauseMusicPhrase, .playMusicPhrase, .nextTrackPhrase])
+        XCTAssertTrue(Set(MacCommandGroup.desktop.commands.flatMap(\.slots)).isSuperset(of: [.zoomInPhrase, .zoomOutPhrase]))
+        XCTAssertEqual(Set(all.map { CommandPulse.home($0).id }).count, all.count)
+        XCTAssertEqual(CommandPulse.spoken(MicLightAction.key, cue: nil), .micLight)
     }
 
     func testNamesFromHueHandleDuplicatesProtectedRoomsAndSavedPhrases() async throws {
@@ -231,6 +314,10 @@ import XCTest
             let request = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String:Any])
             requests.append(request)
             await Task.yield()
+            if let op = request["op"] as? String, ["commandPulse", "commandPulseCheck"].contains(op) {
+                if let error { throw error }
+                return try JSONSerialization.data(withJSONObject: ["ok": true, "accepted": true, "commandPulseProtocol": 1])
+            }
             if request["op"] as? String == "set" {
                 if let error { throw error }
                 for (key, value) in request where key != "op" { state[key] = value }
@@ -240,6 +327,94 @@ import XCTest
             if request["op"] as? String != "rooms" { response.removeValue(forKey: "rooms") }
             return try JSONSerialization.data(withJSONObject: response)
         }
+    }
+
+    func testCommandFlashUsesTheSameColourAndNeverChangesAnySource() async throws {
+        let model = try fixture()
+        let app = Lights()
+        let bridge = LumaBeatBridge(exchange: app.reply)
+        model.fixtureLightSwitches(bridge)
+        let control = HAgentControl(model, zoom: InterfaceZoom(), updater: AppUpdater())
+        let pulse = CommandPulse.home(try XCTUnwrap(HomeCommand.containing(.pauseVideoPhrase)))
+        let prefs = UserDefaults.standard
+        let key = "commandLightPulse"
+        let saved = prefs.object(forKey: key), colour = prefs.object(forKey: pulse.key)
+        defer {
+            prefs.set(saved, forKey: key)
+            prefs.set(colour, forKey: pulse.key)
+        }
+        func perform(_ operation: String, _ args: [String: Any] = [:]) async throws -> HControlOutcome {
+            try await control.handle(HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1,
+                "id": UUID().uuidString, "expiresAt": Date().timeIntervalSince1970 + 10,
+                "operation": operation, "arguments": args])))
+        }
+        model.commandLightPulse = false
+        let before = try await perform("settings.read")
+        let revision = try XCTUnwrap((before.result as? [String:Any])?["revision"] as? String)
+        let savedResult = try await perform("settings." + key, ["value": true, "revision": revision])
+        XCTAssertEqual(savedResult.state, .confirmed)
+        XCTAssertTrue(model.commandLightPulse)
+        XCTAssertTrue(prefs.bool(forKey: key))
+        do {
+            _ = try await perform("settings." + key, ["value": false, "revision": revision])
+            XCTFail("Accepted an obsolete revision")
+        } catch HControlFailure.conflict {}
+        await bridge.send("status")
+        model.flashCommand(pulse, id: UUID())
+        XCTAssertNil(bridge.lastPulse, "No pulse support on older companions")
+        app.state["commandPulseProtocol"] = 1
+        app.state["commandPulseAvailable"] = true
+        await bridge.send("status")
+        let report = try XCTUnwrap(bridge.report)
+        let dry = try await perform("micLight.commandPulseCheck")
+        XCTAssertEqual(dry.state, .confirmed)
+        XCTAssertEqual(app.requests.last?["op"] as? String, "commandPulseCheck")
+        app.requests.removeAll()
+        model.flashCommand(pulse, id: UUID(), started: Date().addingTimeInterval(-5))
+        XCTAssertNil(bridge.lastPulse, "No late flash")
+        var flashes = [Color]()
+        let subscription = model.artwork.flashes.sink { flashes.append($0) }
+        defer { subscription.cancel() }
+        for hue in CommandPulse.Hue.allCases {
+            prefs.set(hue.rawValue, forKey: pulse.key)
+            let id = UUID()
+            model.flashCommand(pulse, id: id)
+            XCTAssertEqual(flashes.last, hue.color)
+            await bridge.lastPulse?.value
+            let call = try XCTUnwrap(app.requests.last)
+            XCTAssertEqual(Set(call.keys), ["op", "rgb", "sentAt", "id"])
+            XCTAssertEqual(call["op"] as? String, "commandPulse")
+            XCTAssertEqual(call["id"] as? String, id.uuidString)
+            XCTAssertEqual(call["rgb"] as? String, String(format: "%06X", hue.rgb))
+            XCTAssertGreaterThan(try XCTUnwrap(call["sentAt"] as? Int64), 1_000_000_000_000)
+            XCTAssertEqual(bridge.report, report)
+        }
+        XCTAssertEqual(app.requests.count, CommandPulse.Hue.allCases.count)
+        app.error = .timeout
+        model.flashCommand(.notification(.reply), id: UUID())
+        await bridge.lastPulse?.value
+        XCTAssertEqual(app.requests.count, CommandPulse.Hue.allCases.count + 1)
+        XCTAssertEqual(bridge.report, report)
+        model.commandLightPulse = false
+        model.flashCommand(pulse, id: UUID())
+        await bridge.lastPulse?.value
+        XCTAssertEqual(flashes.count, CommandPulse.Hue.allCases.count + 2)
+        XCTAssertEqual(app.requests.count, CommandPulse.Hue.allCases.count + 1)
+        XCTAssertTrue(app.writes.isEmpty)
+        app.error = nil
+        app.state["paused"] = true
+        await bridge.send("status")
+        XCTAssertEqual(bridge.commandFlashDetail, "Mic Light is paused.")
+        model.commandLightPulse = true
+        app.requests.removeAll()
+        model.flashCommand(pulse, id: UUID())
+        await bridge.lastPulse?.value
+        XCTAssertEqual(app.requests.compactMap { $0["op"] as? String }, ["status"])
+        app.state["paused"] = false
+        model.flashCommand(pulse, id: UUID())
+        await bridge.lastPulse?.value
+        XCTAssertEqual(app.requests.compactMap { $0["op"] as? String }, ["status", "status", "commandPulse"])
+        await model.notificationReplies.shutdown()
     }
 
     func testSpokenLightSwitchesOwnOneSourceIncludingWhenMicIsOff() async throws {

@@ -1,9 +1,9 @@
 import SwiftUI
 
-// Extensions are another way into the actual command settings. A group remembers
+// Home and the group switch share the same list of commands. A group remembers
 // only which switches it turned off; enabled commands still have a single owner.
 enum HomeIntegration: String, CaseIterable, Identifiable {
-    case agentFlow, video, codex, modelBar, spotify, audio
+    case codex, modelBar, video, agentFlow, spotify, audio
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -27,15 +27,17 @@ enum HomeIntegration: String, CaseIterable, Identifiable {
     }
     var detail: String {
         switch self {
-        case .agentFlow: "Start and stop dictation, or say “Send Agent Flow” to dictate to Codex."
-        case .video: "Control browser video and set Chrome’s zoom. Zoom In and Out also work in other apps."
+        case .agentFlow: "Dictate to an app or send a message to Codex."
+        case .video: "Browser video and Chrome zoom. Zoom in and Zoom out work across apps under Mac commands."
         case .codex: "Start, show and control Codex Voice calls."
         case .modelBar: "Change the current Voice chat’s speed."
-        case .spotify: "Control Spotify’s volume. Play and Pause music use your Mac’s media key."
+        case .spotify: "Spotify volume. For playback, see Music under Mac commands."
         case .audio: "Switch audio to a device or a configured relay."
         }
     }
-    var commands: [HomeCommand] {
+    private static let catalogue = Dictionary(uniqueKeysWithValues: allCases.map { ($0, $0.members) })
+    var commands: [HomeCommand] { Self.catalogue[self] ?? [] }
+    private var members: [HomeCommand] {
         let slots: [PhraseSlot]
         switch self {
         case .agentFlow: slots = [.agentFlowPhrase, .stopAgentFlowPhrase, .sendAgentFlowPhrase]
@@ -45,111 +47,269 @@ enum HomeIntegration: String, CaseIterable, Identifiable {
         case .spotify: slots = [.spotifyVolumePhrase]
         case .audio: return [.speakerOutput]
         }
-        return HomeCommand.all.filter { !$0.slots.allSatisfy { !slots.contains($0) } }
+        return HomeCommand.all.filter { $0.slots.contains(where: slots.contains) }
     }
     var savedGroup: String { "extensions.restore." + rawValue }
 }
 
+// Shared commands belong to the Mac even when the current player is Spotify
+// or the frontmost app is Chrome. Partition the existing catalogue once. — GPT-6.3 Astra
+enum MacCommandGroup: String, CaseIterable, Identifiable {
+    case music, sound, desktop
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .music: "Music"
+        case .sound: "Sound and input"
+        case .desktop: "Apps and navigation"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .music: "playpause"
+        case .sound: "speaker.wave.2"
+        case .desktop: "macwindow"
+        }
+    }
+    private static let groups: [Self: [HomeCommand]] = {
+        let owned = Set(HomeIntegration.allCases.flatMap { $0.commands.map(\.id) })
+        return Dictionary(grouping: HomeCommand.all.filter { !owned.contains($0.id) }) { command in
+            switch command.slots.first {
+            case .switchInputPhrase, .outputVolumePhrase: return Self.sound
+            case let slot? where slot.controlsMusic: return Self.music
+            default: return Self.desktop
+            }
+        }
+    }()
+    var commands: [HomeCommand] { Self.groups[self] ?? [] }
+}
+
 struct HomeExtensions: View {
-    let model: GateModel
-    let settings: () -> Void
-    @AppStorage("extensionsExpanded") private var expanded = false
+    @ObservedObject var model: GateModel
+    @AppStorage("extensionsExpanded") private var expanded = true
 
     var body: some View {
         Section {
-            DisclosureGroup(isExpanded: $expanded) {
-                if expanded {
-                    MicLightRow(light: model.micLight, model: model)
-                    MusicLightingRow(bridge: model.lumaBeat, light: model.micLight)
-                    IntegrationRows(model: model)
-                    ReplyExtensionRow(settings: model.notificationReplies.settings, open: settings)
+            if expanded {
+                ForEach(HomeIntegration.allCases) { group in
+                    IntegrationRow(model: model, group: group, availability: model.commandAvailability,
+                                   conflict: group == .audio ? model.speakerOutputConflict : nil,
+                                   fields: PhraseFields(model: model, configuration: model.phraseConfiguration,
+                                       slots: group.commands.flatMap(\.slots), rewindSeconds: model.rewindVideoSeconds,
+                                       integration: group)).equatable()
                 }
-            } label: {
-                HChatSectionTitle(title: "Extensions", symbol: "puzzlepiece.extension")
-                    .help("Show commands and features that use other apps or devices.")
-                    .accessibilityIdentifier("homeExtensions")
+                LightingCommands(model: model, actions: model.lightActions)
+                NotificationReplySettingsSection.live(model: model, onHome: true)
             }
+        } header: {
+            Button { expanded.toggle() } label: {
+                HStack {
+                    HChatSectionTitle(title: "Extensions", symbol: "puzzlepiece.extension")
+                    DisclosureArrow(expanded: expanded)
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("homeExtensions")
+            .help("Show commands and features that use other apps or devices.")
         }
     }
 }
 
-private struct ExtensionLabel: View {
+private struct DisclosureArrow: View {
+    let expanded: Bool
+    var body: some View {
+        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(.secondary).frame(width: 14, height: 20)
+            .accessibilityHidden(true)
+    }
+}
+
+struct ExtensionLabel: View {
     let symbol: String
     let title: String
-    let detail: String
+    var detail = ""
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: symbol).frame(width: 20, height: 18).foregroundStyle(.tint).accessibilityHidden(true)
+        HStack(alignment: .center, spacing: 9) {
+            // Wide symbols such as play.rectangle previously overflowed their
+            // 20pt frame at large interface zoom and lost the left edge. — GPT-6.3 Astra
+            Image(systemName: symbol).resizable().scaledToFit()
+                .frame(width: 19, height: 18)
+                .foregroundStyle(.tint)
+                .frame(width: 32, height: 32)
+                .background(.tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).fontWeight(.medium)
-                Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(title).fontWeight(.bold).foregroundStyle(HChatInk.accent(scheme, contrast))
+                    .fixedSize(horizontal: false, vertical: true)
+                if !detail.isEmpty {
+                    Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
 
-private struct IntegrationRows: View {
-    @ObservedObject var model: GateModel
-    // Ethan: “keep the same scroll position”. Closing another panel above the
-    // clicked gear moves it even with an unchanged scroll offset. — GPT-6.3 Astra
-    @State private var details: Set<HomeIntegration> = []
+// Ethan wants each extension open by default. Keep disclosure independent
+// of enablement and never collapse a sibling above the clicked header. — GPT-6.3 Astra
+struct ExtensionGroup<Label: View, Controls: View, Content: View>: View {
+    let id: String
+    @ViewBuilder let label: () -> Label
+    @ViewBuilder let controls: () -> Controls
+    @ViewBuilder let content: () -> Content
+    @State private var expanded = true
     var body: some View {
-        ForEach(HomeIntegration.allCases) { group in
-            let commands = group.commands
-            let count = commands.filter(model.commandAvailability.isEnabled).count
-            let summary = count > 0 && count < commands.count ? "\(count) of \(commands.count) commands on. " : ""
-            VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    ExtensionLabel(symbol: group.symbol, title: group.title, detail: summary + group.detail)
-                    Toggle(group.title, isOn: Binding(get: { count > 0 }, set: { model.setIntegration(group, enabled: $0) }))
-                        .labelsHidden().toggleStyle(.switch)
-                        .help("Turn \(group.title) commands on or off.")
-                        .accessibilityIdentifier("extension." + group.id)
-                    CommandSettingsButton(title: group.title) {
-                        if commands.count == 1, let command = commands.first {
-                            model.openCommandSettings(command, from: .home)
-                        } else if details.contains(group) {
-                            details.remove(group)
-                        } else {
-                            details.insert(group)
-                        }
-                    }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Button { expanded.toggle() } label: {
+                    HStack(spacing: 6) {
+                        DisclosureArrow(expanded: expanded)
+                        label()
+                    }.contentShape(Rectangle())
                 }
-                if details.contains(group) {
-                    if group == .agentFlow {
-                        AgentFlowDependencyRow(stop: true, send: true)
-                        Text("Add “new chat” to send your dictation to a new Codex chat. Otherwise it goes to the chat selected when recording starts.")
-                            .font(.callout).foregroundStyle(.secondary)
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("disclosure." + id)
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                controls()
+            }
+            if expanded {
+                VStack(alignment: .leading, spacing: 12, content: content)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 20)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(.tint.opacity(0.18)).frame(width: 2).padding(.leading, 6)
+                            .allowsHitTesting(false).accessibilityHidden(true)
                     }
-                    if group == .video {
-                        Link("Connect Agent Flow Bridge", destination: VideoBridge.installURL)
-                            .help("Open the setup instructions for browser commands.")
-                    }
-                    ForEach(commands) { command in
-                        HStack {
-                            Toggle(command.title, isOn: Binding(get: { model.commandAvailability.isEnabled(command) },
-                                      set: { model.setCommandEnabled($0, command: command) }))
-                                .help("Turn \(command.title) on or off.")
-                            Spacer()
-                            CommandSettingsButton(title: command.title) { model.openCommandSettings(command, from: .home) }
-                        }.padding(.leading, 18)
-                    }
+            }
+        }.padding(.vertical, 3)
+    }
+}
+
+private struct IntegrationRow: View, Equatable {
+    let model: GateModel
+    let group: HomeIntegration
+    let availability: CommandAvailability
+    let conflict: String?
+    let fields: PhraseFields
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.model === rhs.model && lhs.group == rhs.group && lhs.availability == rhs.availability
+            && lhs.conflict == rhs.conflict && lhs.fields == rhs.fields
+    }
+    var body: some View {
+        let commands = group.commands
+        let count = commands.filter(availability.isEnabled).count
+        let summary = count > 0 && count < commands.count ? "\(count) of \(commands.count) commands on. " : ""
+        ExtensionGroup(id: group.id) {
+            ExtensionLabel(symbol: group.symbol, title: group.title, detail: summary + group.detail)
+        } controls: {
+            Toggle(group.title, isOn: Binding(get: { count > 0 }, set: { model.setIntegration(group, enabled: $0) }))
+                .labelsHidden().toggleStyle(.switch)
+                .help("Turn \(group.title) commands on or off.")
+                .accessibilityIdentifier("extension." + group.id)
+        } content: {
+            if group == .audio {
+                SpeakerOutputCommandRow(model: model, origin: .home)
+                if count > 0, let phrase = conflict {
+                    Label("\(HomeCommand.speakerOutput.title) is off because another command already uses “\(phrase)”.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red).accessibilityIdentifier("speakerOutputConflict")
                 }
-            }.padding(.vertical, 5)
+            } else {
+                fields.equatable()
+                if group == .agentFlow {
+                    Text("Add “new chat” to send your dictation to a new Codex chat. Otherwise it goes to the chat selected when recording starts.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if group == .video {
+                    BridgeConnection(model: model, availability: availability, bridge: model.videoBridge)
+                }
+            }
         }
     }
 }
 
-private struct ReplyExtensionRow: View {
-    @ObservedObject var settings: NotificationReplySettings
-    let open: () -> Void
+struct MacCommands: View {
+    @ObservedObject var model: GateModel
     var body: some View {
-        HStack {
-            ExtensionLabel(symbol: "bubble.left", title: "Notification replies", detail: "Reply to spoken Codex notifications.")
-            Toggle("Notification replies", isOn: $settings.enabled).labelsHidden().toggleStyle(.switch)
-                .help("Allow replies to spoken notifications.")
-            CommandSettingsButton(title: "Notification replies", open: open)
-        }.padding(.vertical, 5)
+        Section("Mac commands", symbol: "desktopcomputer") {
+            ForEach(MacCommandGroup.allCases) { group in
+                let slots = group.commands.filter { model.isCommandListed($0, on: .home) }.flatMap(\.slots)
+                if !slots.isEmpty || (group == .desktop && model.transcriptionPhraseConflict) {
+                    ExtensionGroup(id: group.id) {
+                        ExtensionLabel(symbol: group.symbol, title: group.title)
+                    } controls: {
+                        EmptyView()
+                    } content: {
+                        PhraseFields(model: model, configuration: model.phraseConfiguration, slots: slots).equatable()
+                        if group == .desktop && model.transcriptionPhraseConflict {
+                            Text("A custom command already uses a Show live transcription phrase. Change that phrase in its gear to use both commands.")
+                                .foregroundStyle(.orange).accessibilityIdentifier("transcriptionPhraseConflict")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct LightingCommands: View {
+    let model: GateModel
+    let actions: [MicLightAction]
+    var body: some View {
+        ExtensionGroup(id: "lighting") {
+            ExtensionLabel(symbol: "lightbulb.2", title: "Lighting")
+        } controls: {
+            EmptyView()
+        } content: {
+            CommandLightRow(model: model, bridge: model.lumaBeat)
+            MicLightRow(light: model.micLight, model: model)
+            MusicLightingRow(bridge: model.lumaBeat, light: model.micLight)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    Text("Light commands").fontWeight(.semibold)
+                    Spacer()
+                    CommandColourBadge(.micLight, title: "Light commands")
+                }
+                if !actions.isEmpty {
+                    Text(examples).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("lightCommandPhrases")
+                }
+                Text("Light commands share this flash colour. Choose the colour for any other command beside its name.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+    private var examples: String {
+        var seen = Set<MicLightAction.Target>()
+        return actions.filter { seen.insert($0.target).inserted }.map(\.words).joined(separator: " · ")
+    }
+}
+
+private struct CommandLightRow: View {
+    @ObservedObject var model: GateModel
+    @ObservedObject var bridge: LumaBeatBridge
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                ExtensionLabel(symbol: "lightbulb.max", title: "Command flash")
+                Toggle("Command flash", isOn: $model.commandLightPulse)
+                    .toggleStyle(.switch).labelsHidden()
+                    .accessibilityIdentifier("commandLightPulse")
+                    .help("Flash the command’s colour on your lights when H Chat starts the command.")
+            }
+            Text("When H Chat starts a command, Mic Light briefly shows its colour on available lights that are on. Check Last command for the result.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if model.commandLightPulse, let detail = bridge.commandFlashDetail {
+                Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("commandLightPulseStatus")
+            }
+        }
     }
 }
 
@@ -188,7 +348,6 @@ struct MicLightRow: View {
                     .disabled(loading || (light.shared && !bridge.canEnable && bridge.report?.mic != true))
                     .accessibilityIdentifier("micLightEnabled")
                     .help("Use your mic level to change the brightness of Hue lights. Turn off to restore them.")
-                CommandColourBadge(.micLight, title: "Mic Light")
                 CommandSettingsButton(title: "Mic Light") {
                     expanded.toggle()
                     if expanded { Task { await light.refresh() } }
@@ -285,7 +444,6 @@ struct MusicLightingRow: View {
                 Text("Choose music apps in Mic Light. Turn on both switches to use separate lights for music and your mic.")
                 Text("Say “Mod Mic Spotify on” or “Mod Mic Spotify off” to control music lights for the selected apps.")
                     .font(.caption).fixedSize(horizontal: false, vertical: true)
-                    .fixedSize(horizontal: false, vertical: true)
                 Toggle("Use a different colour for Voice replies", isOn: setting("replies", value: bridge.report?.replies == true))
                     .disabled(light.active != nil || bridge.loading("replies") || (!bridge.canEnable && bridge.report?.replies != true))
                     .help("The Mic Light app checks for Codex audio during a confirmed Voice call.")

@@ -105,6 +105,9 @@ import Foundation
         ]) { [model] request in
             await model.lumaBeat.send("set", arguments: request.arguments, before: request.expires)
         }
+        add("micLight.commandPulseCheck") { [model] request in
+            await model.lumaBeat.checkCommandPulse(before: request.expires)
+        }
         add("micLight.status") { [model] request in
             if model.micLight.shared {
                 let read = await model.lumaBeat.send("status", before: request.expires)

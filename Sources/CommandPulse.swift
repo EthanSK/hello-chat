@@ -6,22 +6,25 @@ import SwiftUI
 struct CommandPulse: Equatable {
     enum Hue: String, CaseIterable {
         case turquoise, jade, mint, cyan, azure, violet, lavender, orchid, pink, rose, coral, amber
-        var color: Color {
-            let rgb: Int
+        // One sRGB value drives the waveform, the colour picker and Mic Light. — GPT-6.3 Astra
+        var rgb: Int {
             switch self {
-            case .turquoise: rgb = 0x00afad
-            case .jade: rgb = 0x0b9d68
-            case .mint: rgb = 0x46cc97
-            case .cyan: rgb = 0x09b8e4
-            case .azure: rgb = 0x1674ff
-            case .violet: rgb = 0x7b46ef
-            case .lavender: rgb = 0xa689fb
-            case .orchid: rgb = 0xc94edb
-            case .pink: rgb = 0xf653aa
-            case .rose: rgb = 0xe33468
-            case .coral: rgb = 0xf76953
-            case .amber: rgb = 0xf39b22
+            case .turquoise: 0x00afad
+            case .jade: 0x0b9d68
+            case .mint: 0x46cc97
+            case .cyan: 0x09b8e4
+            case .azure: 0x1674ff
+            case .violet: 0x7b46ef
+            case .lavender: 0xa689fb
+            case .orchid: 0xc94edb
+            case .pink: 0xf653aa
+            case .rose: 0xe33468
+            case .coral: 0xf76953
+            case .amber: 0xf39b22
             }
+        }
+        var color: Color {
+            let rgb = self.rgb
             return Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255,
                          blue: Double(rgb & 255) / 255)
         }

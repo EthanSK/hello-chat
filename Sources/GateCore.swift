@@ -249,8 +249,8 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     static let videoSlots = allCases.filter(\.controlsVideo)
     static let musicSlots = allCases.filter(\.controlsMusic)
     static let desktopSlots = allCases.filter(\.controlsDesktop)
-    // Ethan asked for Show Voice near the top. These are Home
-    // display groups only; matching order, saved slots and sound identities stay put. — GPT-6.1 Sol
+    // Ethan asked for Show Voice near the top. These are catalogue
+    // groups only; matching order, saved slots and sound identities stay put. — GPT-6.1 Sol
     static let homeVoiceSlots: [PhraseSlot] = [.wakePhrase, .sleepPhrase, .showVoicePhrase]
         + voiceSlots.filter { $0 != .wakePhrase && $0 != .sleepPhrase }
     // The Mac group's own order: Switch input, then Switch/Open app. Home lists it after
@@ -520,7 +520,7 @@ struct HomeCommand: Identifiable, Equatable {
     // input, audio, and app things further down.” This replaces his 1 December audio/app-first
     // order. Voice (Start Voice Phrase first), video and music keep their order. The Mac group
     // follows, in its previous relative order (Switch audio, Switch input, Switch app), then
-    // the other Mac commands. MainView's Commands section follows this list.
+    // the other Mac commands. Home groups this catalogue by extension without changing recognition.
     // — Claude Opus 5.5
     private static func groups(_ slots: [PhraseSlot]) -> [HomeCommand] {
         PhraseSlot.settingsGroups(slots).compactMap { slots in slots.first.map { HomeCommand(id: $0.rawValue, slots: slots) } }

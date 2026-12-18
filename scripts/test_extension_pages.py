@@ -32,7 +32,9 @@ class ExtensionTests(unittest.TestCase):
         source = (root / "Sources/HomeExtensions.swift").read_text()
         titles = source.split("var title: String {", 1)[1].split("var symbol:", 1)[0]
         names = re.findall(r'case \.\w+: "([^"]+)"', titles)
-        names += re.findall(r'ExtensionLabel\(symbol: "[^"]+", title: "([^"]+)"', source)
+        # Include the native lighting and reply rows, excluding their section headings.
+        rows = source + (root / "Sources/NotificationReplyView.swift").read_text()
+        names += re.findall(r'ExtensionLabel\(symbol: "[^"]+", title: "([^"]+)", detail:', rows)
         self.assertCountEqual(names, [row[0] for row in FEATURES.values()])
         self.assertCountEqual(Tags(home(docs)).fields("href"), ["./" + key + ".html" for key in FEATURES])
 

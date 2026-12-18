@@ -84,21 +84,55 @@ struct NotificationReplySettingsSection: View {
     var openChatSpellings: Binding<[String]?> = .constant(nil)
     var rejectionWords: ((NotificationReplyControl) -> Binding<CommandRejectionWords.Entry>)? = nil
     var rejectionLoadValid = true
+    var onHome = false
+
+    // Both windows present the same reply commands and write through the same bindings. — GPT-6.3 Astra
+    static func live(model: GateModel, onHome: Bool = false) -> Self {
+        func dictionary(_ control: NotificationReplyControl) -> Binding<[String]?> {
+            Binding(get: { model.phraseDictionaries[control.spellingKey] },
+                    set: { model.phraseDictionaries[control.spellingKey] = $0 })
+        }
+        return Self(settings: model.notificationReplies.settings, replySpellings: dictionary(.reply),
+                    endReplySpellings: dictionary(.end), cancelReplySpellings: dictionary(.cancel),
+                    stopSpeakingSpellings: dictionary(.stop), similar: model.similarPhrases,
+                    readiness: { model.notificationReplies.readiness }, preview: model.previewSound,
+                    openChatSpellings: dictionary(.openChat),
+                    rejectionWords: { control in
+                        Binding(get: { model.commandRejectionWords.entry(for: control.spellingKey) },
+                                set: { model.setCommandRejectionWords($0, key: control.spellingKey) })
+                    }, rejectionLoadValid: model.commandRejectionWords.loadValid, onHome: onHome)
+    }
+
     // Owned by the section, which stays in place, rather than by the row it edits.
     @State private var editing: NotificationReplyControl?
     // Ethan asked for settings gears here, like Home: a title with its info button, the phrase
     // underneath and a gear for each control. The spelling count moved into each gear. — Claude Opus 5.5
     var body: some View {
-        Section("Notification Replies", symbol: "bubble.left.and.bubble.right.fill") {
-            Toggle(isOn: $settings.enabled) {
-                HStack(spacing: 6) {
-                    Text("Enabled")
-                    CommandInfoButton(title: "Notification Replies", detail: "When on, you can answer a Codex notification by speaking or typing in its Reply panel. Spoken replies use the command microphone and are recognized on this Mac.")
+        Group {
+            if onHome {
+                ExtensionGroup(id: "notifications") {
+                    ExtensionLabel(symbol: "bubble.left", title: "Notification replies", detail: "Reply to spoken Codex notifications.")
+                } controls: {
+                    Toggle("Notification replies", isOn: $settings.enabled).labelsHidden().toggleStyle(.switch)
+                        .accessibilityIdentifier("extension.notifications")
+                        .help("Allow replies to spoken notifications.")
+                } content: {
+                    ForEach(NotificationReplyControl.allCases) { row($0) }
+                    Text(readiness().replyAvailability).font(.caption).foregroundStyle(.secondary)
                 }
-            }.accessibilityIdentifier("notificationRepliesEnabled")
-                .help("Answer Codex notifications by speaking or typing in their Reply panel.")
-            ForEach(NotificationReplyControl.allCases) { row($0) }
-            Text(readiness().replyAvailability).foregroundStyle(.secondary).accessibilityIdentifier("notificationReplyReadiness")
+            } else {
+                Section("Notification Replies", symbol: "bubble.left.and.bubble.right.fill") {
+                    Toggle(isOn: $settings.enabled) {
+                        HStack(spacing: 6) {
+                            Text("Enabled")
+                            CommandInfoButton(title: "Notification Replies", detail: "When on, you can answer a Codex notification by speaking or typing in its Reply panel. Spoken replies use the command microphone and are recognized on this Mac.")
+                        }
+                    }.accessibilityIdentifier("notificationRepliesEnabled")
+                        .help("Answer Codex notifications by speaking or typing in their Reply panel.")
+                    ForEach(NotificationReplyControl.allCases) { row($0) }
+                    Text(readiness().replyAvailability).foregroundStyle(.secondary).accessibilityIdentifier("notificationReplyReadiness")
+                }
+            }
         }
         .sheet(item: $editing) { control in
             let spellings = spellingCount(control)
@@ -109,22 +143,15 @@ struct NotificationReplySettingsSection: View {
         }
     }
     private func row(_ control: NotificationReplyControl) -> some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(control.title)
-                    CommandInfoButton(title: control.title, detail: control.help(commandSeconds: settings.limits.commandSeconds))
-                }
-                Text(control.phrase)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier(control.rawValue + "NotificationPhrases")
+        VStack(alignment: .leading, spacing: 2) {
+            CommandHeading(title: control.title, detail: control.help(commandSeconds: settings.limits.commandSeconds),
+                           pulse: .notification(control), identifier: control.settingsIdentifier, editing: editing != nil) {
+                editing = control
             }
-            Spacer(minLength: 12)
-            CommandColourBadge(.notification(control), title: control.title)
-            CommandSettingsButton(title: control.title) { editing = control }
-                .disabled(editing != nil)
-                .accessibilityIdentifier(control.settingsIdentifier)
+            Text(control.phrase)
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(control.rawValue + "NotificationPhrases")
         }
     }
     private func dictionary(_ control: NotificationReplyControl) -> Binding<[String]?> {

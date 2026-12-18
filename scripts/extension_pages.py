@@ -10,16 +10,16 @@ FEATURES = {
         "A thought comes to you. You start talking and a lamp brightens with your voice. You can see the mic picking you up without looking away.",
         "One light in each selected room follows the sound level. In a blue room, it might glow amber. In a room with several colours, it chooses a lamp that already stands out.",
         ["Switch on a compatible colour light. Connect your Philips Hue Bridge to the same network as your Mac. If you use the Mic Light app, connect Hue there.",
-         "For H Chat’s built-in effect instead, install Node.js 22 or later. Open Mic Light’s settings in Home → Extensions. Enter the bridge’s address, press its link button and click Connect. H Chat saves the key in Keychain.",
+         "For H Chat’s built-in effect instead, install Node.js 22 or later. On Home, open Extensions → Lighting and click the gear beside Mic Light. Enter the bridge’s address, press its link button and click Connect. H Chat saves the key in Keychain.",
          "In Extensions, choose a room or all eligible rooms. Turn on Mic Light. With H Chat listening, try “Set mic light” followed by a room name. Say “Stop mic light” to ask it to restore the lights."],
-        "The controller on your Mac uses sound levels. The bridge gets light settings. A glow can’t tell you what H Chat understood or whether someone heard you. Mic Light can stay on after a call. Manual changes take priority. Hallways, protected rooms and unsupported bulbs stay out of the effect.",
+        "The controller on your Mac uses sound levels. The bridge gets light settings. For a separate cue when a command starts, turn on Command flash under Lighting. This needs a compatible Mic Light app. It uses the colour beside the command in H Chat. Check Last command for the result. Mic Light can stay on after a call. Manual changes take priority. Hallways, protected rooms and unsupported bulbs stay out of the effect.",
         ("Get Node.js", "https://nodejs.org/en/download"), []),
     "agent-flow": (
         "Agent Flow", "Dictate without reaching for the record button.",
         "Start a thought out loud. Finish it with your voice or the mouse.",
         "Start and Stop control the same Agent Flow recording. Starting twice leaves a recording alone. Stopping when idle won’t start one.",
         ["Install and open Agent Flow on this Mac. Enable dictation in the app.",
-         "In H Chat, expand Extensions on Home and turn on Agent Flow. Its settings show the two commands separately.",
+         "In H Chat, open Extensions on Home. Under Agent Flow, choose which commands to use. Start and Stop control dictation. Send Agent Flow records a message for Codex.",
          "Say “Start Agent Flow”, dictate your text, then say “Stop Agent Flow”. Just saying the name leaves recording alone."],
         "Stopping by voice needs an Agent Flow version that supports Stop. A sent request alone can’t confirm that dictation finished.",
         ("Get Agent Flow","https://github.com/EthanSK/AgentFlow/releases/latest"),
@@ -48,7 +48,7 @@ FEATURES = {
         "Ask for a different response speed while you’re in Voice.",
         "The Set speed command uses Codex Model Bar to change the current Voice chat’s speed. It keeps the model and reasoning effort you chose.",
         ["Install and open Codex Model Bar build 62 or later. Follow its permission prompts.",
-         "Enable Codex Model Bar under Extensions on Home. Open its settings to check your phrases.",
+         "Enable Codex Model Bar under Extensions on Home. Use the gear beside Set speed to check your phrases.",
          "During a Voice call, say “Set speed Fast”. Choose a speed supported by the current model."],
         "Available speeds depend on the model. Codex may remember a choice for later chats. Startup preferences for new calls live separately in H Chat Settings.",
         ("Get Codex Model Bar","https://ethansk.github.io/codex-model-bar/"),
@@ -141,7 +141,7 @@ def home(docs):
     name,title,desc,*_=FEATURES['mic-light']
     return f"""<section id="extensions" class="extensions" aria-labelledby="extensions-title">
     <div class="ex-top"><div><p class="eyebrow">Extensions</p><h2 id="extensions-title">Beyond the call.</h2></div>
-    <p>From the music on your Mac to the lights in the room. Choose what to turn on under Extensions at the bottom of Home.</p></div>
+    <p>From the music on your Mac to the lights in the room. Choose what to turn on under Extensions on Home.</p></div>
     <div class="light-feature">
       <div class="feature-copy"><p class="eyebrow">{icon('mic-light')} {name} · Philips Hue</p>
       <h3>{title}</h3><p>{desc}</p><a class="button" href="./mic-light.html">Meet Mic Light →</a></div>
@@ -193,7 +193,7 @@ def page(docs,slug,feature,next_slug):
 {interactive}</section>
 <section class="ex-story"><p class="eyebrow">How it works</p><h2>{escape(about)}</h2></section>
 <section id="setup" class="ex-setup"><div><h2>Set up {name}</h2>
-<p>Start with the <a href="./#setup">Mac setup guide</a>. Look for Extensions at the bottom of Home. If it’s missing, check for an H Chat update. Some extensions need a newer version than the current download.</p>
+<p>Start with the <a href="./#setup">Mac setup guide</a>. Open Extensions on Home to find each app’s commands and settings. If it’s missing, check for an H Chat update. Some extensions need a newer version than the current download.</p>
 <a href="{url}" class="button">{link} ↗</a></div>
 <div><ol>{''.join(f'<li>{escape(step)}</li>' for step in steps)}</ol>
 <p class="ex-limit">{escape(limit)}</p></div></section>

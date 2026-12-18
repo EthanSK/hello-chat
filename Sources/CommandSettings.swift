@@ -206,7 +206,7 @@ struct CommandEnabledToggle: View {
         VStack(alignment: .leading, spacing: 4) {
             Toggle("Enabled", isOn: $isOn)
                 .toggleStyle(.checkbox)
-                .help("Listen for this command’s phrases and show it on Home. Turn it back on in Settings under Disabled Commands.")
+                .help("Listen for this command’s phrases. You can turn it back on in Settings under Disabled Commands.")
                 .accessibilityIdentifier(command.id + "Enabled")
             if !isOn {
                 Text("When off, H Chat ignores these phrases. Find this command in Settings under Disabled Commands.")
@@ -265,30 +265,55 @@ struct CommandPluralsToggle: View {
 }
 
 // Extraction of MainView's existing speaker title, info, destinations and gear; both lists open the same editor. — GPT-6.1 Sol
+// The colour belongs to the command recognition flash. Keep controls together
+// and let long phrase lists use the full width below them. — GPT-6.3 Astra
+struct CommandHeading: View {
+    let title: String
+    let detail: String
+    let pulse: CommandPulse
+    let identifier: String
+    var enabled = true
+    var toggle: ((Bool) -> Void)?
+    let editing: Bool
+    let open: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(enabled ? Color.primary : Color.secondary)
+            CommandInfoButton(title: title, detail: detail)
+            Spacer(minLength: 0)
+            if let toggle {
+                Toggle(title, isOn: Binding(get: { enabled }, set: toggle))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    .accessibilityIdentifier("extensionCommand." + pulse.id)
+            }
+            CommandColourBadge(pulse, title: title)
+            CommandSettingsButton(title: title, open: open)
+                .disabled(editing).accessibilityIdentifier(identifier)
+        }
+    }
+}
+
 struct SpeakerOutputCommandRow: View {
     @ObservedObject var model: GateModel
     let origin: CommandEditorRequest.Origin
     var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(HomeCommand.speakerOutput.title)
-                    CommandInfoButton(title: HomeCommand.speakerOutput.title, detail: "Switches Mac audio to a speaker you’ve added. Say a phrase followed by its name. This keeps your microphone and alert output in place.")
-                }
-                let phrases = SpeakerOutputSettings.lines(model.speakerOutputSettings.prefixes)
-                Text(phrases.isEmpty ? "No phrases" : phrases.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("speakerOutputPhrases")
-                let names = model.speakerOutputSettings.destinations.compactMap { SpeakerOutputSettings.lines($0.names).first }
-                Text(names.isEmpty ? "No speakers added" : names.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 3) {
+            CommandHeading(title: HomeCommand.speakerOutput.title,
+                           detail: "Switches Mac audio to a speaker you’ve added. Say a phrase followed by its name. This keeps your microphone and alert output in place.",
+                           pulse: .home(.speakerOutput), identifier: "speakerOutputSettings",
+                           enabled: model.commandAvailability.isEnabled(.speakerOutput), editing: model.commandEditor != nil) {
+                model.openCommandSettings(.speakerOutput, from: origin)
             }
-            Spacer()
-            CommandColourBadge(.home(.speakerOutput), title: HomeCommand.speakerOutput.title)
-            CommandSettingsButton(title: HomeCommand.speakerOutput.title) { model.openCommandSettings(.speakerOutput, from: origin) }
-                .disabled(model.commandEditor != nil)
-                .accessibilityIdentifier("speakerOutputSettings")
+            let phrases = SpeakerOutputSettings.lines(model.speakerOutputSettings.prefixes)
+            Text(phrases.isEmpty ? "No phrases" : phrases.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("speakerOutputPhrases")
+            let names = model.speakerOutputSettings.destinations.compactMap { SpeakerOutputSettings.lines($0.names).first }
+            Text(names.isEmpty ? "No speakers added" : names.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

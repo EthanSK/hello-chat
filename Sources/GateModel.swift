@@ -1179,9 +1179,10 @@ extension GateModel {
         let action = attempt.action
         // The once-only start is the same for quiet commands, cues and chains.
         // Let dispatch proceed before resolving any script colour. — GPT-6.3 Astra
-        lastArtworkTask = Task { @MainActor [weak artwork] in
-            if let artwork, let pulse = CommandPulse.spoken(action, cue: cue) {
-                artwork.flashes.send(pulse.selected().color)
+        let started = Date()
+        lastArtworkTask = Task { @MainActor [weak self] in
+            if let pulse = CommandPulse.spoken(action, cue: cue) {
+                self?.flashCommand(pulse, id: root, started: started)
             }
         }
         Diagnostics.shared.record("command.started", info: ["receipt": root.uuidString, "action": action,
@@ -1784,8 +1785,19 @@ extension GateModel {
     let meter = AudioMeter()
     let artwork = HChatMotion()
     private(set) var lastArtworkTask: Task<Void, Never>?
+    // Ethan wants the same colour “anywhere” a command is recognised. This
+    // independent opt-in never changes a Mic Light source or sends speech. — GPT-6.3 Astra
+    @Published var commandLightPulse = UserDefaults.standard.bool(forKey: "commandLightPulse") {
+        didSet { UserDefaults.standard.set(commandLightPulse, forKey: "commandLightPulse") }
+    }
+    func flashCommand(_ pulse: CommandPulse, id: UUID, started: Date = Date()) {
+        let hue = pulse.selected()
+        artwork.flashes.send(hue.color)
+        guard commandLightPulse, !quitting else { return }
+        lumaBeat.pulse(hue, id: id, started: started)
+    }
     let micLight = MicLight()
-    let lumaBeat = LumaBeatBridge()
+    private(set) var lumaBeat = LumaBeatBridge()
     private var lightDetector = StandaloneWake()
     private(set) var lightActions: [MicLightAction] = []
     private var lightPatterns: [PhrasePattern] = []
@@ -1796,6 +1808,7 @@ extension GateModel {
     }
 #if DEBUG
     func fixtureLightSwitches(_ bridge: LumaBeatBridge) {
+        lumaBeat = bridge
         micLight.onCommandsChanged = { [weak self] in self?.rebuildLightCommands() }
         micLight.bind(bridge)
     }
@@ -3628,7 +3641,7 @@ extension GateModel {
                 info: ["receipt": attempt.id.uuidString, "notification_event": event.uuidString, "command": control.title,
                        "result": "Running", "summary": summary, "display": "true"])
             self.feedback.play(command: control.feedbackCommand)
-            self.artwork.flashes.send(CommandPulse.notification(control).selected().color)
+            self.flashCommand(.notification(control), id: attempt.id)
         }
         notificationReplies.commandOutcome = { [weak self] attempt, phase, reason, released in
             guard let self, self.notificationReplies.controlAttempt(event: attempt.event, control: attempt.control)?.id == attempt.id else { return }

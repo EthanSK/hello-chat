@@ -18,6 +18,9 @@ struct LumaBeatReport: Codable, Equatable {
     var musicLamps, voiceLamps: Int?
     var held, updating: Bool?
     var musicStatus: String?
+    var commandPulseProtocol: Int?
+    var commandPulseAvailable: Bool?
+    var commandPulseReason: String?
     // Mic Light turns the live switches off on interruption. Its remembered
     // settings explain the pause but must never turn the lights back on here.
     struct Sources: Codable, Equatable {
@@ -100,6 +103,75 @@ struct LumaBeatReport: Codable, Equatable {
     var canEnable: Bool { report?.available == true }
     init(exchange: Exchange? = nil) {
         self.testExchange = exchange
+    }
+
+    // A command flash has its own small acknowledgement. It must never
+    // replace a lighting report, reserve the source switches, or delay a
+    // command. Only Mic Light decides which lights are safe to use. — GPT-6.3 Astra
+    private struct PulseReceipt: Decodable {
+        let ok, accepted: Bool
+        let commandPulseProtocol: Int
+    }
+    var commandFlashDetail: String? {
+        guard let report else {
+            if instance == nil { return "Open Mic Light to flash your lights." }
+            return busy ? "Checking the connection to Mic Light…" : "Check the connection in Mic Light."
+        }
+        guard report.commandPulseProtocol == 1 else { return "Update Mic Light to use Command flash." }
+        guard report.commandPulseAvailable == true, report.paused != true else {
+            if report.paused == true { return "Mic Light is paused." }
+            if let reason = report.commandPulseReason, !reason.isEmpty, reason.utf8.count <= 256,
+               reason.rangeOfCharacter(from: .controlCharacters) == nil { return reason }
+            return "Mic Light can’t flash your lights right now."
+        }
+        return nil
+    }
+
+    private(set) var lastPulse: Task<Void, Never>?
+    func pulse(_ hue: CommandPulse.Hue, id: UUID, started: Date) {
+        guard report?.commandPulseProtocol == 1,
+              started.timeIntervalSinceNow > -1.5 else { return }
+        let epoch = generation
+        lastPulse = Task { [weak self] in
+            guard let self, self.generation == epoch, !Task.isCancelled else { return }
+            // When Home is closed a paused/unavailable snapshot may be old.
+            // Recheck it once. The provider also checks current ownership at
+            // the point of writing, even after an apparently ready report.
+            if self.report?.paused == true || self.report?.commandPulseAvailable != true {
+                let refreshed = await self.send("status", before: started.timeIntervalSince1970 + 1.5)
+                guard refreshed.state == .confirmed, self.generation == epoch,
+                      self.report?.commandPulseProtocol == 1, self.report?.paused != true,
+                      self.report?.commandPulseAvailable == true else { return }
+            }
+            let accepted = await self.submitPulse(hue, id: id, started: started, check: false,
+                                                 before: started.timeIntervalSince1970 + 1.5)
+            if !accepted { Diagnostics.shared.record("micLight.commandPulse.unconfirmed") }
+        }
+    }
+    func checkCommandPulse(before deadline: Double) async -> HControlOutcome {
+        guard report?.commandPulseProtocol == 1 else {
+            return .init(.unavailable, message: commandFlashDetail)
+        }
+        let valid = await submitPulse(.azure, id: UUID(), started: Date(), check: true, before: deadline)
+        return valid ? .init(.confirmed, ["validated": true, "sentToLights": false])
+                     : .init(.unknown, message: "Mic Light couldn’t confirm the connection.")
+    }
+    private func submitPulse(_ hue: CommandPulse.Hue, id: UUID, started: Date,
+                             check: Bool, before deadline: Double) async -> Bool {
+        let time = started.timeIntervalSince1970
+        let end = min(deadline, time + 1.5)
+        let now = Date().timeIntervalSince1970
+        guard time <= now + 0.25, now < end, !Task.isCancelled else { return false }
+        let epoch = generation
+        let request: [String: Any] = ["op": check ? "commandPulseCheck" : "commandPulse",
+            "rgb": String(format: "%06X", hue.rgb), "sentAt": Int64(time * 1000), "id": id.uuidString]
+        do {
+            let data = try JSONSerialization.data(withJSONObject: request)
+            let bytes = try await exchange(data, end)
+            guard epoch == generation, bytes.count < 4096 else { return false }
+            let reply = try JSONDecoder().decode(PulseReceipt.self, from: bytes)
+            return reply.ok && reply.accepted && reply.commandPulseProtocol == 1
+        } catch { return false }
     }
 
     nonisolated private static func run(_ data: Data, before deadline: Double, pid: pid_t) throws -> Data {

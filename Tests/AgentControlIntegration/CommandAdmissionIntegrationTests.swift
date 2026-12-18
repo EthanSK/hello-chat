@@ -249,6 +249,46 @@ import XCTest
         XCTAssertFalse(timingRuns(model).contains(where: \.skipped), "A dispatched occurrence cannot become an orange skip")
         await model.notificationReplies.shutdown()
     }
+    // No physical keys, sound, lamp changes or application launch. This is
+    // recognition through the real command start, with both effects injected.
+    func testOnlyOneLampPulseForACompleteSpokenOccurrence() async throws {
+        let effects = Effects(), model = try model(effects, timing: true)
+        let saved = UserDefaults.standard.object(forKey: "commandLightPulse")
+        defer { UserDefaults.standard.set(saved, forKey: "commandLightPulse") }
+        var packets: [[String:Any]] = []
+        let client = LumaBeatBridge { bytes, _ in
+            let request = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String:Any])
+            if request["op"] as? String == "status" {
+                return try JSONSerialization.data(withJSONObject: ["ok":true, "version":1, "room":"all",
+                    "status":"Off", "mic":false, "music":false, "replies":false, "active":false,
+                    "callActive":false, "musicActive":false, "source":"off", "speaking":false,
+                    "leadMs":120, "available":true, "commandPulseProtocol":1, "commandPulseAvailable":true])
+            }
+            packets.append(request)
+            return try JSONSerialization.data(withJSONObject: ["ok":true, "accepted":true, "commandPulseProtocol":1])
+        }
+        await client.send("status")
+        model.fixtureLightSwitches(client)
+        model.commandLightPulse = true
+        model.soundEffects = false
+        let now = Diagnostics.now
+        let spans: [SpeechOccurrenceTimings.Span] = [("pause",1,1.1),("music",1.1,1.2)]
+        XCTAssertTrue(model.commandFixtureFrame("Pause music", reset: true, timings: spans, capturedAt: now,
+            inputAudioTime: 1.2, liveDeadline: now + 3))
+        XCTAssertNil(client.lastPulse)
+        effects.playback.reply(false)
+        model.commandFixtureQuiet(seconds: 0.3, capturedAt: now, inputTime: 1.5, deadline: now + 3)
+        model.commandFixtureQuiet(seconds: 0.5, capturedAt: now, inputTime: 2, deadline: now + 3)
+        XCTAssertEqual(effects.mediaPairs, 1)
+        await model.lastArtworkTask?.value
+        await client.lastPulse?.value
+        XCTAssertEqual(packets.count, 1)
+        XCTAssertEqual(packets.first?["op"] as? String, "commandPulse")
+        let command = try XCTUnwrap(HomeCommand.containing(.pauseMusicPhrase))
+        XCTAssertEqual(packets.first?["rgb"] as? String, String(format: "%06X", CommandPulse.home(command).selected().rgb))
+        await model.notificationReplies.shutdown()
+    }
+
     // 22:41 shared hold (synthetic spans and levels, not a natural replay): a lone complete
     // command's trailing 0.3 s is a SPEECH gap. Nemotron's decoded progress measures it while
     // room noise keeps every frame above the quiet level, so the command runs at 300 ms instead of

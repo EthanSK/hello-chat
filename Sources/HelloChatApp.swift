@@ -1058,31 +1058,10 @@ struct MainView: View {
                             .accessibilityLabel("More settings").accessibilityIdentifier("moreSettings")
                     }
                 }
-                Section("Commands", symbol: "waveform") {
-                    // Rows take value snapshots, so live transcript updates don't rebuild every command row.
-                    // Same order as HomeCommand.all, which owns the decision: Voice first (Start
-                    // Voice Phrase at the top), video, music, then the Mac group from Switch audio. — Claude Opus 5.5
-                    PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.homeVoiceSlots).equatable()
-                    VideoControls(model: model, bridge: model.videoBridge, configuration: model.phraseConfiguration,
-                                  rewindSeconds: model.rewindVideoSeconds).equatable()
-                    PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.musicSlots).equatable()
-                    if model.isCommandListed(.speakerOutput, on: .home) {
-                        SpeakerOutputCommandRow(model: model, origin: .home)
-                    }
-                    // A configuration error, not a command outcome, so it stays beside its command.
-                    if model.commandAvailability.isEnabled(.speakerOutput), let phrase = model.speakerOutputConflict {
-                        Label("\(HomeCommand.speakerOutput.title) is off because another command already uses “\(phrase)”.", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.red).accessibilityIdentifier("speakerOutputConflict")
-                    }
-                    PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.homeAppSlots).equatable()
-                    PhraseFields(model: model, configuration: model.phraseConfiguration, slots: PhraseSlot.homeDesktopSlots).equatable()
-                    if model.transcriptionPhraseConflict {
-                        Text("A custom command already uses a Show live transcription phrase. Change that phrase in its gear to use both commands.")
-                            .foregroundStyle(.orange).accessibilityIdentifier("transcriptionPhraseConflict")
-                    }
-                }.id(GateModel.HomeSection.commands.rawValue)
+                HomeExtensions(model: model)
+                    .id(GateModel.HomeSection.commands.rawValue)
+                MacCommands(model: model)
                 CustomCommandsSection(model: model)
-                HomeExtensions(model: model, settings: openAppSettings)
             }
             .hchatForm()
             .font(.system(size: 13 * zoom.scale))
@@ -1831,21 +1810,26 @@ struct PhraseFields: View, Equatable {
     let rewindSeconds: Int
     let origin: CommandEditorRequest.Origin
     let visibleGroups: [HomeCommand]
+    let extensionAvailability: CommandAvailability?
+    let showSwitches: Bool
     let editor: CommandEditorRequest?
     // Switch input's caption also names its microphones, as Switch audio's names its speakers. — Claude Opus 5.5
     let inputMicrophones: String?
     init(model: GateModel, configuration: PhraseConfiguration, slots: [PhraseSlot] = PhraseSlot.voiceSlots,
-         rewindSeconds: Int = 10, origin: CommandEditorRequest.Origin = .home) {
+         rewindSeconds: Int = 10, origin: CommandEditorRequest.Origin = .home,
+         integration: HomeIntegration? = nil) {
         self.model = model; self.configuration = configuration; self.slots = slots; self.rewindSeconds = rewindSeconds
         self.origin = origin; self.editor = model.commandEditor
-        self.visibleGroups = PhraseSlot.settingsGroups(slots).compactMap { $0.first.flatMap(HomeCommand.containing) }
+        self.extensionAvailability = integration == nil ? nil : model.commandAvailability
+        self.showSwitches = (integration?.commands.count ?? 0) > 1
+        self.visibleGroups = integration?.commands ?? PhraseSlot.settingsGroups(slots).compactMap { $0.first.flatMap(HomeCommand.containing) }
             .filter { model.isCommandListed($0, on: origin) }
         self.inputMicrophones = slots.contains(.switchInputPhrase) ? SwitchInputCaption.microphones(model.switchInputNamedMicrophones) : nil
     }
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.configuration == rhs.configuration && lhs.slots == rhs.slots && lhs.rewindSeconds == rhs.rewindSeconds
             && lhs.origin == rhs.origin && lhs.visibleGroups == rhs.visibleGroups && lhs.editor == rhs.editor
-            && lhs.inputMicrophones == rhs.inputMicrophones
+            && lhs.inputMicrophones == rhs.inputMicrophones && lhs.extensionAvailability == rhs.extensionAvailability
     }
     // Ethan's variable-seconds request; wording drafted by Claude Opus 5.5.
     // Keep every configured caption phrase, including legacy fixed timings. — GPT-6.1 Sol
@@ -1859,32 +1843,28 @@ struct PhraseFields: View, Equatable {
         ForEach(visibleGroups) { command in
             let group = command.slots
             if let slot = group.first {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(slot.settingsTitle).fontWeight(.semibold)
-                            CommandInfoButton(title: slot.settingsTitle, detail: help(for: slot))
-                        }
-                        let phrases = command.phrases(in: configuration)
-                        Text(phrases.isEmpty ? "No phrases" : phrases.joined(separator: " · "))
+                VStack(alignment: .leading, spacing: 2) {
+                    CommandHeading(title: slot.settingsTitle, detail: help(for: slot),
+                                   pulse: .home(command), identifier: slot.identifier + "Settings",
+                                   enabled: extensionAvailability?.isEnabled(command) ?? true,
+                                   toggle: showSwitches ? { model.setCommandEnabled($0, command: command) } : nil,
+                                   editing: editor != nil) {
+                        model.openCommandSettings(command, from: origin)
+                    }
+                    let phrases = command.phrases(in: configuration)
+                    Text(phrases.isEmpty ? "No phrases" : phrases.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier(command.id + "Phrases")
+                    if [.agentFlowPhrase, .stopAgentFlowPhrase, .sendAgentFlowPhrase].contains(slot) {
+                        AgentFlowDependencyRow(stop: slot == .stopAgentFlowPhrase, send: slot == .sendAgentFlowPhrase)
+                    }
+                    if let inputMicrophones, group.contains(.switchInputPhrase) {
+                        Text(inputMicrophones)
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier(command.id + "Phrases")
-                        if [.agentFlowPhrase, .stopAgentFlowPhrase, .sendAgentFlowPhrase].contains(slot) {
-                            AgentFlowDependencyRow(stop: slot == .stopAgentFlowPhrase, send: slot == .sendAgentFlowPhrase)
-                        }
-                        if let inputMicrophones, group.contains(.switchInputPhrase) {
-                            Text(inputMicrophones)
-                                .font(.caption).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("switchInputMicrophones")
-                        }
+                            .accessibilityIdentifier("switchInputMicrophones")
                     }
-                    Spacer(minLength: 12)
-                    CommandColourBadge(.home(command), title: slot.settingsTitle)
-                    CommandSettingsButton(title: slot.settingsTitle) { model.openCommandSettings(command, from: origin) }
-                        .disabled(editor != nil)
-                        .accessibilityIdentifier(slot.identifier + "Settings")
                 }
             }
         }
@@ -2372,28 +2352,16 @@ private struct PhraseIssueText: View {
 
 // Editing phrases is always available. Video commands need a live Agent Flow connection, so
 // the connection notice appears only while it's missing. Outcomes go to Last command.
-private struct VideoControls: View, Equatable {
+struct BridgeConnection: View {
     let model: GateModel
+    let availability: CommandAvailability
     @ObservedObject var bridge: VideoBridge
-    let configuration: PhraseConfiguration
-    let rewindSeconds: Int
-    let commandAvailability: CommandAvailability
-    let editor: CommandEditorRequest?
-    init(model: GateModel, bridge: VideoBridge, configuration: PhraseConfiguration, rewindSeconds: Int) {
-        self.model = model; self.bridge = bridge; self.configuration = configuration; self.rewindSeconds = rewindSeconds
-        self.commandAvailability = model.commandAvailability; self.editor = model.commandEditor
-    }
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.configuration == rhs.configuration && lhs.rewindSeconds == rhs.rewindSeconds
-            && lhs.commandAvailability == rhs.commandAvailability && lhs.editor == rhs.editor
-    }
     private var available: Bool { bridge.availability.isAvailable }
     var body: some View {
-        PhraseFields(model: model, configuration: configuration, slots: PhraseSlot.videoSlots, rewindSeconds: rewindSeconds).equatable()
-        if !available && PhraseSlot.videoSlots.contains(where: { commandAvailability.isEnabled($0) }) {
+        if !available && HomeIntegration.video.commands.contains(where: availability.isEnabled) {
             HStack(spacing: 5) {
                 Image(systemName: "info.circle").foregroundStyle(.secondary).accessibilityHidden(true)
-                Link(bridge.availability == .unavailable(.incompatible) ? "Update Agent Flow for video commands" : "Connect Agent Flow for video commands",
+                Link(bridge.availability == .unavailable(.incompatible) ? "Update Agent Flow Bridge" : "Connect Agent Flow Bridge",
                      destination: VideoBridge.installURL)
                     .help(bridge.availability.detail)
                     .accessibilityIdentifier("installAgentFlowBridgeLink")
@@ -2694,21 +2662,7 @@ struct SettingsView: View {
                 NewVoiceChoices(choices: $model.newVoiceDefaults)
                 VoiceSpeedExplanation()
             }
-            NotificationReplySettingsSection(settings: model.notificationReplies.settings,
-                replySpellings: Binding(get: { model.phraseDictionaries[NotificationReplyCore.Commands.replySpellingKey] },
-                    set: { model.phraseDictionaries[NotificationReplyCore.Commands.replySpellingKey] = $0 }),
-                endReplySpellings: Binding(get: { model.phraseDictionaries[NotificationReplyCore.Commands.endReplySpellingKey] },
-                    set: { model.phraseDictionaries[NotificationReplyCore.Commands.endReplySpellingKey] = $0 }),
-                cancelReplySpellings: Binding(get: { model.phraseDictionaries[NotificationReplyCore.Commands.cancelReplySpellingKey] },
-                    set: { model.phraseDictionaries[NotificationReplyCore.Commands.cancelReplySpellingKey] = $0 }),
-                stopSpeakingSpellings: Binding(get: { model.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey] },
-                    set: { model.phraseDictionaries[NotificationReplyCore.Commands.stopSpeakingSpellingKey] = $0 }),
-                similar: model.similarPhrases, readiness: { model.notificationReplies.readiness }, preview: model.previewSound,
-                openChatSpellings: Binding(get: { model.phraseDictionaries[NotificationReplyCore.Commands.openChatSpellingKey] },
-                    set: { model.phraseDictionaries[NotificationReplyCore.Commands.openChatSpellingKey] = $0 }),
-                rejectionWords: { control in Binding(get: { model.commandRejectionWords.entry(for: control.spellingKey) },
-                    set: { model.setCommandRejectionWords($0, key: control.spellingKey) }) },
-                rejectionLoadValid: model.commandRejectionWords.loadValid)
+            NotificationReplySettingsSection.live(model: model)
             // Custom commands, including their file and recovery controls, are edited only on Home.
             Section("Automatic Listening", symbol: "mic.fill") {
                 Toggle("Listen automatically when docked", isOn: $model.automaticListening)
