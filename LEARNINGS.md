@@ -1,5 +1,9 @@
 # Hello Chat engineering notes
 
+## 18 December 2026 — Isolate the offline message test
+
+The EOF test starts a real agent-control mailbox. The offline child used to check that same directory after an attempted cleanup. Leaving an empty directory there reproduced the hosted failure even when the child made no writes. The hosted log could not say who left the directory. Give the offline child its own empty home and check the actual mailbox path inside the child before and after the server runs. A deliberate mailbox creation in that child must still fail.
+
 ## 18 December 2026 — Check the notification outline in motion
 
 A shimmer moving inside a stationary edge can look still during the five seconds to start a reply. The two accents follow a single clockwise path with a shared start time, so editing or resizing keeps their place. Use the display-only notification preview to watch the corners turn. The private motion fixture can also sample the actual layer keyframes in both appearances with an `orbit-frames` marker in the capture directory. Check the rounded padding and verify the text and controls stay clear. The still image alone only shows the initial corner positions.

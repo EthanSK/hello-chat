@@ -10,7 +10,15 @@ import Foundation
     static func check(_ condition: Bool, _ message: String) { precondition(condition, message); checks += 1 }
 
     static func main() async {
-        if CommandLine.arguments.dropFirst().first == "--serve-mcp-fixture" { exit(HChatMCP.command()) }
+        if CommandLine.arguments.dropFirst().first == "--serve-mcp-fixture" {
+            let offline = CommandLine.arguments.last == "--offline"
+            let folder = HControlMailbox.directory.path
+            precondition(folder.hasPrefix(ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"]! + "/"))
+            if offline { precondition(!FileManager.default.fileExists(atPath: folder), "Offline child needs an empty home") }
+            let status = HChatMCP.command()
+            if offline { check(!FileManager.default.fileExists(atPath: folder), "The child created no mailbox") }
+            exit(status)
+        }
         let arguments = CommandLine.arguments
         precondition(arguments.count == 4, "Usage: AgentControlMCPTests <fixture-home> <AgentGuide.md> <AGENTS.md>")
         let home = URL(fileURLWithPath: arguments[1]).resolvingSymlinksInPath()
@@ -502,10 +510,10 @@ import Foundation
     }
 
     // Shared child transport for the existing framing checks and the owned-request lifecycle check.
-    static func runStdioChild(lines: [Data], home: URL) -> (Int32, Data) {
+    static func runStdioChild(lines: [Data], home: URL, offline: Bool = false) -> (Int32, Data) {
         let process = Process(), input = Pipe(), output = Pipe()
         process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
-        process.arguments = ["--serve-mcp-fixture"]
+        process.arguments = ["--serve-mcp-fixture"] + (offline ? ["--offline"] : [])
         process.environment = ["CFFIXED_USER_HOME": home.path, "PATH": "/usr/bin:/bin"]
         process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
         try! process.run()
@@ -528,7 +536,12 @@ import Foundation
             Data("{broken".utf8),
             request(4, "resources/read", ["uri": HChatMCP.guideURI]),
             request(5, "server/discover", [:], modern: true)]
-        let (exitCode, data) = runStdioChild(lines: lines, home: home)
+        // The EOF test deliberately creates a real mailbox. Its cleanup cannot
+        // establish that a different process started and ended with none.
+        let emptyHome = home.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try! FileManager.default.createDirectory(at: emptyHome, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: emptyHome) }
+        let (exitCode, data) = runStdioChild(lines: lines, home: emptyHome, offline: true)
         check(exitCode == 0, "The stdio server exits cleanly at end of input")
         let responses = data.split(separator: 10).map { message(Data($0)) }
         check(responses.count == 7, "Every request gets exactly one line; notifications get none")
@@ -543,6 +556,5 @@ import Foundation
         check((byID[4]?["result"] as? [String: Any]) != nil || (byID[4]?["error"] as? [String: Any])?["code"] as? Int == -32002,
               "resources/read answers from the bundle, or reports the unbundled test binary's missing guide")
         check(((byID[5]?["result"] as? [String: Any])?["supportedVersions"] as? [String]) == ["2026-07-28"], "The child serves modern discovery too")
-        check(!FileManager.default.fileExists(atPath: AppPaths.support.appendingPathComponent("agent-control-v1").path), "The child created no mailbox")
     }
 }
