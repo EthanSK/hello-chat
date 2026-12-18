@@ -1269,3 +1269,20 @@ page. Use one rising layer for each edge. Keep the relative movement bounded
 and continuous at the repeat seam. Test the gap on both sides of every copy
 with the largest swell, pointer offset, speech movement and vertical surge.
 Check the running app as the next shape enters. — GPT-6.3 Astra
+
+## 18 December 2026 — Speaker direction and new Voice reasoning
+
+Keep requests for opposite actions separate, even when the current app offers
+one toggle. Carry the intended direction through recognition, controls, history
+and dispatch. A future directional control then replaces only the last step.
+The editable speaker restore spelling owns the complete phrase. Check partial
+and final speech, spaced prefixes and the notification stop matcher, which
+can otherwise take the shorter opposite action. Distinguish a missing or
+misheard prefix from a match inside a correctly recognised phrase.
+
+New-call model and reasoning can be read from the closed model button.
+Negotiate that narrower check with Model Bar when speed belongs to the
+per-chat startup handoff. Never infer a speed from missing data. Keep the
+original contract for older helpers, explicit speed and manual changes.
+Reading back a choice after opening a chat cannot establish the first
+response's settings. — GPT-6.3 Astra
