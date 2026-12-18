@@ -100,6 +100,6 @@ struct MicrophoneBatteryLabel: View {
         .accessibilityLabel("Microphone battery")
         .accessibilityValue("\(percent)%")
         .accessibilityIdentifier("commandMicrophoneBattery")
-        .help("Microphone battery")
+        .help("Microphone battery remaining · \(percent)%")
     }
 }

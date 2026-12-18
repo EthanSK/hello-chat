@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "${0:A:h:h}"
 build_dir="${HELLOCHAT_BUILD_DIR:-$PWD/.build.noindex}"
-app="$build_dir/HelloChat.app"
+app="$build_dir/Hey Computer.app"
 profile="${HELLOCHAT_NOTARY_PROFILE:?Set HELLOCHAT_NOTARY_PROFILE to a notarytool keychain profile}"
 tools="${HELLOCHAT_SPARKLE_TOOLS:?Set HELLOCHAT_SPARKLE_TOOLS to the verified Sparkle bin directory}"
 account="${HELLOCHAT_SPARKLE_ACCOUNT:-com.ethansk.HelloChat}"
@@ -21,7 +21,7 @@ codesign -d --entitlements :- "$app" > "$build_dir/entitlements.plist" 2>/dev/nu
 [[ "$(/usr/libexec/PlistBuddy -c 'Print com.apple.security.device.audio-input' "$build_dir/entitlements.plist")" == true ]]
 cmp Resources/SpeechModels.json "$app/Contents/Resources/SpeechModels.json"
 python3 scripts/fetch-speech-models.py --check-bundle --output "$app/Contents/Resources/LocalSpeech"
-zip_path="$build_dir/HelloChat-macOS-arm64.zip"
+zip_path="$build_dir/Hey-Computer-macOS-arm64.zip"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$zip_path"
 # Use the explicit hosted Keychain; local callers retain their configured profile. — GPT-6.1 Sol
 keychain_args=()
@@ -49,7 +49,7 @@ if [[ -n "${SPARKLE_KEY_FILE:-}" ]]; then sparkle_args=(--ed-key-file "$SPARKLE_
 "$tools/sign_update" "${sparkle_args[@]}" -p "$zip_path" > "$build_dir/update-signature.txt"
 python3 scripts/create-appcast.py --plist "$app/Contents/Info.plist" --archive "$zip_path" \
   --signature-file "$build_dir/update-signature.txt" \
-  --url "https://github.com/EthanSK/hello-chat/releases/download/v$version/HelloChat-macOS-arm64.zip" \
+  --url "https://github.com/EthanSK/hey-computer/releases/download/v$version/Hey-Computer-macOS-arm64.zip" \
   --output "$build_dir/appcast.xml"
-(cd "$build_dir" && shasum -a 256 HelloChat-macOS-arm64.zip appcast.xml > SHA256SUMS)
+(cd "$build_dir" && shasum -a 256 Hey-Computer-macOS-arm64.zip appcast.xml > SHA256SUMS)
 echo "$zip_path"

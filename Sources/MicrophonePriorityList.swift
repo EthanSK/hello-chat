@@ -66,14 +66,14 @@ struct MicrophonePriorityList<LastRow: View>: View {
             HStack(spacing: 4) {
                 Button { move(entry.uid, -1) } label: { Image(systemName: "chevron.up") }
                     .disabled(index == 0)
-                    .help("Move up").accessibilityLabel("Move \(name) up")
+                    .help(index == 0 ? "Already first in the list." : "Try \(name) before the microphone above it.").accessibilityLabel("Move \(name) up")
                     .accessibilityIdentifier("\(identifier)MoveUp\(index + 1)")
                 Button { move(entry.uid, 1) } label: { Image(systemName: "chevron.down") }
                     .disabled(index == count - 1)
-                    .help("Move down").accessibilityLabel("Move \(name) down")
+                    .help(index == count - 1 ? "Already last in the list." : "Try \(name) after the microphone below it.").accessibilityLabel("Move \(name) down")
                     .accessibilityIdentifier("\(identifier)MoveDown\(index + 1)")
                 Button { remove(entry.uid) } label: { Image(systemName: "minus.circle") }
-                    .help("Remove").accessibilityLabel("Remove \(name)")
+                    .help("Remove \(name) from this list.").accessibilityLabel("Remove \(name)")
                     .accessibilityIdentifier("\(identifier)Remove\(index + 1)")
             }
             .buttonStyle(.borderless).controlSize(.small)

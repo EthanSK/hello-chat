@@ -201,8 +201,12 @@ import XCTest
     func testNamesFromHueHandleDuplicatesProtectedRoomsAndSavedPhrases() async throws {
         let a = room("Front room"), b = room("Study"), c = room("Front-Room")
         let list = MicLightAction.commands([a,b,c,room("Hall", protected: true)], reserved: [])
-        XCTAssertEqual(list.filter { if case .room = $0.target { true } else { false } }.map(\.target), [.room(b.id)])
-        XCTAssertFalse(MicLightAction.commands([b], reserved: [PhraseList.key("set mic light study")]).contains { $0.target == .room(b.id) })
+        let rooms = list.filter { if case .room = $0.target { true } else { false } }
+        XCTAssertEqual(Set(rooms.map(\.target)), [.room(b.id)])
+        XCTAssertEqual(Set(rooms.map { $0.words.lowercased() }), ["set mic light study", "set light cue study"])
+        let reserved = MicLightAction.commands([b], reserved: [PhraseList.key("set mic light study")])
+        XCTAssertEqual(reserved.filter { $0.target == .room(b.id) }.map(\.words), ["Set Light Cue Study"])
+        XCTAssertFalse(MicLightAction.commands([b], reserved: Set(rooms.map { PhraseList.key($0.words) })).contains { $0.target == .room(b.id) })
         XCTAssertTrue(list.contains { $0.target == .all })
         XCTAssertTrue(list.contains { $0.target == .off })
         let missing = try fixture()
@@ -423,7 +427,7 @@ import XCTest
         app.error = nil
         app.state["paused"] = true
         await bridge.send("status")
-        XCTAssertEqual(bridge.commandFlashDetail, "Mic Light is paused.")
+        XCTAssertEqual(bridge.commandFlashDetail, "Light Cue is paused.")
         model.commandLightPulse = true
         app.requests.removeAll()
         model.flashCommand(pulse, id: UUID())
@@ -523,6 +527,17 @@ import XCTest
         }
     }
 
+    func testLightCuePreservesMicLightIntents() throws {
+        let forms = MicLightAction.switches
+        XCTAssertEqual(Set(forms.map { PhraseList.key($0.words) }).count, forms.count)
+        for old in forms where old.words.lowercased().contains("mic light") && !old.words.contains("Codex mic light") {
+            let updated = old.words.replacingOccurrences(of: "mic light", with: "Light Cue", options: .caseInsensitive)
+            XCTAssertEqual(forms.first { $0.words == updated }?.target, old.target, updated)
+        }
+        XCTAssertEqual(forms.first { $0.words == "Stop Light Cue" }?.target, .pause)
+        XCTAssertEqual(forms.first { $0.words == "Start Light Cue Codex" }?.target, .source(.replies, true))
+    }
+
     func testCodexLightOnlyChangesTheReplySource() async throws {
         let app = Lights(), light = MicLight()
         for key in ["active", "replies", "mic", "music"] { app.state[key] = true }
@@ -554,7 +569,7 @@ import XCTest
         let app = Lights(), light = MicLight()
         let bridge = LumaBeatBridge(exchange: app.reply)
         light.bind(bridge)
-        XCTAssertEqual(Set(light.actions.map(\.words)).count, 39)
+        XCTAssertEqual(Set(light.actions.map(\.words)).count, 62)
         let paused = ["mic":true, "music":true, "replies":false]
         app.state["paused"] = true
         app.state["resumeSources"] = paused
@@ -718,7 +733,8 @@ import XCTest
     }
 
     func testLumaBeatAbsentAndRefusedCommandsNeverActivateLights() async throws {
-        XCTAssertEqual(LumaBeatBridge.location.path, "/Applications/Mic Light.app")
+        XCTAssertEqual(LumaBeatBridge.location.path, "/Applications/Light Cue.app")
+        XCTAssertEqual(LumaBeatBridge.supportedBundles.map(\.path), ["/Applications/Light Cue.app", "/Applications/Mic Light.app"])
         XCTAssertEqual(LumaBeatBridge.identifier, "com.ethansk.LumaBeat")
         var calls = 0
         let client = LumaBeatBridge { _,_ in calls += 1; throw LumaBeatBridge.Failure.unavailable }

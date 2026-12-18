@@ -473,7 +473,7 @@ extension GateModel {
     }
     private var customScript: Process?
     private var customCommandNames: [UUID: String] = [:]
-    @Published private(set) var detail = "Start listening for Hello Chat."
+    @Published private(set) var detail = "Turn on listening to use voice commands."
     @Published var soundEffects = UserDefaults.standard.object(forKey: "soundEffects") as? Bool ?? true {
         didSet { UserDefaults.standard.set(soundEffects, forKey: "soundEffects"); updateVoiceCallMonitoring() }
     }
@@ -786,23 +786,23 @@ extension GateModel {
             case .admissionExpired: return "it came too late"
             case .invalidRepeatCount: return "the repeat count wasn’t 1 to 100"
             case .rejectionWord: return "an adjacent rejection word is configured for this command"
-            case .voiceUnknown: return "H Chat couldn’t identify the Voice call"
+            case .voiceUnknown: return "Hey Computer couldn’t identify the Voice call"
             case .callChanged: return "the Voice call changed"
             case .tooNew: return "the Voice call started after you spoke"
             case .userInput: return "you typed or clicked"
             case .desktopUnavailable: return "the Mac desktop wasn’t available"
-            case .controlsUnavailable: return "H Chat couldn’t read the Voice controls"
-            case .noTarget: return "H Chat couldn’t identify the active app"
-            case .chatUnresolved: return "H Chat couldn’t identify one matching chat"
+            case .controlsUnavailable: return "Hey Computer couldn’t read the Voice controls"
+            case .noTarget: return "Hey Computer couldn’t identify the active app"
+            case .chatUnresolved: return "Hey Computer couldn’t identify one matching chat"
             case .searchBusy: return "a chat search was already running"
             case .commandBusy: return "another command was still running"
             case .unsupportedZoom: return "this app has no verified exact zoom control"
             case .invalidZoom: return "the resulting zoom was outside 25% to 500%"
-            case .zoomContextUnavailable: return "H Chat couldn’t verify the Chrome tab"
+            case .zoomContextUnavailable: return "Hey Computer couldn’t verify the Chrome tab"
             case .unsupportedVolume: return "this output has no software volume control"
             case .outputChanged: return "the audio output changed"
-            case .previousVoiceMissing: return "H Chat couldn’t find a previous Voice chat"
-            case .targetChanged: return "H Chat couldn’t verify the same Voice chat"
+            case .previousVoiceMissing: return "Hey Computer couldn’t find a previous Voice chat"
+            case .targetChanged: return "Hey Computer couldn’t verify the same Voice chat"
             }
         }
     }
@@ -1057,7 +1057,7 @@ extension GateModel {
     private func commandTitle(_ action: String) -> String {
         if let slot = PhraseSlot(rawValue: action) { return slot.settingsTitle }
         if let audio = VoiceAudioAction(rawValue: action), let slot = audio.slots.first { return slot.settingsTitle }
-        if action == MicLightAction.key { return "Mic Light" }
+        if action == MicLightAction.key { return "Light Cue" }
         if action == "customScript" { return "Custom command" }
         return action == "speakerOutput" ? HomeCommand.speakerOutput.title : "Switch app"
     }
@@ -2547,7 +2547,7 @@ extension GateModel {
         guard !quitting, repetitions.shouldRun(receipt) else { finishCommand(receipt, .superseded); return }
         let requested = revealLiveTranscription()
         finishCommand(receipt, requested ? .submitted : .failedBeforeDispatch,
-                      detail: requested ? "Requested H Chat at Live transcription." : "Open H Chat from the menu bar, then try again.")
+                      detail: requested ? "Requested Hey Computer at Live transcription." : "Open Hey Computer from the menu bar, then try again.")
     }
     private func requestNotificationChat(event: UUID?, input: [UInt32]?, receipt: UUID) {
         Task { @MainActor [weak self] in
@@ -5376,7 +5376,7 @@ extension GateModel {
             do {
                 guard let url = Bundle.main.url(forResource: "SpeechCheck", withExtension: "wav"),
                       let negativeURL = Bundle.main.url(forResource: "SpeechNegative", withExtension: "wav") else {
-                    throw BridgeError.message("The speech sample is missing. Reinstall Hello Chat.")
+                    throw BridgeError.message("The speech sample is missing. Reinstall Hey Computer.")
                 }
                 let normalized = await SpeechCheck().run(url: url, channels: 20, similar: similarPhrases, model: runningSpeechModel, inputNoiseReductionEnabled: noiseReduction)
                 let negative = await SpeechCheck().run(url: negativeURL, channels: 20, similar: similarPhrases, model: runningSpeechModel, inputNoiseReductionEnabled: noiseReduction)
@@ -5540,7 +5540,7 @@ extension GateModel {
         if action == .status {
             let snapshot = await voice.readStatus()
             guard snapshot.accessibilityAllowed else {
-                throw BridgeError.message("Allow Accessibility for Hello Chat in System Settings.")
+                throw BridgeError.message("Allow Accessibility for Hey Computer in System Settings.")
             }
             if let microphone = snapshot.microphone {
                 return microphone == .muted ? "Chat microphone is muted." : "Chat is listening."
@@ -5551,7 +5551,7 @@ extension GateModel {
             return "Chat status is unknown."
         }
         guard !quitting, !busy || action == .end else {
-            throw BridgeError.message("Hello Chat is busy. Try again when the current action finishes.")
+            throw BridgeError.message("Hey Computer is busy. Try again when the current action finishes.")
         }
         let token = generation
         var shortcutOpening: VoiceStartContext?
@@ -5641,7 +5641,7 @@ extension GateModel {
         await operation?.value
         try Task.checkCancellation()
         if shortcutOpening?.remoteCancelled == true {
-            throw HControlFailure.unavailable("This Start was cancelled before H Chat sent a native Voice shortcut.")
+            throw HControlFailure.unavailable("This Start was cancelled before Hey Computer sent a native Voice shortcut.")
         }
         // REGRESSION R7: a permission or guard cancellation inside the audio task was swallowed,
         // so the caller (a scheduled repeat included) reported Sent with no key posted. Before
@@ -5649,7 +5649,7 @@ extension GateModel {
         // success. Found by Gemini 4 Neon; fixed by Claude Opus 5.5. — Claude Opus 5.5
         if let audioDispatch, audioDispatch.cancelled {
             if audioDispatch.guardPassed { throw HControlFailure.unknown("The shortcut may have been sent before it was cancelled.") }
-            throw HControlFailure.unavailable("This shortcut was cancelled before H Chat sent it.")
+            throw HControlFailure.unavailable("This shortcut was cancelled before Hey Computer sent it.")
         }
         guard generation == completionGeneration, !quitting else { throw CancellationError() }
         if let reportedError { throw BridgeError.message(reportedError.localizedDescription) }
@@ -7037,7 +7037,7 @@ extension GateModel {
                     else { return }
                     guard !micLight.busy, micLight.canUse(choice.target) else {
                         finishCommand(step, .failedBeforeDispatch, detail: micLight.busy ?
-                            "Mic Light is still changing." : "No available light in this room.", hasDispatched: false)
+                            "Light Cue is still changing." : "No available light in this room.", hasDispatched: false)
                         return
                     }
                     guard transferSpeech(step) else { return }

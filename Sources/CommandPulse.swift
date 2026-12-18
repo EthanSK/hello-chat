@@ -139,7 +139,7 @@ struct CommandColourBadge: View {
         .accessibilityLabel("Colour for " + title)
         .accessibilityValue(hue.rawValue.capitalized)
         .accessibilityIdentifier("commandColour." + command.id)
-        .help("Choose the colour that pulses when H Chat hears " + title + ".")
+        .help("Choose the colour that pulses when Hey Computer hears " + title + ".")
         .popover(isPresented: $editing) {
             CommandPalette(title: title, hue: hue, usingDefault: choice.isEmpty) { value in
                 choice = value?.rawValue ?? ""
@@ -174,11 +174,12 @@ struct CommandPalette: View {
                     .buttonStyle(.plain).accessibilityLabel(value.rawValue.capitalized)
                     .accessibilityIdentifier("choosePulse." + value.rawValue)
                     .accessibilityAddTraits(value == hue ? .isSelected : [])
-                    .help(value.rawValue.capitalized)
+                    .help("Use \(value.rawValue) for this command’s flash.")
                 }
             }
-            Button("Use default colour") { select(nil) }
+            Button("Use default colour", systemImage: "arrow.counterclockwise") { select(nil) }
                 .disabled(usingDefault)
+                    .help(usingDefault ? "This command already uses its default colour." : "Restore this command’s original flash colour.")
         }.padding().frame(width: 248)
     }
 }

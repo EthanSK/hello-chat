@@ -7,6 +7,78 @@ import XCTest
 @testable import HelloChat
 
 @MainActor final class SpeechModelUIIntegrationTests: XCTestCase {
+    func testLocalSpeechMenuOffersDownloadsAndRestoresTheActualSelection() throws {
+        _ = NSApplication.shared
+        let items = SpeechModel.allCases.map { model in
+            LocalSpeechMenu.Choice(model: model, title: model.title, reason: model == .appleLocal ? "Unavailable on this Mac." : nil)
+        }
+        var requests = [SpeechModel]()
+        let menu = LocalSpeechMenu(shown: .nemotron560, choices: items, disabled: false, disabledReason: nil,
+                                   request: { requests.append($0) })
+        let button = NSPopUpButton(frame: .zero, pullsDown: false)
+        button.autoenablesItems = false
+        button.menu?.autoenablesItems = false
+        (button.cell as? NSPopUpButtonCell)?.usesItemFromMenu = true
+        let owner = menu.makeCoordinator()
+        menu.configureItems(in: button)
+        menu.reflectSelection(in: button)
+        button.menu?.update()
+        XCTAssertEqual(button.numberOfItems, items.count)
+        XCTAssertEqual(button.itemArray.map(\.isEnabled), items.map { $0.reason == nil })
+        for (index, choice) in items.enumerated() {
+            let before = requests.count
+            button.selectItem(at: index)
+            owner.choose(button)
+            XCTAssertEqual(requests.count, before + (choice.reason == nil ? 1 : 0))
+            XCTAssertEqual(button.indexOfSelectedItem, items.firstIndex { $0.model == .nemotron560 })
+            XCTAssertEqual(button.numberOfItems, items.count)
+            XCTAssertEqual(button.title, SpeechModel.nemotron560.compactTitle)
+            XCTAssertFalse(button.title.isEmpty)
+        }
+        XCTAssertEqual(requests, items.filter { $0.reason == nil }.map(\.model))
+        XCTAssertEqual(SettingsDialogBounds(screen: CGSize(width: 1440, height: 900), idealWidth: 560, contentHeight: 340).height, 340)
+        XCTAssertEqual(SettingsDialogBounds(screen: CGSize(width: 1440, height: 900), idealWidth: 560, contentHeight: 2700).height, 800)
+    }
+
+    func testSettingsDialogFitsShortContentAndScrollsLongContent() async throws {
+        _ = NSApplication.shared
+        func scrolls(_ view: NSView) -> [NSScrollView] {
+            [view as? NSScrollView].compactMap { $0 } + view.subviews.flatMap(scrolls)
+        }
+        for rows in [2, 160] {
+            let panel = NSPanel(contentRect: NSRect(x: -20000, y: -20000, width: 480, height: 480),
+                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            defer { panel.close() }
+            let root = NSHostingView(rootView: AppOptionsDialog(title: "Microphone lights", symbol: "mic") {
+                VStack {
+                    ForEach(0..<rows, id: \.self) { index in
+                        Text("Fixture option \(index)").frame(height: 30)
+                    }
+                }
+            })
+            panel.contentView = root
+            for _ in 0..<8 {
+                root.layoutSubtreeIfNeeded()
+                try await Task.sleep(nanoseconds: 12_000_000)
+            }
+            let scroll = try XCTUnwrap(scrolls(root).first)
+            let doc = try XCTUnwrap(scroll.documentView)
+            let extent = doc.bounds.height - scroll.contentView.bounds.height
+            if rows == 2 {
+                XCTAssertLessThanOrEqual(extent, 2)
+                XCTAssertLessThan(scroll.bounds.height, 280)
+            } else {
+                XCTAssertGreaterThan(extent, 200)
+                scroll.contentView.scroll(to: .init(x: 0, y: extent))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                root.layoutSubtreeIfNeeded()
+                XCTAssertEqual(scroll.documentVisibleRect.maxY, doc.bounds.maxY, accuracy: 2)
+            }
+            XCTAssertFalse(panel.isVisible)
+        }
+    }
+
     private func render<V: View>(_ root: V, name: String, width: CGFloat = 560, height: CGFloat) async throws {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: width, height: height),

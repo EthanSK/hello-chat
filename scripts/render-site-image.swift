@@ -32,12 +32,12 @@ enum SiteImages {
             VoiceWave(shape: .echo).frame(width: 454, height: 248).offset(x: -541, y: 136)
             VStack(spacing: 0) {
                 Image(nsImage: icon).resizable().frame(width: 158, height: 158)
-                Text("Hello Chat").font(.system(size: 90, weight: .bold, design: .rounded))
+                Text("Hey Computer").font(.system(size: 78, weight: .bold, design: .rounded))
                     .tracking(-3).padding(.bottom, 28)
-                Text("Say Hello Chat to start Codex Voice,\nand Bye Chat to end it.")
+                Text("Your Mac, hands free.")
                     .font(.system(size: 35, weight: .semibold)).tracking(-0.6)
                     .foregroundStyle(HChatInk.deep).padding(.bottom, 29)
-                Text("Control music, apps and audio,\nand way more with custom commands.")
+                Text("Control apps, calls, music and lights\nwith local voice commands.")
                     .font(.system(size: 29, weight: .medium)).foregroundStyle(HChatInk.slate)
             }
             .foregroundStyle(HChatInk.midnight).multilineTextAlignment(.center)

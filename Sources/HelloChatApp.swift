@@ -1,4 +1,4 @@
-// Previously HeyChatApp.swift / Hey Chat. Product name: Hello Chat; spoken wake phrase: Hello Chat.
+// Previously HeyChatApp.swift / Hey Chat. Product name: Hey Computer; spoken wake phrase: Hello Chat.
 import AppKit
 import ApplicationServices
 import Combine
@@ -570,6 +570,9 @@ import Darwin
     }
     var canIncrease: Bool { scale < 1.8 }
     var canDecrease: Bool { scale > 0.8 }
+    var increaseHelp: String { canIncrease ? "Make the app’s text larger." : "Text is already at its largest size." }
+    var decreaseHelp: String { canDecrease ? "Make the app’s text smaller." : "Text is already at its smallest size." }
+    static let resetHelp = "Reset text size to 100%."
     func increase() { scale = min(1.8, (scale * 10 + 1).rounded() / 10) }
     func decrease() { scale = max(0.8, (scale * 10 - 1).rounded() / 10) }
     func reset() { scale = 1 }
@@ -577,8 +580,8 @@ import Darwin
 
 // One bundle-backed version for the header and Settings; no separate UI value.
 enum AppVersion {
-    static var windowTitle: String { "Hello Chat · \(display)" }
-    static let settingsTitle = "Hello Chat Settings"
+    static var windowTitle: String { "Hey Computer · \(display)" }
+    static let settingsTitle = "Hey Computer Settings"
     static var display: String {
         let info = Bundle.main.infoDictionary ?? [:]
         return "\(info["CFBundleShortVersionString"] as? String ?? "?") (build \(info["CFBundleVersion"] as? String ?? "?"))"
@@ -633,25 +636,32 @@ struct HelloChatApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(after: .appInfo) {
-                Button("Check for Updates…") { updater.checkForUpdates() }.disabled(!updater.canCheck)
+                Button("Check for Updates…", systemImage: "arrow.clockwise") { updater.checkForUpdates() }.disabled(!updater.canCheck)
+                    .help(updater.checkHelp)
             }
             CommandGroup(replacing: .appSettings) {
                 OpenSettingsButton().keyboardShortcut(",", modifiers: .command)
             }
             CommandGroup(replacing: .appTermination) {
-                Button("Quit Hello Chat") { model.quit() }.keyboardShortcut("q")
+                Button("Quit Hey Computer") { model.quit() }.keyboardShortcut("q")
+                    .help(MenuView.quitHelp)
             }
             CommandGroup(after: .toolbar) {
                 Divider()
-                Button("Zoom In") { zoom.increase() }
+                Button("Zoom In", systemImage: "plus.magnifyingglass") { zoom.increase() }
                     .keyboardShortcut("+", modifiers: .command).disabled(!zoom.canIncrease)
-                Button("Zoom Out") { zoom.decrease() }
+                    .help(zoom.increaseHelp)
+                Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoom.decrease() }
                     .keyboardShortcut("-", modifiers: .command).disabled(!zoom.canDecrease)
-                Button("Actual Size") { zoom.reset() }.keyboardShortcut("0", modifiers: .command)
+                    .help(zoom.decreaseHelp)
+                Button("Actual Size", systemImage: "arrow.counterclockwise") { zoom.reset() }.keyboardShortcut("0", modifiers: .command)
+                    .help(InterfaceZoom.resetHelp)
             }
             CommandGroup(replacing: .help) {
-                Link("Hello Chat Help", destination: URL(string: "https://ethansk.github.io/hello-chat/#setup")!)
-                Link("Report an Issue", destination: URL(string: "https://github.com/EthanSK/hello-chat/issues")!)
+                Link("Hey Computer Help", destination: URL(string: "https://ethansk.github.io/hey-computer/#setup")!)
+                    .help("Open the setup guide in your browser.")
+                Link("Report an Issue", destination: URL(string: "https://github.com/EthanSK/hey-computer/issues")!)
+                    .help("Open GitHub to look for a known issue or report a new one.")
             }
         }
         Window(AppVersion.settingsTitle, id: "settings") {
@@ -902,6 +912,14 @@ private struct SettingsArtwork: ViewModifier {
     }
 }
 
+private enum ControlHelp {
+    static let busy = "Wait for the current task to finish."
+    static func listening(isOn: Bool) -> String {
+        isOn ? "Stop listening for commands. This can also end the current Codex Voice call."
+            : "Use the command microphone to listen for enabled phrases on this Mac."
+    }
+}
+
 struct MainView: View {
     @ObservedObject var model: GateModel
     @ObservedObject var zoom: InterfaceZoom
@@ -927,6 +945,7 @@ struct MainView: View {
                                 HStack(spacing: 4) { Text("Legend"); Image(systemName: "chevron.down").font(.caption) }
                             }
                             .buttonStyle(.borderless).accessibilityIdentifier("transcriptLegend")
+                            .help("See what the colours and outlines in the transcript mean.")
                             .popover(isPresented: $showingTranscriptLegend) {
                                 TranscriptLegend(trials: model.sentenceTrials.recent).foregroundStyle(Color.primary)
                             }
@@ -963,9 +982,9 @@ struct MainView: View {
                 if updater.waitingToInstall {
                     Section {
                         Text("Update ready.")
-                        Button("Restart to update") { updater.restartToUpdate() }
+                        Button("Restart to update", systemImage: "arrow.clockwise") { updater.restartToUpdate() }
                             .disabled(model.busy || model.checkingSpeech)
-                            .help("Restart H Chat to install the downloaded update.")
+                            .help(model.busy || model.checkingSpeech ? ControlHelp.busy : "Restart Hey Computer to install the downloaded update.")
                     }
                 }
                 if let notice = model.shortcutNotice {
@@ -986,11 +1005,11 @@ struct MainView: View {
                     Toggle(isOn: Binding(get: { model.listeningToggleOn }, set: { _ in model.toggle() })) {
                         HStack(spacing: 6) {
                             Text("Listening enabled").fontWeight(.medium)
-                            CommandInfoButton(title: "Listening enabled", detail: "When on, H Chat listens for the phrases below with the command microphone. Speech is recognized on this Mac.")
+                            CommandInfoButton(title: "Listening enabled", detail: "When on, Hey Computer listens for the phrases below with the command microphone. Speech is recognized on this Mac.")
                         }
                     }.disabled(model.busy && !preparing && !model.enabled)
                         .accessibilityIdentifier("listeningToggle")
-                        .help("Listen for the phrases below with the command microphone.")
+                        .help(model.busy && !preparing && !model.enabled ? ControlHelp.busy : ControlHelp.listening(isOn: model.listeningToggleOn))
                     // Preserve Ethan's removal of redundant always-visible status/instruction rows.
                     // Explain only preparation, dock waiting or interrupted capture on Home.
                     if preparing || model.status.hasPrefix("Waiting") || model.status == "Needs attention"
@@ -1008,14 +1027,15 @@ struct MainView: View {
                                 .accessibilityIdentifier("microphoneSettingsLink")
                                 .help("Open System Settings to allow microphone access.")
                         } else {
-                            Button("Allow Microphone") { model.requestAudioPermissions() }
-                                .help("Ask macOS for microphone access so H Chat can hear phrases.")
+                            Button("Allow Microphone", systemImage: "mic") { model.requestAudioPermissions() }
+                                .help("Ask macOS for microphone access so Hey Computer can hear phrases.")
                         }
                     }
                     if !model.accessibilityAllowed {
-                        Button("Accessibility settings…") { model.requestAccessibilityPermission() }
+                        Button("Accessibility settings…", systemImage: "accessibility") { model.requestAccessibilityPermission() }
                             .accessibilityIdentifier("accessibilitySettingsLink")
-                        Text("Allow Hello Chat to send shortcuts and read Codex Voice controls.").foregroundStyle(.secondary)
+                            .help("Open System Settings to allow keyboard shortcuts and access to Voice controls.")
+                        Text("Allow Hey Computer to send shortcuts and read Codex Voice controls.").foregroundStyle(.secondary)
                     }
                     // Ethan wants to change the microphone from the home page.
                     // Home owns the only microphone editor; Settings keeps advanced options.
@@ -1039,6 +1059,9 @@ struct MainView: View {
                                       includeOtherPhrases: $model.includeOtherPhrases, hintCount: model.wordHintCount,
                                       switchWaiting: model.speechModelSwitchWaiting,
                                       disabled: model.busy || model.checkingSpeech || model.changingModel,
+                                      disabledReason: model.checkingSpeech ? "Wait for the speech check to finish." :
+                                          model.changingModel ? "Switching models. You can choose again when the new model is ready." :
+                                          "You can choose a model when the current command finishes.",
                                       request: { choice in
                                           if model.requestSpeechModel(choice) == .needsDownload { speechModelDownload = choice }
                                       },
@@ -1053,14 +1076,14 @@ struct MainView: View {
                     HStack {
                         HChatSectionTitle(title: "Settings", symbol: "slider.horizontal.3")
                         Spacer()
-                        Button("More…", action: openAppSettings)
-                            .buttonStyle(.borderless).help("Open Settings")
+                        Button("More…", systemImage: "gearshape", action: openAppSettings)
+                            .buttonStyle(.borderless).help(OpenSettingsButton.helpText)
                             .accessibilityLabel("More settings").accessibilityIdentifier("moreSettings")
                     }
                 }
-                HomeExtensions(model: model)
-                    .id(GateModel.HomeSection.commands.rawValue)
                 MacCommands(model: model)
+                    .id(GateModel.HomeSection.commands.rawValue)
+                HomeExtensions(model: model)
                 CustomCommandsSection(model: model)
             }
             .hchatForm()
@@ -1081,7 +1104,9 @@ struct MainView: View {
                                 titleVisibility: .visible, presenting: speechModelDownload) { choice in
                 Button("Download") { model.downloadSpeechModel(choice, select: true) }
                     .accessibilityIdentifier("speechModelConfirmDownload")
+                    .help("Download this model and use it for speech recognition when it’s ready.")
                 Button("Cancel", role: .cancel) {}
+                    .help("Keep your current speech model without downloading another.")
             } message: { choice in
                 Text(SpeechModelText.downloadMessage(choice, bytes: model.speechModels.status(choice).bytes, running: model.runningSpeechModel))
             }
@@ -1176,7 +1201,7 @@ private struct DelayedProgress: View {
 
 struct PhraseHighlightPreviewApp: App {
     var body: some Scene {
-        Window("Hello Chat · \(AppVersion.display)", id: "phrase-preview") {
+        Window("Hey Computer · \(AppVersion.display)", id: "phrase-preview") {
             Form {
                 Section("Live transcription") {
                     HeardTranscript(text: "Hello chat. Mute chat. Silent chat. Silence chat. Bye chat. By chat. Hello chance.",
@@ -1194,9 +1219,11 @@ struct PhraseHighlightPreviewApp: App {
 }
 
 struct OpenSettingsButton: View {
+    static let helpText = "Open settings for speech recognition, Voice and updates."
     @Environment(\.openWindow) private var openWindow
     var body: some View {
-        Button("Settings…") { openWindow(id: "settings") }
+        Button("Settings…", systemImage: "gearshape") { openWindow(id: "settings") }
+            .help(Self.helpText)
     }
 }
 
@@ -1221,6 +1248,7 @@ private struct MicrophonePriorityPreviewApp: App {
                 Section("Commands", symbol: "waveform") {
                     MicrophoneSettings(inputs: preview.inputs, setupURL: MicrophoneSettings.recommendedSetupURL) { editing = true }
                     Button(preview.unplugged ? "Plug in USB microphone" : "Unplug USB microphone") { preview.toggleUSB() }
+                        .help("Simulate a change to the microphone list in this preview.")
                         .accessibilityIdentifier("microphonePreviewToggleUSB")
                 }
             }
@@ -1375,9 +1403,13 @@ struct SpeakerOutputEditor: View {
                     HChatSectionTitle(title: HomeCommand.speakerOutput.title, symbol: "speaker.wave.2.fill")
                     Spacer()
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                        .help("Discard changes to speaker names, outputs and command settings.")
                     Button("Done") { finish() }
                         .disabled(!rejectionValid || problem != nil && !onlyDisabling)
                         .keyboardShortcut(.defaultAction).accessibilityIdentifier("speakerOutputSave")
+                        .help(!rejectionValid ? "Check the phrases and rejection words before saving."
+                            : onlyDisabling ? "Turn off this command and keep your saved speakers."
+                            : (problem ?? "Save these choices without switching speakers."))
                 }
                 Text("Say a phrase, then a speaker name, such as “Switch audio to Kitchen”.")
                     .foregroundStyle(.secondary)
@@ -1421,7 +1453,8 @@ struct SpeakerOutputEditor: View {
                     if SpeakerOutputSettings.lines(draft.prefixes).isEmpty {
                         Text("Add a phrase to use this command.").foregroundStyle(.secondary)
                     } else if draft.cleaned().prefixes != SpeakerOutputSettings.defaultPrefixes {
-                        Button("Restore default phrases") { draft.prefixes = SpeakerOutputSettings.defaultPrefixes }
+                        Button("Restore default phrases", systemImage: "arrow.counterclockwise") { draft.prefixes = SpeakerOutputSettings.defaultPrefixes }
+                            .help("Replace the phrases you say before a speaker name. Keep your speakers and their names.")
                     }
                 }
                 ForEach($draft.destinations) { $destination in
@@ -1446,8 +1479,8 @@ struct SpeakerOutputEditor: View {
                         HStack {
                             Text(SpeakerOutputSettings.lines(destination.names).first ?? "New speaker")
                             Spacer()
-                            Button("Remove speaker") { draft.destinations.removeAll { $0.id == destination.id } }
-                                .help("Remove this speaker and its names.")
+                            Button("Remove speaker", systemImage: "trash") { draft.destinations.removeAll { $0.id == destination.id } }
+                                .help("Remove this speaker and its names from the command without disconnecting it.")
                         }.textCase(nil)
                     }
                 }
@@ -1455,7 +1488,7 @@ struct SpeakerOutputEditor: View {
                     if draft.destinations.isEmpty {
                         Text("Add a speaker to use this command.").foregroundStyle(.secondary)
                     }
-                    Button("Add speaker") { draft.destinations.append(SpeakerDestination(names: "", output: "")) }
+                    Button("Add speaker", systemImage: "plus") { draft.destinations.append(SpeakerDestination(names: "", output: "")) }
                         .accessibilityIdentifier("speakerOutputAdd")
                         .help("Add another output with its own spoken names.")
                 } footer: {
@@ -1470,8 +1503,7 @@ struct SpeakerOutputEditor: View {
             }
             .hchatForm()
         }
-        .frame(minWidth: 520, idealWidth: 600, minHeight: 440, idealHeight: 580)
-        .hchatSheet()
+        .settingsDialog(width: 600)
         .onAppear { soundDraft = savedSound }
         .onChange(of: draft) { _, settings in
             validation = Self.validate(settings, avoiding: otherPatterns, literalPhrases: literalPhrases)
@@ -1537,7 +1569,7 @@ struct SpeakerDestinationCommandFields: View {
             .accessibilityIdentifier("speakerDestinationCustomCommand")
         if command?.isEnabled == true {
             TextField("Command path", text: Binding(get: { command?.executable ?? "" }, set: { command?.executable = $0 }))
-                .help("Full path to an executable file. H Chat runs it directly without a shell.")
+                .help("Full path to an executable file. Hey Computer runs it directly without a shell.")
                 .accessibilityIdentifier("speakerDestinationCommandPath")
             ForEach(command?.arguments.indices ?? 0..<0, id: \.self) { index in
                 HStack {
@@ -1549,17 +1581,17 @@ struct SpeakerDestinationCommandFields: View {
                         command?.arguments[index] = $0
                     }))
                         .help("One saved argument passed exactly as entered. Spoken words are never added.")
-                    Button("Remove argument") {
+                    Button("Remove argument", systemImage: "minus.circle") {
                         guard command?.arguments.indices.contains(index) == true else { return }
                         command?.arguments.remove(at: index)
                     }
                         .help("Remove this argument from the saved command.")
                 }
             }
-            Button("Add argument") { command?.arguments.append("") }
+            Button("Add argument", systemImage: "plus") { command?.arguments.append("") }
                 .help("Add one argument to the command.")
             TextField("Working folder (optional)", text: Binding(get: { command?.workingDirectory ?? "" }, set: { command?.workingDirectory = $0.isEmpty ? nil : $0 }))
-                .help("Full path to the folder the command runs in. Leave blank to use H Chat's working folder.")
+                .help("Full path to the folder the command runs in. Leave blank to use Hey Computer's working folder.")
             TextField("Expected state (optional)", text: Binding(get: { command?.expectedState ?? "" }, set: { command?.expectedState = $0.isEmpty ? nil : $0 }))
                 .help("Require a successful JSON result with ok true and this exact state. Without it, only a successful exit is confirmed.")
             Toggle("Then select this output", isOn: Binding(get: { command?.thenSelectOutput == true }, set: { command?.thenSelectOutput = $0 }))
@@ -1571,15 +1603,15 @@ struct SpeakerDestinationCommandFields: View {
             Toggle(SpeakerModeProvider.scarlettRelayV1.title, isOn: Binding(
                 get: { command?.modeProvider == .scarlettRelayV1 },
                 set: { command?.provider = $0 ? SpeakerModeProvider.scarlettRelayV1.rawValue : nil }))
-                .help("Only for Scarlett to Headset Relay's relayctl. H Chat also runs it with status and stop. Spoken words are never added.")
+                .help("Only for Scarlett to Headset Relay's relayctl. Hey Computer also runs it with status and stop. Spoken words are never added.")
                 .accessibilityIdentifier("speakerDestinationModeProvider")
             // Describe relay cleanup only while its explicit binding is enabled.
             // Found and fixed by GPT-6.1 Sol.
             if command?.isEnabled == true, command?.modeProvider == .scarlettRelayV1 {
-                Text("Switching to another speaker stops the relay first. H Chat won't switch if the relay doesn't confirm it stopped.")
+                Text("Switching to another speaker stops the relay first. Hey Computer won't switch if the relay doesn't confirm it stopped.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Text("This replaces output selection. H Chat won't switch devices if the command fails.")
+            Text("This replaces output selection. Hey Computer won't switch devices if the command fails.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -1617,15 +1649,16 @@ private struct SpeakerPhraseRows<Accessory: View>: View {
                             lines.remove(at: index)
                             text = lines.joined(separator: "\n")
                         } label: { Image(systemName: "minus.circle") }
-                            .buttonStyle(.plain).help("Remove").accessibilityLabel("Remove " + field.lowercased())
+                            .buttonStyle(.plain).help("Remove this " + field.lowercased() + ".").accessibilityLabel("Remove " + field.lowercased())
                     }
                     accessory(rows[index])
                 }
             }
-            Button(add) {
+            Button(add, systemImage: "plus") {
                 text += "\n"
                 DispatchQueue.main.async { focusedRow = rows.count }
             }
+            .help(field == "Speaker name" ? "Add another spoken name for this speaker." : "Add another phrase to say before a speaker name.")
         }
     }
 }
@@ -1652,8 +1685,8 @@ private extension PhraseSlot {
         case .playVideoPhrase: return "Resumes the browser video through Agent Flow."
         case .rewindVideoPhrase, .rewindFivePhrase, .rewindTenPhrase: return "Jumps back in the browser video through Agent Flow. Say a phrase followed by a number of seconds."
         case .pauseMusicPhrase: return "Presses the Mac’s Play/Pause key. If the current media is already paused, it can resume."
-        case .playMusicPhrase: return "Leaves Spotify or Apple Music playing when H Chat can check it. Otherwise, the Mac’s Play/Pause key can also pause playback."
-        case .switchAppPhrase, .openAppPhrase: return "Say a phrase followed by an app name. H Chat opens it or brings it forward."
+        case .playMusicPhrase: return "Leaves Spotify or Apple Music playing when Hey Computer can check it. Otherwise, the Mac’s Play/Pause key can also pause playback."
+        case .switchAppPhrase, .openAppPhrase: return "Say a phrase followed by an app name. Hey Computer opens it or brings it forward."
         case .switchInputPhrase: return "Switches the Mac microphone. Say a phrase followed by the name of a microphone you’ve added in this command’s settings. On its own, the phrase uses your command microphone or the choice in those settings. Speaker output stays the same."
         // OI-178/OI-186 (Chrome Zoom): drafted by Claude Sonnet per the product-copy guide's tooltip
         // rule, then checked against the zoom owner (GateModel.runZoom, ChromeZoomMath.range): an
@@ -1663,14 +1696,14 @@ private extension PhraseSlot {
         case .zoomOutPhrase: return "Sends Zoom Out to the app you’re using. With a number, it lowers Google Chrome’s zoom by that percent of its current zoom, through Agent Flow Bridge. In other apps, a number sends nothing. A result outside 25% to 500% does nothing. Numbers require the updated bridge."
         case .setZoomPhrase: return "Sets Google Chrome’s zoom to the percent you say, from 25 to 500, through Agent Flow Bridge. In other apps, nothing is sent. \(PhraseSlot.setZoomPhrase.historyHelp) Requires the updated bridge."
         case .showVoicePhrase: return "Opens the current Voice chat in Codex, or your last Voice chat if the call has ended."
-        case .showChatPhrase: return "Say a phrase followed by an approximate chat name. H Chat opens one clear match in Codex. Searches pinned chats by default; change the scope in the gear."
+        case .showChatPhrase: return "Say a phrase followed by an approximate chat name. Hey Computer opens one clear match in Codex. Searches pinned chats by default; change the scope in the gear."
         case .agentFlowPhrase: return "Starts dictation in Agent Flow. If it’s already recording, it keeps recording."
         case .stopAgentFlowPhrase: return "Stops the current Agent Flow recording, even if you started it with the mouse. If it’s idle, nothing starts."
         case .sendAgentFlowPhrase: return "Dictate to the selected Codex chat. Add “new chat” at the end to send it to a new chat instead. Wait for recording to start before you speak."
-        case .showTranscriptionPhrase: return "Brings H Chat to the front and scrolls Home to Live transcription. The transcript and your Voice call stay as they are."
+        case .showTranscriptionPhrase: return "Brings Hey Computer to the front and scrolls Home to Live transcription. The transcript and your Voice call stay as they are."
         case .codexWidthHalfPhrase, .codexWidePhrase: return "Resizes the Codex window on your chosen display, aligned to its right edge. Half uses 50% of usable width; Wide uses your saved size. Height and vertical position stay the same when they fit."
         case .setSpeedPhrase: return "Sets Standard, Fast or Ultrafast in the current Codex Voice chat through Model Bar. Model and reasoning stay the same. Codex may remember this speed for future chats. \(PhraseSlot.setSpeedPhrase.historyHelp)"
-        case .nextTrackPhrase: return "Presses Next Track once. If Spotify is playing, H Chat checks whether a different track starts."
+        case .nextTrackPhrase: return "Presses Next Track once. If Spotify is playing, Hey Computer checks for a track change."
         case .backPhrase: return "Say “Go back” to send the standard Back mouse button, like Agentic Mouse. The active app decides how to handle it."
         case .forwardPhrase: return "Say “Go forward” or “Go forth” to send the standard Forward mouse button, like Agentic Mouse. The active app decides how to handle it."
         case .youtubeVolumePhrase: return "Sets the chosen YouTube player’s volume from 0 to 100 through Agent Flow. \(PhraseSlot.volumeChangeHelp) \(PhraseSlot.youtubeVolumePhrase.historyHelp) Playing, paused and mute states stay the same. Requires the updated bridge and extension."
@@ -1681,12 +1714,14 @@ private extension PhraseSlot {
 }
 
 struct CommandSettingsButton: View {
+    @Environment(\.isEnabled) private var enabled
     let title: String
     let open: () -> Void
     var body: some View {
         Button(action: open) { HChatGear() }
             .buttonStyle(HChatGearStyle())
-            .help("Configure " + title).accessibilityLabel("Configure " + title)
+            .help(enabled ? "Open settings for " + title + "." : "Close the current command settings first.")
+            .accessibilityLabel("Configure " + title)
     }
 }
 
@@ -1724,7 +1759,7 @@ private struct RepeatCountToggle: View {
         case PhraseSlot.setZoomPhrase.rawValue:
             return first + " Always include “times”, since a number alone is the zoom."
         case PhraseSlot.playMusicPhrase.rawValue:
-            return first + " H Chat checks each time. If it can’t read playback, another press can pause the music."
+            return first + " Hey Computer checks each time. If it can’t read playback, another press can pause the music."
         case PhraseSlot.pauseMusicPhrase.rawValue:
             return first + " Without a number, it runs once. Each run is another Play/Pause press, so an even number can leave playback as it was."
         default:
@@ -1764,6 +1799,11 @@ struct CommandSoundPicker: View {
     private var selected: FeedbackSounds.Cue? { FeedbackSounds.selected(value, default: defaultCue) }
     private var generated: Bool { hasGeneratedDefault && FeedbackSounds.customChoice(value) == .generated }
     private var canPreview: Bool { generated ? previewDefault != nil : selected != nil && preview != nil }
+    private var previewHelp: String {
+        if !enabled { return "Turn on Sound effects in Settings first." }
+        if !generated && selected == nil { return "Choose a sound to preview." }
+        return canPreview ? "Play the selected sound without running the command." : "No preview available for this sound."
+    }
     // Non-slot cues use the same command titles as their editors. Keeping them in this shared
     // menu preserves valid legacy selections instead of displaying an empty picker.
     // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol
@@ -1795,7 +1835,7 @@ struct CommandSoundPicker: View {
                 else if let selected { preview?(selected) }
             } label: { Image(systemName: "play.fill") }
                 .disabled(!enabled || !canPreview)
-                .accessibilityLabel("Preview " + title).help("Preview sound")
+                .accessibilityLabel("Preview " + title).help(previewHelp)
         }
     }
 }
@@ -1906,7 +1946,7 @@ struct SpotifyVolumeSettings: View {
             let limit = $model.spotifyVolumeLimit.changes(in: 0...100)
             Toggle("Set volume during Voice", isOn: $model.lowerSpotifyDuringChat)
                 .accessibilityIdentifier("lowerSpotifyDuringChat")
-                .help("Lower Spotify to the maximum below during a Codex Voice call.")
+                .help("Limit Spotify volume during Voice. If it’s already quieter, it stays quieter.")
             HStack {
                 Text("Maximum volume")
                 Spacer()
@@ -1951,128 +1991,130 @@ struct CommandPhrasesView: View {
         }
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                HChatSectionTitle(title: slots.first?.settingsTitle ?? "Phrases", symbol: "waveform")
-                Spacer()
-                // Rows save as you type, so Done only closes. Escape does the same.
-                Button("Done") { commitFocused(); dismiss() }.buttonStyle(HChatButtonStyle(primary: true)).keyboardShortcut(.cancelAction)
-            }
-            if let first = slots.first, let command = HomeCommand.containing(first) {
-                VStack(alignment: .leading, spacing: 9) {
-                    CommandEnabledToggle(command: command, isOn: Binding(
-                        get: { model.commandAvailability.isEnabled(command) },
-                        set: { model.setCommandEnabled($0, command: command) }))
-                    Divider()
-                    CommandTimingPicker(mode: Binding(
-                        get: { model.commandTiming.mode(for: command.id) },
-                        set: { model.setCommandTimingMode($0, key: command.id) }), appEnabled: model.commandTimingEnabled,
-                        isValid: model.commandTiming.loadValid)
-                    Divider()
-                    CommandRejectionWordsEditor(entry: Binding(
-                        get: { model.commandRejectionWords.entry(for: command.id) },
-                        set: { model.setCommandRejectionWords($0, key: command.id) }), isValid: model.commandRejectionWords.loadValid)
+        ScrollViewReader { reader in
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    HChatSectionTitle(title: slots.first?.settingsTitle ?? "Phrases", symbol: "waveform")
+                    Spacer()
+                    // Rows save as you type, so Done only closes. Escape does the same.
+                    Button("Done") { commitFocused(); dismiss() }.buttonStyle(HChatButtonStyle(primary: true)).keyboardShortcut(.cancelAction)
+                        .help("Finish editing and close. Phrase changes are saved as you type.")
                 }
-                .padding(12).hchatWell()
-            }
-            HStack {
-                if let first = slots.first {
-                    // Switch and Open rows form one list. New rows join Open, whose short form
-                    // and fallback suit any verb, such as “Launch app”.
-                    Button("Add phrase") { add(to: first == .switchAppPhrase ? .openAppPhrase : first) }
-                        .accessibilityIdentifier(first.identifier + "Add")
-                }
-                if slots.contains(.switchAppPhrase) {
-                    Button("App spellings…") { showingAppSpellings = true }
-                        .accessibilityIdentifier("appSpellingsButton")
-                        .help("Edit other names H Chat accepts for each app.")
-                }
-                Button("Sound…") { showingSound = true }
-                    .accessibilityIdentifier("configureCommandSound")
-                    .help("Choose the sound H Chat plays for this command.")
-                    .popover(isPresented: $showingSound) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            ForEach(listedSlots) { slot in
-                                CommandSoundPicker(control: slot.cue.rawValue, title: listedSlots.count == 1 ? "Sound" : soundTitle(slot),
-                                                   defaultCue: slot.cue, preview: model.previewSound)
-                            }
-                            if slots.contains(.mutePhrase) || slots.contains(.unmutePhrase) {
-                                CommandSoundPicker(control: FeedbackSounds.Cue.microphoneDetected.rawValue, title: "Microphone command heard",
-                                                   defaultCue: .microphoneDetected, preview: model.previewSound)
-                            }
-                        }.padding().frame(minWidth: 300).hchatSheet()
+                if let first = slots.first, let command = HomeCommand.containing(first) {
+                    VStack(alignment: .leading, spacing: 9) {
+                        CommandEnabledToggle(command: command, isOn: Binding(
+                            get: { model.commandAvailability.isEnabled(command) },
+                            set: { model.setCommandEnabled($0, command: command) }))
+                        Divider()
+                        CommandTimingPicker(mode: Binding(
+                            get: { model.commandTiming.mode(for: command.id) },
+                            set: { model.setCommandTimingMode($0, key: command.id) }), appEnabled: model.commandTimingEnabled,
+                            isValid: model.commandTiming.loadValid)
+                        Divider()
+                        CommandRejectionWordsEditor(entry: Binding(
+                            get: { model.commandRejectionWords.entry(for: command.id) },
+                            set: { model.setCommandRejectionWords($0, key: command.id) }), isValid: model.commandRejectionWords.loadValid)
                     }
-            }
-            if let first = slots.first, first != .sendAgentFlowPhrase {
-                RepeatCountToggle(command: first.rawValue, example: repeatExample(first))
-            }
-            if let first = slots.first, let command = HomeCommand.containing(first), CommandPlurals.applies(to: command) {
-                CommandPluralsToggle(command: command, choice: Binding(
-                    get: { model.commandPlurals.choice(for: command) },
-                    set: { model.setCommandPlurals($0, command: command) }), appEnabled: model.commandPluralsEnabled, example: pluralExample(command), hasAlternateSpellings: model.similarPhrases)
-            }
-            if slots.contains(.spotifyVolumePhrase) {
-                GroupBox("Spotify volume during Voice") { SpotifyVolumeSettings(model: model).padding(4) }
-            }
-            if !model.similarPhrases { AlternateSpellingsOffNote() }
-            if slots.contains(.rewindVideoPhrase) {
-                RewindAmountField(seconds: $model.rewindVideoSeconds, phrase: repeatExample(.rewindVideoPhrase))
-            }
-            if slots.contains(.playVideoPhrase) {
-                Toggle("Use previous Spotify state", isOn: $model.restoreVideoMusicState)
-                    .accessibilityIdentifier(VideoMusicResumeContext.preferenceKey)
-                    .help("Pause Spotify only if it was paused while watching this video.")
-                Text("Pause Spotify only if it was paused while watching this video. Leave music that played alongside it alone. Missing history leaves Spotify unchanged.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if slots.contains(.showChatPhrase) {
-                Toggle("Search pinned chats only", isOn: $model.showChatPinnedOnly)
-                    .accessibilityIdentifier(ShowChatSettings.pinnedOnlyKey)
-                    .help("On: searches pinned chats in the Codex sidebar. Off: includes other local Codex chats.")
-                Text("On: searches the current Codex sidebar’s pinned chats. Off: includes other local Codex chats. Similar names need a clear best match. This opens the chat without starting Voice.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if let slot = slots.first(where: { $0 == .switchAppPhrase || $0 == .spotifyVolumePhrase || $0 == .outputVolumePhrase || $0 == .youtubeVolumePhrase || $0 == .setSpeedPhrase || $0 == .setZoomPhrase }), let example = slot.example {
-                Text(example).font(.caption).foregroundStyle(.secondary)
-            }
-            ScrollViewReader { reader in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        ForEach(listedSlots) { phraseRows(for: $0) }
-                        // Below the phrases they complete, inside the scrolling list, so a long
-                        // microphone list never pushes the phrases off the sheet. — Claude Opus 5.5
-                        if slots.contains(.switchInputPhrase) {
-                            Divider()
-                            SwitchInputSettingsView(model: model, inputs: model.switchInputMicrophones, commandInputs: model.inputs)
+                    .padding(12).hchatWell()
+                }
+                HStack {
+                    if let first = slots.first {
+                        // Switch and Open rows form one list. New rows join Open, whose short form
+                        // and fallback suit any verb, such as “Launch app”.
+                        Button("Add phrase", systemImage: "plus") { add(to: first == .switchAppPhrase ? .openAppPhrase : first) }
+                            .accessibilityIdentifier(first.identifier + "Add")
+                            .help("Add another way to say this command.")
+                    }
+                    if slots.contains(.switchAppPhrase) {
+                        Button("App spellings…", systemImage: "textformat") { showingAppSpellings = true }
+                            .accessibilityIdentifier("appSpellingsButton")
+                            .help("Edit other names Hey Computer accepts for each app.")
+                    }
+                    Button("Sound…", systemImage: "speaker.wave.2") { showingSound = true }
+                        .accessibilityIdentifier("configureCommandSound")
+                        .help("Choose the sound Hey Computer plays for this command.")
+                        .popover(isPresented: $showingSound) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                ForEach(listedSlots) { slot in
+                                    CommandSoundPicker(control: slot.cue.rawValue, title: listedSlots.count == 1 ? "Sound" : soundTitle(slot),
+                                                       defaultCue: slot.cue, preview: model.previewSound)
+                                }
+                                if slots.contains(.mutePhrase) || slots.contains(.unmutePhrase) {
+                                    CommandSoundPicker(control: FeedbackSounds.Cue.microphoneDetected.rawValue, title: "Microphone command heard",
+                                                       defaultCue: .microphoneDetected, preview: model.previewSound)
+                                }
+                            }.padding().frame(minWidth: 300).hchatSheet()
                         }
-                        if !explicitRewinds.isEmpty {
-                            let count = explicitRewinds.reduce(0) { $0 + model.phraseConfiguration.phrases(for: $1).count }
-                            DisclosureGroup("Fixed timings (\(count))", isExpanded: $showingExplicitRewinds) {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    ForEach(explicitRewinds) { slot in
-                                        HStack {
-                                            Text(slot == .rewindFivePhrase ? "5 seconds" : "10 seconds").font(.headline)
-                                            Spacer()
-                                            CommandSoundPicker(control: slot.cue.rawValue, title: "Sound", defaultCue: slot.cue,
-                                                               preview: model.previewSound)
-                                                .fixedSize()
-                                        }
-                                        phraseRows(for: slot)
+                }
+                if let first = slots.first, first != .sendAgentFlowPhrase {
+                    RepeatCountToggle(command: first.rawValue, example: repeatExample(first))
+                }
+                if let first = slots.first, let command = HomeCommand.containing(first), CommandPlurals.applies(to: command) {
+                    CommandPluralsToggle(command: command, choice: Binding(
+                        get: { model.commandPlurals.choice(for: command) },
+                        set: { model.setCommandPlurals($0, command: command) }), appEnabled: model.commandPluralsEnabled, example: pluralExample(command), hasAlternateSpellings: model.similarPhrases)
+                }
+                if slots.contains(.spotifyVolumePhrase) {
+                    GroupBox("Spotify volume during Voice") { SpotifyVolumeSettings(model: model).padding(4) }
+                }
+                if !model.similarPhrases { AlternateSpellingsOffNote() }
+                if slots.contains(.rewindVideoPhrase) {
+                    RewindAmountField(seconds: $model.rewindVideoSeconds, phrase: repeatExample(.rewindVideoPhrase))
+                }
+                if slots.contains(.playVideoPhrase) {
+                    Toggle("Use previous Spotify state", isOn: $model.restoreVideoMusicState)
+                        .accessibilityIdentifier(VideoMusicResumeContext.preferenceKey)
+                        .help("Pause Spotify only if it was paused while watching this video.")
+                    Text("Pause Spotify only if it was paused while watching this video. Leave music that played alongside it alone. Missing history leaves Spotify unchanged.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if slots.contains(.showChatPhrase) {
+                    Toggle("Search pinned chats only", isOn: $model.showChatPinnedOnly)
+                        .accessibilityIdentifier(ShowChatSettings.pinnedOnlyKey)
+                        .help("Limit the search to pinned Codex chats. Turn off to include other chats on this Mac.")
+                    Text("On: searches the current Codex sidebar’s pinned chats. Off: includes other local Codex chats. Similar names need a clear best match. This opens the chat without starting Voice.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if let slot = slots.first(where: { $0 == .switchAppPhrase || $0 == .spotifyVolumePhrase || $0 == .outputVolumePhrase || $0 == .youtubeVolumePhrase || $0 == .setSpeedPhrase || $0 == .setZoomPhrase }), let example = slot.example {
+                    Text(example).font(.caption).foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(listedSlots) { phraseRows(for: $0) }
+                    // Below the phrases they complete, inside the scrolling list, so a long
+                    // microphone list never pushes the phrases off the sheet. — Claude Opus 5.5
+                    if slots.contains(.switchInputPhrase) {
+                        Divider()
+                        SwitchInputSettingsView(model: model, inputs: model.switchInputMicrophones, commandInputs: model.inputs)
+                    }
+                    if !explicitRewinds.isEmpty {
+                        let count = explicitRewinds.reduce(0) { $0 + model.phraseConfiguration.phrases(for: $1).count }
+                        DisclosureGroup("Fixed timings (\(count))", isExpanded: $showingExplicitRewinds) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                ForEach(explicitRewinds) { slot in
+                                    HStack {
+                                        Text(slot == .rewindFivePhrase ? "5 seconds" : "10 seconds").font(.headline)
+                                        Spacer()
+                                        CommandSoundPicker(control: slot.cue.rawValue, title: "Sound", defaultCue: slot.cue,
+                                                           preview: model.previewSound)
+                                            .fixedSize()
                                     }
-                                }.padding(.top, 8)
-                            }.accessibilityIdentifier("explicitRewindPhrases")
-                        }
-                    }.padding(2)
-                }.onChange(of: addedRow) { _, id in
-                    if let id {
-                        reader.scrollTo(id, anchor: .center)
-                        focus = .row(id)
+                                    phraseRows(for: slot)
+                                }
+                            }.padding(.top, 8)
+                        }.accessibilityIdentifier("explicitRewindPhrases")
+                            .help("Show or hide phrases that always rewind 5 or 10 seconds.")
                     }
+                }.padding(2)
+            }
+            .padding(20)
+            .settingsDialog(width: 570)
+            .onChange(of: addedRow) { _, id in
+                if let id {
+                    reader.scrollTo(id, anchor: .center)
+                    focus = .row(id)
                 }
             }
         }
-        .padding(20).frame(minWidth: 440, idealWidth: 570, maxWidth: 640, minHeight: 360, idealHeight: 560, maxHeight: 640)
-        .hchatSheet()
         .sheet(isPresented: $showingAppSpellings) { AppSpellingsView(model: model) }
     }
     private func phraseRows(for slot: PhraseSlot) -> some View {
@@ -2175,6 +2217,7 @@ private struct RewindAmountField: View {
 // One editor within App prefixes. The native app catalog supplies choices; GateModel owns the
 // saved configuration shared by Switch and Open. Editing never opens an app. — GPT-6.1 Sol
 private struct AppSpellingsView: View {
+    private static let finishEditingHelp = "Save or cancel your changes first."
     // Reads only the app spellings, so the long app list isn't rebuilt on every transcript update.
     let model: GateModel
     @State private var names: AppNameSpellings
@@ -2212,18 +2255,19 @@ private struct AppSpellingsView: View {
                 Spacer()
                 Button("Done") { dismiss() }.disabled(editing)
                     .accessibilityIdentifier("appSpellingsClose")
+                    .help(editing ? Self.finishEditingHelp : "Close the list of app names and spellings.")
             }
-            Text("Other names H Chat accepts for each app, for every app phrase. App names work unless excluded.")
+            Text("Other names Hey Computer accepts for each app, for every app phrase. App names work unless excluded.")
                 .font(.callout).foregroundStyle(.secondary)
             HStack(alignment: .top, spacing: 16) {
                 VStack(alignment: .leading, spacing: 8) {
                     TextField("Find an app", text: $search).textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier("appSpellingSearch")
-                        .help("Filter apps by name.")
+                        .help(editing ? Self.finishEditingHelp : "Filter the list by app name.")
                     List(filtered, id: \.id, selection: $selectedID) { app in
                         Text(app.displayName).tag(app.id)
                     }.accessibilityIdentifier("appSpellingApps")
-                        .help("Choose the app whose spoken names you want to edit.")
+                        .help(editing ? Self.finishEditingHelp : "Choose an app to edit its spoken names without opening it.")
                 }.frame(width: 180).disabled(editing)
                 if let selected {
                     spellingDetail(selected)
@@ -2251,15 +2295,16 @@ private struct AppSpellingsView: View {
             if editing {
                 Text(editingExclusions ? "One per line. Matches whole spoken names only. Leave empty to exclude nothing." :
                     "One per line. Leave empty to use app names only.").font(.caption).foregroundStyle(.secondary)
-                TextEditor(text: $draft).font(.body.monospaced()).border(.separator)
+                TextEditor(text: $draft).font(.body.monospaced()).frame(height: CGFloat(min(14, max(5, draft.components(separatedBy: .newlines).count))) * 20).border(.separator)
                     .accessibilityLabel(editingExclusions ? "Excluded names" : "App spellings")
                     .accessibilityIdentifier(editingExclusions ? "appNameExclusionEditor" : "appSpellingEditor")
-                    .help(editingExclusions ? "Spoken names H Chat won’t accept for this app, one per line." : "Other names for this app, one per line.")
+                    .help(editingExclusions ? "Spoken names Hey Computer won’t accept for this app, one per line." : "Other names for this app, one per line.")
                     .focused($editorFocused)
                 if let validation { Text(validation).font(.caption).foregroundStyle(.red).accessibilityIdentifier("appSpellingError") }
                 // An edit inside the sheet uses Save; Done closes the sheet.
                 HStack {
                     Button("Cancel") { editing = false }.accessibilityIdentifier("appSpellingCancel")
+                        .help("Discard changes to these names.")
                     Spacer()
                     Button("Save") {
                         guard let values = try? AppNameSpellings.parse(draft), validation == nil else { return }
@@ -2267,7 +2312,7 @@ private struct AppSpellingsView: View {
                         else { model.appNameSpellings.overrides[app.id] = values }
                         editing = false
                     }.disabled(validation != nil).accessibilityIdentifier("appSpellingSave")
-                        .help(editingExclusions ? "Save these excluded names for this app." : "Save these spellings for this app.")
+                        .help(validation ?? (editingExclusions ? "Ignore these names when switching to this app." : "Accept these spellings when switching to this app."))
                 }
             } else {
                 let values = names.spellings(for: app.id)
@@ -2276,14 +2321,16 @@ private struct AppSpellingsView: View {
                 } else {
                     List(values, id: \.self) { Text($0).textSelection(.enabled) }
                         .accessibilityIdentifier("appSpellingList")
+                        .help("Select and copy an alternate name for this app.")
                 }
                 HStack {
-                    Button("Edit spellings…") {
+                    Button("Edit spellings…", systemImage: "pencil") {
                         draft = values.joined(separator: "\n"); editingExclusions = false; editing = true; editorFocused = true
                     }.accessibilityIdentifier("appSpellingEdit")
+                        .help("Change the spoken names that open this app.")
                     Spacer()
                     if names.overrides[app.id] != nil {
-                        Button("Restore built-in spellings") { model.appNameSpellings.overrides[app.id] = nil }
+                        Button("Restore built-in spellings", systemImage: "arrow.counterclockwise") { model.appNameSpellings.overrides[app.id] = nil }
                             .accessibilityIdentifier("appSpellingRestore")
                             .help("Discard edits and use built-in spellings for this app.")
                     }
@@ -2296,12 +2343,12 @@ private struct AppSpellingsView: View {
                 // Keep both actions readable at the app editor's normal width. The horizontal
                 // row clipped Restore's label in the installed UI. Found/fixed by GPT-6.1 Sol.
                 VStack(alignment: .leading, spacing: 8) {
-                    Button("Edit excluded names…") {
+                    Button("Edit excluded names…", systemImage: "pencil") {
                         draft = excluded.joined(separator: "\n"); editingExclusions = true; editing = true; editorFocused = true
                     }.accessibilityIdentifier("appNameExclusionEdit")
-                        .help("Set spoken names H Chat won’t accept for this app.")
+                        .help("Set spoken names Hey Computer won’t accept for this app.")
                     if names.exclusionOverrides[app.id] != nil {
-                        Button("Restore built-in excluded names") { model.appNameSpellings.exclusionOverrides[app.id] = nil }
+                        Button("Restore built-in excluded names", systemImage: "arrow.counterclockwise") { model.appNameSpellings.exclusionOverrides[app.id] = nil }
                             .accessibilityIdentifier("appNameExclusionRestore")
                             .help("Discard edits and use built-in excluded names for this app.")
                     }
@@ -2395,8 +2442,8 @@ struct SpellingCountButton: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Button(title, action: edit)
-                .help("Edit alternate spellings for this phrase")
+            Button(title, systemImage: "pencil", action: edit)
+                .help("Edit other ways speech recognition might write this phrase.")
                 .accessibilityIdentifier(identifier ?? "speakerPrefixSpellings")
             if unused > 0 {
                 Text("\(unused) not used").foregroundStyle(.secondary)
@@ -2455,11 +2502,13 @@ private struct TriggerPhraseEditor: View, Equatable {
                     .modifier(commit)
                     .help("A phrase that runs this command. Capitalization and punctuation don’t matter.")
                 if let id {
-                    Button("Remove") { model.removePhraseRow(slot, id: id) }
+                    Button("Remove", systemImage: "minus.circle") { model.removePhraseRow(slot, id: id) }
                         .accessibilityIdentifier(identifier + "Remove")
+                        .help("Remove this phrase and keep the command’s other phrases.")
                 } else if !slot.isDefault(value) {
-                    Button("Restore default") { text = slot.defaultText }
+                    Button("Restore default", systemImage: "arrow.counterclockwise") { text = slot.defaultText }
                         .accessibilityIdentifier(identifier + "Reset")
+                        .help("Replace this phrase with the original wording.")
                 }
             }
             PhraseIssueText(issue: issue, identifier: identifier + "Issue")
@@ -2503,6 +2552,7 @@ struct PhraseDictionaryEditor: View {
                 }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    .help("Discard changes to these spellings.")
                 Button("Done") { finish() }.accessibilityIdentifier("phraseDictionarySave").help("Save these spellings.")
             }
             Text("One per line. Leave empty to use only the phrase.")
@@ -2511,24 +2561,23 @@ struct PhraseDictionaryEditor: View {
                 Label("Recognize alternate spellings is off in Settings, so these aren't used.", systemImage: "info.circle")
                     .font(.caption)
             }
-            TextEditor(text: $draft).font(.body.monospaced()).border(.separator)
+            TextEditor(text: $draft).font(.body.monospaced()).frame(height: CGFloat(min(14, max(5, draft.components(separatedBy: .newlines).count))) * 20).border(.separator)
                 .accessibilityLabel("Alternate spellings").accessibilityIdentifier("phraseDictionaryEditor")
                 .help("Other ways speech recognition may write this phrase, one per line.")
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red).font(.caption).textSelection(.enabled)
             }
             HStack {
-                Button("Import text file…") { importing = true }.accessibilityIdentifier("phraseDictionaryImport").help("Add spellings from a text file, one per line.")
+                Button("Import text file…", systemImage: "square.and.arrow.down") { importing = true }.accessibilityIdentifier("phraseDictionaryImport").help("Add spellings from a text file, one per line.")
                 if dictionary != nil && !builtIn.isEmpty {
-                    Button("Restore built-in spellings") { dictionary = nil; dismiss() }
+                    Button("Restore built-in spellings", systemImage: "arrow.counterclockwise") { dictionary = nil; dismiss() }
                         .accessibilityIdentifier("phraseDictionaryRestore")
                         .help("Discard edits and use built-in spellings for this phrase.")
                 }
                 Spacer()
             }
         }
-        .padding(20).frame(minWidth: 520, idealWidth: 540, minHeight: 420, idealHeight: 460).interactiveDismissDisabled()
-        .hchatSheet()
+        .padding(20).settingsDialog(width: 540).interactiveDismissDisabled()
         .onAppear { draft = (dictionary ?? builtIn).joined(separator: "\n") }
         .onChange(of: draft) { error = nil }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText]) { result in
@@ -2559,28 +2608,37 @@ struct PhraseDictionaryEditor: View {
     }
 }
 
+private extension AppUpdater {
+    static let unavailableHelp = "Updates aren’t available in this build."
+    var checkHelp: String {
+        guard configured else { return Self.unavailableHelp }
+        return canCheck ? "Look for a newer version of Hey Computer." : "Wait for the updater to finish its current task."
+    }
+}
+
 struct UpdateSettingsSection: View {
     @ObservedObject var updater: AppUpdater
 
     var body: some View {
         Section("Updates", symbol: "arrow.down.circle.fill") {
-            if !updater.configured { Text("Updates aren't available in this build.").foregroundStyle(.secondary) }
-            Button("Check for Updates…") { updater.checkForUpdates() }
+            if !updater.configured { Text(AppUpdater.unavailableHelp).foregroundStyle(.secondary) }
+            Button("Check for Updates…", systemImage: "arrow.clockwise") { updater.checkForUpdates() }
                 .disabled(!updater.canCheck)
+                .help(updater.checkHelp)
             Toggle("Check for updates automatically", isOn: Binding(
                 get: { updater.automaticChecks }, set: { updater.automaticChecks = $0 }))
                 .disabled(!updater.configured)
-                .help("Check for new versions in the background.")
+                .help(updater.configured ? "Check for new versions in the background." : AppUpdater.unavailableHelp)
             Toggle("Download updates automatically", isOn: Binding(
                 get: { updater.automaticDownloads }, set: { updater.automaticDownloads = $0 }))
                 .disabled(!updater.configured || !updater.automaticChecks)
-                .help("Download new versions in the background.")
+                .help(!updater.configured ? AppUpdater.unavailableHelp : updater.automaticChecks ? "Download new versions in the background." : "Turn on automatic update checks first.")
             VStack(alignment: .leading, spacing: 4) {
                 Toggle("Restart automatically to install updates", isOn: $updater.automaticRestarts)
                     .toggleStyle(.checkbox)
                     .accessibilityIdentifier(AppUpdater.automaticRestartsKey)
-                    .help("Restart H Chat to install downloaded updates.")
-                Text("Turn off to install downloaded updates when you quit H Chat.")
+                    .help("Restart Hey Computer to install downloaded updates.")
+                Text("Turn off to install downloaded updates when you quit Hey Computer.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -2636,7 +2694,7 @@ struct SettingsView: View {
                 // date and time". The version row above stays byte-identical. — Claude Opus 5.5
                 LabeledContent("Last updated", value: InstalledBuildRecord.atLaunchText)
                     .accessibilityIdentifier("appLastUpdated")
-                    .help("When this build was installed on this Mac. Unavailable if H Chat could not confirm the minute it was installed.")
+                    .help("When this build was installed on this Mac. Unavailable if Hey Computer could not confirm the minute it was installed.")
             } header: {
                 HStack(spacing: 6) {
                     MenuBarIcon(enabled: true).accessibilityHidden(true)
@@ -2649,12 +2707,13 @@ struct SettingsView: View {
                 if model.skydiveStopConfigured || model.stopSkydiveBeforeVoice {
                     Toggle("Stop Skydive before a new Voice call", isOn: $model.stopSkydiveBeforeVoice)
                         .accessibilityIdentifier("stopSkydiveBeforeVoice")
+                        .help(model.skydiveStopConfigured ? "Stop Skydive before starting a Voice call with the spoken start phrase." : "Add the Stop Skydive custom command to use this setting.")
                     Text(model.skydiveStopConfigured ? "Only when you say the start phrase." : "The Stop Skydive custom command is missing.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Button(settingUltrafast ? "Setting Ultrafast…" : "Set Voice to Ultrafast") { setUltrafast() }
+                Button(settingUltrafast ? "Setting Ultrafast…" : "Set Voice to Ultrafast", systemImage: "bolt") { setUltrafast() }
                     .disabled(model.busy || settingUltrafast).accessibilityIdentifier("setVoiceUltrafast")
-                    .help("Set the current Codex Voice chat to Ultrafast.")
+                    .help(settingUltrafast ? "Changing the speed for this call…" : model.busy ? ControlHelp.busy : "Try Ultrafast in the current Voice chat. New chat settings stay the same.")
                 if let ultrafastResult {
                     Text(ultrafastResult.message).foregroundStyle(ultrafastResult.failed ? Color.red : Color.secondary)
                         .textSelection(.enabled).accessibilityIdentifier("setVoiceUltrafastResult")
@@ -2683,13 +2742,13 @@ struct SettingsView: View {
                     }
                 }
                 .accessibilityIdentifier("commandTimingEnabled")
-                .help(CommandTimingCopy.title)
+                .help(CommandTimingCopy.appHelp)
                 Toggle("Plurals", isOn: $model.commandPluralsEnabled)
                     .accessibilityIdentifier("commandPluralsEnabled")
                     .help(CommandPluralsToggle.help)
                 Toggle("Recognize alternate spellings", isOn: $model.similarPhrases)
                     .accessibilityIdentifier("similarPhrases")
-                    .help("Also match each phrase’s alternate spellings. Off: phrases must match exactly.")
+                    .help("Accept alternate spellings for saved phrases. Turn off to require an exact match.")
                 Text(model.similarPhrases ? "Also matches each phrase’s alternate spellings." : "Phrases must match exactly. Capitalization, spaces and punctuation can differ.")
                     .foregroundStyle(.secondary)
                 if (model.commandAvailability.isEnabled(.wakePhrase) && !model.hasPhrase(.wakePhrase))
@@ -2700,7 +2759,7 @@ struct SettingsView: View {
                     Text(RepeatCountToggle.settingsHelp).foregroundStyle(.secondary)
                     Button { showRepeatHelp = true } label: { Image(systemName: "info.circle") }
                         .buttonStyle(.borderless).accessibilityLabel("About Repeat count")
-                        .help("About Repeat count")
+                        .help("See how to repeat a command by saying a number after it.")
                         .popover(isPresented: $showRepeatHelp) {
                             VStack(alignment: .leading, spacing: 12) {
                                 HChatSectionTitle(title: "Repeat count", symbol: "repeat")
@@ -2708,13 +2767,14 @@ struct SettingsView: View {
                             }.padding().frame(width: 350).hchatSheet()
                         }
                 }.accessibilityIdentifier("repeatCountHelp")
-                Button("Edit phrases on Home") { model.revealHome(.commands) }
+                Button("Edit phrases on Home", systemImage: "pencil") { model.revealHome(.commands) }
                     .accessibilityIdentifier("phraseSettingsHome")
-                Button(model.checkingSpeech ? "Checking speech…" : "Check speech recognition") { model.checkSpeech() }
+                    .help("Go to Commands on Home. Open a command’s settings to change its phrases.")
+                Button(model.checkingSpeech ? "Checking speech…" : "Check speech recognition", systemImage: "waveform") { model.checkSpeech() }
                     .disabled(model.speechCheckUnavailableReason != nil)
                     .accessibilityIdentifier("speechCheck")
-                    .help("Check speech recognition with bundled recordings. Pauses listening during the check.")
-                Text(model.speechCheckUnavailableReason ?? "Checks bundled recordings locally. Pauses H Chat listening during the check.")
+                    .help(model.speechCheckUnavailableReason ?? "Check speech recognition with sample recordings. Listening pauses during the check.")
+                Text(model.speechCheckUnavailableReason ?? "Checks bundled recordings locally. Pauses Hey Computer listening during the check.")
                     .font(.caption).foregroundStyle(.secondary)
                 if !model.speechCheckText.isEmpty {
                     Text(model.speechCheckText).textSelection(.enabled)
@@ -2741,7 +2801,7 @@ struct SettingsView: View {
                     HStack {
                         Slider(value: $model.soundEffectsVolume, in: 0...1)
                             .accessibilityLabel("Sound effects volume").accessibilityIdentifier("soundEffectsVolume")
-                            .help("Volume of H Chat’s sound effects.")
+                            .help(model.soundEffects ? "Adjust command sounds without changing Mac volume." : "Turn on Sound effects first.")
                         Text("\(Int((model.soundEffectsVolume * 100).rounded()))%").monospacedDigit().frame(minWidth: 38)
                     }
                 }.disabled(!model.soundEffects)
@@ -2755,13 +2815,14 @@ struct SettingsView: View {
                     }
                     .accessibilityLabel("Minimum time between recording commands")
                     .accessibilityIdentifier(AgentFlowRecording.intervalKey)
+                    .help("Set the minimum time between Start and Stop in Agent Flow. Only the last request runs after the wait.")
                 }
-                Text("The first command runs straight away. If you say Start or Stop again during the wait, H Chat keeps only the last request.")
+                Text("The first command runs straight away. If you say Start or Stop again during the wait, Hey Computer keeps only the last request.")
                     .foregroundStyle(.secondary)
             }
             Section("Spotify", symbol: "music.note") { SpotifyVolumeSettings(model: model) }
             Section("Transcript Archive", symbol: "archivebox.fill") {
-                Toggle("Save transcripts", isOn: $model.saveTranscripts).accessibilityIdentifier("saveTranscripts").help("Save what H Chat hears as local JSON files. Audio isn’t saved.")
+                Toggle("Save transcripts", isOn: $model.saveTranscripts).accessibilityIdentifier("saveTranscripts").help("Save what Hey Computer hears as local JSON files. Audio isn’t saved.")
                 Text("Saves local recognition as JSON with rough phrase timestamps. May include background speech. Audio isn't saved.").foregroundStyle(.secondary)
                 Text(TranscriptArchive.directory.path).textSelection(.enabled).accessibilityIdentifier("transcriptArchivePath")
                 Text(TranscriptBackupConfiguration.message).foregroundStyle(.secondary)
@@ -2773,18 +2834,18 @@ struct SettingsView: View {
             Section("Appearance", symbol: "paintpalette.fill") {
                 Toggle("Dark theme", isOn: $model.darkTheme)
                     .accessibilityIdentifier("darkTheme")
-                    .help("Use a dark background in H Chat.")
+                    .help("Use a dark background in Hey Computer.")
                 WindowDisplaySettings()
                 Toggle("Bring Home forward when a phrase is heard", isOn: $model.bringHomeForward)
                     .accessibilityIdentifier("bringHomeForward")
-                    .help("Show Home in front when H Chat hears a phrase.")
+                    .help("Show Home in front when Hey Computer hears a phrase.")
                 LabeledContent("Zoom") {
                     HStack {
-                        Button("−") { zoom.decrease() }.disabled(!zoom.canDecrease).accessibilityLabel("Zoom Out").help("Zoom Out")
+                        Button("−") { zoom.decrease() }.disabled(!zoom.canDecrease).accessibilityLabel("Zoom Out").help(zoom.decreaseHelp)
                         Text("\(Int((zoom.scale * 100).rounded()))%").monospacedDigit()
                             .accessibilityIdentifier("zoomValue")
-                        Button("+") { zoom.increase() }.disabled(!zoom.canIncrease).accessibilityLabel("Zoom In").help("Zoom In")
-                        Button("Actual Size") { zoom.reset() }.help("Reset text size to 100%.")
+                        Button("+") { zoom.increase() }.disabled(!zoom.canIncrease).accessibilityLabel("Zoom In").help(zoom.increaseHelp)
+                        Button("Actual Size", systemImage: "arrow.counterclockwise") { zoom.reset() }.help(InterfaceZoom.resetHelp)
                     }
                 }
             }
@@ -2828,7 +2889,9 @@ struct SettingsView: View {
             Button("Remove", role: .destructive) {
                 do { try model.removeSpeechModel(choice) } catch { speechModelRemovalError = error.localizedDescription }
             }.accessibilityIdentifier("speechModelConfirmRemove")
+                .help("Delete this model’s downloaded files from this Mac.")
             Button("Cancel", role: .cancel) {}
+                .help("Keep the downloaded model on this Mac.")
         } message: { choice in
             Text("Deletes its downloaded files\(model.speechModels.status(choice).bytes.map { " (\(SpeechModelText.size($0)))" } ?? ""). You can download it again here later.")
         }
@@ -2893,9 +2956,9 @@ struct SpotifyPermissionButton: View {
     var identifier = "allowSpotifyControl"
     var body: some View {
         if volume.permissionRequired {
-            Button("Allow Spotify control") { volume.requestPermission() }
+            Button("Allow Spotify control", systemImage: "lock.open") { volume.requestPermission() }
                 .accessibilityIdentifier(identifier)
-                .help("Ask macOS to let H Chat change Spotify’s volume.")
+                .help("Ask macOS to let Hey Computer change Spotify’s volume.")
         }
     }
 }
@@ -2905,13 +2968,14 @@ struct DiagnosticsView: View {
     @State private var showingRecent = false
     var body: some View {
         Text("Timing and error logs exclude recognized words. Saved transcripts are in Transcript Archive. Audio isn't saved.").foregroundStyle(.secondary)
-        Button("Show logs in Finder") {
+        Button("Show logs in Finder", systemImage: "folder") {
             NSWorkspace.shared.activateFileViewerSelecting([Diagnostics.shared.directory.appendingPathComponent("events.jsonl")])
         }.accessibilityIdentifier("showDiagnosticLogs")
-            .help("Show H Chat’s timing and error logs in Finder.")
+            .help("Show Hey Computer’s timing and error logs in Finder.")
         DisclosureGroup("Recent events", isExpanded: $showingRecent) {
             DiagnosticEventHistory(events: Diagnostics.recentEvents(in: recent))
         }
+        .help(showingRecent ? "Hide recent events and stop refreshing this list." : "Show recent timing and error logs. Recognized words aren’t included.")
         // Read the log only while it's shown.
         .task(id: showingRecent) {
             while showingRecent, !Task.isCancelled {
@@ -2945,6 +3009,7 @@ struct DiagnosticEventHistory: View {
                                 }.padding(.vertical, 2)
                             }
                         }
+                        .help("Show or hide the technical details recorded for this event.")
                     }
                 }.textSelection(.enabled)
             }
@@ -2983,7 +3048,7 @@ struct MicrophoneSettings: View {
                     if showsInfo || setupURL != nil {
                         VStack(spacing: 2) {
                             if showsInfo {
-                                CommandInfoButton(title: title, detail: "Choose the microphone H Chat uses to hear phrases. Choose the call microphone in Codex Voice.")
+                                CommandInfoButton(title: title, detail: "Choose the microphone Hey Computer uses to hear phrases. Choose the call microphone in Codex Voice.")
                             }
                             if let setupURL { RecommendedSetupStar(url: setupURL) }
                         }
@@ -3016,7 +3081,7 @@ struct MicrophoneSettings: View {
                     }
                     .labelsHidden()
                     .accessibilityIdentifier("microphonePicker")
-                    .help("Microphone H Chat uses to hear phrases. System default follows macOS.")
+                    .help(showsInfo ? "Choose the microphone for spoken commands. System default follows macOS." : "Choose the Mac input to use when you say the command without a name.")
                 }
                 if let percent, device != nil {
                     MicrophoneBatteryLabel(percent: percent)
@@ -3092,26 +3157,26 @@ struct MicrophonePriorityEditor: View {
                     Spacer()
                     Button("Done") { dismiss() }.buttonStyle(HChatButtonStyle(primary: true)).keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("microphonePriorityDone")
+                        .help("Close the list. Changes to microphone priority are saved as you edit.")
                 }
                 Toggle("Priority order", isOn: Binding(get: { inputs.priority.enabled }, set: { inputs.setPriorityEnabled($0) }))
                     .toggleStyle(.checkbox)
                     .accessibilityIdentifier("microphonePriorityEnabled")
                     .help("Use the first connected microphone in this list.")
-                Text("When on, H Chat uses the first connected microphone below.")
+                Text("When on, Hey Computer uses the first connected microphone below.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding([.horizontal, .top], 20).padding(.bottom, 4)
             // The shared rows; Switch input pairings' fallback lists use the same view. — Claude Opus 5.5
             MicrophonePriorityList(entries: entries, devices: inputs.devices, addable: unlisted, activeUID: inputs.activePriorityUID,
-                                   emptyText: "Add microphones in the order H Chat should try them.",
+                                   emptyText: "Add microphones in the order Hey Computer should try them.",
                                    move: { inputs.movePriority(uid: $0, by: $1) }, remove: { inputs.removeFromPriority(uid: $0) },
                                    add: { inputs.addToPriority($0) }) {
                 systemDefaultRow
             }
         }
-        .frame(minWidth: 440, idealWidth: 520, maxWidth: 640, minHeight: 300, idealHeight: 420, maxHeight: 640)
-        .hchatSheet()
+        .settingsDialog(width: 520)
     }
     private var systemDefaultRow: some View {
         let systemName = inputs.devices.first { $0.id == inputs.systemDefault }?.name
@@ -3155,29 +3220,38 @@ struct ResourceStatus: View {
 
 
 struct MenuView: View {
+    static let quitHelp = "Stop listening and quit Hey Computer. An active Voice call stays open."
     @ObservedObject var model: GateModel
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         // Menu identity uses the same runtime bundle version as Home and Settings. — GPT-6.1 Sol
         Button(action: showHome) {
-            Label { Text("H Chat \(AppVersion.display)") } icon: { MenuBarIcon(enabled: true).accessibilityHidden(true) }
+            Label { Text("Hey Computer \(AppVersion.display)") } icon: { MenuBarIcon(enabled: true).accessibilityHidden(true) }
         }
             .accessibilityIdentifier("menuAppIdentity")
+            .help("Show Home without changing listening or Voice.")
         Text("Last updated: \(InstalledBuildRecord.atLaunchText)")
             .accessibilityIdentifier("menuLastUpdated")
         Text(model.status)
-        Button(model.listeningToggleOn ? "Stop listening" : "Start listening") { model.toggle() }
+        Button(model.listeningToggleOn ? "Stop listening" : "Start listening", systemImage: model.listeningToggleOn ? "mic.slash" : "mic") { model.toggle() }
             .disabled(model.busy && !model.enabled)
-        Button(model.chatActionTitle) { model.toggleChat() }
-        .disabled(model.busy && model.status != "Connecting")
-        .help(model.status == "Connecting" ? "Stop starting Codex Voice." : "Same as saying “\(model.chatActionTitle)”.")
-        Button("Refresh chat status") { model.refreshVoice() }.help("Check Codex Voice again.")
+            .help(model.busy && !model.enabled ? ControlHelp.busy : ControlHelp.listening(isOn: model.listeningToggleOn))
+        Button(model.chatActionTitle, systemImage: model.status == "Connecting" ? "xmark" : model.voice.connected ? "phone.down" : "phone") { model.toggleChat() }
+            .disabled(model.busy && model.status != "Connecting")
+            .help(model.status == "Connecting" ? "Cancel the connection to Codex Voice." :
+            model.busy ? ControlHelp.busy :
+            model.voice.connected ? "End the current Codex Voice call." : "Start Codex Voice.")
+        Button("Refresh chat status", systemImage: "arrow.clockwise") { model.refreshVoice() }
             .disabled(model.busy)
+            .help(model.busy ? ControlHelp.busy : "Check if a Codex Voice call is active.")
         Divider()
         // The history opens in the default text editor, so H Chat doesn't take focus back.
-        Button("Show Command History") { model.openCommandHistory() }.help("Recent commands and what happened to each.")
-        Button("Settings…") { openWindow(id: "settings"); NSApp.activate(ignoringOtherApps: true) }
-        Button("Quit H Chat") { model.quit() }
+        Button("Show Command History", systemImage: "clock.arrow.circlepath") { model.openCommandHistory() }
+            .help("Open recent commands and their results in your text editor.")
+        Button("Settings…", systemImage: "gearshape") { openWindow(id: "settings"); NSApp.activate(ignoringOtherApps: true) }
+            .help(OpenSettingsButton.helpText)
+        Button("Quit Hey Computer") { model.quit() }
+            .help(Self.quitHelp)
     }
     // The top menu row opens Home without changing listener, call or recording state. — GPT-6.1 Sol
     private func showHome() {

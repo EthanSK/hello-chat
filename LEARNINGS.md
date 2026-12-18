@@ -1,4 +1,10 @@
-# Hello Chat engineering notes
+# Hey Computer engineering notes
+
+## 18 December 2026 — Verify a native menu when closed and open
+
+The Local speech model pop-up could show a valid list and still look empty when closed. AppKit drew the selected menu item with `usesItemFromMenu` enabled. A detached cell title disappeared in the rendered window. Check the selected title, arrows and availability of each item at compact widths, including a model awaiting download. A menu item count alone misses that failure.
+
+Check the public tour on a server that supports HTTP byte ranges. A local server returned the full file for range requests, so regular playback worked while jumping to another chapter stalled.
 
 ## 18 December 2026 — Protect a speaking turn from its own playback
 

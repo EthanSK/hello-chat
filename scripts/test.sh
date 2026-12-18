@@ -3,6 +3,9 @@
 set -euo pipefail
 cd "${0:A:h:h}"
 python3 -B .agents/skills/hello-chat/scripts/test-install-staging.py
+# Parse the real controls with the parser from the same installed Swift toolchain.
+host="$(dirname "$(dirname "$(xcrun --find swiftc)")")/lib/swift/host"
+xcrun swift -I "$host" -L "$host" -Xlinker -rpath -Xlinker "$host" Tests/ControlHelpAudit.swift
 speed_sources=(Sources/VolumeAdjustment.swift Sources/AppPaths.swift Sources/CommandPhraseTiming.swift Sources/GateCore.swift Sources/CommandRepetition.swift Sources/DesktopSession.swift Sources/AppActivation.swift Sources/VoiceBridge.swift Sources/SpotifyVolumeSession.swift Sources/VoiceCallMonitor.swift Sources/Diagnostics.swift Sources/VoicePeerPriority.swift Sources/VoicePeerMailbox.swift Sources/VoiceChatReuse.swift Sources/CodexChatSpeed.swift Sources/NewVoiceDefaults.swift Sources/ModelBarVoiceSpeed.swift Sources/CodexConfigClient.swift Sources/CodexVoiceSpeed.swift Sources/CodexVoiceDraft.swift Tests/CodexChatSpeedTests.swift)
 build_dir="${HELLOCHAT_BUILD_DIR:-$PWD/.build.noindex}"
 mkdir -p "$build_dir"

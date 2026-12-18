@@ -2,24 +2,24 @@
 from html import escape
 import hashlib
 
-SITE = "https://ethansk.github.io/hello-chat/"
-INSTALL = ("Set up H Chat", "./#setup")
+SITE = "https://ethansk.github.io/hey-computer/"
+INSTALL = ("Set up Hey Computer", "./#setup")
 FEATURES = {
-    "mic-light": (
-        "Mic Light", "See your voice in the room.",
+    "light-cue": (
+        "Light Cue", "See your voice in the room.",
         "A thought comes to you. You start talking and a lamp brightens with your voice. You can see the mic picking you up without looking away.",
         "One light in each selected room follows the sound level. In a blue room, it might glow amber. In a room with several colours, it chooses a lamp that already stands out.",
-        ["Switch on a compatible colour light. Connect your Philips Hue Bridge to the same network as your Mac. If you use the Mic Light app, connect Hue there.",
-         "For H Chat’s built-in effect instead, install Node.js 22 or later. On Home, open Extensions → Lighting and click the gear beside Mic Light. Enter the bridge’s address, press its link button and click Connect. H Chat saves the key in Keychain.",
-         "In Extensions, choose a room or all eligible rooms. Turn on Mic Light. With H Chat listening, try “Set mic light” followed by a room name. “Stop Mic Light” stops the built-in effect. With the separate app, it pauses all lighting. “Start Mic Light” resumes the same sources. Add microphone, Codex or music to change just one. For example, “Stop Codex light” turns off the Codex lights switch for spoken replies. Your mic and music lights keep their settings."],
-        "The controller on your Mac uses sound levels. The bridge gets light settings. For a separate cue when a command starts, turn on Command flash under Lighting. This needs a compatible Mic Light app. It uses the colour beside the command in H Chat. Check Last command for the result. Mic Light can stay on after a call. Manual changes take priority. Hallways, protected rooms and unsupported bulbs stay out of the effect.",
+        ["Switch on a compatible colour light. Connect your Philips Hue Bridge to the same network as your Mac. If you use the Light Cue app, connect Hue there.",
+         "For Hey Computer’s built-in effect instead, install Node.js 22 or later. On Home, open Apps → Light Cue and click the gear beside Microphone lights. Enter the bridge’s address, press its link button and click Connect. Hey Computer saves the key in Keychain.",
+         "In Apps, choose a room or all eligible rooms. Turn on Microphone lights. With Hey Computer listening, try “Set Light Cue” followed by a room name. “Stop Light Cue” stops the built-in effect. With the separate app, it pauses all lighting. “Start Light Cue” resumes the same sources. Add microphone, Codex or music to change just one. For example, “Stop Codex light” turns off the Codex lights switch for spoken replies. Your mic and music lights keep their settings."],
+        "The controller on your Mac uses sound levels. The bridge gets light settings. For a separate cue when a command starts, turn on Command flash under Light Cue. This needs a compatible Light Cue app. It uses the colour beside the command in Hey Computer. Check Last command for the result. Light Cue can stay on after a call. Manual changes take priority. Hallways, protected rooms and unsupported bulbs stay out of the effect.",
         ("Get Node.js", "https://nodejs.org/en/download"), []),
     "agent-flow": (
         "Agent Flow", "Dictate without reaching for the record button.",
         "Start a thought out loud. Finish it with your voice or the mouse.",
         "Start and Stop control the same Agent Flow recording. Starting twice leaves a recording alone. Stopping when idle won’t start one.",
         ["Install and open Agent Flow on this Mac. Enable dictation in the app.",
-         "In H Chat, open Extensions on Home. Under Agent Flow, choose which commands to use. Start and Stop control dictation. Send Agent Flow records a message for Codex.",
+         "In Hey Computer, open Apps on Home. Under Agent Flow, choose which commands to use. Start and Stop control dictation. Send Agent Flow records a message for Codex.",
          "Say “Start Agent Flow”, dictate your text, then say “Stop Agent Flow”. Just saying the name leaves recording alone."],
         "Stopping by voice needs an Agent Flow version that supports Stop. A sent request alone can’t confirm that dictation finished.",
         ("Get Agent Flow","https://github.com/EthanSK/AgentFlow/releases/latest"),
@@ -27,9 +27,9 @@ FEATURES = {
     "agent-flow-bridge": (
         "Agent Flow Bridge", "Go straight back to the good bit.",
         "Pause a Chrome video, rewind a line or change its volume from across the room.",
-        "Agent Flow Bridge connects H Chat to supported Chrome players. You can also set the current tab’s zoom. The video controls work independently of Agent Flow dictation.",
+        "Agent Flow Bridge connects Hey Computer to supported Chrome players. You can also set the current tab’s zoom. The video controls work independently of Agent Flow dictation.",
         ["Follow the Bridge installer instructions for the Mac app and its Chrome extension.",
-         "Open the extension in the Chrome profile you use for video. Check the Bridge connection, then enable its commands in H Chat’s Home extensions.",
+         "Open the extension in the Chrome profile you use for video. Check the Bridge connection, then enable its commands in Hey Computer’s Home extensions.",
          "Play a supported video. Try “Pause video” or “Rewind video twenty”. To enlarge the page, try “Set zoom 150”."],
         "Player controls vary by site. YouTube volume changes the player’s own level. Chrome may share a zoom setting across pages on the same site.",
         ("Install Agent Flow Bridge","https://github.com/EthanSK/AgentFlow/tree/main/companions/youtube-bridge#install"),
@@ -38,19 +38,19 @@ FEATURES = {
         "Codex Voice", "A conversation, one phrase away.",
         "Open Voice, bring the call forward or control which side you can hear.",
         "Choose the exact phrase that opens your call. During a conversation, control the microphone and spoken replies separately or address both together.",
-        ["Install Codex for Mac and make sure Voice works there. Set up H Chat’s microphone and shortcut permissions.",
-         "Enable Codex Voice in Home’s Extensions. Check the Start and End phrases and the shortcuts shown in H Chat.",
+        ["Install Codex for Mac and make sure Voice works there. Set up Hey Computer’s microphone and shortcut permissions.",
+         "Enable Codex Voice in Home’s Apps. Check the Start and End phrases and the shortcuts shown in Hey Computer.",
          "Say “Hello Chat” to open Voice. Use “Show Voice” to return to your conversation."],
-        "H Chat runs the configured shortcuts. Sent means the shortcut went out. Check the call controls for the resulting mute state.",
+        "Hey Computer runs the configured shortcuts. Sent means the shortcut went out. Check the call controls for the resulting mute state.",
         INSTALL, [("Show Voice","Call in view","Return to the Voice conversation."),("Mute mic","Microphone","Send the microphone shortcut only."),("Mute Chat","Both sides","Send the microphone and sound shortcuts once each.")]),
     "codex-model-bar": (
         "Codex Model Bar", "Set the pace of a conversation.",
         "Ask for a different response speed while you’re in Voice.",
         "The Set speed command uses Codex Model Bar to change the current Voice chat’s speed. It keeps the model and reasoning effort you chose.",
         ["Install and open Codex Model Bar build 62 or later. Follow its permission prompts.",
-         "Enable Codex Model Bar under Extensions on Home. Use the gear beside Set speed to check your phrases.",
+         "Enable Codex Model Bar under Apps on Home. Use the gear beside Set speed to check your phrases.",
          "During a Voice call, say “Set speed Fast”. Choose a speed supported by the current model."],
-        "Available speeds depend on the model. Codex may remember a choice for later chats. Startup preferences for new calls live separately in H Chat Settings.",
+        "Available speeds depend on the model. Codex may remember a choice for later chats. Startup preferences for new calls live separately in Hey Computer Settings.",
         ("Get Codex Model Bar","https://ethansk.github.io/codex-model-bar/"),
         [("Set speed Standard","Standard","Keep your model and reasoning effort."),("Set speed Fast","Fast","Request a faster response on this chat."),("Set speed Ultrafast","Ultrafast","Only available on supported models.")]),
     "spotify": (
@@ -58,7 +58,7 @@ FEATURES = {
         "Soften a track for a conversation without turning down your whole Mac.",
         "Give Spotify an exact level or adjust it a little. Automatic lowering during Voice has its own limit, so an ordinary volume command won’t rewrite it.",
         ["Open the Spotify desktop app on this Mac. Start the music you want to adjust.",
-         "Turn on Spotify under Extensions on Home. Allow H Chat to control Spotify if macOS asks.",
+         "Turn on Spotify under Apps on Home. Allow Hey Computer to control Spotify if macOS asks.",
          "Try “Spotify volume forty”. For automatic lowering, choose your maximum Spotify volume during Voice in Settings."],
         "These commands adjust Spotify itself. Play music and Pause music use the Mac’s media key, which can control another player.",
         INSTALL, [("Spotify volume forty","40%","Only the Spotify player changes."),("Spotify volume plus ten","50%","Add ten percentage points."),("Spotify volume minus ten","40%","Return to the first level.")]),
@@ -66,7 +66,7 @@ FEATURES = {
         "Speaker destinations", "Take your sound with you.",
         "Give an output a short name and switch to it as you leave your desk.",
         "The same spoken name can refer to a playback device or a supported relay. Your command microphone and alert output have their own settings.",
-        ["Connect a playback device. In H Chat, open Speaker destinations under Extensions on Home.",
+        ["Connect a playback device. In Hey Computer, open Speaker destinations under Apps on Home.",
          "Use Switch audio’s settings to choose the output and give it a name you’ll remember, like Kitchen.",
          "Say “Switch audio Kitchen”. Once you’ve moved, say “Switch audio Previous” to go back to the last available route."],
         "The example uses made-up room names. Your speakers must be available. A relay also needs its own working local setup.",
@@ -74,22 +74,22 @@ FEATURES = {
     "notification-replies": (
         "Notification replies", "Answer the chat you heard.",
         "Reply out loud, open the original conversation or quiet a spoken notification.",
-        "When a compatible notification arrives, H Chat keeps the reply tied to the conversation that sent it. A floating panel shows what you’re replying to.",
+        "When a compatible notification arrives, Hey Computer keeps the reply tied to the conversation that sent it. A floating panel shows what you’re replying to.",
         ["Connect a compatible Codex notification speaker and reply client. Ordinary macOS notifications don’t provide a reply session.",
-         "Open Extensions on Home and enable Notification replies. Check listening and the notification settings.",
+         "Open Apps on Home and enable Notification replies. Check listening and the notification settings.",
          "When the panel offers Reply, say “Reply”, dictate, then say “End reply” to submit. Use “Cancel reply” to discard a draft."],
         "During a Voice call, spoken reply capture is unavailable. With supported notifications, Shut up stops that announcement and closes the panel without sending anything.",
-        ("Read the client requirements","https://github.com/EthanSK/hello-chat/blob/main/docs/notification-replies.md"),
+        ("Read the client requirements","https://github.com/EthanSK/hey-computer/blob/main/docs/notification-replies.md"),
         [("Reply","Listening","The draft belongs to the original chat."),("Cancel reply","Discarded","No reply is sent."),("Open chat","Original chat","Open the conversation that notified you.")]),
     "music-lights": (
         "Music lights", "Give music its own lighting.",
         "Let a song fill the room while a few lamps pick up your voice.",
-        "The separate Mic Light app follows music on your Mac. With a compatible version you can choose the player and give speech and music their own lamps. H Chat shows which app is playing and how many lamps each effect uses.",
-        ["You’ll need the separate Mic Light app running on your Mac. It’s an optional companion, distributed separately from H Chat.",
-         "Connect Hue in Mic Light. Choose the music apps there. If H Chat already has a built-in mic effect running, turn it off first.",
-         "In Home → Extensions, turn on Music lights. Turn on Mic Light too for separate lamps that follow your voice. The switches work in either order."],
+        "The separate Light Cue app follows music on your Mac. With a compatible version you can choose the player and give speech and music their own lamps. Hey Computer shows which app is playing and how many lamps each effect uses.",
+        ["You’ll need the separate Light Cue app running on your Mac. It’s an optional companion, distributed separately from Hey Computer.",
+         "Connect Hue in Light Cue. Choose the music apps there. If Hey Computer already has a built-in mic effect running, turn it off first.",
+         "In Home → Apps, turn on Music lights. Turn on Microphone lights too for separate lamps that follow your voice. The switches work in either order."],
         "A switch can be on while there is no music to follow. Reply lighting requires a confirmed call and isolated Codex output. Your music stays in the player.",
-        ("Meet H Chat’s mic effect","./mic-light.html"),
+        ("Meet Hey Computer’s mic effect","./light-cue.html"),
         [("Music lights","Music","A selected player is sending music to the lights."),("Voice replies","Replies","An optional colour for isolated Codex speech."),("No signal","Idle","A silent player gives the effect nothing to follow.")])
 }
 
@@ -129,22 +129,22 @@ def icon(key):
         'speaker-destinations':'M5 20V4q0-2 2-2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2Zm11-5a4 4 0 1 1-8 0 4 4 0 1 1 8 0M12 6v1',
         'notification-replies':'M5 4h14q2 0 2 2v10q0 2-2 2H9l-5 4v-4q-1 0-1-2V6q0-2 2-2ZM7 9h10M7 13h6',
         'music-lights':'M2 13h4l3-9 5 16 3-9 2 2h3',
-        'mic-light':'M10 21h4M8 17C8 13 5 13 5 9a7 7 0 1 1 14 0c0 4-3 4-3 8ZM12 17v-6'
+        'light-cue':'M10 21h4M8 17C8 13 5 13 5 9a7 7 0 1 1 14 0c0 4-3 4-3 8ZM12 17v-6'
     }
     return f'<svg class="ex-symbol" width="28" height="28" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true"><path d="{paths[key]}"/></svg>'
 
 def home(docs):
     links=[]
     for slug,(name,title,desc,*_) in FEATURES.items():
-        if slug=='mic-light':continue
+        if slug=='light-cue':continue
         links.append(f'<a href="./{slug}.html">{icon(slug)}<h3>{name}</h3><p>{escape(desc)}</p><span>Explore {name} →</span></a>')
-    name,title,desc,*_=FEATURES['mic-light']
+    name,title,desc,*_=FEATURES['light-cue']
     return f"""<section id="extensions" class="extensions" aria-labelledby="extensions-title">
-    <div class="ex-top"><div><p class="eyebrow">Extensions</p><h2 id="extensions-title">Beyond the call.</h2></div>
-    <p>From the music on your Mac to the lights in the room. Choose what to turn on under Extensions on Home.</p></div>
+    <div class="ex-top"><div><p class="eyebrow">Apps</p><h2 id="extensions-title">Beyond the call.</h2></div>
+    <p>From the music on your Mac to the lights in the room. Choose what to turn on under Apps on Home.</p></div>
     <div class="light-feature">
-      <div class="feature-copy"><p class="eyebrow">{icon('mic-light')} {name} · Philips Hue</p>
-      <h3>{title}</h3><p>{desc}</p><a class="button" href="./mic-light.html">Meet Mic Light →</a></div>
+      <div class="feature-copy"><p class="eyebrow">{icon('light-cue')} {name} · Philips Hue</p>
+      <h3>{title}</h3><p>{desc}</p><a class="button" href="./light-cue.html">Meet Light Cue →</a></div>
       {room()}
     </div>
     <div class="feature-list">{''.join(links)}</div>
@@ -163,29 +163,29 @@ def preview(slug,examples):
 
 def page(docs,slug,feature,next_slug):
     name,title,desc,about,steps,limit,(link,url),examples=feature
-    interactive=room() if slug=='mic-light' else preview(slug,examples)
-    script="mic-light.js" if slug=='mic-light' else "examples.js"
-    tag="Philips Hue" if slug=="mic-light" else "Optional app" if slug=="music-lights" else "H Chat extension"
+    interactive=room() if slug=='light-cue' else preview(slug,examples)
+    script="mic-light.js" if slug=='light-cue' else "examples.js"
+    tag="Philips Hue" if slug=="light-cue" else "Optional app" if slug=="music-lights" else "Hey Computer"
     return f"""<!doctype html>
 <!-- Generated by scripts/extension_pages.py. -->
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{name} · Hello Chat for Mac</title><meta name="description" content="{escape(desc)}">
+<title>{name} · Hey Computer for Mac</title><meta name="description" content="{escape(desc)}">
 <link rel="canonical" href="{SITE}{slug}.html">
-<meta property="og:type" content="website"><meta property="og:title" content="{name} · Hello Chat">
+<meta property="og:type" content="website"><meta property="og:title" content="{name} · Hey Computer">
 <meta property="og:description" content="{escape(desc)}"><meta property="og:url" content="{SITE}{slug}.html">
 <meta property="og:image" content="{SITE}{asset(docs,'og.png')[2:]}">
 <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Hello Chat for Mac with blue sound waves">
-<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="{name} · Hello Chat">
+<meta property="og:image:alt" content="Hey Computer for Mac with blue sound waves">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="{name} · Hey Computer">
 <meta name="twitter:description" content="{escape(desc)}"><meta name="twitter:image" content="{SITE}{asset(docs,'og.png')[2:]}">
 <link rel="icon" href="{asset(docs,'icon.svg')}">
 <link rel="stylesheet" href="{asset(docs,'styles.css')}">
 <link rel="stylesheet" href="{asset(docs,'extensions.css')}">
 <script type="module" src="{asset(docs,script)}"></script></head>
 <body class="extension-page ex-{slug}"><a class="skip-link" href="#main">Skip to content</a>
-<header class="topbar"><a class="brand" href="./"><img src="{asset(docs,'icon.svg')}" width="30" height="30" alt="">Hello Chat</a>
-<nav aria-label="Navigation"><a href="./#extensions">Extensions</a><a href="#setup">Setup ↓</a></nav></header>
+<header class="topbar"><a class="brand" href="./"><img src="{asset(docs,'icon.svg')}" width="30" height="30" alt="">Hey Computer</a>
+<nav aria-label="Navigation"><a href="./#extensions">Apps</a><a href="#setup">Setup ↓</a></nav></header>
 <main id="main"><section class="feature-hero">
 <div class="feature-copy"><p class="eyebrow">{icon(slug)} {name} · {tag}</p>
 <h1>{escape(title)}</h1><p>{escape(desc)}</p>
@@ -193,7 +193,7 @@ def page(docs,slug,feature,next_slug):
 {interactive}</section>
 <section class="ex-story"><p class="eyebrow">How it works</p><h2>{escape(about)}</h2></section>
 <section id="setup" class="ex-setup"><div><h2>Set up {name}</h2>
-<p>Start with the <a href="./#setup">Mac setup guide</a>. Open Extensions on Home to find each app’s commands and settings. If it’s missing, check for an H Chat update. Some extensions need a newer version than the current download.</p>
+<p>Start with the <a href="./#setup">Mac setup guide</a>. Open Apps on Home to find each app’s commands and settings. If it’s missing, check for an Hey Computer update. Some extensions need a newer version than the current download.</p>
 <a href="{url}" class="button">{link} ↗</a></div>
 <div><ol>{''.join(f'<li>{escape(step)}</li>' for step in steps)}</ol>
 <p class="ex-limit">{escape(limit)}</p></div></section>

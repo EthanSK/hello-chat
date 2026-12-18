@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 struct CustomCommandsSection: View {
     @ObservedObject var model: GateModel
     @State private var edit: Edit?
+    @AppStorage("customCommandsExpanded") private var expanded = true
 
     private struct Edit: Identifiable {
         let id = UUID()
@@ -26,46 +27,59 @@ struct CustomCommandsSection: View {
 
     var body: some View {
         Section {
-            if let commands = model.customCommands {
-                if commands.isEmpty {
-                    Text("Add a phrase that runs a script.").foregroundStyle(.secondary)
-                        .accessibilityIdentifier("customCommandsEmpty")
-                }
-                ForEach(commands.indices, id: \.self) { index in
-                    CustomCommandRow(command: commands[index], number: index + 1) {
-                        edit = Edit(index: index, commands: commands)
+            if expanded {
+                if let commands = model.customCommands {
+                    if commands.isEmpty {
+                        Text("Add a phrase that runs a script.").foregroundStyle(.secondary)
+                            .accessibilityIdentifier("customCommandsEmpty")
                     }
-                }
-                Button {
-                    edit = Edit(index: nil, commands: commands)
-                } label: {
-                    Label("Add", systemImage: "plus")
-                }
-                .accessibilityIdentifier("addCustomCommand")
-                .help("Add a phrase that runs a script.")
-                if !model.customScriptStatus.isEmpty { problem(model.customScriptStatus) }
-            } else {
-                // An unreadable file is never rewritten. Adding stays unavailable until it loads again.
-                problem(model.customScriptStatus)
-                Text("Custom commands are off until CustomPhrases.json is fixed. H Chat doesn’t change the file.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Button("Open CustomPhrases.json") { model.openCustomScriptPhrases() }
-                        .accessibilityIdentifier("openCustomCommandsFile")
-                        .help("Open CustomPhrases.json to fix it.")
-                    Button("Reload") { model.loadCustomScriptPhrases() }
-                        .accessibilityIdentifier("reloadCustomCommands")
-                        .help("Read CustomPhrases.json again.")
+                    ForEach(commands.indices, id: \.self) { index in
+                        CustomCommandRow(command: commands[index], number: index + 1) {
+                            edit = Edit(index: index, commands: commands)
+                        }
+                    }
+                    Button {
+                        edit = Edit(index: nil, commands: commands)
+                    } label: {
+                        Label("Add", systemImage: "plus")
+                    }
+                    .accessibilityIdentifier("addCustomCommand")
+                    .help("Add a phrase that runs a script.")
+                    if !model.customScriptStatus.isEmpty { problem(model.customScriptStatus) }
+                } else {
+                    // An unreadable file is never rewritten. Adding stays unavailable until it loads again.
+                    problem(model.customScriptStatus)
+                    Text("Custom commands are off until CustomPhrases.json is fixed. Hey Computer doesn’t change the file.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Open CustomPhrases.json", systemImage: "doc.text") { model.openCustomScriptPhrases() }
+                            .accessibilityIdentifier("openCustomCommandsFile")
+                            .help("Open CustomPhrases.json to fix it.")
+                        Button("Reload", systemImage: "arrow.clockwise") { model.loadCustomScriptPhrases() }
+                            .accessibilityIdentifier("reloadCustomCommands")
+                            .help("Read CustomPhrases.json again.")
+                    }
                 }
             }
         } header: {
             HStack {
-                HChatSectionTitle(title: "Custom Commands", symbol: "terminal.fill")
+                Button { expanded.toggle() } label: {
+                    HStack {
+                        HChatSectionTitle(title: "Custom commands", symbol: "terminal.fill")
+                        DisclosureArrow(expanded: expanded)
+                    }.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("customCommandsDisclosure")
+                .help("Show or hide your custom commands.")
                 Spacer()
                 if model.customCommands != nil {
                     Menu {
-                        Button("Open CustomPhrases.json") { model.openCustomScriptPhrases() }
-                        Button("Reload CustomPhrases.json") { model.loadCustomScriptPhrases() }
+                        Button("Open CustomPhrases.json", systemImage: "doc.text") { model.openCustomScriptPhrases() }
+                            .help("Open the file that stores your custom commands.")
+                        Button("Reload CustomPhrases.json", systemImage: "arrow.clockwise") { model.loadCustomScriptPhrases() }
+                            .help("Use the latest phrases and scripts saved in the file.")
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
@@ -206,9 +220,13 @@ struct CustomCommandEditor: View {
     private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var issues: [Int: CustomCommandDraft.PhraseIssue] { draft.phraseIssues(otherOwners: otherOwners) }
     private var incomplete: Bool { draft.mainPhrase.isEmpty || Self.trimmed(draft.executable).isEmpty }
-    private var blocked: Bool {
-        incomplete || scriptCheck?.problem != nil || folderProblem != nil
-            || issues.values.contains { $0 != .repeated }
+    private static let incompleteHelp = "Add a phrase and choose a script."
+    private var saveProblem: String? {
+        if incomplete { return Self.incompleteHelp }
+        if let message = scriptCheck?.problem ?? folderProblem { return message }
+        if issues.values.contains(where: { $0 != .repeated }) { return "Fix the marked phrases before saving." }
+        if !rejectionValid { return "Check the phrases and rejection words before saving." }
+        return nil
     }
     // The default sound belongs to the saved name and script definition, not to the phrases. Only
     // a generated selection changes automatically when that identity changes. — GPT-6.1 Sol
@@ -225,16 +243,18 @@ struct CustomCommandEditor: View {
                     Spacer()
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("customCommandCancel")
+                        .help("Close without saving changes to this command.")
+                    let problem = saveProblem
                     Button("Done", action: finish).keyboardShortcut(.defaultAction)
-                        .disabled(blocked || !rejectionValid).accessibilityIdentifier("customCommandSave")
-                        .help("Save this command.")
+                        .disabled(problem != nil).accessibilityIdentifier("customCommandSave")
+                        .help(problem ?? "Save the command without running the script.")
                 }
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("customCommandError")
                 } else if incomplete {
-                    Text("Add a phrase and choose a script.").foregroundStyle(.secondary)
+                    Text(Self.incompleteHelp).foregroundStyle(.secondary)
                         .accessibilityIdentifier("customCommandError")
                 }
                 if soundChanges {
@@ -269,7 +289,7 @@ struct CustomCommandEditor: View {
                             .labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced())
                             .accessibilityIdentifier("customCommandFolder")
                             .help("Folder the script starts in. Optional.")
-                        Button("Choose…") { importTarget = .folder; importing = true }
+                        Button("Choose…", systemImage: "folder") { importTarget = .folder; importing = true }
                             .accessibilityIdentifier("customCommandChooseFolder")
                             .help("Choose the working folder.")
                     }
@@ -290,7 +310,7 @@ struct CustomCommandEditor: View {
                 }
                 if delete != nil {
                     Section {
-                        Button("Remove command…", role: .destructive) { confirmingRemove = true }
+                        Button("Remove command…", systemImage: "trash", role: .destructive) { confirmingRemove = true }
                             .accessibilityIdentifier("customCommandRemove")
                             .help("Remove this command. The script file stays on your Mac.")
                     }
@@ -298,8 +318,7 @@ struct CustomCommandEditor: View {
             }
             .hchatForm()
         }
-        .frame(minWidth: 480, idealWidth: 540, minHeight: 480, idealHeight: 640)
-        .hchatSheet()
+        .settingsDialog(width: 540)
         // Checks read only the chosen path's file type and first line. They never run it.
         .onAppear { checkScript(); checkFolder() }
         .onChange(of: draft.executable) { _, _ in checkScript() }
@@ -320,6 +339,7 @@ struct CustomCommandEditor: View {
         }
         .confirmationDialog("Remove “\(draft.original?.name ?? title)”?", isPresented: $confirmingRemove) {
             Button("Remove", role: .destructive, action: remove)
+                .help("Remove the command and keep the script on your Mac.")
         } message: {
             Text("Its phrases stop running the script. The script file stays on your Mac.")
         }
@@ -347,7 +367,8 @@ struct CustomCommandEditor: View {
                     }
                 }
             }
-            Button("Add phrase") { draft.phrases.append("") }.accessibilityIdentifier("customCommandAddPhrase")
+            Button("Add phrase", systemImage: "plus") { draft.phrases.append("") }.accessibilityIdentifier("customCommandAddPhrase")
+                .help("Add another way to run this script by voice.")
         } header: {
             Text("Phrases")
         } footer: {
@@ -362,8 +383,8 @@ struct CustomCommandEditor: View {
                 TextField("Script", text: $draft.executable, prompt: Text("/full/path/to/script"))
                     .labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced())
                     .accessibilityIdentifier("customCommandScript")
-                    .help("Full path to the script H Chat runs.")
-                Button("Choose…") { importTarget = .script; importing = true }
+                    .help("Full path to the script Hey Computer runs.")
+                Button("Choose…", systemImage: "doc") { importTarget = .script; importing = true }
                     .accessibilityIdentifier("customCommandChooseScript")
                     .help("Choose the script file.")
             }
@@ -381,7 +402,7 @@ struct CustomCommandEditor: View {
         } header: {
             Text("Script")
         } footer: {
-            Text("A script or other program. H Chat runs it directly, not in Terminal, so your shell profile isn’t loaded. It gets H Chat’s PATH: \(searchPath). Use full paths for other tools, or set PATH in the script.")
+            Text("A script or other program. Hey Computer runs it directly, not in Terminal, so your shell profile isn’t loaded. It gets Hey Computer’s PATH: \(searchPath). Use full paths for other tools, or set PATH in the script.")
                 .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
         }
     }
@@ -397,7 +418,7 @@ struct CustomCommandEditor: View {
                     removeButton(\.arguments, index, label: "argument")
                 }
             }
-            Button("Add argument") { draft.arguments.append("") }.accessibilityIdentifier("customCommandAddArgument").help("Add a value given to the script.")
+            Button("Add argument", systemImage: "plus") { draft.arguments.append("") }.accessibilityIdentifier("customCommandAddArgument").help("Add a value given to the script.")
         } header: {
             Text("Arguments")
         } footer: {

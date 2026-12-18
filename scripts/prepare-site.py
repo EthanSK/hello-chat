@@ -105,7 +105,7 @@ def main() -> None:
         stale.append("icon.svg")
     references = {"commands": "| Say | What happens |", "settings": "| Section | Contents |"}
     readme = (root / "README.md").read_text()
-    pattern = re.compile(r'(?P<base>(?:https://ethansk\.github\.io)?(?:/hello-chat/|\./))(?P<asset>[A-Za-z0-9_.-]+)\?v=[A-Za-z0-9]+')
+    pattern = re.compile(r'(?P<base>(?:https://ethansk\.github\.io)?(?:/hey-computer/|\./))(?P<asset>[A-Za-z0-9_.-]+)\?v=[A-Za-z0-9]+')
     # Resolve the wave images before hashing CSS and then resolve page references.
     # This also catches a stale sharing image URL on either social surface.
     from extension_pages import prepare
@@ -133,6 +133,14 @@ def main() -> None:
                 if len(marker.findall(updated)) != 1:
                     raise ValueError(f"Expected one {name} reference block in index.html")
                 updated = marker.sub(lambda match: match[1] + "\n" + content + "\n" + match[2], updated)
+        if source.name == "index.html" and "<!-- TOUR:start -->" in updated:
+            transcript = (root / "scripts/walkthrough/tour.tsv").read_text().splitlines()
+            lines = [f"        <h3>{html.escape(chapter)}</h3><p>{html.escape(words)}</p>"
+                     for chapter, _, words in (row.split("\t") for row in transcript)]
+            updated, count = re.subn(r"(?s)<!-- TOUR:start -->.*?<!-- TOUR:end -->",
+                lambda _: "<!-- TOUR:start -->\n" + "\n".join(lines) + "\n        <!-- TOUR:end -->", updated)
+            if count != 1:
+                raise ValueError("Expected one video transcript")
         def replace(match: re.Match) -> str:
             digest = hashlib.sha256((docs / match["asset"]).read_bytes()).hexdigest()[:12]
             return f'{match["base"]}{match["asset"]}?v={digest}'

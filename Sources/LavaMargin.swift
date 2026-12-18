@@ -19,6 +19,7 @@ struct WaveformButton: NSViewRepresentable {
         button.action = #selector(Target.activate)
         button.setAccessibilityIdentifier("releaseVoiceBubbles")
         button.setAccessibilityLabel("Show blue bubbles")
+        button.toolTip = "Show a burst of blue bubbles over this window."
         return button
     }
     func updateNSView(_ button: Target, context: Context) { button.onPress = action }

@@ -144,13 +144,13 @@ class Releases(unittest.TestCase):
             self.assertEqual(versions.verify_local_release_source(peer, installed), git(peer, 'rev-parse', 'HEAD'))
 
             installed.write_bytes(plistlib.dumps(dict(info, CFBundleVersion='1134')))
-            with self.assertRaisesRegex(RuntimeError, 'installed H Chat build floor'):
+            with self.assertRaisesRegex(RuntimeError, 'installed Hey Computer build floor'):
                 versions.verify_local_release_source(peer, installed)
             installed.write_bytes(plistlib.dumps(info))
             (peer / 'Sources').mkdir()
             dirty = peer / 'Sources/Voice.swift'
             dirty.write_text('// Uncommitted runtime source')
-            with self.assertRaisesRegex(RuntimeError, 'Commit H Chat build inputs'):
+            with self.assertRaisesRegex(RuntimeError, 'Commit Hey Computer build inputs'):
                 versions.verify_local_release_source(peer, installed)
             dirty.unlink()
 
@@ -238,7 +238,7 @@ class Releases(unittest.TestCase):
                     versions.main()
                 result = json.loads(output.read_text()); results.append(result)
                 previous = [{'tag_name': result['tag'], 'assets': [{'name': 'release-manifest.json',
-                    'browser_download_url': 'https://github.com/EthanSK/hello-chat/releases/download/' + result['tag'] + '/release-manifest.json'}]}]
+                    'browser_download_url': 'https://github.com/EthanSK/hey-computer/releases/download/' + result['tag'] + '/release-manifest.json'}]}]
             self.assertEqual([result['version'] for result in results], ['1.0.0', '1.0.1'])
             self.assertGreater(results[0]['build'], 72)
             self.assertGreater(results[1]['build'], results[0]['build'])
@@ -270,7 +270,7 @@ class Releases(unittest.TestCase):
             {"tag_name": "archive-before-rename"}]), "1.0.0")
 
     def test_feed_uses_archive_bytes_and_signed_bundle_identity(self):
-        info = {"CFBundleName": "Hello Chat", "CFBundleDisplayName": "HelloChat",
+        info = {"CFBundleName": "Hey Computer", "CFBundleDisplayName": "HelloChat",
                 "CFBundleShortVersionString": "1.0.1", "CFBundleVersion": "1002",
                 "SUPublicEDKey": base64.b64encode(bytes(32)).decode(), "LSMinimumSystemVersion": "15.0"}
         signature = base64.b64encode(bytes(64)).decode()
@@ -278,9 +278,9 @@ class Releases(unittest.TestCase):
             archive = Path(temp) / "app.zip"
             archive.write_bytes(b"signed archive fixture")
             root = ET.fromstring(feeds.create_feed(info, archive, signature,
-                "https://github.com/EthanSK/hello-chat/releases/download/v1.0.1/HelloChat-macOS-arm64.zip"))
-            self.assertEqual(root.findtext("channel/title"), "Hello Chat updates")
-            self.assertEqual(root.findtext("channel/item/title"), "Hello Chat 1.0.1")
+                "https://github.com/EthanSK/hey-computer/releases/download/v1.0.1/Hey-Computer-macOS-arm64.zip"))
+            self.assertEqual(root.findtext("channel/title"), "Hey Computer updates")
+            self.assertEqual(root.findtext("channel/item/title"), "Hey Computer 1.0.1")
             enclosure = root.find("channel/item/enclosure")
             self.assertEqual(enclosure.attrib["length"], str(archive.stat().st_size))
             self.assertEqual(enclosure.attrib["{" + feeds.SPARKLE + "}version"], "1002")

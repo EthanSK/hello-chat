@@ -28,10 +28,10 @@ enum HomeIntegration: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .agentFlow: "Dictate to an app or send a message to Codex."
-        case .video: "Browser video and Chrome zoom. Zoom in and Zoom out work across apps under Mac commands."
+        case .video: "Browser video and Chrome zoom. Zoom in and Zoom out work across apps under Commands."
         case .codex: "Start, show and control Codex Voice calls."
         case .modelBar: "Change the current Voice chat’s speed."
-        case .spotify: "Spotify volume. For playback, see Music under Mac commands."
+        case .spotify: "Spotify volume. For playback, see Music under Commands."
         case .audio: "Switch audio to a device or a configured relay."
         }
     }
@@ -104,19 +104,19 @@ struct HomeExtensions: View {
         } header: {
             Button { expanded.toggle() } label: {
                 HStack {
-                    HChatSectionTitle(title: "Extensions", symbol: "puzzlepiece.extension")
+                    HChatSectionTitle(title: "Apps", symbol: "square.grid.2x2.fill")
                     DisclosureArrow(expanded: expanded)
                 }.contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("homeExtensions")
-            .help("Show commands and features that use other apps or devices.")
+            .help(expanded ? "Hide app commands without turning them off." : "Show commands and features that use other apps or devices.")
         }
     }
 }
 
-private struct DisclosureArrow: View {
+struct DisclosureArrow: View {
     let expanded: Bool
     var body: some View {
         Image(systemName: expanded ? "chevron.down" : "chevron.right")
@@ -173,6 +173,7 @@ struct ExtensionGroup<Label: View, Controls: View, Content: View>: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("disclosure." + id)
+                .help(expanded ? "Hide this group without turning anything off." : "Show the commands and settings in this group.")
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 controls()
             }
@@ -199,6 +200,7 @@ private struct VideoSpeechSetting: View {
                 .toggleStyle(.checkbox)
                 .disabled(disabled)
                 .accessibilityIdentifier("pauseVideoDuringVoice")
+                .help(disabled ? "Turn on a video command first." : "During a Voice call, pause video when you speak and resume when you stop.")
             Text("During a Codex Voice call, pause the video when you speak and resume when you stop. Hey Computer compares the command microphone with Mac audio locally. Other nearby voices can also trigger it.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if model.nearbyVoiceDetected {
@@ -228,7 +230,7 @@ private struct IntegrationRow: View, Equatable {
         } controls: {
             Toggle(group.title, isOn: Binding(get: { count > 0 }, set: { model.setIntegration(group, enabled: $0) }))
                 .labelsHidden().toggleStyle(.switch)
-                .help("Turn \(group.title) commands on or off.")
+                .help("Turn this group off and back on without losing your command choices.")
                 .accessibilityIdentifier("extension." + group.id)
         } content: {
             if group == .audio {
@@ -255,7 +257,7 @@ private struct IntegrationRow: View, Equatable {
 struct MacCommands: View {
     @ObservedObject var model: GateModel
     var body: some View {
-        Section("Mac commands", symbol: "desktopcomputer") {
+        Section("Commands", symbol: "desktopcomputer") {
             ForEach(MacCommandGroup.allCases) { group in
                 let slots = group.commands.filter { model.isCommandListed($0, on: .home) }.flatMap(\.slots)
                 if !slots.isEmpty || (group == .desktop && model.transcriptionPhraseConflict) {
@@ -281,7 +283,7 @@ private struct LightingCommands: View {
     let actions: [MicLightAction]
     var body: some View {
         ExtensionGroup(id: "lighting") {
-            ExtensionLabel(symbol: "lightbulb.2", title: "Lighting")
+            ExtensionLabel(symbol: "lightbulb.2", title: "Light Cue")
         } controls: {
             EmptyView()
         } content: {
@@ -321,9 +323,9 @@ private struct CommandLightRow: View {
                 Toggle("Command flash", isOn: $model.commandLightPulse)
                     .toggleStyle(.switch).labelsHidden()
                     .accessibilityIdentifier("commandLightPulse")
-                    .help("Flash the command’s colour on your lights when H Chat starts the command.")
+                    .help("Flash the command’s colour on your lights when Hey Computer starts the command.")
             }
-            Text("When H Chat starts a command, Mic Light briefly shows its colour on available lights that are on. Check Last command for the result.")
+            Text("When Hey Computer starts a command, Light Cue briefly shows its colour on available lights that are on. Check Last command for the result.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if model.commandLightPulse, let detail = bridge.commandFlashDetail {
                 Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -334,6 +336,7 @@ private struct CommandLightRow: View {
 }
 
 struct MicLightRow: View {
+    private static let updatingHelp = "Wait for the lights to finish updating."
     @ObservedObject var light: MicLight
     let model: GateModel
     @State var expanded = false
@@ -341,6 +344,11 @@ struct MicLightRow: View {
     @State private var showSetup = false
     @ObservedObject private var bridge: LumaBeatBridge
     private var loadingRoom: Bool { light.busy || (light.shared && (!bridge.canEnable || !bridge.pending.isEmpty || bridge.report?.updating == true)) }
+    private var roomHelp: String {
+        if light.shared && !bridge.canEnable { return bridge.explanation("mic") }
+        if loadingRoom { return Self.updatingHelp }
+        return "Choose one Hue room or use all available rooms."
+    }
     init(light: MicLight, model: GateModel, expanded: Bool = false, bridge: LumaBeatBridge? = nil) {
         self.light = light
         self.model = model
@@ -352,12 +360,13 @@ struct MicLightRow: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 let loading = light.busy || (light.shared && bridge.loading("mic"))
+                let microphoneUnavailable = loading || (light.shared && !bridge.canEnable && bridge.report?.mic != true)
                 let detail = light.shared && (bridge.loading("mic") || bridge.errors["mic"] != nil)
                     ? bridge.explanation("mic") : light.status
-                ExtensionLabel(symbol: "lightbulb", title: "Mic Light",
+                ExtensionLabel(symbol: "lightbulb", title: "Microphone lights",
                                detail: (light.shared ? "Microphone · " : "Philips Hue · ") + detail)
-                if loading { ProgressView().controlSize(.small).accessibilityLabel("Updating Mic Light") }
-                Toggle("Mic Light", isOn: Binding(get: {
+                if loading { ProgressView().controlSize(.small).accessibilityLabel("Updating Light Cue") }
+                Toggle("Microphone lights", isOn: Binding(get: {
                     light.shared ? (bridge.pending["mic"] ?? (bridge.report?.mic == true)) : light.enabled
                 }, set: { on in
                     if light.shared { bridge.change("mic", to: on); return }
@@ -366,68 +375,74 @@ struct MicLightRow: View {
                         if on { await light.turnOn() } else { await light.apply(.off) }
                     }
                 })).toggleStyle(.switch).labelsHidden()
-                    .disabled(loading || (light.shared && !bridge.canEnable && bridge.report?.mic != true))
+                    .disabled(microphoneUnavailable)
                     .accessibilityIdentifier("micLightEnabled")
-                    .help("Use your mic level to change the brightness of Hue lights. Turn off to restore them.")
-                CommandSettingsButton(title: "Mic Light") {
-                    expanded.toggle()
-                    if expanded { Task { await light.refresh() } }
+                    .help(microphoneUnavailable ? (light.busy ? Self.updatingHelp : bridge.explanation("mic"))
+                        : "Change the brightness of Hue lights as you speak. Other light effects stay as they are.")
+                CommandSettingsButton(title: "Microphone lights") {
+                    expanded = true
                 }
             }
-            if expanded {
-                Text("One light in each selected room follows your mic level. Mic Light picks a contrasting colour and stays on after a call. Changing the lights yourself takes priority.")
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(light.shared ? "Choose a room in either app. Mic Light controls the lamps for both speech and music." :
-                     "Only the sound level goes to the local Hue controller. It gets no recordings or words.")
-                    .font(.caption).foregroundStyle(.secondary)
-                if !light.installed {
-                    Text("Install Node.js 22 or later on this Mac, then refresh to connect your Hue Bridge.")
+            .sheet(isPresented: $expanded) {
+                AppOptionsDialog(title: "Light Cue", symbol: "lightbulb.fill") {
+                    Text("One light in each selected room follows your mic level. Light Cue picks a contrasting colour and stays on after a call. Changing the lights yourself takes priority.")
                         .fixedSize(horizontal: false, vertical: true)
-                    Link("Get Node.js", destination: URL(string: "https://nodejs.org/en/download")!)
-                        .help("Open the Node.js download page in your browser.")
-                } else if !light.rooms.isEmpty {
-                    Picker("Room", selection: Binding(get: { light.selected }, set: { value in Task { await light.choose(value) } })) {
-                        Text("All eligible rooms").tag(MicLightAction.Target.all)
-                        ForEach(light.rooms) { room in
-                            Text(room.name + (room.protected ? " · protected" : room.available ? "" : " · unavailable"))
-                                .tag(MicLightAction.Target.room(room.id)).disabled(!room.selectable)
+                    Text(light.shared ? "Choose a room in either app. Light Cue controls the lamps for both speech and music." :
+                         "Only the sound level goes to the local Hue controller. It gets no recordings or words.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if !light.installed {
+                        Text("Install Node.js 22 or later on this Mac, then refresh to connect your Hue Bridge.")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Link("Get Node.js", destination: URL(string: "https://nodejs.org/en/download")!)
+                            .help("Open the Node.js download page in your browser.")
+                    } else if !light.rooms.isEmpty {
+                        Picker("Room", selection: Binding(get: { light.selected }, set: { value in Task { await light.choose(value) } })) {
+                            Text("All eligible rooms").tag(MicLightAction.Target.all)
+                            ForEach(light.rooms) { room in
+                                Text(room.name + (room.protected ? " · protected" : room.available ? "" : " · unavailable"))
+                                    .tag(MicLightAction.Target.room(room.id)).disabled(!room.selectable)
+                                    .help(room.protected ? "This room is protected." : room.available ? "Use this room for lighting." : "No lights available in this room.")
+                            }
+                        }.disabled(loadingRoom).help(roomHelp)
+                            .accessibilityIdentifier("micLightRoom")
+                        if let example = light.rooms.first(where: { $0.selectable && .room($0.id) == light.selected })
+                            ?? light.rooms.first(where: \.selectable) {
+                            Text("While on, say “Set Light Cue \(example.name)”, “Set Light Cue all rooms” or “Stop Light Cue”.")
+                                .font(.caption).fixedSize(horizontal: false, vertical: true)
                         }
-                    }.disabled(loadingRoom).help("Choose a Hue room or use one light in each eligible room.")
-                        .accessibilityIdentifier("micLightRoom")
-                    if let example = light.rooms.first(where: { $0.selectable && .room($0.id) == light.selected })
-                        ?? light.rooms.first(where: \.selectable) {
-                        Text("While on, say “Set mic light \(example.name)”, “Set mic light all rooms” or “Stop mic light”.")
+                    }
+                    if light.shared {
+                        Text("“Stop Light Cue” pauses all lighting. “Start Light Cue” resumes the same sources. Add microphone, music or Codex to change just one. You can also say “Mute Light Cue music” or “Stop Codex light”.")
                             .font(.caption).fixedSize(horizontal: false, vertical: true)
                     }
-                }
-                if light.shared {
-                    Text("“Stop Mic Light” pauses all lighting. “Start Mic Light” resumes the same sources. Add microphone, music or Codex to change just one. You can also say “Mute Mic Light music” or “Stop Codex light”.")
-                        .font(.caption).fixedSize(horizontal: false, vertical: true)
-                }
-                if light.shared || !light.rooms.isEmpty {
-                    CommandTimingPicker(mode: Binding(get: { model.commandTiming.mode(for: MicLightAction.key) },
-                                           set: { model.setCommandTimingMode($0, key: MicLightAction.key) }),
-                                        appEnabled: model.commandTimingEnabled)
-                }
-                if light.canPair {
-                    DisclosureGroup("Connect a Hue Bridge", isExpanded: Binding(
-                        get: { showSetup || light.rooms.isEmpty }, set: { showSetup = $0 }
-                    )) {
-                        VStack(alignment: .leading, spacing: 7) {
-                            Text("Enter the bridge’s local address from the Hue app. Press the button on the bridge, then click Connect.")
-                                .fixedSize(horizontal: false, vertical: true)
-                            TextField("Bridge address", text: $address, prompt: Text("IP address or .local name"))
-                            Button("Connect") { Task { await light.pair(address: address) } }
-                                .help("Pair with this local bridge and save its key in Keychain.")
-                                .disabled(address.isEmpty || light.busy)
+                    if light.shared || !light.rooms.isEmpty {
+                        CommandTimingPicker(mode: Binding(get: { model.commandTiming.mode(for: MicLightAction.key) },
+                                               set: { model.setCommandTimingMode($0, key: MicLightAction.key) }),
+                                            appEnabled: model.commandTimingEnabled)
+                    }
+                    if light.canPair {
+                        DisclosureGroup("Connect a Hue Bridge", isExpanded: Binding(
+                            get: { showSetup || light.rooms.isEmpty }, set: { showSetup = $0 }
+                        )) {
+                            VStack(alignment: .leading, spacing: 7) {
+                                Text("Enter the bridge’s local address from the Hue app. Press the button on the bridge, then click Connect.")
+                                    .fixedSize(horizontal: false, vertical: true)
+                                TextField("Bridge address", text: $address, prompt: Text("IP address or .local name"))
+                                    .help("Enter your Hue Bridge’s local IP address or .local name.")
+                                Button("Connect", systemImage: "link") { Task { await light.pair(address: address) } }
+                                    .help(light.busy ? Self.updatingHelp : address.isEmpty ? "Enter the bridge address first." : "Pair with this bridge and save its key in Keychain.")
+                                    .disabled(address.isEmpty || light.busy)
+                            }
                         }
+                        .help("Set up a local connection to your Hue Bridge.")
+                    }
+                    HStack {
+                        Button("Refresh rooms", systemImage: "arrow.clockwise") { Task { await light.refresh() } }
+                            .help(light.busy ? Self.updatingHelp : "Check for changes to your Hue rooms and lights.")
+                            .disabled(light.busy)
                     }
                 }
-                HStack {
-                    Button("Refresh rooms") { Task { await light.refresh() } }
-                        .help("Check the local Hue controller and refresh the list of rooms.")
-                        .disabled(light.busy)
-                }
+                .task { _ = await light.refresh() }
             }
         }.padding(.vertical, 6)
     }
@@ -447,36 +462,39 @@ struct MusicLightingRow: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 let summary = light.active != nil && bridge.instance != nil
-                    ? "Turn off H Chat’s mic effect first. Then you can use both switches together."
+                    ? "Turn off Hey Computer’s mic effect first. Then you can use both switches together."
                     : bridge.explanation("music")
-                ExtensionLabel(symbol: "music.note.house", title: "Music lights", detail: "Mic Light app · " + summary)
+                ExtensionLabel(symbol: "music.note.house", title: "Music lights", detail: "Light Cue app · " + summary)
                 if bridge.loading("music") { ProgressView().controlSize(.small).accessibilityLabel("Updating music lights") }
+                let musicUnavailable = light.active != nil || bridge.loading("music") || (!bridge.canEnable && bridge.report?.music != true)
                 Toggle("Music lights", isOn: setting("music", value: bridge.report?.music == true))
                     .toggleStyle(.switch).labelsHidden()
-                    .disabled(light.active != nil || bridge.loading("music") || (!bridge.canEnable && bridge.report?.music != true))
-                    .help("Follow music from the apps you select in Mic Light. H Chat doesn’t play or record the music.")
+                    .disabled(musicUnavailable)
+                    .help(musicUnavailable ? summary : "Follow music from the apps you select in Light Cue. Playback stays unchanged.")
                     .accessibilityIdentifier("musicLights")
                 CommandSettingsButton(title: "Music lights") {
-                    open.toggle()
-                    if open { Task { await bridge.send("status") } }
+                    open = true
                 }
             }
-            if open {
-                Text("Choose music apps in Mic Light. Turn on both switches to use separate lights for music and your mic.")
-                Text("Say “Mod Mic Spotify on” or “Mod Mic Spotify off” to control music lights for the selected apps.")
-                    .font(.caption).fixedSize(horizontal: false, vertical: true)
-                if let report = bridge.report {
-                    if report.musicActive, let name = report.musicAppName {
-                        Text("Playing in \(name)").lineLimit(2)
+            .sheet(isPresented: $open) {
+                AppOptionsDialog(title: "Music lights", symbol: "music.note.house.fill") {
+                    Text("Choose music apps in Light Cue. Turn on both switches to use separate lights for music and your mic.")
+                    Text("Say “Mod Mic Spotify on” or “Mod Mic Spotify off” to control music lights for the selected apps.")
+                        .font(.caption).fixedSize(horizontal: false, vertical: true)
+                    if let report = bridge.report {
+                        if report.musicActive, let name = report.musicAppName {
+                            Text("Playing in \(name)").lineLimit(2)
+                        }
+                        if let music = report.musicLamps, let voice = report.voiceLamps {
+                            Text("Lamps for music  \(music)    ·    Lamps for voice  \(voice)")
+                                .font(.callout).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
-                    if let music = report.musicLamps, let voice = report.voiceLamps {
-                        Text("Lamps for music  \(music)    ·    Lamps for voice  \(voice)")
-                            .font(.callout).fixedSize(horizontal: false, vertical: true)
-                    }
+                    Button("Check connection", systemImage: "arrow.clockwise") { Task { await bridge.recheck() } }
+                        .disabled(bridge.busy)
+                        .help(bridge.busy ? "Wait for the current request to finish." : "Check that Light Cue is open and ready to control the lights.")
                 }
-                Button("Check connection") { Task { await bridge.recheck() } }
-                    .disabled(bridge.busy)
-                    .help("Check whether the Mic Light app is open and ready to control the lights.")
+                .task { _ = await bridge.send("status") }
             }
             // Reply lighting follows Codex Voice independently of music.
             if light.shared {
@@ -486,11 +504,12 @@ struct MusicLightingRow: View {
                     if bridge.loading("replies") {
                         ProgressView().controlSize(.small).accessibilityLabel("Updating Codex lights")
                     }
+                    let repliesUnavailable = bridge.loading("replies") || (!bridge.canEnable && bridge.report?.replies != true)
                     Toggle("Codex lights", isOn: setting("replies", value: bridge.report?.replies == true))
                         .toggleStyle(.switch).labelsHidden()
-                        .disabled(bridge.loading("replies") || (!bridge.canEnable && bridge.report?.replies != true))
+                        .disabled(repliesUnavailable)
                         .accessibilityIdentifier("codexLights")
-                        .help("Use a different colour when Codex speaks during a Voice call.")
+                        .help(repliesUnavailable ? bridge.explanation("replies") : "Use a different colour when Codex speaks during a Voice call.")
                 }
             }
         }
@@ -498,7 +517,7 @@ struct MusicLightingRow: View {
         .task {
             guard Bundle.main.bundleIdentifier == "com.ethansk.HeyChat" else { return }
             while !Task.isCancelled {
-                if NSApp.windows.contains(where: { $0.occlusionState.contains(.visible) && $0.title.hasPrefix("Hello Chat") }) {
+                if NSApp.windows.contains(where: { $0.occlusionState.contains(.visible) && $0.title.hasPrefix("Hey Computer") }) {
                     await light.checkCompanion()
                 }
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }

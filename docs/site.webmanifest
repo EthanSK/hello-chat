@@ -1,6 +1,6 @@
 {
-  "name": "Hello Chat",
-  "short_name": "Hello Chat",
+  "name": "Hey Computer",
+  "short_name": "Hey Computer",
   "description": "Say Hello Chat to start Codex Voice, and Bye Chat to end it.",
   "start_url": "./",
   "scope": "./",

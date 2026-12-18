@@ -521,7 +521,7 @@ enum VoicePeerBridge {
         // command is fixed except for a validated session token and expiry.
         let process = Process(), output = Pipe(), done = DispatchSemaphore(value: 0)
         process.executableURL = binary
-        process.arguments = ["run", machine, "/Applications/HelloChat.app/Contents/MacOS/HelloChat \(arguments.joined(separator: " "))"]
+        process.arguments = ["run", machine, "app='/Applications/Hey Computer.app'; [ -d \"$app\" ] || app=/Applications/HelloChat.app; exec \"$app/Contents/MacOS/HelloChat\" \(arguments.joined(separator: " "))"]
         var environment = ProcessInfo.processInfo.environment
         // Launch agents may start with a minimal environment. The paired
         // CLI needs the login user's home and standard macOS commands.

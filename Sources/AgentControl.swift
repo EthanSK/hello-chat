@@ -34,7 +34,7 @@ import Foundation
     func start() {
         guard mailbox == nil else { return }
         let service = HControlMailbox { [weak self] request in
-            guard let self else { throw HControlFailure.unavailable("H Chat is closing.") }
+            guard let self else { throw HControlFailure.unavailable("Hey Computer is closing.") }
             return try await self.handle(request)
         }
         do { try service.start(); mailbox = service }
@@ -52,7 +52,7 @@ import Foundation
             guard field.accepts(value) else { throw HControlFailure.invalid("Invalid value for " + key + ".") }
         }
         try request.checkExpiry()
-        if model.quitting && operation.kind != "read" { throw HControlFailure.unavailable("H Chat is closing.") }
+        if model.quitting && operation.kind != "read" { throw HControlFailure.unavailable("Hey Computer is closing.") }
         // Cancellation checks the active Start's request and generation, and leaves its reservation
         // with the original task until that task completes.
         if operation.kind == "action", request.operation != "voice.cancelStart" {
@@ -117,7 +117,7 @@ import Foundation
         }
         add("micLight.rooms") { [model] _ in
             let light = model.micLight
-            guard !light.busy else { return .init(.conflict, message: "Mic Light is still changing.") }
+            guard !light.busy else { return .init(.conflict, message: "Light Cue is still changing.") }
             guard await light.refresh() else { return .init(.unavailable, light.summary, message: light.status) }
             var result = light.summary
             result["rooms"] = try HControlField.json(light.rooms)
@@ -133,7 +133,7 @@ import Foundation
                 guard let room = UUID(uuidString: id) else { throw HControlFailure.invalid("Use a room ID, all or off.") }
                 target = .room(room)
             }
-            guard !light.busy else { return .init(.conflict, message: "Mic Light is still changing.") }
+            guard !light.busy else { return .init(.conflict, message: "Light Cue is still changing.") }
             if target == .off && !light.shared && !light.enabled { return .init(.confirmed, light.summary) }
             guard light.installed else { return .init(.unavailable, light.summary, message: light.status) }
             let ok = await light.apply(target, before: request.expires)
@@ -154,7 +154,7 @@ import Foundation
                 throw HControlFailure.conflict("This Start request is no longer opening.")
             }
             try self.model.cancelRemoteStart(request: id)
-            return .init(.confirmed, message: "Start cancelled before H Chat sent the native Voice shortcut.")
+            return .init(.confirmed, message: "Start cancelled before Hey Computer sent the native Voice shortcut.")
         }
         for shortcut in HChatShortcutAction.allCases {
             let targeted = [.end, .muteMicrophone, .unmuteMicrophone, .silenceSpeakers, .unsilenceSpeakers, .ultrafast].contains(shortcut)
@@ -194,8 +194,8 @@ import Foundation
             }
         }
         add("voice.refresh", "action") { [model] _ in
-            guard !model.busy else { throw HControlFailure.unavailable("H Chat is busy.") }
-            model.refreshVoice(); return .init(.accepted, message: "H Chat is refreshing its Voice status.")
+            guard !model.busy else { throw HControlFailure.unavailable("Hey Computer is busy.") }
+            model.refreshVoice(); return .init(.accepted, message: "Hey Computer is refreshing its Voice status.")
         }
         // R6: the request's expiry is checked at the true send edge (not only on arrival), separately
         // from what happens after the link was sent. Possibly sent → unknown; accepted + frontmost →
@@ -247,7 +247,7 @@ import Foundation
             }
         }
         add("listening.set", "action", ["enabled": .bool]) { [model] request in
-            guard !model.busy else { throw HControlFailure.unavailable("H Chat is busy.") }
+            guard !model.busy else { throw HControlFailure.unavailable("Hey Computer is busy.") }
             if model.listeningToggleOn != (request.arguments["enabled"] as? Bool) { model.toggle(preservingCall: true) }
             return .init(.accepted, ["listening": model.enabled, "status": model.status])
         }
@@ -426,7 +426,7 @@ import Foundation
                 "microphoneMeterTiming": self.model.meter.timing.fields])
         }
         add("window.open", "action", ["window": .oneOf(["main","settings"])]) { [unowned self] request in
-            guard let open = self.openWindow else { throw HControlFailure.unavailable("H Chat has no window or menu ready to open another window.") }
+            guard let open = self.openWindow else { throw HControlFailure.unavailable("Hey Computer has no window or menu ready to open another window.") }
             open(request.string("window")); return .init(.sent)
         }
         add("window.zoom", "action", ["direction": .oneOf(["increase","decrease","reset"])]) { [zoom] request in
@@ -486,7 +486,7 @@ import Foundation
         var description = operation.schema
         let availability: String, reason: String?
         if operation.kind != "read", model.quitting {
-            (availability, reason) = ("unavailable", "H Chat is closing.")
+            (availability, reason) = ("unavailable", "Hey Computer is closing.")
         } else if name == "window.open", openWindow == nil {
             (availability, reason) = ("unavailable", "A desktop window or menu must first attach its window action.")
         } else if name == "update.check", !updater.canCheck {
@@ -506,7 +506,7 @@ import Foundation
         } else if operation.fields["call"] != nil {
             (availability, reason) = ("conditional", "Requires the exact current call identity and any native permissions.")
         } else if operation.kind == "action" {
-            (availability, reason) = ("conditional", "H Chat checks the native destination and permissions when this action runs.")
+            (availability, reason) = ("conditional", "Hey Computer checks the native destination and permissions when this action runs.")
         } else if operation.kind == "settings" {
             (availability, reason) = ("conditional", "Requires a current revision from settings.read.")
         } else {

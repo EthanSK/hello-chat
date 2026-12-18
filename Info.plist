@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>HelloChat</string>
+	<string>Hey Computer</string>
 	<key>CFBundleExecutable</key>
 	<string>HelloChat</string>
 	<key>CFBundleIconFile</key>
@@ -13,13 +13,13 @@
 	<key>CFBundleIdentifier</key>
 	<string>com.ethansk.HeyChat</string>
 	<key>CFBundleName</key>
-	<string>Hello Chat</string>
+	<string>Hey Computer</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>1.11.100</string>
 	<key>CFBundleVersion</key>
-	<string>1380</string>
+	<string>1381</string>
 	<key>HChatAgentControlProtocol</key>
 	<integer>1</integer>
 	<key>HChatCommandReceiptVersion</key>
@@ -45,7 +45,7 @@
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUFeedURL</key>
-	<string>https://github.com/EthanSK/hello-chat/releases/latest/download/appcast.xml</string>
+	<string>https://github.com/EthanSK/hey-computer/releases/latest/download/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>bgXj7u09TpTtfYMaTDFGaA09p/jACpUSlov2FiPSDgQ=</string>
 	<key>SUSendProfileInfo</key>

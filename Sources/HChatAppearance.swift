@@ -686,11 +686,16 @@ private struct HChatPorcelain: View {
 
 // Keep the original section and row IDs. Text is always composited last.
 // The translucent paper limits the amount of blue under small type.
+extension EnvironmentValues {
+    @Entry var inSettingsDialog = false
+}
+
 private struct HChatFormStyle: FormStyle {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.inSettingsDialog) private var inDialog
     func makeBody(configuration: Configuration) -> some View {
-        ScrollView {
+        let sections = VStack(alignment: .leading, spacing: 0) {
             // Deep links and the transcript need offscreen section positions
             // on first layout, before a user has scrolled to those sections.
             VStack(alignment: .leading, spacing: 17) {
@@ -722,6 +727,10 @@ private struct HChatFormStyle: FormStyle {
                 }
             }
             .padding(.horizontal, 21).padding(.vertical, 16)
+        }
+        Group {
+            if inDialog { sections }
+            else { ScrollView { sections } }
         }
         .labeledContentStyle(HChatValueStyle())
         .toggleStyle(HChatSwitchStyle())

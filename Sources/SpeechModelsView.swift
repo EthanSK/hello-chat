@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 // Ethan's model flow (28 Nov 2026): Home keeps the one speech model selector; its gear
-// opens Settings → Speech Models, the page that downloads and removes models. Only the
+// opens Settings → Local speech models, the page that downloads and removes models. Only the
 // bundled default works offline from first launch. Picking a model that isn't
 // downloaded asks first, shows real progress, and keeps the current model running
 // until every file is checked. Views take value snapshots and closures, so the
@@ -13,7 +13,7 @@ enum SpeechModelText {
     static func guidance(_ model: SpeechModel) -> String {
         switch model {
         case .nemotron560:
-            return "Start here for English commands. This model comes with H Chat and works offline. It recognises English only and doesn’t use word hints."
+            return "Start here for English commands. This model comes with Hey Computer and works offline. It recognises English only and doesn’t use word hints."
         case .nemotron35Latin560:
             return "Choose British English or American English on Home. Word hints can help with unusual names in custom commands. If similar words trigger commands, turn off Use word hints."
         case .parakeet320:
@@ -21,7 +21,7 @@ enum SpeechModelText {
         case .parakeet160:
             return "This English model checks for words twice as often as the 320 ms version. It can miss more words. Try the 320 ms version or Nemotron Speech EN if you have to repeat yourself."
         case .appleLocal:
-            return "Uses the English speech files on your Mac, with British English preferred. Requires macOS 26 or later. H Chat gives Apple Speech command phrases for context. Apple controls when text appears."
+            return "Uses the English speech files on your Mac, with British English preferred. Requires macOS 26 or later. Hey Computer gives Apple Speech command phrases for context. Apple controls when text appears."
         }
     }
 
@@ -58,7 +58,7 @@ enum SpeechModelText {
 
     static func downloadMessage(_ model: SpeechModel, bytes: Int64?, running: SpeechModel) -> String {
         let amount = bytes.map { "about \(size($0))" } ?? "this model"
-        return guidance(model) + "\n\nH Chat downloads \(amount) from Hugging Face and checks every file. "
+        return guidance(model) + "\n\nHey Computer downloads \(amount) from Hugging Face and checks every file. "
             + "It keeps using \(running.title) until the download is ready. Speech recognition stays on this Mac."
     }
 
@@ -70,7 +70,7 @@ enum SpeechModelText {
             return message
         } else {
             switch status.availability {
-            case .bundled: parts.append("Included with H Chat · works offline")
+            case .bundled: parts.append("Included with Hey Computer · works offline")
             case .downloaded: parts.append("Downloaded")
             case .notDownloaded: parts.append("Not downloaded")
             case .system: parts.append("Provided by macOS, using its installed English speech assets")
@@ -96,6 +96,7 @@ struct SpeechModelPicker: View {
     let hintCount: Int
     let switchWaiting: Bool
     let disabled: Bool
+    var disabledReason: String? = nil
     let request: (SpeechModel) -> Void
     let askToDownload: (SpeechModel) -> Void
     let retry: (SpeechModel) -> Void
@@ -108,30 +109,35 @@ struct SpeechModelPicker: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 HStack(spacing: 6) {
-                    Text("Speech model")
-                    CommandInfoButton(title: "Speech model", detail: "In use: \(selection.running.title)\n\n"
+                    Text("Local speech model")
+                    CommandInfoButton(title: "Local speech model", detail: "In use: \(selection.running.title)\n\n"
                         + SpeechModelText.info(selection.running)
-                        + "\n\nOpen Speech Models with the gear to compare the options.")
+                        + "\n\nOpen Local speech models with the gear to compare the options.")
                 }
                 Spacer(minLength: 12)
-                CommandSettingsButton(title: "Speech models", open: openLibrary)
+                CommandSettingsButton(title: "Local speech models", open: openLibrary)
                     .accessibilityIdentifier("speechModelSettings")
             }
             // Keep hint support and download status in the open menu. The closed
             // choice needs room for the model and latency at 380 pt. — GPT-6.3 Astra
             let shown = selection.pending ?? selection.saved
-            Menu {
-                Picker("Speech model", selection: Binding(get: { selection.pending ?? selection.saved }, set: request)) {
-                    ForEach(SpeechModel.allCases) { choice in
-                        Text(SpeechModelText.menuTitle(choice, library.status(choice))).tag(choice)
-                            .disabled(library.status(choice).unavailableReason != nil)
-                    }
-                }.pickerStyle(.inline).labelsHidden()
-            } label: { Text(shown.compactTitle) }
-            .accessibilityLabel("Speech model").accessibilityValue(shown.title)
+            LocalSpeechMenu(shown: shown, choices: SpeechModel.allCases.map { choice in
+                let status = library.status(choice)
+                return .init(model: choice, title: SpeechModelText.menuTitle(choice, status),
+                             reason: status.unavailableReason)
+            }, disabled: disabled, disabledReason: disabledReason, request: request)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .disabled(disabled).accessibilityIdentifier("speechModelPicker")
-            .help("Speech model that turns command microphone audio into text on this Mac.")
+            if disabled {
+                Text(disabledReason ?? "You can choose a model when the current task finishes.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("speechModelBusyReason")
+            }
+            ForEach(SpeechModel.allCases) { choice in
+                if let reason = library.status(choice).unavailableReason {
+                    Text("\(choice.modelName) · \(reason)")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             if let target { notice(for: target) }
             if selection.running.supportsWordHints {
                 ViewThatFits(in: .horizontal) {
@@ -142,6 +148,7 @@ struct SpeechModelPicker: View {
                     HStack {
                         Toggle("Include other phrases", isOn: $includeOtherPhrases)
                             .toggleStyle(.checkbox).accessibilityIdentifier("includeOtherPhrases")
+                            .help("Include extra phrases for enabled commands. Alternate spellings are checked afterwards.")
                         Spacer(minLength: 4)
                         Text(hintCount == 1 ? "1 hint" : "\(hintCount) hints")
                             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
@@ -154,15 +161,16 @@ struct SpeechModelPicker: View {
     }
 
     private var hintExplanation: String {
-        guard wordHintsEnabled else { return "H Chat still checks command phrases and alternate spellings after transcription." }
+        guard wordHintsEnabled else { return "Hey Computer still checks command phrases and alternate spellings after transcription." }
         return includeOtherPhrases
-            ? "H Chat gives all enabled command phrases more weight. Alternate spellings are checked afterwards."
+            ? "Hey Computer gives all enabled command phrases more weight. Alternate spellings are checked afterwards."
             : "Alternate spellings are checked afterwards."
     }
 
     private var hintToggle: some View {
         Toggle("Use word hints", isOn: $wordHintsEnabled)
             .toggleStyle(.checkbox).fixedSize().accessibilityIdentifier("wordHintsEnabled")
+            .help("Help the speech model recognize the main phrases for enabled commands.")
     }
 
     private var englishPicker: some View {
@@ -171,6 +179,7 @@ struct SpeechModelPicker: View {
         }
         .labelsHidden().fixedSize().accessibilityLabel("English for speech recognition")
         .accessibilityIdentifier("nemotronEnglish")
+        .help("Choose British or American English for speech recognition, even with word hints off.")
     }
 
     @ViewBuilder private func notice(for model: SpeechModel) -> some View {
@@ -193,13 +202,13 @@ struct SpeechModelPicker: View {
                 HStack {
                     Text("Still using \(selection.running.title).").font(.caption).foregroundStyle(.secondary)
                     Spacer(minLength: 8)
-                    Button("Try Again") { retry(model) }.controlSize(.small).accessibilityIdentifier("speechModelRetry").help("Download \(model.title) again.")
+                    Button("Try Again", systemImage: "arrow.clockwise") { retry(model) }.controlSize(.small).accessibilityIdentifier("speechModelRetry").help("Download \(model.title) again.")
                     if model == selection.pending {
                         Button("Cancel") { cancel(model) }.controlSize(.small).accessibilityIdentifier("speechModelCancel").help("Stop downloading \(model.title).")
                     }
                 }
             } else if status.usable {
-                Text(switchWaiting ? "\(model.title) is ready. H Chat switches to it when the current action finishes."
+                Text(switchWaiting ? "\(model.title) is ready. Hey Computer switches to it when the current action finishes."
                                    : "Preparing \(model.title)…")
                     .font(.caption).foregroundStyle(.secondary)
             } else if case .unsupported(let reason) = status.availability {
@@ -210,7 +219,7 @@ struct SpeechModelPicker: View {
                     Text("\(model.title) isn't downloaded. Using \(selection.running.title) for now.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    Button("Download…") { askToDownload(model) }.controlSize(.small)
+                    Button("Download…", systemImage: "arrow.down.circle") { askToDownload(model) }.controlSize(.small)
                         .accessibilityLabel("Download \(model.title)").accessibilityIdentifier("speechModelDownload")
                         .help("Download \(model.title) to this Mac.")
                 }
@@ -221,7 +230,7 @@ struct SpeechModelPicker: View {
     }
 }
 
-// Settings → Speech Models: every model's real state, size when recorded, and the
+// Settings → Local speech models: every model's real state, size when recorded, and the
 // one Download / Cancel / Try Again / Remove control that applies.
 struct SpeechModelLibrarySection: View {
     static let anchor = "speechModels"
@@ -237,7 +246,7 @@ struct SpeechModelLibrarySection: View {
 
     var body: some View {
         Section {
-            Text("\(SpeechModel.defaultModel.modelName) comes with H Chat. Speech recognition runs on this Mac. Click the info button beside a model to see when to use it.")
+            Text("\(SpeechModel.defaultModel.modelName) comes with Hey Computer. Speech recognition runs on this Mac. Click the info button beside a model to see when to use it.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ForEach(SpeechModel.allCases) { row($0) }
             if let used = library.downloadedBytes, used > 0 {
@@ -245,14 +254,15 @@ struct SpeechModelLibrarySection: View {
                     .accessibilityIdentifier("speechModelStorage")
             }
             if let error { Text(error).foregroundStyle(.red).accessibilityIdentifier("speechModelRemovalError") }
-            Button("Choose the speech model on Home", action: chooseOnHome).accessibilityIdentifier("speechModelChooseOnHome")
+            Button("Choose the speech model on Home", systemImage: "house", action: chooseOnHome).accessibilityIdentifier("speechModelChooseOnHome")
+                .help("Go to Home to change the model used for local speech recognition.")
         } header: {
             heading
         }
     }
 
     @ViewBuilder private var heading: some View {
-        let text = HChatSectionTitle(title: "Speech Models", symbol: "waveform.circle.fill").id(Self.anchor)
+        let text = HChatSectionTitle(title: "Local speech models", symbol: "waveform.circle.fill").id(Self.anchor)
             .background(GeometryReader { geometry in
                 Color.clear.preference(key: SpeechModelRevealFrames.self,
                                        value: .init(heading: geometry.frame(in: .named(Self.viewportSpace))))
@@ -299,16 +309,16 @@ struct SpeechModelLibrarySection: View {
                 .accessibilityLabel("Cancel downloading \(model.title)").accessibilityIdentifier("speechModelCancel-\(model.rawValue)")
                 .help("Stop downloading \(model.title).")
         } else if case .failed = status.transfer, status.availability == .notDownloaded {
-            Button("Try Again") { download(model) }
+            Button("Try Again", systemImage: "arrow.clockwise") { download(model) }
                 .accessibilityLabel("Try downloading \(model.title) again").accessibilityIdentifier("speechModelRetry-\(model.rawValue)")
                 .help("Download \(model.title) again.")
         } else if status.availability == .notDownloaded {
-            Button("Download") { download(model) }
+            Button("Download", systemImage: "arrow.down.circle") { download(model) }
                 .accessibilityLabel("Download \(model.title)").accessibilityIdentifier("speechModelDownload-\(model.rawValue)")
                 .help("Download \(model.title) to this Mac.")
         } else if status.availability == .downloaded {
             let protected = selection.protects(model)
-            Button("Remove…") { remove(model) }
+            Button("Remove…", systemImage: "trash") { remove(model) }
                 .disabled(protected)
                 .help(protected ? "Cannot remove model while selected or in use. Choose another speech model on Home first." : "Delete this model's downloaded files")
                 .accessibilityLabel("Remove \(model.title)").accessibilityIdentifier("speechModelRemove-\(model.rawValue)")

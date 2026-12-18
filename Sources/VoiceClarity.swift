@@ -311,7 +311,7 @@ struct VoiceClaritySettingsSection: View {
                         Spacer()
                         Toggle("Improve Codex Voice clarity", isOn: $clarity.enabled).labelsHidden()
                             .accessibilityIdentifier("voiceClarity")
-                            .help("Gently adjust Codex speech frequencies on its current output. Turning this off releases H Chat's audio path.")
+                            .help("Gently adjust Codex speech frequencies on its current output. Turning this off releases Hey Computer's audio path.")
                     }
                     Text("Gently lifts speech frequencies in Codex Voice audio. Audio stays on this Mac and is never saved.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -321,7 +321,7 @@ struct VoiceClaritySettingsSection: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle("Only during music playback", isOn: $clarity.duringMusicOnly)
                         .disabled(!clarity.enabled).accessibilityIdentifier("voiceClarityDuringMusic")
-                    .help("Apply the speech adjustment only while Spotify or other audio is playing on the same output.")
+                    .help(clarity.enabled ? "Adjust speech only while music or other audio plays on the same output." : "Turn on Improve Codex Voice clarity first.")
                     Text("When on, waits for Spotify playback or other audio on the same output as Voice. The audio check doesn't identify music.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -330,9 +330,9 @@ struct VoiceClaritySettingsSection: View {
                         .accessibilityIdentifier("voiceClarityStatus")
                 }
                 if clarity.enabled, Self.needsSpotifyAccess(clarity.status) {
-                    Button("Allow Spotify control") { clarity.requestSpotifyAccess() }
+                    Button("Allow Spotify control", systemImage: "lock.open") { clarity.requestSpotifyAccess() }
                         .accessibilityIdentifier("voiceClarityAllowSpotify")
-                        .help("Ask macOS to let H Chat read Spotify playback for the music condition.")
+                        .help("Ask macOS to let Hey Computer read Spotify playback for the music condition.")
                 }
             }
         }
@@ -354,13 +354,13 @@ struct VoiceClaritySettingsSection: View {
         case .outputUnsupported: "This output isn't supported, so Voice audio is unchanged."
         case .waitingForMusic: "Waiting for music or other audio on Voice's output."
         case .spotifyAccessNeeded: "Waiting for other audio. Allow Spotify control to check Spotify playback too."
-        case .otherAudioUnconfirmed: "No other audio detected. If audio is playing, allow H Chat in Screen & System Audio Recording."
+        case .otherAudioUnconfirmed: "No other audio detected. If audio is playing, allow Hey Computer in Screen & System Audio Recording."
         case .starting(false): "Starting…"
-        case .starting(true): "Still starting. Allow H Chat in System Settings › Privacy & Security › Screen & System Audio Recording."
+        case .starting(true): "Still starting. Allow Hey Computer in System Settings › Privacy & Security › Screen & System Audio Recording."
         case .on(let device): "On · \(device)"
-        case .failed: "Couldn't start, so Voice audio is unchanged. H Chat will try again shortly."
+        case .failed: "Couldn't start, so Voice audio is unchanged. Hey Computer will try again shortly."
         case .stopping: "Releasing Voice audio…"
-        case .cleanupPending: "Couldn't confirm Voice audio has returned to normal. H Chat will try again."
+        case .cleanupPending: "Couldn't confirm Voice audio has returned to normal. Hey Computer will try again."
         }
     }
 }

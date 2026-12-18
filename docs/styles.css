@@ -1,4 +1,4 @@
-/* Native artwork: 79fd656ab17db64b7d1d10163b1375ed0229a5dda0a8d15d46872ef20885d855 */
+/* Native artwork: a880582a88da8e0e6f0a941f8335ea6c60f7c04206498353871753f1b1d07063 */
 /* The native app draws the voice and echo images, including their blue ink gradient. */
 :root {
   --ink: #0e174d;
@@ -570,4 +570,57 @@ kbd {
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+
+/* A direct route from the spoken examples to their chapters. */
+.tour-player {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(12rem, 24%);
+  gap: clamp(14px, 2.2vw, 28px);
+  padding: clamp(12px, 2vw, 28px);
+  border-radius: 28px;
+  background: linear-gradient(125deg, #ebefff, #f6f9ff 80%);
+}
+.tour-player:has(nav[hidden]) { grid-template-columns: 1fr; }
+.tour-player video {
+  display: block;
+  width: 100%;
+  height: auto;
+  align-self: center;
+  border-radius: 16px;
+  box-shadow: 0 12px 28px rgba(31, 51, 164, .1);
+}
+.tour-player nav {
+  height: 0;
+  min-height: 100%;
+  overflow: auto;
+  scrollbar-width: thin;
+  padding-right: 4px;
+}
+.tour-player button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+  color: var(--ink);
+  font: 590 .94rem/1.2 var(--body);
+  cursor: pointer;
+}
+.tour-player time { color: var(--cobalt); font: 500 .84rem/1 var(--mono); }
+.tour-player button:hover { background: white; }
+.tour-player button[aria-current] { color: white; background: var(--band); }
+.tour-player button[aria-current] time { color: inherit; }
+.tour-script { margin: 20px auto 0; }
+.tour-script summary { cursor: pointer; color: var(--deep); font-weight: 620; }
+.tour-script p { max-width: 67ch; }
+@media (max-width: 780px) {
+  .tour-player { grid-template-columns: 1fr; border-radius: 16px; }
+  .tour-player nav { display: flex; height: auto; min-height: 0; }
+  .tour-player nav[hidden] { display: none; }
+  .tour-player button { min-width: max-content; width: auto; padding: 14px 12px; }
 }

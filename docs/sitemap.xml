@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://ethansk.github.io/hello-chat/</loc></url>
-  <url><loc>https://ethansk.github.io/hello-chat/mic-light.html</loc></url>
-  <url><loc>https://ethansk.github.io/hello-chat/agent-flow.html</loc></url>
-  <url><loc>https://ethansk.github.io/hello-chat/agent-flow-bridge.html</loc></url>
-  <url><loc>https://ethansk.github.io/hello-chat/codex-voice.html</loc></url>
-  <url><loc>https://ethansk.github.io/hello-chat/codex-model-bar.html</loc></url>
-  <url><loc>https://ethansk.github.io/hello-chat/spotify.html</loc></url>
-  <url><loc>https://ethansk.github.io/hello-chat/speaker-destinations.html</loc></url>
-  <url><loc>https://ethansk.github.io/hello-chat/notification-replies.html</loc></url>
-  <url><loc>https://ethansk.github.io/hello-chat/music-lights.html</loc></url>
+  <url><loc>https://ethansk.github.io/hey-computer/</loc></url>
+  <url><loc>https://ethansk.github.io/hey-computer/light-cue.html</loc></url>
+  <url><loc>https://ethansk.github.io/hey-computer/agent-flow.html</loc></url>
+  <url><loc>https://ethansk.github.io/hey-computer/agent-flow-bridge.html</loc></url>
+  <url><loc>https://ethansk.github.io/hey-computer/codex-voice.html</loc></url>
+  <url><loc>https://ethansk.github.io/hey-computer/codex-model-bar.html</loc></url>
+  <url><loc>https://ethansk.github.io/hey-computer/spotify.html</loc></url>
+  <url><loc>https://ethansk.github.io/hey-computer/speaker-destinations.html</loc></url>
+  <url><loc>https://ethansk.github.io/hey-computer/notification-replies.html</loc></url>
+  <url><loc>https://ethansk.github.io/hey-computer/music-lights.html</loc></url>
 </urlset>

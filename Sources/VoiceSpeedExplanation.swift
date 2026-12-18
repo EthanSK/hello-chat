@@ -6,7 +6,7 @@ import SwiftUI
 struct VoiceSpeedExplanation: View {
     static let modelBarURL = URL(string: "https://ethansk.github.io/codex-model-bar/")!
     static var message: AttributedString {
-        var value = AttributedString("For new chats only. After Voice opens, Model Bar sets the model and reasoning. The H Chat startup skill can set the speed for the next turn. The first reply may start sooner.")
+        var value = AttributedString("For new chats only. After Voice opens, Model Bar sets the model and reasoning. The Hey Computer startup skill can set the speed for the next turn. The first reply may start sooner.")
         if let range = value.range(of: "Model Bar") {
             value[range].link = modelBarURL
             value[range].underlineStyle = .single
@@ -17,11 +17,13 @@ struct VoiceSpeedExplanation: View {
         Text(Self.message)
             .foregroundStyle(.secondary)
             .accessibilityIdentifier("voiceSpeedExplanation")
+            .help("Open the Model Bar website to learn how it sets up new Voice chats.")
     }
 }
 
 struct NewVoiceChoices: View {
     @Binding var choices: NewVoiceDefaults
+    var catalog: () -> [NewVoiceDefaults.Model] = { NewVoiceDefaults.catalog() }
     @State private var models: [NewVoiceDefaults.Model] = []
     var body: some View {
         let model = choices.selected(in: models)
@@ -54,9 +56,9 @@ struct NewVoiceChoices: View {
                     .foregroundStyle(.orange)
             }
         }
-        .onAppear { models = NewVoiceDefaults.catalog() }
+        .onAppear { models = catalog() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            models = NewVoiceDefaults.catalog()
+            models = catalog()
         }
     }
 }
@@ -68,17 +70,17 @@ struct VoiceStartupSkillRow: View {
         Group {
             if status != .available {
                 Section("Voice startup skill", symbol: "sparkles") {
-                    Text("Passes your opening words to Codex. If H Chat couldn’t apply your model, speed or reasoning, the agent can finish setup when it has the controls.")
+                    Text("Passes your opening words to Codex. If Hey Computer couldn’t apply your model, speed or reasoning, the agent can finish setup when it has the controls.")
                     if status == .conflict {
-                        Text("There’s an edited or unrecognised copy in your Codex skills folder. H Chat left it alone.")
+                        Text("There’s an edited or unrecognised copy in your Codex skills folder. Hey Computer left it alone.")
                             .foregroundStyle(.secondary).accessibilityIdentifier("startupSkillConflict")
                     } else {
-                        Button(status == .update ? "Update startup skill" : "Install startup skill") {
+                        Button(status == .update ? "Update startup skill" : "Install startup skill", systemImage: "arrow.down.circle") {
                             do { _ = try StartupSpeechSkillInstaller.installBundled(); failed = false }
                             catch { failed = true }
                             status = StartupSpeechSkillInstaller.bundledState()
                         }
-                        .help("Add H Chat’s Voice startup instructions to your local Codex skills.")
+                        .help("Add Hey Computer’s Voice startup instructions to your local Codex skills.")
                         .accessibilityIdentifier("installVoiceStartupSkill")
                         if failed { Text("Couldn’t install the skill. Check that your Codex skills folder is writable.").foregroundStyle(.red) }
                     }

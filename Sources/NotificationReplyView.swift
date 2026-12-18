@@ -9,7 +9,7 @@ extension NotificationReplyCoordinator.Readiness {
         case .disabled: return "Off"
         case .undocked: return "Waiting for dock"
         case .listeningOff: return "Turn on Listening on Home."
-        case .listenerUnavailable: return "Waiting for H Chat listening."
+        case .listenerUnavailable: return "Waiting for Hey Computer listening."
         case .voiceActive: return "Available after Codex Voice ends."
         case .voiceUnknown: return "Checking Codex Voice…"
         case .desktopUnavailable: return "Available on your unlocked desktop."
@@ -209,6 +209,7 @@ struct NotificationReplyControlEditor: View {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier(control.settingsIdentifier + "Done")
+                    .help("Close the settings for this notification command.")
             }
             Text(control.help(commandSeconds: commandSeconds)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -225,8 +226,7 @@ struct NotificationReplyControlEditor: View {
             if let rejectionWords { CommandRejectionWordsEditor(entry: rejectionWords, isValid: rejectionLoadValid) }
             Spacer(minLength: 0)
         }
-        .padding(20).frame(minWidth: 420, idealWidth: 460, minHeight: 280, idealHeight: 310, alignment: .topLeading)
-        .hchatSheet()
+        .padding(20).settingsDialog(width: 460)
         .sheet(isPresented: $showingDictionary) {
             PhraseDictionaryEditor(slot: nil, phrase: control.phrase, dictionary: $dictionary,
                 builtIn: control.builtIn, similar: similar, validate: validate)
@@ -915,7 +915,7 @@ struct NotificationReplyHUDContent: View {
             if !presentation.replyAccepted, let readiness = NotificationReplyCoordinator.Readiness(rawValue: reason) {
                 switch readiness {
                 case .disabled: return "Notification Replies are off."
-                case .listenerUnavailable: return "H Chat listening isn't ready."
+                case .listenerUnavailable: return "Hey Computer listening isn't ready."
                 case .voiceUnknown: return "Couldn't read Codex Voice status."
                 default: return readiness.message
                 }
@@ -940,7 +940,7 @@ struct NotificationReplyHUDContent: View {
             case .disabled: return "Notification Replies were turned off."
             case .undocked: return readiness.message
             case .listeningOff: return "Listening was turned off."
-            case .listenerUnavailable: return "H Chat listening isn't available."
+            case .listenerUnavailable: return "Hey Computer listening isn't available."
             case .voiceActive: return "Codex Voice took priority."
             case .voiceUnknown: return "Couldn't read Codex Voice status."
             case .desktopUnavailable: return "Your desktop became unavailable."
@@ -961,7 +961,7 @@ struct NotificationReplyHUDContent: View {
         case "recognition-stalled": return "Speech recognition stopped responding."
         case "recognition-failed": return "Speech recognition failed."
         case "recognition-finalization-failed": return "Speech recognition couldn't finish your words."
-        case "listening-stopped": return "H Chat stopped listening."
+        case "listening-stopped": return "Hey Computer stopped listening."
         case "recognition-timing-unavailable": return "Speech recognition didn't return word timing."
         case "finalized-recognition-changed": return "Speech recognition changed words it had confirmed."
         case "reply-prefix-revised": return "Reply detection changed."
@@ -985,7 +985,7 @@ struct NotificationReplyHUDContent: View {
         case "audio-start-stale", "audio-end-stale": return "Notification timing couldn't be verified."
         case "fallback-request-expired": return "The notification request expired."
         case "settings-changed": return "Reply settings changed."
-        case "app-closing": return "H Chat is closing."
+        case "app-closing": return "Hey Computer is closing."
         case "origin-unavailable": return "Couldn't verify the original chat."
         case "origin-watch-unavailable": return "Couldn't watch the original chat."
         case "relay-start-unconfirmed": return "Couldn't start sending."
@@ -1081,11 +1081,11 @@ struct NotificationReplyHUDContent: View {
             if editing || offersOpenChat {
                 HStack(spacing: 8) {
                     if offersOpenChat {
-                        Button("Open chat") { openChat?() }
+                        Button("Open chat", systemImage: "bubble.left") { openChat?() }
                             .accessibilityIdentifier("notificationReplyOpenChat")
                             .help("Open this notification’s Codex chat.")
                         if let dismiss {
-                            Button(NotificationReplyCore.Commands.stopSpeakingPhrase, action: dismiss)
+                            Button(NotificationReplyCore.Commands.stopSpeakingPhrase, systemImage: "speaker.slash", action: dismiss)
                                 .accessibilityIdentifier("notificationReplyShutUp")
                                 .help(NotificationReplyControl.stop.help(commandSeconds: 0))
                         }
@@ -1094,11 +1094,11 @@ struct NotificationReplyHUDContent: View {
                     if editing {
                         Button("Cancel") { dismiss?() }.disabled(dismiss == nil)
                             .accessibilityIdentifier("notificationReplyTypedCancel")
-                            .help("Cancel reply. Nothing is sent.")
-                        Button("Submit reply") { submitTyped?() }.buttonStyle(.borderedProminent)
+                            .help(dismiss == nil ? "This reply can no longer be cancelled." : "Cancel reply. Nothing is sent.")
+                        Button("Submit reply", systemImage: "paperplane") { submitTyped?() }.buttonStyle(.borderedProminent)
                             .disabled(!presentation.canSubmitTypedReply)
                             .accessibilityIdentifier("notificationReplyTypedSubmit")
-                            .help("Send this reply to the notification’s Codex chat.")
+                            .help(presentation.canSubmitTypedReply ? "Send this reply to the notification’s Codex chat." : (NotificationReplyHUD.typingError(presentation) ?? "Type a reply before sending."))
                     }
                 }
             }

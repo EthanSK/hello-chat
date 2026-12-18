@@ -85,7 +85,7 @@ class WebsiteArtworkTests(unittest.TestCase):
         targets = re.findall(r'(?:property="og:image"|name="twitter:image") content="([^"]+)"', page)
         self.assertEqual(len(targets), 2)
         self.assertEqual(targets[0], targets[1])
-        self.assertRegex(targets[0], r'^https://ethansk\.github\.io/hello-chat/og\.png\?v=[0-9a-f]{12}$')
+        self.assertRegex(targets[0], r'^https://ethansk\.github\.io/hey-computer/og\.png\?v=[0-9a-f]{12}$')
         size = struct.unpack(">II", (self.docs / "og.png").read_bytes()[16:24])
         self.assertEqual(size, (1200, 630))
 

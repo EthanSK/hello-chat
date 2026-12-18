@@ -4,7 +4,9 @@ set -euo pipefail
 cd "${0:A:h:h}"
 build_dir="${HELLOCHAT_BUILD_DIR:-$PWD/.build.noindex}"
 export HELLOCHAT_BUILD_DIR="$build_dir"
-app="$build_dir/HelloChat.app"
+app="$build_dir/Hey Computer.app"
+installed_plist="/Applications/Hey Computer.app/Contents/Info.plist"
+[[ -f "$installed_plist" ]] || installed_plist=/Applications/HelloChat.app/Contents/Info.plist
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$build_dir/HelloChat.iconset"
 # A native file lock serializes local signed builds and releases itself after a crash.
 # CI already owns its release lock and allocation. — GPT-6.1 Sol
@@ -26,11 +28,11 @@ fi
 # build as the new source floor. Found and fixed by GPT-6.1 Sol.
 local_release=false
 if [[ -z "${HELLOCHAT_RELEASE_TAG:-}" ]]; then
-  source_commit="$(python3 - <<'PY'
+  source_commit="$(python3 - "$installed_plist" <<'PY'
 from pathlib import Path
-import runpy
+import runpy, sys
 verify = runpy.run_path('scripts/prepare-release.py')['verify_local_release_source']
-print(verify(Path.cwd(), Path('/Applications/HelloChat.app/Contents/Info.plist')))
+print(verify(Path.cwd(), Path(sys.argv[1])))
 PY
 )"
   cp Info.plist "$build_dir/SourceInfo.plist"
@@ -110,7 +112,7 @@ path.write_bytes(plistlib.dumps(info,sort_keys=False))
 PY
 if $local_release; then
   python3 scripts/prepare-release.py --local --plist "$app/Contents/Info.plist" \
-    --installed-plist /Applications/HelloChat.app/Contents/Info.plist \
+    --installed-plist "$installed_plist" \
     --commit "$source_commit" --output "$build_dir/local-release-manifest.json"
 else
   [[ "$HELLOCHAT_RELEASE_TAG" == "v$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" ]] || { echo 'Allocated release tag differs from source version.' >&2; exit 1; }
@@ -154,9 +156,9 @@ else
 fi
 codesign --verify --deep --strict "$app"
 if $local_release; then
-  [[ "$(git rev-parse HEAD)" == "$source_commit" ]] || { echo 'H Chat source changed during compilation. Rebuild before installing.' >&2; exit 1; }
+  [[ "$(git rev-parse HEAD)" == "$source_commit" ]] || { echo 'Hey Computer source changed during compilation. Rebuild before installing.' >&2; exit 1; }
   [[ -z "$(git status --porcelain --untracked-files=normal -- LICENSE LICENSING.md Info.plist Package.swift Package.resolved Sources Resources scripts)" ]] ||
-    { echo 'H Chat build inputs changed during compilation. Rebuild before installing.' >&2; exit 1; }
+    { echo 'Hey Computer build inputs changed during compilation. Rebuild before installing.' >&2; exit 1; }
   python3 - Info.plist "$build_dir/SourceInfo.plist" "$app/Contents/Info.plist" <<'PY'
 from pathlib import Path
 import runpy, sys

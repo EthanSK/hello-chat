@@ -73,7 +73,8 @@ struct LumaBeatReport: Codable, Equatable {
     enum Failure: Error { case unavailable, expired, unconfirmed, timeout, refused(String) }
     typealias Exchange = (Data,Double) async throws -> Data
     nonisolated static let identifier = "com.ethansk.LumaBeat"
-    nonisolated static let location = URL(fileURLWithPath: "/Applications/Mic Light.app", isDirectory: true)
+    nonisolated static let location = URL(fileURLWithPath: "/Applications/Light Cue.app", isDirectory: true)
+    nonisolated static let supportedBundles = [location, URL(fileURLWithPath: "/Applications/Mic Light.app", isDirectory: true)]
     private let testExchange: Exchange?
     private var generation = 0
     var didChange: (() -> Void)?
@@ -95,7 +96,7 @@ struct LumaBeatReport: Codable, Equatable {
     }
     @Published private(set) var report: LumaBeatReport?
     @Published private(set) var busy = false
-    @Published private(set) var detail = "Open the Mic Light app to use music lighting."
+    @Published private(set) var detail = "Open the Light Cue app to use music lighting."
     private var call: String?
     private var observed = -Double.infinity
     private var lastHint: Bool?
@@ -114,15 +115,15 @@ struct LumaBeatReport: Codable, Equatable {
     }
     var commandFlashDetail: String? {
         guard let report else {
-            if instance == nil { return "Open Mic Light to flash your lights." }
-            return busy ? "Checking the connection to Mic Light…" : "Check the connection in Mic Light."
+            if instance == nil { return "Open Light Cue to flash your lights." }
+            return busy ? "Checking the connection to Light Cue…" : "Check the connection in Light Cue."
         }
-        guard report.commandPulseProtocol == 1 else { return "Update Mic Light to use Command flash." }
+        guard report.commandPulseProtocol == 1 else { return "Update Light Cue to use Command flash." }
         guard report.commandPulseAvailable == true, report.paused != true else {
-            if report.paused == true { return "Mic Light is paused." }
+            if report.paused == true { return "Light Cue is paused." }
             if let reason = report.commandPulseReason, !reason.isEmpty, reason.utf8.count <= 256,
                reason.rangeOfCharacter(from: .controlCharacters) == nil { return reason }
-            return "Mic Light can’t flash your lights right now."
+            return "Light Cue can’t flash your lights right now."
         }
         return nil
     }
@@ -158,7 +159,7 @@ struct LumaBeatReport: Codable, Equatable {
         }
         let valid = await submitPulse(.azure, id: UUID(), started: Date(), check: true, before: deadline)
         return valid ? .init(.confirmed, ["validated": true, "sentToLights": false])
-                     : .init(.unknown, message: "Mic Light couldn’t confirm the connection.")
+                     : .init(.unknown, message: "Light Cue couldn’t confirm the connection.")
     }
     private func submitPulse(_ hue: CommandPulse.Hue, id: UUID, started: Date,
                              check: Bool, before deadline: Double) async -> Bool {
@@ -179,15 +180,17 @@ struct LumaBeatReport: Codable, Equatable {
     }
 
     nonisolated private static func run(_ data: Data, before deadline: Double, pid: pid_t) throws -> Data {
-        let path = location.appendingPathComponent("Contents/MacOS/MicLight")
-        guard !Task.isCancelled, path.resolvingSymlinksInPath().path == path.path else { throw Failure.unavailable }
         let owners = NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
-            .filter { !$0.isTerminated && $0.executableURL?.path == path.path }
+            .filter { !$0.isTerminated }
+        guard !Task.isCancelled, owners.count == 1, let owner = owners.first,
+              owner.processIdentifier == pid, let path = owner.executableURL,
+              let location = supportedBundles.first(where: {
+                  $0.appendingPathComponent("Contents/MacOS/MicLight").path == path.path
+              }), path.resolvingSymlinksInPath().path == path.path else { throw Failure.unavailable }
         var code: SecStaticCode?
         var requirement: SecRequirement?
         let rule = "anchor apple generic and identifier \"com.ethansk.LumaBeat\" and certificate leaf[subject.OU] = \"T34G959ZG8\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
-        guard owners.count == 1, let owner = owners.first, owner.processIdentifier == pid,
-              SecStaticCodeCreateWithPath(location as CFURL, [], &code) == errSecSuccess, let code,
+        guard SecStaticCodeCreateWithPath(location as CFURL, [], &code) == errSecSuccess, let code,
               SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess, let requirement,
               SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), requirement) == errSecSuccess,
               !owner.isTerminated else { throw Failure.unavailable }
@@ -238,15 +241,15 @@ struct LumaBeatReport: Codable, Equatable {
         guard bytes.count < 65536, let response = try? JSONSerialization.jsonObject(with: bytes) as? [String:Any],
               response["ok"] as? Bool == false else { return .unconfirmed }
         switch response["error"] as? String {
-        case "Stop before changing room", "Stop before changing rooms": return .refused("Stop the lights in Mic Light before changing rooms.")
+        case "Stop before changing room", "Stop before changing rooms": return .refused("Stop the lights in Light Cue before changing rooms.")
         case "Room unavailable", "No available lamps": return .refused("There are no available lights in that room.")
-        case "Busy": return .refused("Mic Light is busy. Wait for it to finish.")
-        case "Lights changed": return .refused("Someone changed the lights. Check Mic Light.")
-        case "Restoration unconfirmed": return .refused("Mic Light couldn’t confirm the lights were restored.")
+        case "Busy": return .refused("Light Cue is busy. Wait for it to finish.")
+        case "Lights changed": return .refused("Someone changed the lights. Check Light Cue.")
+        case "Restoration unconfirmed": return .refused("Light Cue couldn’t confirm the lights were restored.")
         case "Another effect is running": return .refused("Another effect is running.")
         case "Lights unavailable" where response["status"] as? String == "Another controller has the lights":
             return .refused("Another controller has the lights.")
-        case "Hue unavailable", "Lights unavailable": return .refused("Can’t control the lights. Check Mic Light.")
+        case "Hue unavailable", "Lights unavailable": return .refused("Can’t control the lights. Check Light Cue.")
         default: return .unconfirmed
         }
     }
@@ -259,7 +262,7 @@ struct LumaBeatReport: Codable, Equatable {
     func explanation(_ key: String) -> String {
         if let on = pending[key] { return on ? "Turning on…" : "Turning off…" }
         if let error = errors[key] { return error }
-        guard let report else { return busy ? "Checking Mic Light…" : detail }
+        guard let report else { return busy ? "Checking Light Cue…" : detail }
         guard report.available, report.updating != true, !report.interrupted(key) else { return report.status }
         if key == "music" {
             if !report.music { return "Off" }
@@ -313,7 +316,7 @@ struct LumaBeatReport: Codable, Equatable {
         if requireMic {
             let check = await send("status", before: deadline)
             guard check.state == .confirmed, report?.mic == true, report?.active == true, report?.available == true,
-                  epoch == generation, instance == host else { return .init(.conflict, message: "Mic Light changed.") }
+                  epoch == generation, instance == host else { return .init(.conflict, message: "Light Cue changed.") }
         }
         if let room = fields["room"] as? String, room != "all" {
             let check = await send("rooms", before: deadline)
@@ -323,12 +326,12 @@ struct LumaBeatReport: Codable, Equatable {
         }
         guard !Task.isCancelled else { return .init(.invalid, message: "Cancelled.") }
         let write = await send("set", arguments: fields, before: deadline)
-        guard epoch == generation, instance == host else { return .init(.unknown, message: "Mic Light closed.") }
+        guard epoch == generation, instance == host else { return .init(.unknown, message: "Light Cue closed.") }
         let read = await send("status", before: deadline)
         guard write.state == .confirmed else { return write }
         guard read.state == .confirmed, let report,
               (try? LumaBeatReport.read(JSONEncoder().encode(report), request: fields)) != nil else {
-            return .init(.unknown, message: read.message ?? "The settings changed. Check Mic Light.")
+            return .init(.unknown, message: read.message ?? "The settings changed. Check Light Cue.")
         }
         return read
     }
@@ -347,7 +350,7 @@ struct LumaBeatReport: Codable, Equatable {
         } else {
             if initial.active { return !wasPaused && (initial.mic || initial.music || initial.replies) }
             guard let prior = initial.resumeSources, prior.mic || prior.music || prior.replies else {
-                detail = "Choose a source in Mic Light first."
+                detail = "Choose a source in Light Cue first."
                 return false
             }
             expected = prior
@@ -372,19 +375,19 @@ struct LumaBeatReport: Codable, Equatable {
         errors = [:]
         report = nil
         lastHint = nil
-        detail = "Open the Mic Light app to use music lighting."
+        detail = "Open the Light Cue app to use music lighting."
         didChange?()
     }
     @discardableResult func send(_ operation: String, arguments: [String:Any] = [:],
                                     before: Double = Date().timeIntervalSince1970+5) async -> HControlOutcome {
-        guard !busy else { return .init(.conflict, message: "The Mic Light app is still responding.") }
+        guard !busy else { return .init(.conflict, message: "The Light Cue app is still responding.") }
         guard before > Date().timeIntervalSince1970 else { return .init(.invalid, message: "The request expired.") }
         if operation == "set" {
             guard !arguments.isEmpty, Set(arguments.keys).isSubset(of: ["music","mic","replies","room","leadMs"]) else {
-                return .init(.invalid, message: "Choose a setting for the Mic Light app.")
+                return .init(.invalid, message: "Choose a setting for the Light Cue app.")
             }
             if let room = arguments["room"] as? String, room != "all", UUID(uuidString: room) == nil {
-                return .init(.invalid, message: "Use a room ID from the Mic Light app or all.")
+                return .init(.invalid, message: "Use a room ID from the Light Cue app or all.")
             }
         }
         busy = true
@@ -415,7 +418,7 @@ struct LumaBeatReport: Codable, Equatable {
             if instance == nil { disconnected() }
             else {
                 report = nil
-                detail = "Can’t connect to Mic Light. Check the app in Applications."
+                detail = "Can’t connect to Light Cue. Check the app in Applications."
             }
             return .init(.unavailable, ["available":false], message: detail)
         } catch Failure.refused(let reason) {
@@ -423,14 +426,14 @@ struct LumaBeatReport: Codable, Equatable {
             return .init(.unknown, message: reason)
         } catch Failure.timeout {
             report = nil
-            detail = "Mic Light took too long to respond. Check its settings."
+            detail = "Light Cue took too long to respond. Check its settings."
             return .init(.unknown, message: detail)
         } catch Failure.expired {
             return .init(.invalid, message: "The request expired before it was sent.")
         } catch {
             report = nil
             lastHint = nil
-            detail = "Couldn’t confirm the Mic Light app’s settings. Check the app."
+            detail = "Couldn’t confirm the Light Cue app’s settings. Check the app."
             return .init(.unknown, message: detail)
         }
     }

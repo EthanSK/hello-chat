@@ -62,7 +62,7 @@ struct CommandTimingPicker: View {
                 }
             }
             .accessibilityIdentifier("commandTimingMode")
-            .help(CommandTimingCopy.title)
+            .help(isValid ? CommandTimingCopy.commandHelp : CommandTimingCopy.loadFailure)
             .disabled(!isValid)
             if !isValid {
                 Text(CommandTimingCopy.loadFailure).font(.caption).foregroundStyle(.secondary)
@@ -104,6 +104,7 @@ struct CommandRejectionWordsEditor: View {
                 }
             }
             .accessibilityIdentifier("commandSentenceMode").disabled(!isValid)
+            .help(editorHelp("Choose Trial to show matches or On to skip commands next to these phrases."))
             if sentenceMode != .off {
                 Text(sentenceMode == .trial ? "Show matches in the live transcription legend without skipping commands." :
                     "Skip this command when a phrase comes right before or after it without a pause, even during video playback.")
@@ -113,12 +114,14 @@ struct CommandRejectionWordsEditor: View {
                         Text("Before")
                         TextField("Before", text: $sentenceBefore, prompt: Text("Phrases separated by commas"))
                             .accessibilityIdentifier("commandSentenceBefore").focused($focused).disabled(!isValid)
+                            .help(editorHelp("Match any of these phrases just before the command, without a pause. Separate phrases with commas."))
                             .labelsHidden()
                     }
                     GridRow {
                         Text("After")
                         TextField("After", text: $sentenceAfter, prompt: Text("Phrases separated by commas"))
                             .accessibilityIdentifier("commandSentenceAfter").focused($focused).disabled(!isValid)
+                            .help(editorHelp("Wait for a pause or one of these phrases just after the command. Separate phrases with commas."))
                             .labelsHidden()
                     }
                 }
@@ -128,26 +131,26 @@ struct CommandRejectionWordsEditor: View {
             }
             HStack(spacing: 6) {
                 Text("Rejection words")
-                CommandInfoButton(title: "Rejection words", detail: "H Chat skips this command when one of these words comes right before or after it. For example, with “to” in Back’s Before list, “I want to go back” is skipped, but “go back” still works.\n\nWith After words, the command waits for your next word or for you to stop speaking. These words still apply while a video is playing.")
+                CommandInfoButton(title: "Rejection words", detail: "Hey Computer skips this command when one of these words comes right before or after it. For example, with “to” in Back’s Before list, “I want to go back” is skipped, but “go back” still works.\n\nWith After words, the command waits for your next word or for you to stop speaking. These words still apply while a video is playing.")
             }
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
                 GridRow {
                     Text("Before")
                     TextField("Before", text: $beforeText, prompt: Text("Words separated by commas"))
-                        .accessibilityIdentifier("commandRejectionBefore").help("Skip this command when one of these words comes right before it.").focused($focused)
+                        .accessibilityIdentifier("commandRejectionBefore").help(editorHelp("Skip this command when one of these words comes right before it.")).focused($focused)
                         .disabled(!isValid)
                         .labelsHidden()
                 }
                 GridRow {
                     Text("After")
                     TextField("After", text: $afterText, prompt: Text("Words separated by commas"))
-                        .accessibilityIdentifier("commandRejectionAfter").help("Skip this command when one of these words comes right after the whole command.").focused($focused)
+                        .accessibilityIdentifier("commandRejectionAfter").help(editorHelp("Skip this command when one of these words comes right after the whole command.")).focused($focused)
                         .disabled(!isValid)
                         .labelsHidden()
                 }
             }
             if let problem { Text("Not saved. " + problem).font(.caption).foregroundStyle(.red) }
-            if !isValid { Text("Rejection words couldn’t be read. Saved words have been kept.").font(.caption).foregroundStyle(.secondary) }
+            if !isValid { Text(Self.loadFailure).font(.caption).foregroundStyle(.secondary) }
         }
         .onChange(of: sentenceMode) { value in
             if value == .off {
@@ -171,6 +174,9 @@ struct CommandRejectionWordsEditor: View {
             lastCommitted = value; beforeText = value.before.joined(separator: ", "); afterText = value.after.joined(separator: ", ")
         }
     }
+    private static let loadFailure = "Rejection words couldn’t be read. Saved words have been kept."
+    private func editorHelp(_ text: String) -> String { isValid ? text : Self.loadFailure }
+
     private func commit(write: Bool = true) {
         guard isValid else { return }
         do {
@@ -191,11 +197,13 @@ struct CommandRejectionWordsEditor: View {
 // — GPT-6.1 Sol
 enum CommandTimingCopy {
     static let title = "Sentence timing"
+    static let commandHelp = "Use the app’s pause setting or turn it on or off for this command."
+    static let appHelp = "Wait for a short pause after each command. You can change this for individual commands."
     static let loadFailure = "Command timing settings couldn’t be read. Saved choices have been kept."
     static var detail: String {
         let gap = CommandEnding.threshold.formatted(.number.precision(.fractionLength(1)))
         let videoGap = CommandEnding.videoBackGap.formatted(.number.precision(.fractionLength(1)))
-        return "Pause for \(gap) seconds after a command and its volume, duration or name. You can start a command mid-sentence. If you keep talking before the pause ends, H Chat skips it.\n\nComplete commands spoken together need no pause. When Agent Flow Bridge confirms a video is playing, pause for \(videoGap) seconds after Go back. Most other commands need no pause during playback. If H Chat can’t tell whether a video is playing, the usual pause applies. Each command’s gear can follow the app setting or choose On or Off."
+        return "Pause for \(gap) seconds after a command and its volume, duration or name. You can start a command mid-sentence. If you keep talking before the pause ends, Hey Computer skips it.\n\nComplete commands spoken together need no pause. When Agent Flow Bridge confirms a video is playing, pause for \(videoGap) seconds after Go back. Most other commands need no pause during playback. If video playback is unknown, the usual pause applies. Each command’s gear can follow the app setting or choose On or Off."
     }
 }
 
@@ -209,7 +217,7 @@ struct CommandEnabledToggle: View {
                 .help("Listen for this command’s phrases. You can turn it back on in Settings under Disabled Commands.")
                 .accessibilityIdentifier(command.id + "Enabled")
             if !isOn {
-                Text("When off, H Chat ignores these phrases. Find this command in Settings under Disabled Commands.")
+                Text("When off, Hey Computer ignores these phrases. Find this command in Settings under Disabled Commands.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -239,7 +247,7 @@ struct CommandPluralsToggle: View {
                 if choice == nil {
                     Text("Follows app setting").font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Button("Use app setting") { choice = nil }
+                    Button("Use app setting", systemImage: "arrow.counterclockwise") { choice = nil }
                         .controlSize(.small)
                         .help("Use the app’s Plurals setting for this command.")
                         .accessibilityIdentifier(command.id + "InheritPlurals")
@@ -287,6 +295,7 @@ struct CommandHeading: View {
                 Toggle(title, isOn: Binding(get: { enabled }, set: toggle))
                     .labelsHidden().toggleStyle(.switch).controlSize(.small)
                     .accessibilityIdentifier("extensionCommand." + pulse.id)
+                        .help(enabled ? "Stop listening for this command. Keep its phrases and settings." : "Listen for this command’s saved phrases.")
             }
             CommandColourBadge(pulse, title: title)
             CommandSettingsButton(title: title, open: open)

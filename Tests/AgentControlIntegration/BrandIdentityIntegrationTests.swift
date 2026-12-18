@@ -42,6 +42,12 @@ import XCTest
         _ = NSApplication.shared
         let model = GateModel(enableSpotifyControl: false, speechModels: SpeechModelLibrary(preview: [.nemotron560: .init(availability: .bundled)]))
         defer { XCTAssertFalse(model.enabled) }
+        // Screens shared outside this Mac must never show the user's actual microphone.
+        let example = MicrophoneInput(id: 1, uid: "sample", name: "Studio Mic")
+        let suite = "HeyComputer.Tour." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sampleInputs = MicrophoneInputs(defaults: defaults, hardware: .init(devices: { [example] }, systemDefault: { example.id }))
         let original = NSApp.appearance
         let savedTheme = UserDefaults.standard.object(forKey: "darkTheme")
         defer {
@@ -164,7 +170,7 @@ import XCTest
             try await render(VoiceMargin(trailing: false).background(.white), "margin", 48, 540)
             try await render(HChatBackdrop(), "backdrop", 300, 400)
             try await render(VoiceWave().background(.white), "wave", 460, 100)
-            let header = HChatWindowHeader(title: "Hello Chat · 1.11.62 (build 1331)", settings: { XCTFail("Display only") })
+            let header = HChatWindowHeader(title: AppVersion.windowTitle, settings: { XCTFail("Display only") })
             try await render(header, "title-small", 380, 42)
             try await render(header, "title-wide", 720, 42)
             try await render(HChatWindowHeader(title: AppVersion.settingsTitle), "title-settings", 560, 42)
@@ -217,9 +223,31 @@ import XCTest
             }.hchatForm()
             try await render(transcription, "speech", 474, 260)
             try await render(VStack(spacing: 0) {
-                HChatWindowHeader(title: "Hello Chat", settings: { XCTFail("Display only") })
+                HChatWindowHeader(title: "Hey Computer", settings: { XCTFail("Display only") })
                 transcription
             }, "overview", 474, 380)
+            try await render(Form { MacCommands(model: model) }.hchatForm(),
+                "commands", 496, 620, scroll: true)
+            try await render(Form { CustomCommandsSection(model: model) }.hchatForm(),
+                "custom", 492, 180)
+            try await render(Form {
+                Section("Listening", symbol: "mic") {
+                    MicrophoneSettings(inputs: sampleInputs, editingDisabled: false,
+                        setupURL: MicrophoneSettings.recommendedSetupURL,
+                        readBattery: false) { XCTFail("Display only") }
+                    NativeMeter(meter: model.meter, active: false, renderingAllowed: false)
+                }
+            }.hchatForm(), "inputs", 480, 210)
+            try await render(Form {
+                Section("Voice chats", symbol: "phone.fill") {
+                    VoiceChatReuseSettingsRows(enabled: .constant(false), pinnedOnly: .constant(true))
+                    NewVoiceChoices(choices: .constant(.init()), catalog: {
+                        [.init(id: "gpt-6.3", displayName: "GPT-6.3", supportedEfforts: ["medium", "high"],
+                               speedTiers: ["fast"], hidden: false)]
+                    })
+                    VoiceSpeedExplanation()
+                }
+            }.hchatForm(), "defaults", 492, 355)
             try await render(TranscriptLegend(trials: []), "legend", 360, 260)
             var message = NotificationReplyCoordinator.Presentation(event: UUID(), phase: .announcing,
                 reason: "", spokenText: "The export is ready for review.", replyText: "", replyAccepted: false)

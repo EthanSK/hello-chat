@@ -10,7 +10,7 @@ struct MenuBarIcon: View {
     var body: some View {
         Image(nsImage: image)
             .renderingMode(.template)
-            .accessibilityLabel("Hello Chat")
+            .accessibilityLabel("Hey Computer")
     }
 
     private var image: NSImage {
@@ -36,9 +36,9 @@ struct MenuBarIcon: View {
             }
             image = artwork
         } else {
-            NSLog("H Chat menu artwork missing: %@", name)
+            NSLog("Hey Computer menu artwork missing: %@", name)
             image = NSImage(systemSymbolName: enabled ? "waveform.circle.fill" : "waveform.circle",
-                            accessibilityDescription: "Hello Chat") ?? NSImage(size: NSSize(width: 18, height: 18))
+                            accessibilityDescription: "Hey Computer") ?? NSImage(size: NSSize(width: 18, height: 18))
         }
         image.size = NSSize(width: 18, height: 18)
         image.isTemplate = true

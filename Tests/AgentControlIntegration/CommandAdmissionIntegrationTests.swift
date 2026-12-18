@@ -398,7 +398,10 @@ import XCTest
         let after = model.commandInventory(settingsRevision: "fixture")
         let row = try XCTUnwrap(after.rows.first { $0.id == MicLightAction.key })
         XCTAssertEqual(row.phrases.map(\.text), MicLightAction.switches.map(\.words))
-        XCTAssertEqual(row.phrases.count, 39)
+        let forms = Set(row.phrases.map { $0.text.lowercased() })
+        XCTAssertEqual(forms.count, row.phrases.count, "No duplicate spoken owners")
+        XCTAssertEqual(forms.filter { !$0.contains("light cue") }.count, 39)
+        XCTAssertEqual(forms.filter { $0.contains("light cue") }.count, 23)
         for alias in ["Start Codex light", "Stop Codex light", "Start Codex mic light", "Stop Codex mic light"] {
             XCTAssertEqual(row.phrases.filter { $0.text == alias }.count, 1)
         }
@@ -1698,7 +1701,7 @@ import XCTest
         XCTAssertEqual(entries.map(\.action), [PhraseSlot.zoomInPhrase.rawValue, PhraseSlot.forwardPhrase.rawValue])
         XCTAssertEqual(entries.map(\.phase), [.superseded, .failedBeforeDispatch])
         XCTAssertTrue(effects.zoomTargets.isEmpty && effects.buttons.isEmpty && effects.cues.isEmpty)
-        XCTAssertEqual(model.lastCommandMessage, "Heard \(PhraseSlot.forwardPhrase.settingsTitle), but didn’t run because H Chat couldn’t identify the active app.")
+        XCTAssertEqual(model.lastCommandMessage, "Heard \(PhraseSlot.forwardPhrase.settingsTitle), but didn’t run because Hey Computer couldn’t identify the active app.")
         XCTAssertEqual(model.commandOutcomeHighlights.count, 1, "The second document cannot retain the first refusal")
         XCTAssertFalse(engine.hasPendingWork)
         await model.notificationReplies.shutdown()

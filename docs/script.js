@@ -1,4 +1,4 @@
-// HelloChat website. A scripted demonstration of the app's two phrases: no microphone, audio,
+// Hey Computer website. A scripted demonstration of the app's two phrases: no microphone, audio,
 // speech recognition or network. The statuses illustrate the app's behavior;
 // this is not a reproduction of Codex's live Voice window. Timings are illustrative.
 (() => {
@@ -7,6 +7,41 @@
   const demo = document.getElementById("demo");
   if (demo) initDemo(demo);
   initCopy();
+
+  // Both native and visible navigation follow the narration's chapter track.
+  const tour = document.getElementById("tour");
+  const chapters = document.getElementById("tour-chapters");
+  const chapterTrack = tour?.querySelector('track[kind="chapters"]');
+  if (chapters && chapterTrack) {
+    const track = chapterTrack.track;
+    const showChapters = () => {
+      if (!track.cues?.length || chapters.childElementCount) return;
+      const buttons = Array.from(track.cues, cue => {
+        const button = document.createElement("button");
+        const seconds = Math.floor(cue.startTime);
+        const stamp = document.createElement("time");
+        stamp.textContent = Math.floor(seconds / 60) + "∶" + String(seconds % 60).padStart(2, "0");
+        button.type = "button";
+        button.append(stamp, cue.text);
+        button.addEventListener("click", () => {
+          tour.currentTime = cue.startTime;
+          tour.play().catch(() => tour.focus());
+        });
+        chapters.append(button);
+        return button;
+      });
+      chapters.hidden = false;
+      const highlight = () => buttons.forEach((button, index) => {
+        if (track.activeCues?.[0] === track.cues[index]) button.setAttribute("aria-current", "true");
+        else button.removeAttribute("aria-current");
+      });
+      track.addEventListener("cuechange", highlight);
+      highlight();
+    };
+    chapterTrack.addEventListener("load", showChapters);
+    track.mode = "hidden";
+    showChapters();
+  }
 
   function initDemo(root) {
     const byId = (id) => document.getElementById(id);
