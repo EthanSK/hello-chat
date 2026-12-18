@@ -38,8 +38,37 @@ struct MicLightAction: Equatable {
             }
         }
     }
-    enum Target: Hashable { case off, all, room(UUID), source(Source, Bool) }
-    static let switches: [Self] = Source.allCases.flatMap { source in
+    enum Target: Hashable {
+        case off, all, room(UUID), source(Source, Bool), pause, resume
+        var needsCompanion: Bool {
+            switch self {
+            case .source, .pause, .resume: true
+            default: false
+            }
+        }
+    }
+    // “Stop Mic Light” pauses the whole app. Only the companion knows
+    // which combination to resume. Never rebuild it from H Chat's switches.
+    private static let stop = Self(words: "Stop mic light", target: .pause)
+    static let session = [Self(words: "Start mic light", target: .resume), stop]
+    static let namedSources: [Self] = Source.allCases.flatMap { source in
+        let name: String = switch source {
+        case .mic: "microphone"
+        case .replies: "Codex"
+        case .music: "music"
+        }
+        return ["Start", "Stop", "Mute"].map { verb in
+            Self(words: verb + " mic light " + name, target: .source(source, verb == "Start"))
+        }
+    }
+    // “Start Codex light” and “Stop Codex mic light” both address
+    // spoken replies. The word mic here never changes the mic source. — GPT-6.3 Astra
+    static let codexAliases: [Self] = ["Codex light", "Codex mic light"].flatMap { name in
+        [Self(words: "Start " + name, target: .source(.replies, true)),
+         Self(words: "Stop " + name, target: .source(.replies, false))]
+    }
+    static let switches = session + namedSources + codexAliases + sourceSwitches
+    private static let sourceSwitches: [Self] = Source.allCases.flatMap { source in
         ["Mic Light", "Mod Mic"].flatMap { prefix in
             source.names.flatMap { name in
                 [true, false].map { on in
@@ -50,13 +79,15 @@ struct MicLightAction: Equatable {
     }
     static let key = "micLight"
     var pattern: PhrasePattern {
-        PhrasePattern(text: words, similar: false, targetOwner: Self.key)
+        var pattern = PhrasePattern(text: words, similar: false, targetOwner: Self.key)
+        pattern.acceptsSpecificTarget = target == .pause || target == .resume
+        return pattern
     }
 
-    static func commands(_ rooms: [MicLightRoom], reserved: Set<String>) -> [Self] {
-        let fixed = [Self(words: "Set mic light all rooms", target: .all),
-                     Self(words: "Stop mic light", target: .off),
-                     Self(words: "Turn off mic light", target: .off)]
+    static func commands(_ rooms: [MicLightRoom], reserved: Set<String>, shared: Bool = false) -> [Self] {
+        var fixed = [Self(words: "Set mic light all rooms", target: .all)]
+        if !shared { fixed.append(Self(words: stop.words, target: .off)) }
+        fixed.append(Self(words: "Turn off mic light", target: .off))
         let names = rooms.filter { !$0.protected && !PhraseMatcher.words($0.name).isEmpty }
             .map { Self(words: "Set mic light " + $0.name, target: .room($0.id)) }
         let counts = Dictionary(grouping: fixed + names, by: { PhraseList.key($0.words) })
@@ -271,7 +302,7 @@ struct MicLightHelper {
     enum Owner: Equatable { case local(MicLightSession), companion(UUID), switches(UUID) }
     private var switchOwner: UUID?
     func owner(for target: MicLightAction.Target) -> Owner? {
-        if case .source = target { return switchOwner.map(Owner.switches) }
+        if target.needsCompanion { return switchOwner.map(Owner.switches) }
         return owner
     }
     var owner: Owner? { active.map(Owner.local) ?? sharedOwner.map(Owner.companion) }
@@ -358,7 +389,7 @@ struct MicLightHelper {
         return result.state == .confirmed
     }
     var actions: [MicLightAction] {
-        (enabled ? MicLightAction.commands(rooms, reserved: []) : []) + (shared ? MicLightAction.switches : [])
+        (enabled ? MicLightAction.commands(rooms, reserved: [], shared: shared) : []) + (shared ? MicLightAction.switches : [])
     }
     static let enabledKey = "micLightEnabled"
     static let roomKey = "micLightRoom"
@@ -454,6 +485,8 @@ struct MicLightHelper {
     func label(_ value: MicLightAction.Target) -> String {
         switch value {
         case .off: return "Off"
+        case .pause: return "Pause Mic Light"
+        case .resume: return "Resume Mic Light"
         case .source(let source, _): return source.names[0]
         case .all: return "All eligible rooms"
         case .room(let id): return rooms.first(where: { $0.id == id })?.name ?? "Room unavailable"
@@ -463,13 +496,13 @@ struct MicLightHelper {
     func canUse(_ target: MicLightAction.Target) -> Bool {
         switch target {
         case .off: return enabled
-        case .source: return shared && sharedProcess == bridge?.instance
+        case .source, .pause, .resume: return shared && sharedProcess == bridge?.instance
         case .all: return rooms.contains(where: \.selectable)
         case .room(let id): return rooms.contains { $0.id == id && $0.selectable }
         }
     }
     func choose(_ target: MicLightAction.Target) async {
-        if case .source = target { return }
+        if target.needsCompanion { return }
         guard !busy, canUse(target) else { return }
         if shared {
             _ = await sharedChange(["room":roomValue(target)], before: .infinity)
@@ -516,19 +549,24 @@ struct MicLightHelper {
         onCommandsChanged?()
     }
     @discardableResult func apply(_ target: MicLightAction.Target, before deadline: Double = .infinity, requireMic: Bool = false) async -> Bool {
-        if case .source(let source, let wanted) = target {
+        if target.needsCompanion {
             guard shared, !busy, let bridge, let sharedProcess, sharedProcess == bridge.instance,
                   bridge.pending.isEmpty else { return false }
             let limit = min(deadline, Date().timeIntervalSince1970 + 10)
-            let key = source.rawValue
             let current = await bridge.send("status", before: limit)
             guard current.state == .confirmed, let report = bridge.report,
                   report.available, report.updating != true, !Task.isCancelled,
                   sharedProcess == self.sharedProcess, bridge.instance == sharedProcess,
                   bridge.pending.isEmpty else { return false }
-            // Repeating Off while paused must not rewrite the saved resume list.
-            guard source.value(in: report) != wanted else { return true }
-            return await sharedChange([key:wanted], before: limit)
+            if case .source(let source, let wanted) = target {
+                // Repeating Off while paused must not rewrite the saved resume list.
+                guard source.value(in: report) != wanted else { return true }
+                return await sharedChange([source.rawValue:wanted], before: limit)
+            }
+            guard !busy else { return false }
+            busy = true
+            defer { busy = false }
+            return await bridge.setLightingPaused(target == .pause, from: report, before: limit)
         }
         if shared {
             var fields = [String:Any]()

@@ -168,6 +168,16 @@ import XCTest
             try capture("compact")
             _ = try await reveal(expanded - 4, at: 105)
             try capture("compact-lighting")
+            let app = Lights()
+            app.state["paused"] = false
+            let client = LumaBeatBridge(exchange: app.reply)
+            model.fixtureLightSwitches(client)
+            await client.send("status")
+            view.rootView = content(large: true)
+            try await settle()
+            XCTAssertEqual(switches().count, expanded + 1)
+            _ = try await reveal(expanded - 1, at: 299)
+            try capture("light-commands")
         }
         XCTAssertFalse(model.enabled)
         await model.notificationReplies.shutdown()
@@ -318,7 +328,16 @@ import XCTest
                 if let error { throw error }
                 return try JSONSerialization.data(withJSONObject: ["ok": true, "accepted": true, "commandPulseProtocol": 1])
             }
-            if request["op"] as? String == "set" {
+            if ["pause", "resume"].contains(request["op"] as? String ?? "") {
+                if let error { throw error }
+                let pause = request["op"] as? String == "pause"
+                let keys = ["mic", "music", "replies"]
+                if pause { state["resumeSources"] = state.filter { keys.contains($0.key) } }
+                let prior = try XCTUnwrap(state["resumeSources"] as? [String:Bool])
+                for key in keys { state[key] = pause ? false : prior[key] }
+                state["active"] = !pause
+                state["paused"] = pause
+            } else if request["op"] as? String == "set" {
                 if let error { throw error }
                 for (key, value) in request where key != "op" { state[key] = value }
                 state["active"] = ["mic","music","replies"].contains { state[$0] as? Bool == true }
@@ -417,11 +436,125 @@ import XCTest
         await model.notificationReplies.shutdown()
     }
 
+    func testPausedFlashCannotReserveTheResumeCommand() async throws {
+        let app = Lights(), light = MicLight()
+        app.state["commandPulseProtocol"] = 1
+        app.state["commandPulseAvailable"] = false
+        app.state["paused"] = true
+        app.state["resumeSources"] = ["mic":false, "replies":true, "music":false]
+        var suspend = false
+        var release: CheckedContinuation<Void, Never>?
+        let bridge = LumaBeatBridge { data, deadline in
+            if suspend {
+                suspend = false
+                await withCheckedContinuation { release = $0 }
+            }
+            return try await app.reply(data, deadline)
+        }
+        light.bind(bridge)
+        await bridge.send("status")
+        suspend = true
+        bridge.pulse(.azure, id: UUID(), started: Date())
+        for _ in 0..<100 where release == nil { await Task.yield() }
+        XCTAssertNotNil(release)
+        let resumed = await light.apply(.resume, requireMic: true)
+        release?.resume()
+        await bridge.lastPulse?.value
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(app.requests.compactMap { $0["op"] as? String }.filter { !["status", "voice"].contains($0) }, ["resume"])
+    }
+
+    func testWholeMicLightPauseAndResumeKeepTheCompanionsExactMix() async throws {
+        let app = Lights(), light = MicLight()
+        app.state["paused"] = false
+        let bridge = LumaBeatBridge(exchange: app.reply)
+        light.bind(bridge)
+        func run(_ words: String, _ expected: Bool = true) async throws {
+            let phrases = light.actions.filter { $0.words.lowercased() == words }
+            XCTAssertEqual(phrases.count, 1)
+            let target = try XCTUnwrap(phrases.first?.target)
+            XCTAssertNotNil(light.owner(for: target))
+            XCTAssertTrue(light.canUse(target))
+            let result = await light.apply(target, requireMic: true)
+            XCTAssertEqual(result, expected)
+        }
+        try await run("start mic light", false)
+        XCTAssertEqual(app.requests.count, 1)
+        for bits in 1...7 {
+            let mix = ["mic": bits & 1 != 0, "music": bits & 2 != 0, "replies": bits & 4 != 0]
+            for (k,v) in mix { app.state[k] = v }
+            app.state["active"] = true
+            app.requests = []
+            try await run("stop mic light")
+            try await run("stop mic light")
+            XCTAssertEqual(bridge.report?.paused, true)
+            XCTAssertEqual(app.state["resumeSources"] as? [String:Bool], mix)
+            try await run("start mic light")
+            try await run("start mic light")
+            let mutations = app.requests.compactMap { $0["op"] as? String }.filter { !["status", "voice"].contains($0) }
+            XCTAssertEqual(mutations, ["pause", "resume"])
+            for (k,v) in mix { XCTAssertEqual(app.state[k] as? Bool, v) }
+        }
+        app.state["paused"] = nil
+        app.requests = []
+        try await run("stop mic light", false)
+        XCTAssertEqual(app.requests.count, 1)
+        app.state["paused"] = false
+        app.state["updating"] = true
+        try await run("stop mic light", false)
+        XCTAssertEqual(app.requests.count, 2)
+    }
+
+    func testVerbFirstLightCommandsOnlyWriteOneSource() async throws {
+        let app = Lights(), light = MicLight()
+        let bridge = LumaBeatBridge(exchange: app.reply)
+        light.bind(bridge)
+        for (noun, key) in [("microphone", "mic"), ("Codex", "replies"), ("music", "music")] {
+            for verb in ["Start", "Stop", "Start", "Mute"] {
+                let action = try XCTUnwrap(light.actions.first { $0.words == verb + " mic light " + noun })
+                app.requests = []
+                let changed = await light.apply(action.target, requireMic: true)
+                XCTAssertTrue(changed)
+                XCTAssertEqual(app.writes.count, 1)
+                XCTAssertEqual(Set(try XCTUnwrap(app.writes.first).keys), ["op", key])
+                XCTAssertEqual(app.state[key] as? Bool, verb == "Start")
+                XCTAssertFalse(app.requests.contains { ["pause", "resume"].contains($0["op"] as? String ?? "") })
+            }
+        }
+    }
+
+    func testCodexLightOnlyChangesTheReplySource() async throws {
+        let app = Lights(), light = MicLight()
+        for key in ["active", "replies", "mic", "music"] { app.state[key] = true }
+        let bridge = LumaBeatBridge(exchange: app.reply)
+        light.bind(bridge)
+        for words in ["Stop Codex light", "Stop Codex mic light", "Mic Light Voice off", "Mic Light speaker off"] {
+            let command = try XCTUnwrap(light.actions.first { $0.words == words })
+            XCTAssertEqual(command.target, .source(.replies, false))
+            let result = await light.apply(command.target)
+            XCTAssertTrue(result)
+        }
+        XCTAssertEqual(app.writes.count, 1)
+        XCTAssertEqual(Set(try XCTUnwrap(app.writes.first).keys), ["op", "replies"])
+        XCTAssertEqual(bridge.report?.replies, false)
+        for words in ["Start Codex mic light", "Start Codex light", "Mod Mic Voice on"] {
+            let command = try XCTUnwrap(light.actions.first { $0.words == words })
+            XCTAssertEqual(command.target, .source(.replies, true))
+            let result = await light.apply(command.target)
+            XCTAssertTrue(result)
+        }
+        XCTAssertEqual(app.writes.count, 2)
+        XCTAssertEqual(Set(try XCTUnwrap(app.writes.last).keys), ["op", "replies"])
+        XCTAssertEqual(bridge.report?.replies, true)
+        XCTAssertEqual(bridge.report?.music, true)
+        XCTAssertEqual(bridge.report?.mic, true)
+    }
+
     func testSpokenLightSwitchesOwnOneSourceIncludingWhenMicIsOff() async throws {
         let app = Lights(), light = MicLight()
         let bridge = LumaBeatBridge(exchange: app.reply)
         light.bind(bridge)
-        XCTAssertEqual(Set(light.actions.map(\.words)).count, 24)
+        XCTAssertEqual(Set(light.actions.map(\.words)).count, 39)
         let paused = ["mic":true, "music":true, "replies":false]
         app.state["paused"] = true
         app.state["resumeSources"] = paused

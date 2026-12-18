@@ -398,7 +398,10 @@ import XCTest
         let after = model.commandInventory(settingsRevision: "fixture")
         let row = try XCTUnwrap(after.rows.first { $0.id == MicLightAction.key })
         XCTAssertEqual(row.phrases.map(\.text), MicLightAction.switches.map(\.words))
-        XCTAssertEqual(row.phrases.count, 24)
+        XCTAssertEqual(row.phrases.count, 39)
+        for alias in ["Start Codex light", "Stop Codex light", "Start Codex mic light", "Stop Codex mic light"] {
+            XCTAssertEqual(row.phrases.filter { $0.text == alias }.count, 1)
+        }
         XCTAssertEqual(row.sentenceTimingEnabled, true)
         let voice = try after.result(profile: .local, view: .voice, cursor: nil)
         let old = try before.result(profile: .local, view: .voice, cursor: nil)
@@ -413,7 +416,9 @@ import XCTest
         let spoken = try XCTUnwrap(lines.first { $0.contains("\"owner\":\"micLight\"") })
         for phrase in row.phrases { XCTAssertTrue(spoken.contains(phrase.text)) }
         for speech in MicLightAction.switches.map(\.words) + ["mod mic", "mic light", "mod mic spotify",
-            "mic light speaker off later", "mic off", "spotify on", "mod mic voice record"] {
+            "mic light speaker off later", "mic off", "spotify on", "mod mic voice record",
+            "stop codex", "start codex mic", "stop codex light tomorrow", "codex light",
+            "start mic light tomorrow", "stop mic light codex tomorrow"] {
             runs.removeAll()
             let clock: [SpeechOccurrenceTimings.Span] = speech.lowercased().components(separatedBy: " ").enumerated().map { i, word in
                 let start = 1 + Double(i) * 0.15
@@ -423,12 +428,65 @@ import XCTest
             let end = try XCTUnwrap(clock.last).end + 0.35
             for reset in [true,false] {
                 XCTAssertTrue(model.commandFixtureFrame(speech.lowercased(), reset: reset, timings: clock,
-                    capturedAt: now, inputAudioTime: end, liveDeadline: now + 3, nativeCustomGrouping: true, audioTime: end))
+                    finalized: !reset, capturedAt: now, inputAudioTime: end, liveDeadline: now + 3,
+                    nativeCustomGrouping: true, audioTime: end))
             }
             await model.commandFixtureEndingTask?.value
             XCTAssertEqual(runs, MicLightAction.switches.contains(where: { $0.words == speech }) ? [MicLightAction.key] : [], speech)
         }
         _ = await model.commandFixtureTeardown()
+    }
+
+    func testSpokenLightSpecificSourceWaitsForItsLastWord() async throws {
+        for timing in [true, false] {
+            let model = try model(Effects(), timing: timing)
+            var runs: [String] = []
+            XCTAssertTrue(model.recordCommandFixtureDispatch { action, _, _ in runs.append(action) })
+            _ = try XCTUnwrap(model.armCommandFixtureIsolation())
+            model.soundEffects = false
+            model.commandFixtureRunningModel(.nemotron560)
+            let bridge = LumaBeatBridge { _,_ in XCTFail("No live light operation"); throw LumaBeatBridge.Failure.unavailable }
+            model.fixtureLightSwitches(bridge)
+            if timing {
+                // A bare request also works when the decoder sends no more words.
+                for action in MicLightAction.session {
+                    let speech = action.words.lowercased()
+                    let spans: [SpeechOccurrenceTimings.Span] = speech.split(separator: " ").enumerated().map { i, w in
+                        (String(w), 1 + Double(i) * 0.15, 1.12 + Double(i) * 0.15)
+                    }
+                    let now = Diagnostics.now
+                    runs.removeAll()
+                    XCTAssertTrue(model.commandFixtureFrame(speech, reset: true, timings: spans, capturedAt: now,
+                        inputAudioTime: 1.42, liveDeadline: now + 3, nativeCustomGrouping: true, audioTime: 1.42))
+                    XCTAssertTrue(runs.isEmpty)
+                    await model.commandFixtureEndingTask?.value
+                    XCTAssertEqual(runs, [MicLightAction.key], speech)
+                }
+            }
+            for action in MicLightAction.namedSources {
+                runs.removeAll()
+                let speech = action.words.lowercased()
+                let clock: [SpeechOccurrenceTimings.Span] = speech.split(separator: " ").enumerated().map { i, word in
+                    let start = 1 + Double(i) * 0.15
+                    return (String(word), start, start + 0.12)
+                }
+                let now = Diagnostics.now
+                for count in [2,3,4] {
+                    let partial = Array(clock.prefix(count))
+                    let last = try XCTUnwrap(partial.last).end
+                    let text = partial.map(\.word).joined(separator: " ")
+                    XCTAssertTrue(model.commandFixtureFrame(text, reset: count == 2, timings: partial,
+                        capturedAt: now, inputAudioTime: last, liveDeadline: now + 3, nativeCustomGrouping: true, audioTime: last))
+                    if count < 4 { XCTAssertTrue(runs.isEmpty, "Early dispatch for " + text + " in " + speech) }
+                }
+                let end = try XCTUnwrap(clock.last).end + 0.4
+                XCTAssertTrue(model.commandFixtureFrame(speech, timings: clock, finalized: true,
+                    capturedAt: now, inputAudioTime: end, liveDeadline: now + 3, nativeCustomGrouping: true, audioTime: end))
+                await model.commandFixtureEndingTask?.value
+                XCTAssertEqual(runs, [MicLightAction.key], speech)
+            }
+            _ = await model.commandFixtureTeardown()
+        }
     }
 
     func testMicLightUsesHomeRoomsTimingAndOccurrenceClaims() async throws {

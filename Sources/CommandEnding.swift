@@ -50,7 +50,7 @@ struct CommandEnding {
         init(_ candidate: CommandTimingCandidate) { self.candidate = candidate }
     }
     var tailPause: TailPause?
-    var shortRestore: CommandTimingCandidate?
+    var shortTarget: CommandTimingCandidate?
     var utteranceStart: Int?
     var utteranceStarts: Set<Int> = []
     var playback: CommandPlaybackEvidence?
@@ -195,8 +195,8 @@ struct CommandEnding {
     // prefix with a missing argument, an unknown time or an invalid count.
     func measuredTail(clock: SpeechOccurrenceTimings) -> CommandTimingCandidate? {
         guard !words.isEmpty, !enabled.isEmpty, clock.spans.map(\.word) == words else { return nil }
-        if let shortRestore, enabled.contains(shortRestore.key), shortRestore.range.upperBound == words.count,
-           clock.hasMeasuredWords(in: shortRestore.range) { return shortRestore }
+        if let shortTarget, enabled.contains(shortTarget.key), shortTarget.range.upperBound == words.count,
+           clock.hasMeasuredWords(in: shortTarget.range) { return shortTarget }
         for candidate in completed.reversed() where enabled.contains(candidate.key) {
             let range = candidate.range.lowerBound..<words.count
             if clock.hasMeasuredWords(in: range), attachedEnd(candidate, before: words.count, clock: clock) == words.count,

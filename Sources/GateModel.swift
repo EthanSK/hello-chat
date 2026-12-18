@@ -7023,6 +7023,8 @@ extension GateModel {
                         let detail: String
                         if case .source(let source, _) = choice.target {
                             detail = self.lumaBeat.explanation(source.rawValue)
+                        } else if choice.target.needsCompanion {
+                            detail = self.lumaBeat.detail
                         } else { detail = self.micLight.status }
                         self.finishCommand(step, changed ? .confirmed : .unknown, detail: detail)
                     }

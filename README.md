@@ -230,15 +230,17 @@ Use a command’s gear to edit its phrases. The coloured dot sets the flash you 
 
 ### Mic Light
 
-See a light respond as you talk. With the standalone Mic Light app open, set up Hue there. In **Home → Extensions**, turn on **Mic Light** and **Music lights** in either order. They use separate lamps and share a room choice. H Chat shows the settings from Mic Light. An existing built-in effect stays in control until you turn it off.
+See a light respond as you talk. With the standalone Mic Light app open, set up Hue there. In **Home → Extensions**, turn on **Mic Light** and **Music lights** in either order. They use separate lamps and share a room choice. The **Codex lights** switch follows spoken replies independently. H Chat shows the settings from Mic Light. An existing built-in effect stays in control until you turn it off.
 
 To use H Chat’s built-in mic effect on its own, close the standalone app first. Install [Node.js 22 or later](https://nodejs.org/en/download) on the Mac. Open **Home → Extensions → Mic Light**, click its settings button and enter the local IP address or .local name of your Philips Hue Bridge. Press the button on the bridge, then click **Connect**. This saves the local key in Keychain. An existing compatible Hue controller keeps its own connection and settings.
 
 Choose one room or all eligible rooms, start listening and turn on Mic Light. It uses one already lit, connected colour lamp with a supported gamut in each eligible room. Hallways and protected rooms are excluded. During ordinary lighting it chooses a contrasting colour or uses a distinct colour already present. Active effects or streaming can prevent it from starting.
 
-With the standalone app running, say **Mic Light music on**, **Mic Light mic off** or **Mic Light speaker on**. Each changes just that light source. You can also say “Mod Mic” for “Mic Light”, “Spotify” for “music”, “microphone” for “mic” and “voice” for “speaker”. These phrases leave playback and your actual microphone alone.
+With the standalone app running, **Stop Mic Light** pauses all its lighting. **Start Mic Light** resumes the same sources. Add **microphone**, **Codex** or **music** to change one source. For example, **Mute Mic Light Codex** and **Stop Mic Light Codex** both turn off lighting for spoken replies.
 
-While it’s on, say **Set mic light** followed by a room name, **Set mic light all rooms** or **Stop mic light**. Refresh rooms after a rename. Mic Light can continue after a call. Turning it off stops the mic effect. Music can keep running. The controller restores lamps as it releases them. Manual changes and loss of control take priority over restoration. Stopping H Chat’s meter ends a run it started. A continuous session already running through the local controller keeps using its own meter.
+You can also say **Mic Light music on**, **Mic Light mic off** or **Mic Light speaker on**. Each changes just that light source. Say **Start Codex light** or **Stop Codex light** to control just the light for spoken Codex replies. **Start Codex mic light** and **Stop Codex mic light** do the same thing. You can also say “Mod Mic” for “Mic Light”, “Spotify” for “music”, “microphone” for “mic” and “voice” for “speaker”. These phrases leave playback and your actual microphone alone.
+
+While it’s on, say **Set mic light** followed by a room name or **Set mic light all rooms**. With the built-in effect, **Stop mic light** ends that effect. Refresh rooms after a rename. Mic Light can continue after a call. Turning it off stops the mic effect. Music can keep running. The controller restores lamps as it releases them. Manual changes and loss of control take priority over restoration. Stopping H Chat’s meter ends a run it started. A continuous session already running through the local controller keeps using its own meter.
 
 Only a numeric sound level goes to the bundled controller on this Mac. It sends light settings to the local bridge. The light shows that the mic picked up sound. It can’t show whether a phrase was recognised or someone heard you.
 

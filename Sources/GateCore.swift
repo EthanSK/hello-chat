@@ -1511,6 +1511,9 @@ struct PhrasePattern: Equatable {
     private let slot: PhraseSlot?
     private let prepared: PhraseMatcher.Prepared
     private let targetOwner: String?
+    // A shorter command may have a different effect from a more specific
+    // phrase in this same detector, even when they share timing and colour.
+    var acceptsSpecificTarget = false
     // Formerly customRewindOwners/customRewindKeys; duration and new video-volume arguments share ownership. — GPT-6.1 Sol
     private var customArgumentOwners: [[String]] = []
     private var customArgumentKeys: Set<String> = []

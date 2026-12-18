@@ -69,7 +69,8 @@ struct DirectCommandSequence {
         }
         var followingCommandCandidates: [Range<Int>: Set<String>] = [:]
         var savedRewinds: [Range<Int>: Set<String>] = [:]
-        var shortRestores: [Range<Int>: String] = [:]
+        var shortTargets: [Range<Int>: String] = [:]
+        var targetPrefixes: [Range<Int>: String] = [:]
         let gaps = Set(DesktopSpeechBoundaries.indices(words: words, timings: timings, gap: DesktopSpeechBoundaries.commandGapSeconds))
         // Resolve ownership and chain boundaries from a single scan of this exact
         // recognition frame. Only rewind has a second, stricter duration grammar.
@@ -120,8 +121,10 @@ struct DirectCommandSequence {
                     }
                 }
                 matches[match.start] = max(matches[match.start] ?? 0, match.end)
-                if range.upperBound == words.count, timing.contains(pattern.endKey), pattern.isBareSpeakerRestore(words[range]) {
-                    shortRestores[range] = pattern.ownerKey
+                if pattern.acceptsSpecificTarget { targetPrefixes[range] = pattern.ownerKey }
+                if range.upperBound == words.count, timing.contains(pattern.endKey),
+                   pattern.acceptsSpecificTarget || pattern.isBareSpeakerRestore(words[range]) {
+                    shortTargets[range] = pattern.ownerKey
                     rememberTimingOwner(pattern, range: range)
                 }
                 if (!timing.isEmpty || rejectionWords != nil), pattern.registeredSlot != .switchInputPhrase,
@@ -174,8 +177,8 @@ struct DirectCommandSequence {
         unfinishedLongerRanges = Set(candidates.compactMap { candidate in
             guard !utteranceEnded, case .won = candidate.state,
                   PhraseMatcher.closeInTime(start: candidate.range.lowerBound, end: words.count, tokens: words, timings: timings) else { return nil }
-            // An alternative spelling of this same action is already the same occurrence;
-            // only a competing action can require the shorter command to wait.
+            // Alternative spellings are one occurrence. Wait for a different
+            // action or an explicit target like the Codex in “Stop mic light Codex”.
             if forms == nil {
                 forms = patterns.flatMap { pattern in
                     PhraseMatcher.knownSpellings(for: pattern.text, similar: pattern.similar,
@@ -186,7 +189,8 @@ struct DirectCommandSequence {
                     }
                 }
             }
-            let literal = (forms ?? []).contains { $0.owner != candidate.owner && PhraseMatcher.literalPrefix(words[candidate.range.lowerBound...],
+            let mayExtend = targetPrefixes[candidate.range] == candidate.owner
+            let literal = (forms ?? []).contains { (mayExtend || $0.owner != candidate.owner) && PhraseMatcher.literalPrefix(words[candidate.range.lowerBound...],
                 compact: $0.compact, maximumSpan: $0.span) == .partial }
             guard literal else { return nil }
             return candidate.range
@@ -229,10 +233,10 @@ struct DirectCommandSequence {
                 starts: Set(full.map { $0.range.lowerBound }), completed: full,
                 repeatBoundaries: repetitionText.boundaries.union(repeatBoundaries), invalidCounts: repetitionText.invalidCounts,
                 utteranceStart: utteranceStart, rejectionWords: rejectionWords)
-            // A bare “Unmute” or “Unmutes” can be a complete speaker command,
-            // but must not close another command or steal “Unmutes Chat”.
-            ending.shortRestore = candidates.compactMap { candidate -> CommandTimingCandidate? in
-                guard case .won = candidate.state, shortRestores[candidate.range] == candidate.owner,
+            // A short command waiting for a possible target still needs the
+            // ordinary quiet-tail timer if no more words arrive.
+            ending.shortTarget = candidates.compactMap { candidate -> CommandTimingCandidate? in
+                guard case .won = candidate.state, shortTargets[candidate.range] == candidate.owner,
                       let key = timingOwners[candidate.range]?[candidate.owner]?.key else { return nil }
                 return CommandTimingCandidate(key: key, range: candidate.range)
             }.first
@@ -789,21 +793,20 @@ struct StandaloneWake {
                     continue
                 }
             }
-            // "Unmute" alone means speakers. An editable first partial can already
-            // trail decoder progress by a whole pause and still become "Unmute Chat"
-            // or "Unmute voice". Require this prefix to stay unchanged for the gap,
-            // real quiet, or the existing one-shot tail check. Never spend both toggles.
+            // An editable partial can trail decoder progress by a whole pause.
+            // Wait for the prefix to stay unchanged for the gap, real quiet
+            // or the existing one-shot tail check. Never spend both actions.
             // This extra proof only matters when a different command can still win.
-            let endedRestore = pattern.map { pattern in
+            let endedTarget = pattern.map { pattern in
                 let candidate = CommandTimingCandidate(key: pattern.endKey, range: range)
                 let tail = commandSequence.ending.tailPause
-                return commandSequence.ending.shortRestore == candidate
+                return commandSequence.ending.shortTarget == candidate
                     && (time - changedAt + 1e-9 >= CommandEnding.threshold
                         || quiet + 1e-9 >= CommandEnding.threshold
                         || (tail?.candidate == candidate && tail?.elapsed == true))
                     && endingDecision(pattern.endKey, range: range, valueCountWords: nil) == .quietTail
             } ?? false
-            if !utteranceEnded, !endedRestore, commandSequence.awaitsLongerPhrase(over: range), decodedWait(after: context.count) == nil {
+            if !utteranceEnded, !endedTarget, commandSequence.awaitsLongerPhrase(over: range), decodedWait(after: context.count) == nil {
                 pendingEntry.longerPending = true
                 if pendingEntry.longerSince == nil, measured, let audioTime, audioTime.isFinite {
                     pendingEntry.longerSince = audioTime

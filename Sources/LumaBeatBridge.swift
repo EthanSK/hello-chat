@@ -138,10 +138,14 @@ struct LumaBeatReport: Codable, Equatable {
             // Recheck it once. The provider also checks current ownership at
             // the point of writing, even after an apparently ready report.
             if self.report?.paused == true || self.report?.commandPulseAvailable != true {
-                let refreshed = await self.send("status", before: started.timeIntervalSince1970 + 1.5)
-                guard refreshed.state == .confirmed, self.generation == epoch,
-                      self.report?.commandPulseProtocol == 1, self.report?.paused != true,
-                      self.report?.commandPulseAvailable == true else { return }
+                // A paused light can be awaiting this very command to resume.
+                // Do not take the control channel or publish a stale report.
+                let request = ["op":"status"]
+                guard let data = try? JSONSerialization.data(withJSONObject: request),
+                      let bytes = try? await self.exchange(data, started.timeIntervalSince1970 + 1.5),
+                      self.generation == epoch, let fresh = try? LumaBeatReport.read(bytes, request: request),
+                      fresh.commandPulseProtocol == 1, fresh.paused != true,
+                      fresh.commandPulseAvailable == true else { return }
             }
             let accepted = await self.submitPulse(hue, id: id, started: started, check: false,
                                                  before: started.timeIntervalSince1970 + 1.5)
@@ -264,6 +268,10 @@ struct LumaBeatReport: Codable, Equatable {
             if report.held == true || report.musicStatus == "held" { return "Music paused · keeping the last colours" }
             if report.musicStatus == "waiting" { return "Waiting for audio" }
             if report.musicActive, let name = report.musicAppName { return "Playing in " + name }
+        } else if key == "replies" {
+            if !report.replies { return "Off" }
+            if report.voiceLamps == 0 { return "No free lights for replies" }
+            return report.speaking ? "Following a Voice reply" : "Waiting for a Voice reply"
         } else if key == "mic" {
             if !report.mic { return "Off" }
             if report.voiceLamps == 0 { return "No free lights for the mic" }
@@ -323,6 +331,36 @@ struct LumaBeatReport: Codable, Equatable {
             return .init(.unknown, message: read.message ?? "The settings changed. Check Mic Light.")
         }
         return read
+    }
+
+    // “Start Mic Light” is Resume, never an instruction to turn every
+    // source on. The signed companion keeps the only saved combination.
+    func setLightingPaused(_ pause: Bool, from initial: LumaBeatReport, before deadline: Double) async -> Bool {
+        guard !busy, pending.isEmpty, let host = instance, !Task.isCancelled,
+              initial.available, initial.updating != true, let wasPaused = initial.paused else { return false }
+        let epoch = generation
+        let expected: LumaBeatReport.Sources
+        if pause {
+            if !initial.active { return !initial.mic && !initial.music && !initial.replies }
+            guard !wasPaused else { return false }
+            expected = .init(mic: initial.mic, music: initial.music, replies: initial.replies)
+        } else {
+            if initial.active { return !wasPaused && (initial.mic || initial.music || initial.replies) }
+            guard let prior = initial.resumeSources, prior.mic || prior.music || prior.replies else {
+                detail = "Choose a source in Mic Light first."
+                return false
+            }
+            expected = prior
+        }
+        let write = await send(pause ? "pause" : "resume", before: deadline)
+        guard generation == epoch, instance == host, write.state == .confirmed else { return false }
+        let read = await send("status", before: deadline)
+        guard generation == epoch, instance == host, read.state == .confirmed, let report,
+              report.available, report.updating != true, report.paused == pause else { return false }
+        if pause {
+            return !report.active && !report.mic && !report.music && !report.replies && report.resumeSources == expected
+        }
+        return report.active && report.mic == expected.mic && report.music == expected.music && report.replies == expected.replies
     }
 
     func recheck() async {

@@ -286,7 +286,7 @@ private struct LightingCommands: View {
     }
     private var examples: String {
         var seen = Set<MicLightAction.Target>()
-        return actions.filter { seen.insert($0.target).inserted }.map(\.words).joined(separator: " · ")
+        return actions.filter { seen.insert($0.target).inserted || MicLightAction.codexAliases.contains($0) }.map(\.words).joined(separator: " · ")
     }
 }
 
@@ -334,7 +334,8 @@ struct MicLightRow: View {
                 let loading = light.busy || (light.shared && bridge.loading("mic"))
                 let detail = light.shared && (bridge.loading("mic") || bridge.errors["mic"] != nil)
                     ? bridge.explanation("mic") : light.status
-                ExtensionLabel(symbol: "lightbulb", title: "Mic Light", detail: "Philips Hue · " + detail)
+                ExtensionLabel(symbol: "lightbulb", title: "Mic Light",
+                               detail: (light.shared ? "Microphone · " : "Philips Hue · ") + detail)
                 if loading { ProgressView().controlSize(.small).accessibilityLabel("Updating Mic Light") }
                 Toggle("Mic Light", isOn: Binding(get: {
                     light.shared ? (bridge.pending["mic"] ?? (bridge.report?.mic == true)) : light.enabled
@@ -380,7 +381,7 @@ struct MicLightRow: View {
                     }
                 }
                 if light.shared {
-                    Text("Say “Mod Mic Spotify on” or “Mic Light speaker off”. Use Spotify or music, mic or microphone, Voice or speaker. Only the lights change.")
+                    Text("“Stop Mic Light” pauses all lighting. “Start Mic Light” resumes the same sources. Add microphone, music or Codex to change just one. You can also say “Mute Mic Light music” or “Stop Codex light”.")
                         .font(.caption).fixedSize(horizontal: false, vertical: true)
                 }
                 if light.shared || !light.rooms.isEmpty {
@@ -444,12 +445,6 @@ struct MusicLightingRow: View {
                 Text("Choose music apps in Mic Light. Turn on both switches to use separate lights for music and your mic.")
                 Text("Say “Mod Mic Spotify on” or “Mod Mic Spotify off” to control music lights for the selected apps.")
                     .font(.caption).fixedSize(horizontal: false, vertical: true)
-                Toggle("Use a different colour for Voice replies", isOn: setting("replies", value: bridge.report?.replies == true))
-                    .disabled(light.active != nil || bridge.loading("replies") || (!bridge.canEnable && bridge.report?.replies != true))
-                    .help("The Mic Light app checks for Codex audio during a confirmed Voice call.")
-                if bridge.loading("replies") || bridge.errors["replies"] != nil || bridge.report?.interrupted("replies") == true {
-                    Text(bridge.explanation("replies")).font(.caption)
-                }
                 if let report = bridge.report {
                     if report.musicActive, let name = report.musicAppName {
                         Text("Playing in \(name)").lineLimit(2)
@@ -462,6 +457,21 @@ struct MusicLightingRow: View {
                 Button("Check connection") { Task { await bridge.recheck() } }
                     .disabled(bridge.busy)
                     .help("Check whether the Mic Light app is open and ready to control the lights.")
+            }
+            // Reply lighting follows Codex Voice independently of music.
+            if light.shared {
+                HStack {
+                    ExtensionLabel(symbol: "bubble.left", title: "Codex lights",
+                                   detail: "Spoken replies · " + bridge.explanation("replies"))
+                    if bridge.loading("replies") {
+                        ProgressView().controlSize(.small).accessibilityLabel("Updating Codex lights")
+                    }
+                    Toggle("Codex lights", isOn: setting("replies", value: bridge.report?.replies == true))
+                        .toggleStyle(.switch).labelsHidden()
+                        .disabled(bridge.loading("replies") || (!bridge.canEnable && bridge.report?.replies != true))
+                        .accessibilityIdentifier("codexLights")
+                        .help("Use a different colour when Codex speaks during a Voice call.")
+                }
             }
         }
         .padding(.vertical, 5)
