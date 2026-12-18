@@ -99,13 +99,16 @@ import Sparkle
         return true
     }
 
-    // Sparkle calls this when a downloaded update will install the next time H Chat
-    // exits. Returning false is exactly Sparkle's behaviour without this method
-    // (SPUAutomaticUpdateDriver 2.10.1); H Chat only notes the build. — Claude Opus 5.5
+    // Ethan's "auto updated" means the always-running helper must adopt the
+    // download without requiring a manual Quit. Sparkle's default installs on
+    // quit; take its documented immediate lane instead. Sparkle then invokes
+    // shouldPostponeRelaunchForUpdate above, which owns the single safety check,
+    // detach/flush preparation and pending-only retry. Do not prepare twice.
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                  immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
         armInstallTarget(item)
-        return false
+        immediateInstallHandler()
+        return true
     }
 
     // Sparkle calls this immediately before it installs an update. — Claude Opus 5.5
