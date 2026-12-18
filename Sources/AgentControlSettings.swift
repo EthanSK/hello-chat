@@ -136,6 +136,12 @@ extension HAgentControl {
             guard id.isEmpty || NSScreen.screens.contains(where: { WindowDisplay.identifier($0) == id }) else { throw HControlFailure.unavailable("Unknown display.") }
             UserDefaults.standard.set(id, forKey: WindowDisplay.preferenceKey)
         }
+        // This preference belongs to H Chat and can be set before enabling
+        // Sparkle's automatic checks or downloads. — GPT-6.3 Astra
+        write("settings.update.automaticRestarts", ["value": .bool]) { [updater] request in
+            guard let value = request.arguments["value"] as? Bool else { throw HControlFailure.invalid("Expected a boolean.") }
+            updater.automaticRestarts = value
+        }
         for name in ["automaticChecks", "automaticDownloads"] {
             write("settings.update." + name, ["value": .bool]) { [updater] request in
                 guard updater.configured, let value = request.arguments["value"] as? Bool else { throw HControlFailure.unavailable("Updater settings are unavailable.") }
@@ -423,6 +429,7 @@ extension HAgentControl {
             AgentFlowRecording.intervalKey: model.agentFlowRecordingIntervalMilliseconds,
             "display": UserDefaults.standard.string(forKey: WindowDisplay.preferenceKey) ?? "", "rewindVideoSeconds": model.rewindVideoSeconds,
             "automaticChecks": updater.automaticChecks, "automaticDownloads": updater.automaticDownloads,
+            "automaticRestarts": updater.automaticRestarts,
             "phrases": phrases, "appSpellings": model.appNameSpellings.overrides,
             "appNameExclusions": model.appNameSpellings.exclusionOverrides,
             "effectiveAppNameExclusions": model.appNameSpellings.effectiveExclusions,

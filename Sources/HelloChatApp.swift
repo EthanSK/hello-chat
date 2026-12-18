@@ -963,7 +963,7 @@ struct MainView: View {
                 if updater.waitingToInstall {
                     Section {
                         Text("Update ready.")
-                        Button("Restart to update") { updater.resumeIfIdle() }
+                        Button("Restart to update") { updater.restartToUpdate() }
                             .disabled(model.busy || model.checkingSpeech)
                             .help("Restart H Chat to install the downloaded update.")
                     }
@@ -2591,6 +2591,35 @@ struct PhraseDictionaryEditor: View {
     }
 }
 
+struct UpdateSettingsSection: View {
+    @ObservedObject var updater: AppUpdater
+
+    var body: some View {
+        Section("Updates", symbol: "arrow.down.circle.fill") {
+            if !updater.configured { Text("Updates aren't available in this build.").foregroundStyle(.secondary) }
+            Button("Check for Updates…") { updater.checkForUpdates() }
+                .disabled(!updater.canCheck)
+            Toggle("Check for updates automatically", isOn: Binding(
+                get: { updater.automaticChecks }, set: { updater.automaticChecks = $0 }))
+                .disabled(!updater.configured)
+                .help("Check for new versions in the background.")
+            Toggle("Download updates automatically", isOn: Binding(
+                get: { updater.automaticDownloads }, set: { updater.automaticDownloads = $0 }))
+                .disabled(!updater.configured || !updater.automaticChecks)
+                .help("Download new versions in the background.")
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Restart automatically to install updates", isOn: $updater.automaticRestarts)
+                    .toggleStyle(.checkbox)
+                    .accessibilityIdentifier(AppUpdater.automaticRestartsKey)
+                    .help("Restart H Chat to install downloaded updates.")
+                Text("Turn off to install downloaded updates when you quit H Chat.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 struct SettingsView: View {
     @AppStorage(VoiceChatReuseSettings.enabledKey) private var reuseVoiceChat = VoiceChatReuseSettings.enabledDefault
     // Same fresh-install fallback as VoiceChatReuseSettings (off since 7 Dec 2026); a
@@ -2785,19 +2814,7 @@ struct SettingsView: View {
                     .accessibilityIdentifier("transcriptBackupStatus")
                 if let error = model.archiveError { Text(error).foregroundStyle(.red).accessibilityIdentifier("transcriptArchiveError") }
             }
-            Section("Updates", symbol: "arrow.down.circle.fill") {
-                if !updater.configured { Text("Updates aren't available in this build.").foregroundStyle(.secondary) }
-                Button("Check for Updates…") { updater.checkForUpdates() }
-                    .disabled(!updater.canCheck)
-                Toggle("Check for updates automatically", isOn: Binding(
-                    get: { updater.automaticChecks }, set: { updater.automaticChecks = $0 }))
-                    .disabled(!updater.configured)
-                    .help("Check for new versions in the background.")
-                Toggle("Download updates automatically", isOn: Binding(
-                    get: { updater.automaticDownloads }, set: { updater.automaticDownloads = $0 }))
-                    .disabled(!updater.configured || !updater.automaticChecks)
-                    .help("Download new versions in the background.")
-            }
+            UpdateSettingsSection(updater: updater)
             Section("Diagnostics", symbol: "stethoscope") { DiagnosticsView() }
             Section("Appearance", symbol: "paintpalette.fill") {
                 Toggle("Dark theme", isOn: $model.darkTheme)

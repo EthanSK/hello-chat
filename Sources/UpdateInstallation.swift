@@ -10,6 +10,7 @@ import Foundation
     private let wait: () async throws -> Void
     private let waitingChanged: (Bool) -> Void
     private var handler: (() -> Void)?
+    private var permitted: () -> Bool = { true }
     private var checkTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
     private var abortTask: Task<Void, Never>?
@@ -24,27 +25,39 @@ import Foundation
         self.waitingChanged = waitingChanged; self.wait = wait
     }
 
-    func offer(_ handler: @escaping () -> Void) {
+    func offer(permitted: @escaping () -> Bool = { true }, _ handler: @escaping () -> Void) {
         generation += 1
         let token = generation, previousAbort = abortTask
         Task { @MainActor in
             await previousAbort?.value
             guard generation == token else { return }
             self.handler = handler; prepared = false
+            self.permitted = permitted
             waitingChanged(true)
             requestCheck()
+        }
+    }
+
+    // Only an explicit “Restart to update” can override a late opt-out
+    // for this download. Background events still honour the checkbox and
+    // manual restarts still wait for H Chat's own work. — GPT-6.3 Astra
+    func requestCheck(manual: Bool = false) {
+        guard handler != nil else { return }
+        if manual { permitted = { true } }
+        guard permitted() else {
+            checkAgain = false
+            pollTask?.cancel(); pollTask = nil
+            return
+        }
+        if pollTask == nil {
             pollTask = Task { @MainActor [weak self] in
                 while !Task.isCancelled {
                     do { try await self?.wait() } catch { return }
-                    guard let self, self.handler != nil else { return }
+                    guard !Task.isCancelled, let self, self.handler != nil else { return }
                     self.requestCheck()
                 }
             }
         }
-    }
-
-    func requestCheck() {
-        guard handler != nil else { return }
         checkAgain = true
         guard checkTask == nil else { return }
         checkTask = Task { @MainActor in
@@ -53,14 +66,14 @@ import Foundation
                 checkAgain = false
                 let allowed = await mayInstall()
                 guard !Task.isCancelled, handler != nil else { return }
-                guard allowed else { continue }
+                guard allowed, permitted() else { continue }
                 prepared = await prepare()
                 guard !Task.isCancelled, prepared, let install = handler else { continue }
                 // Preparation awaits our cancelled work. Recheck for a new
                 // helper operation; an external call remains independent.
                 let stillAllowed = await mayInstall()
                 guard !Task.isCancelled, handler != nil else { return }
-                guard stillAllowed else {
+                guard stillAllowed, permitted() else {
                     await restore()
                     prepared = false
                     continue

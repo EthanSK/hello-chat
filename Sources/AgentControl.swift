@@ -437,7 +437,7 @@ import Foundation
         }
         add("update.resume", "action") { [updater] _ in
             guard updater.waitingToInstall else { throw HControlFailure.unavailable("No update is waiting to install.") }
-            return .init(.accepted, afterReceipt: { updater.resumeIfIdle() })
+            return .init(.accepted, afterReceipt: { updater.restartToUpdate() })
         }
         // Local developer updates reuse the existing signed app, mailbox and
         // guarded Quit. Preparing does not occupy the ordinary action lane or
@@ -490,7 +490,7 @@ import Foundation
             (availability, reason) = ("unavailable", "The updater cannot currently check for updates.")
         } else if name == "update.resume", !updater.waitingToInstall {
             (availability, reason) = ("unavailable", "No update is waiting to install.")
-        } else if name.hasPrefix("settings.update."), !updater.configured {
+        } else if name.hasPrefix("settings.update."), name != "settings.update.automaticRestarts", !updater.configured {
             (availability, reason) = ("unavailable", "Sparkle is unavailable.")
         } else if name == "settings.update.automaticDownloads", !updater.automaticChecks {
             (availability, reason) = ("unavailable", "Enable automatic checks first.")

@@ -57,6 +57,42 @@ import Foundation
         await until { safeInstalls == 1 }
         precondition(safetyRestores == 1, "The pending offer survives until it is safe to install")
 
+        // Turning off automatic restarts must still work if the download
+        // already passed the first safety check. — GPT-6.3 Astra
+        var restart = true, busy = false, waits = 0, reads = 0, resumed = 0, rolledBack = 0
+        var detaching: CheckedContinuation<Void, Never>?
+        let pending = UpdateInstallation(mayInstall: { reads += 1; return !busy }, prepare: {
+            if detaching == nil { await withCheckedContinuation { detaching = $0 } }
+            return true
+        }, restore: { rolledBack += 1 }, waitingChanged: { _ in },
+        wait: { waits += 1; try await Task.sleep(nanoseconds: 1_000_000) })
+        pending.offer(permitted: { restart }) { resumed += 1 }
+        await until { detaching != nil }
+        restart = false
+        pending.requestCheck()
+        detaching?.resume()
+        await until { rolledBack == 1 }
+        let stoppedAt = (reads, waits)
+        pending.requestCheck()
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        precondition((reads, waits) == stoppedAt && resumed == 0, "Opt-out stops both polling and event-driven restarts")
+        busy = true
+        pending.requestCheck(manual: true)
+        await until { reads > stoppedAt.0 }
+        precondition(resumed == 0, "A manual request still waits for active work")
+        busy = false
+        pending.requestCheck()
+        await until { resumed == 1 }
+        var waiting = false
+        let subsequent = UpdateInstallation(mayInstall: { true }, prepare: { true }, restore: {},
+                                            waitingChanged: { waiting = $0 })
+        subsequent.offer(permitted: { restart }) { resumed += 1 }
+        await until { waiting }
+        precondition(resumed == 1 && !restart, "A manual restart leaves the preference alone")
+        restart = true
+        subsequent.requestCheck()
+        await until { resumed == 2 && !waiting }
+
         var disabled = false, restores = 0, attempts = 0
         let reversible = UpdateInstallation(mayInstall: { true }, prepare: { disabled = true; return true },
             restore: { disabled = false; restores += 1 }, waitingChanged: { _ in })
@@ -85,6 +121,6 @@ import Foundation
         await abort.value
         precondition(recovered && !stopped && lateInstalls == 0,
                      "Abort waits for in-flight preparation before restoring, and never installs late")
-        print("Update coordination: no-focus resume, event coalescing, abort recovery and cancellation ordering passed")
+        print("Update coordination: automatic/manual restarts, late opt-out, no-focus resume, coalescing and abort recovery passed")
     }
 }

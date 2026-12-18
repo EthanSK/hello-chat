@@ -214,7 +214,7 @@ The menu bar has **Start listening** / **Stop listening** and the same Voice con
 | Sounds | **Sound effects** (on by default), **Volume**, and a preview button for each phrase's short sound. Volume changes only H Chat's cues. |
 | Spotify | **Set volume during Voice**, off by default. The percentage is a maximum; an already quieter volume stays lower. Requires permission to control Spotify. |
 | Transcript Archive | **Save transcripts** (on by default), the archive location, and this Mac’s optional backup configuration. |
-| Updates | **Check for Updates…**, automatic checking and automatic downloads on release-configured builds. |
+| Updates | **Check for Updates…**, automatic checks and automatic downloads on release-configured builds. **Restart automatically to install updates** is on by default. Turn it off to install downloaded updates when you quit H Chat or choose to install them yourself. |
 | Diagnostics | Readable recent event times and summaries, with technical fields under Details. The same timing/error logs exclude recognised words; Show logs in Finder keeps access to the original files. |
 | Appearance | **Dark theme** is off by default. **Bring Home forward when a phrase is heard** is on by default. Detected commands raise Home without taking keyboard focus from the app you’re using. **Open H Chat windows on** remembers your display choice and uses an available display when disconnected. Zoom starts at 100%. **View → Zoom In / Zoom Out / Actual Size** works too. |
 
@@ -343,7 +343,9 @@ For read-only diagnosis, run `/Applications/HelloChat.app/Contents/MacOS/HelloCh
 
 Release-configured builds use Sparkle 2.10.1. **Check for Updates…** is in the app menu and Settings. Automatic checks/downloads use Sparkle’s saved preferences; the app does not overwrite your choices on launch. Updates are signed with Ed25519, as well as the app’s Developer ID signature.
 
-A requested update waits for Hello Chat's own in-flight actions and speech checks before relaunching. An active Codex Voice call or Agent Flow recording does not block the update. Normal Quit and update cleanup detach from Codex without ending its call. Source builds retain the public update key and feed by default and can update to a newer public release. A change from an ad-hoc signature to the public Developer ID may require Microphone or Accessibility permission again. Builds with that key deliberately removed leave update controls disabled. See [release setup and verification](RELEASE.md).
+H Chat saves the restart choice separately on each Mac. Changing it leaves automatic checks and downloads alone. Both automatic and manual restarts wait for H Chat to finish its own actions and speech checks. An active Codex Voice call or Agent Flow recording does not block the update. Normal Quit and update cleanup detach from Codex without ending its call.
+
+Source builds retain the public update key and feed by default and can update to a newer public release. A change from an ad-hoc signature to the public Developer ID may require Microphone or Accessibility permission again. Builds with that key deliberately removed disable Sparkle checks and downloads. See [release setup and verification](RELEASE.md).
 
 ### Microphone and Voice audio shortcuts
 

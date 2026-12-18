@@ -1,6 +1,5 @@
-// Sparkle owns update discovery, signatures and installation. The app only
-// postpones a relaunch during this helper's own operations and prepares a normal
-// detach before releasing Sparkle's install callback. External calls continue.
+// Sparkle owns update discovery, signatures and installation. H Chat chooses
+// when to restart and detaches without ending external calls. — GPT-6.3 Astra
 import AppKit
 import Combine
 import Sparkle
@@ -9,6 +8,24 @@ import Sparkle
     @Published private(set) var canCheck = false
     @Published private(set) var waitingToInstall = false
     @Published private(set) var configured = false
+    // Ethan's “auto restart and update” is independent of downloading. Keep
+    // the existing default until this Mac's user opts out. — GPT-6.3 Astra
+    static let automaticRestartsKey = "automaticUpdateRestarts"
+    private let defaults: UserDefaults
+    @Published var automaticRestarts: Bool {
+        didSet {
+            defaults.set(automaticRestarts, forKey: Self.automaticRestartsKey)
+            installation.requestCheck()
+        }
+    }
+    private var automaticRelaunchBuild: String?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        automaticRestarts = defaults.object(forKey: Self.automaticRestartsKey) as? Bool ?? true
+        super.init()
+    }
+
     private weak var model: GateModel?
     private var prepareToQuit: (() async -> Bool)?
     private var restoreAfterAbort: (() async -> Void)?
@@ -92,21 +109,29 @@ import Sparkle
     func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
                  untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
         armInstallTarget(item)
-        installation.offer {
+        let automatic = automaticRelaunchBuild == item.versionString
+        automaticRelaunchBuild = nil
+        installation.offer(permitted: { [weak self] in
+            !automatic || self?.automaticRestarts == true
+        }) {
             Diagnostics.shared.record("update.relaunch.ready")
             installHandler()
         }
         return true
     }
 
-    // Ethan's "auto updated" means the always-running helper must adopt the
-    // download without requiring a manual Quit. Sparkle's default installs on
-    // quit; take its documented immediate lane instead. Sparkle then invokes
-    // shouldPostponeRelaunchForUpdate above, which owns the single safety check,
-    // detach/flush preparation and pending-only retry. Do not prepare twice.
+    // With restart off, leave the download with Sparkle for normal Quit.
+    // Otherwise ask for relaunch once. The delegate above still owns all
+    // preparation, including a late opt-out while H Chat is busy. — GPT-6.3 Astra
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                  immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
         armInstallTarget(item)
+        guard automaticRestarts else {
+            automaticRelaunchBuild = nil
+            Diagnostics.shared.record("update.install.on_quit")
+            return false
+        }
+        automaticRelaunchBuild = item.versionString
         immediateInstallHandler()
         return true
     }
@@ -122,6 +147,7 @@ import Sparkle
     // — Claude Opus 5.5
     func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice,
                  forUpdate updateItem: SUAppcastItem, state: SPUUserUpdateState) {
+        automaticRelaunchBuild = nil
         switch choice {
         case .install where state.stage == .installing: armInstallTarget(updateItem)
         case .install: selectedDownloadBuild = updateItem.versionString
@@ -141,7 +167,12 @@ import Sparkle
         installation.requestCheck()
     }
 
+    func restartToUpdate() {
+        installation.requestCheck(manual: true)
+    }
+
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        automaticRelaunchBuild = nil
         // The user declined the installer's authorization request: nothing installs.
         selectedDownloadBuild = nil
         let failure = error as NSError

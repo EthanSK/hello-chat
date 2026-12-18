@@ -1,6 +1,7 @@
 // Run using scripts/test-control-integration.sh, which gives H Chat a fresh private home before any settings are loaded.
 import Foundation
 import AppKit
+import Sparkle
 import XCTest
 @testable import HelloChat
 
@@ -606,6 +607,80 @@ final class AgentControlIntegrationTests: XCTestCase {
             do { _ = try await perform("voice.cancelStart", ["startRequestId": startID.uuidString]); XCTFail("Stale Start was cancelled") }
             catch HControlFailure.conflict {}
         }
+    }
+
+    @MainActor func testAutomaticRestartsOptOutBetweenSparkleCallbacks() async throws {
+        try requireIsolatedHome()
+        // Only inject delegate events into an inert test host. — GPT-6.3 Astra
+        guard Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") == nil else {
+            throw XCTSkip("This test needs an unconfigured host.")
+        }
+        let domain = "AutomaticUpdateTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let updater = AppUpdater(defaults: defaults)
+        let model = GateModel(enableSpotifyControl: false)
+        var preparations = 0, installations = 0
+        updater.start(model: model, prepareToQuit: { preparations += 1; return true },
+                      restoreAfterAbort: { XCTFail("Unexpected abort") })
+        let controller = SPUStandardUpdaterController(startingUpdater: false,
+            updaterDelegate: nil, userDriverDelegate: nil)
+        let item = try AutomaticUpdateTests.makeItem()
+        XCTAssertTrue(updater.updater(controller.updater, willInstallUpdateOnQuit: item,
+            immediateInstallationBlock: {}))
+        updater.automaticRestarts = false
+        XCTAssertTrue(updater.updater(controller.updater, shouldPostponeRelaunchForUpdate: item,
+            untilInvokingBlock: { installations += 1 }))
+        let waitingDeadline = Date().addingTimeInterval(2)
+        while !updater.waitingToInstall, Date() < waitingDeadline { await Task.yield() }
+        updater.resumeIfIdle()
+        await Task.yield()
+        XCTAssertTrue(updater.waitingToInstall)
+        XCTAssertEqual(preparations, 0)
+        updater.restartToUpdate()
+        let deadline = Date().addingTimeInterval(2)
+        while installations == 0, Date() < deadline { await Task.yield() }
+        XCTAssertEqual(preparations, 1)
+        XCTAssertEqual(installations, 1)
+        XCTAssertFalse(updater.waitingToInstall)
+        XCTAssertFalse(updater.automaticRestarts)
+        await model.notificationReplies.shutdown()
+    }
+
+    @MainActor func testAutomaticRestartsHaveAnIndependentSettingsRevision() async throws {
+        try requireIsolatedHome()
+        let domain = "AutomaticUpdateTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let updater = AppUpdater(defaults: defaults)
+        let model = GateModel(enableSpotifyControl: false)
+        let controller = HAgentControl(model, zoom: InterfaceZoom(), updater: updater)
+        func perform(_ name: String, _ args: [String: Any] = [:]) async throws -> HControlOutcome {
+            let request = try HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
+                "expiresAt": Date().timeIntervalSince1970 + 20, "operation": name, "arguments": args]))
+            return try await controller.handle(request)
+        }
+        let read = try await perform("settings.read")
+        let before = try XCTUnwrap(read.result as? [String: Any])
+        let revision = try XCTUnwrap(before["revision"] as? String)
+        let original = try XCTUnwrap(before["settings"] as? [String: Any])
+        XCTAssertEqual(original["automaticRestarts"] as? Bool, true)
+        let operation = "settings.update.automaticRestarts"
+        let saved = try await perform(operation, ["revision": revision, "value": false])
+        XCTAssertEqual(saved.state, .confirmed)
+        let readback = try await perform("settings.read")
+        let after = try XCTUnwrap(readback.result as? [String: Any])
+        let settings = try XCTUnwrap(after["settings"] as? [String: Any])
+        XCTAssertNotEqual(after["revision"] as? String, revision)
+        XCTAssertEqual(settings["automaticRestarts"] as? Bool, false)
+        for key in ["automaticChecks", "automaticDownloads"] {
+            XCTAssertEqual(settings[key] as? Bool, original[key] as? Bool)
+        }
+        do { _ = try await perform(operation, ["revision": revision, "value": true]); XCTFail("Stale edit accepted") }
+        catch HControlFailure.conflict {}
+        XCTAssertFalse(updater.automaticRestarts)
+        XCTAssertFalse(AppUpdater(defaults: defaults).automaticRestarts)
+        await model.notificationReplies.shutdown()
     }
 
     @MainActor func testCatalogueAndLiveSettingsConflict() async throws {
