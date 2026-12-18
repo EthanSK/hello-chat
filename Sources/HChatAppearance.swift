@@ -836,7 +836,13 @@ struct ReplyOrbit: NSViewRepresentable {
             let rim = Rim(size: size)
             // The first frame straddles two corners. Reuse the start time on
             // resize so opening the editor doesn't restart the animation.
-            let heads = (0...180).map { rim.length * 0.34 + 2 * rim.half * CGFloat($0 % 180) / 180 }
+            let count = 180
+            let startDistance: CGFloat = rim.length * 0.34
+            let lap: CGFloat = 2 * rim.half
+            let heads: [CGFloat] = (0...count).map { index in
+                let distance = lap * CGFloat(index % count) / CGFloat(count)
+                return startDistance + distance
+            }
             func cycle(_ key: String, _ values: [Any]) -> CAKeyframeAnimation {
                 let animation = CAKeyframeAnimation(keyPath: key)
                 animation.values = values
