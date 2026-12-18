@@ -1,5 +1,11 @@
 # Hello Chat engineering notes
 
+## 18 December 2026 — Protect a speaking turn from its own playback
+
+Use a named video hold and require boundReplyVideoV1 for Pause video during voice. A tab alone can move to a new clip. Renew the same share throughout the turn. Never send ordinary Play as cleanup. An old bridge, a silent unproved tap and missing input cannot establish ownership or silence.
+
+Continuous dialogue can trigger an ordinary speech detector before the person interrupts. Compare the stereo reference on the same windows as the command microphone and test the endpoint separately. In the recorded-reader simulation, easing echo rejection during a turn prolonged several pauses after the reader stopped. Keep the stronger echo check while speaking.
+
 ## 18 December 2026 — Check the shortest and longest spoken commands together
 
 “Stop Mic Light” and “Stop Mic Light Codex” need one detector. Giving each a separate owner let the rejected prefix consume the longer phrase’s audio. Mark the prefix as accepting a specific target so the detector can wait for a suffix or use the measured quiet tail. Exercise partial and final transcripts with timing on and off. A feedback status check must not occupy the command channel, especially when Resume is the command that needs it.

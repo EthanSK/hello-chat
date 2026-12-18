@@ -14,6 +14,13 @@ struct VideoSpeechDetector {
     private var quiet = 0
     private(set) var speaking = false
 
+    // Restart evidence collection after lost input. A turn already underway
+    // must still get a complete endpoint after recovery. — GPT-6.3 Astra
+    mutating func discontinuity() {
+        recent = 0
+        quiet = 0
+    }
+
     // Count only observed audio. A gap in either stream is never evidence
     // of silence. The 1.12 s endpoint spans breaths in the overlap fixtures.
     // — GPT-6.3 Astra
@@ -34,12 +41,16 @@ struct VideoSpeechDetector {
                 for i in residual.indices { residual[i] -= path[i + fit.offset] * fit.gain }
             }
             let clean = energy(residual)
-            if clean > power * (speaking ? 0.22 : 0.36), clean > Float(mic.count) * (speaking ? 0.000005 : 0.000012) {
+            // Allow a marginal third vote after two clear voiced frames.
+            // Keep the stricter echo test throughout the turn so dialogue
+            // cannot as easily extend a pause. — GPT-6.3 Astra
+            let fraction: Float = !speaking && recent & 3 == 3 ? 0.32 : 0.36
+            if clean > power * fraction, clean > Float(mic.count) * (speaking ? 0.000005 : 0.000012) {
                 local = Self.voiced(residual)
             }
         }
         recent = (recent << 1 | (local ? 1 : 0)) & 15
-        quiet = local ? 0 : min(quiet + 1, 28)
+        quiet = local && recent.nonzeroBitCount >= 2 ? 0 : min(quiet + 1, 28)
         if recent.nonzeroBitCount >= 3 { speaking = true }
         if quiet == 28 { speaking = false }
         return speaking

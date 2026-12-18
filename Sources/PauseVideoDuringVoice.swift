@@ -90,6 +90,7 @@ private final class VideoSpeechWorker: @unchecked Sendable {
     func setActive(_ active: Bool) {
         queue.async { [self] in
             tap = nil
+            detector = VideoSpeechDetector()
             reset()
             guard active else { return }
             let input = VideoSpeechTap()
@@ -99,7 +100,7 @@ private final class VideoSpeechWorker: @unchecked Sendable {
     }
     private func reset() {
         mic.removeAll(keepingCapacity: true)
-        detector = VideoSpeechDetector()
+        detector.discontinuity()
         band = VideoSpeechBand()
         last = 0
     }
