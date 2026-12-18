@@ -1,5 +1,9 @@
 # Hello Chat engineering notes
 
+## 18 December 2026 — Check the notification outline in motion
+
+A shimmer moving inside a stationary edge can look still during the five seconds to start a reply. The two accents follow a single clockwise path with a shared start time, so editing or resizing keeps their place. Use the display-only notification preview to watch the corners turn. The private motion fixture can also sample the actual layer keyframes in both appearances with an `orbit-frames` marker in the capture directory. Check the rounded padding and verify the text and controls stay clear. The still image alone only shows the initial corner positions.
+
 ## 15 December 2026 — Rewind feedback follows the video
 
 The browser can move less than requested near the start. Use the matching bridge reply’s measured distance for the message. Keep the sound attached to the original phrase even when a spoken five or ten resolves to a fixed bridge action. Play it only after a confirmed move. An unchanged player at the start can satisfy the command without moving.
