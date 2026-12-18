@@ -1286,3 +1286,17 @@ per-chat startup handoff. Never infer a speed from missing data. Keep the
 original contract for older helpers, explicit speed and manual changes.
 Reading back a choice after opening a chat cannot establish the first
 response's settings. — GPT-6.3 Astra
+
+## 18 December 2026 — Keep Back protected during video playback
+
+A playback reply can arrive after the recogniser has already seen speech
+continue. Re-evaluate the same words with that late reply in the command owner
+test. Back must still skip the embedded command. Check the ordinary and
+longer playback gaps against a following word, decoded progress and measured
+quiet. A count extends the tail, while playback evidence belongs to the
+original command. Use the remaining delay on the same one-shot task when
+the playback answer arrives. Preserve the original recognition deadline.
+
+A legacy zero-pause diagnostic cannot explain a separate sentence-timing
+decision. Log a trailing gap or complete chain for Back when that was what
+allowed it. Avoid inferring the speaker from a recognised phrase. — GPT-6.3 Astra
