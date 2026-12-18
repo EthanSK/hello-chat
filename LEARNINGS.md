@@ -1300,3 +1300,10 @@ the playback answer arrives. Preserve the original recognition deadline.
 A legacy zero-pause diagnostic cannot explain a separate sentence-timing
 decision. Log a trailing gap or complete chain for Back when that was what
 allowed it. Avoid inferring the speaker from a recognised phrase. — GPT-6.3 Astra
+
+
+## 18 December 2026 — Automatic downloads must enter the relaunch guard
+
+An always-running helper can be configured for automatic checks/downloads and still stay old after successfully downloading a signed update. Sparkle2.10.1's default automatic driver schedules noncritical downloads for installation on Quit. Returning false from `willInstallUpdateOnQuit` accepts that default. Its resumable-update scheduler then uses the larger of regular and impatient check intervals, so a cached update can also postpone the next ordinary feed check. `waitingToInstall` only described H Chat's separate relaunch coordinator and did not prove no Sparkle on-quit installer existed.
+
+Return true and invoke Sparkle's documented immediate-install handler once. `SPUAutomaticUpdateDriver` dispatches it on the main queue; `SPUInstallerDriver.installWithToolAndRelaunch` then calls the existing `shouldPostponeRelaunchForUpdate` delegate before installation. Keep preparation in that existing guard rather than calling it twice or adding another updater/timer. Preserve the automatic-download switch and external Voice/recording independence. The actual-delegate regression in `Tests/AgentControlIntegration/AutomaticUpdateTests.swift` checks both the claimed driver and one install request without starting Sparkle. Existing UpdateInstallation and UpdateSafety fixtures cover pending-only resumption, late own work, restoration and cancellation. Run XCTest integration in the normal Debug configuration: existing fixture-only GateModel members are excluded from Release.
