@@ -6,6 +6,7 @@ import CoreAudio
 @MainActor final class SpeechListener {
     var onText: ((String, [(word: String, start: Double, end: Double)]) -> Void)?
     var onLevel: ((InputAudioLevel) -> Void)?
+    var onLiveMicrophone: ((AVAudioPCMBuffer, Double, Bool) -> Void)?
     var onError: ((Error) -> Void)?
     var onSession: (() -> Void)?
     var onWaiting: (() -> Void)?
@@ -574,6 +575,7 @@ import CoreAudio
                         continue
                     }
                     let gap = admission.audioGap, boundaryReset = admission.contextReset
+                    if frame.audioEnd == nil { self.onLiveMicrophone?(frame.buffer, frame.capturedAt, gap) }
                     let noiseChanged = noiseRevision != self.inputNoiseReductionRevision
                     if noiseChanged {
                         noiseRevision = self.inputNoiseReductionRevision

@@ -454,7 +454,9 @@ extension GateModel {
 #endif
 
 @MainActor final class GateModel: ObservableObject {
-    @Published private(set) var enabled = false
+    @Published private(set) var enabled = false {
+        didSet { if oldValue != enabled { updateVideoSpeech() } }
+    }
     @Published private(set) var busy = false {
         didSet { if !busy { scheduleObservedVoiceEnd() } }
     }
@@ -1992,6 +1994,25 @@ extension GateModel {
     @Published var rewindVideoSeconds = VideoCommand.rewindSeconds() {
         didSet { UserDefaults.standard.set(rewindVideoSeconds, forKey: VideoCommand.rewindSecondsPreference) }
     }
+    private let videoSpeech = PauseVideoDuringVoice()
+    private var videoSpeechCall: String?
+    @Published private(set) var nearbyVoiceDetected = false
+    @Published var pauseVideoDuringVoice = UserDefaults.standard.bool(forKey: PauseVideoDuringVoice.preference) {
+        didSet {
+            UserDefaults.standard.set(pauseVideoDuringVoice, forKey: PauseVideoDuringVoice.preference)
+            updateVideoSpeech()
+        }
+    }
+    private func updateVideoSpeech() {
+        let active = pauseVideoDuringVoice && enabled && !quitting && HomeIntegration.video.commands.contains(where: commandAvailability.isEnabled)
+        let call = active ? videoSpeechCall : nil
+        videoSpeech.follow(call)
+        listener.onLiveMicrophone = nil
+        if call != nil {
+            listener.onLiveMicrophone = { [weak self] in self?.videoSpeech.receive($0, at: $1, gap: $2) }
+        }
+    }
+
     @Published var restoreVideoMusicState = VideoMusicResumeContext.enabled() {
         didSet {
             UserDefaults.standard.set(restoreVideoMusicState, forKey: VideoMusicResumeContext.preferenceKey)
@@ -2111,6 +2132,7 @@ extension GateModel {
             Diagnostics.shared.record("command.availability", info: ["command": command.id, "enabled": String(value)])
         }
         commandAvailability = next
+        updateVideoSpeech()
         next.save()
         updatePhrases(cancelPendingApps: commands.contains { $0.slots.contains(.switchAppPhrase) })
     }
@@ -3544,6 +3566,7 @@ extension GateModel {
         }
         meter.artworkLevel = { [weak artwork] in artwork?.read($0) }
         listener.onLevel = { [weak self] in self?.meter.show($0) }
+        videoSpeech.onSpeech = { [weak self] in self?.nearbyVoiceDetected = $0 }
         listener.onError = { [weak self] error in
             guard let self else { return }
             if SpeechRecovery.isTransient(error) { self.recoverSpeech(error) }
@@ -3821,6 +3844,11 @@ extension GateModel {
                     self.desktopCommandStatus = nil
                 }
                 self.observeReceiptCall(state.presence, call: state.callIdentifier)
+                let call = state.presence == .active && state.microphoneMuted != true ? state.callIdentifier : nil
+                if self.videoSpeechCall != call {
+                    self.videoSpeechCall = call
+                    self.updateVideoSpeech()
+                }
                 self.spotifyVolume.observe(state)
                 self.voiceClarity.observe(state)
                 self.voicePeerPriority.observe(state)
@@ -7929,6 +7957,7 @@ extension GateModel {
             updateListeningDelay = dockDelay
             if enabled { updateListeningDelay?.resumeActiveSession() }
             quitting = true
+            updateVideoSpeech()
         }
         if let handoff {
             guard canQuitLocalUpdate(transaction: handoff.transaction) else {

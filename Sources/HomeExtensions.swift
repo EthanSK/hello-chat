@@ -189,6 +189,25 @@ struct ExtensionGroup<Label: View, Controls: View, Content: View>: View {
     }
 }
 
+private struct VideoSpeechSetting: View {
+    @ObservedObject var model: GateModel
+    let disabled: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Pause video during voice", isOn: $model.pauseVideoDuringVoice)
+                .toggleStyle(.checkbox)
+                .disabled(disabled)
+                .accessibilityIdentifier("pauseVideoDuringVoice")
+            Text("During a Codex Voice call, pause the video when you speak and resume when you stop. Hey Computer compares the command microphone with Mac audio locally. Other nearby voices can also trigger it.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if model.nearbyVoiceDetected {
+                Label("Voice detected", systemImage: "waveform").font(.caption)
+            }
+        }
+    }
+}
+
 private struct IntegrationRow: View, Equatable {
     let model: GateModel
     let group: HomeIntegration
@@ -225,6 +244,7 @@ private struct IntegrationRow: View, Equatable {
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if group == .video {
+                    VideoSpeechSetting(model: model, disabled: count == 0)
                     BridgeConnection(model: model, availability: availability, bridge: model.videoBridge)
                 }
             }

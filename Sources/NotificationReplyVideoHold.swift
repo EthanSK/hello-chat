@@ -53,6 +53,7 @@ import Foundation
         let completed: ([AnyHashable: Any]?) -> Void
         var cancel: () -> Void = {}
     }
+    private let requireBoundPlayer: Bool
     private let transport: NotificationReplyVideoTransport
     private let now: () -> Int
     private let schedule: Scheduler
@@ -62,9 +63,11 @@ import Foundation
     private var finishedOrder: [UUID] = []
 
     init(transport: NotificationReplyVideoTransport? = nil,
+         requireBoundPlayer: Bool = false,
          now: @escaping () -> Int = { Int(Date().timeIntervalSince1970 * 1000) },
          schedule: @escaping Scheduler = VideoBridge.mainScheduler) {
         let transport = transport ?? DistributedReplyVideoTransport()
+        self.requireBoundPlayer = requireBoundPlayer
         self.transport = transport; self.now = now; self.schedule = schedule
         transport.received = { [weak self] in self?.receive($0) }
     }
@@ -74,7 +77,8 @@ import Foundation
         request(.status, owner: owner, timeout: VideoBridge.statusTimeout) { [weak self, weak hold] receipt in
             guard let self, let hold, self.holds[owner] === hold, !hold.ending else { return }
             guard let receipt, receipt["state"] as? String == "available",
-                  (receipt["capabilities"] as? [String])?.contains(Self.capability) == true else {
+                  let capabilities = receipt["capabilities"] as? [String], capabilities.contains(Self.capability),
+                  !self.requireBoundPlayer || capabilities.contains("boundReplyVideoV1") else {
                 // No acquire was sent: an older or absent bridge cannot break an ordinary reply.
                 hold.changed(.none); return
             }
