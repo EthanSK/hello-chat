@@ -1,5 +1,11 @@
 # Hello Chat engineering notes
 
+## 18 December 2026 — Check the shortest and longest spoken commands together
+
+“Stop Mic Light” and “Stop Mic Light Codex” need one detector. Giving each a separate owner let the rejected prefix consume the longer phrase’s audio. Mark the prefix as accepting a specific target so the detector can wait for a suffix or use the measured quiet tail. Exercise partial and final transcripts with timing on and off. A feedback status check must not occupy the command channel, especially when Resume is the command that needs it.
+
+For Home, the old Form layout put a divider at each code section. Group by dependency and let each command keep one settings control. Check the narrow enlarged view with and without the companion. The site coverage test must accept multiline Swift labels and distinguish a light switch from a whole integration. In a detached rendering, verify the native switch value and inspect the actual text and symbol frames.
+
 ## 18 December 2026 — Isolate the offline message test
 
 The EOF test starts a real agent-control mailbox. The offline child used to check that same directory after an attempted cleanup. Leaving an empty directory there reproduced the hosted failure even when the child made no writes. The hosted log could not say who left the directory. Give the offline child its own empty home and check the actual mailbox path inside the child before and after the server runs. A deliberate mailbox creation in that child must still fail.

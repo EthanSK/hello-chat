@@ -32,9 +32,17 @@ class ExtensionTests(unittest.TestCase):
         source = (root / "Sources/HomeExtensions.swift").read_text()
         titles = source.split("var title: String {", 1)[1].split("var symbol:", 1)[0]
         names = re.findall(r'case \.\w+: "([^"]+)"', titles)
-        # Include the native lighting and reply rows, excluding their section headings.
+        # Swift formatting can wrap any argument. Distinguish the section and
+        # its companion controls from independent pages, and require those
+        # controls to be explained on their owning page.
         rows = source + (root / "Sources/NotificationReplyView.swift").read_text()
-        names += re.findall(r'ExtensionLabel\(symbol: "[^"]+", title: "([^"]+)", detail:', rows)
+        labels = re.findall(r'ExtensionLabel\(\s*symbol:\s*"[^"]+",\s*title:\s*"([^"]+)"', rows)
+        labels.remove("Lighting")
+        for control in ("Command flash", "Codex lights"):
+            self.assertEqual(labels.count(control), 1)
+            labels.remove(control)
+            self.assertIn(control, (docs / "mic-light.html").read_text())
+        names += labels
         self.assertCountEqual(names, [row[0] for row in FEATURES.values()])
         self.assertCountEqual(Tags(home(docs)).fields("href"), ["./" + key + ".html" for key in FEATURES])
 
