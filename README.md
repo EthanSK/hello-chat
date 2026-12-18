@@ -236,7 +236,7 @@ Use a command’s gear to edit its phrases. The coloured dot sets the flash you 
 
 ### Pause video during voice
 
-In **Home → Apps → Agent Flow Bridge**, select **Pause video during voice**. It starts off. Keep listening and the bridge’s automatic pause control on. You need a bridge that supports keeping a pause tied to the original player and clip.
+**Pause video during voice** is on by default. You can turn it off in **Home → Apps → Agent Flow Bridge**. Hey Computer remembers your choice. Keep listening and the bridge’s automatic pause control on. You need a bridge that supports keeping a pause tied to the original player and clip.
 
 During an active Codex Voice call, Hey Computer compares the command microphone with Mac playback. **Voice detected** means nearby speech was heard. A playing Chrome video pauses when you speak and resumes after about a second of quiet. Taking over playback or changing clips cancels the automatic resume. This feature leaves Spotify alone.
 

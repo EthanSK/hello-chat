@@ -1997,7 +1997,8 @@ extension GateModel {
     private let videoSpeech = PauseVideoDuringVoice()
     private var videoSpeechCall: String?
     @Published private(set) var nearbyVoiceDetected = false
-    @Published var pauseVideoDuringVoice = UserDefaults.standard.bool(forKey: PauseVideoDuringVoice.preference) {
+    // “Pause video during voice” starts on and remembers an explicit opt-out. — GPT-6.3 Astra
+    @Published var pauseVideoDuringVoice = UserDefaults.standard.object(forKey: PauseVideoDuringVoice.preference) as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(pauseVideoDuringVoice, forKey: PauseVideoDuringVoice.preference)
             updateVideoSpeech()

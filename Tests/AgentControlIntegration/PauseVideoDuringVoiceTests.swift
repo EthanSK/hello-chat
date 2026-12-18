@@ -110,7 +110,7 @@ final class PauseVideoDuringVoiceTests: XCTestCase {
         }
     }
 
-    @MainActor func testCheckboxAndControlShareAnOptInPreference() async throws {
+    @MainActor func testCheckboxAndControlDefaultOnAndRememberAnOptOut() async throws {
         guard let home = ProcessInfo.processInfo.environment["HCHAT_CONTROL_FIXTURE_HOME"],
               home == ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
               FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path == URL(fileURLWithPath: home).resolvingSymlinksInPath().path,
@@ -125,14 +125,15 @@ final class PauseVideoDuringVoiceTests: XCTestCase {
             try HControlRequest(JSONSerialization.data(withJSONObject: ["version": 1, "id": UUID().uuidString,
                 "expiresAt": Date().timeIntervalSince1970 + 20, "operation": op, "arguments": args]))
         }
-        XCTAssertFalse(model.pauseVideoDuringVoice)
-        for value in [true, false] {
+        XCTAssertTrue(model.pauseVideoDuringVoice)
+        for value in [false, true] {
             let read = try await control.handle(request("settings.read"))
             let before = try XCTUnwrap(read.result as? [String: Any])
             XCTAssertEqual((before["settings"] as? [String: Any])?[key] as? Bool, !value)
             _ = try await control.handle(request("settings." + key, ["value": value, "revision": try XCTUnwrap(before["revision"] as? String)]))
             XCTAssertEqual(model.pauseVideoDuringVoice, value)
             XCTAssertEqual(UserDefaults.standard.bool(forKey: key), value)
+            XCTAssertEqual(GateModel(enableSpotifyControl: false).pauseVideoDuringVoice, value)
             XCTAssertFalse(model.nearbyVoiceDetected)
         }
     }
