@@ -429,49 +429,7 @@ struct RisingMargin: NSViewRepresentable {
 // Ethan's slow, downward “gel” highlight. Only a narrow layer moves under
 // each blade's mask. Repeated sections share the same time origin, so a
 // parallax wrap doesn't restart the highlight or change its phase. — GPT-6.3 Astra
-struct MarginGleam: NSViewRepresentable {
-    let rects: [CGRect]
-    let trailing: Bool
-    func makeNSView(context: Context) -> Host { Host() }
-    func updateNSView(_ view: Host, context: Context) { view.update(rects, trailing: trailing) }
-
-    final class Host: NSView {
-        override var isFlipped: Bool { true }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        private var blades = [CALayer]()
-        override init(frame: NSRect) {
-            super.init(frame: frame)
-            wantsLayer = true
-            setAccessibilityElement(false)
-        }
-        required init?(coder: NSCoder) { nil }
-
-        func update(_ rects: [CGRect], trailing: Bool) {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            defer { CATransaction.commit() }
-            while blades.count > rects.count { blades.removeLast().removeFromSuperlayer() }
-            for (index, rect) in rects.enumerated() {
-                if index == blades.count {
-                    let blade = CALayer()
-                    blade.mask = CAShapeLayer()
-                    let slot = (index % 2) * 2 + (trailing ? 1 : 0)
-                    blade.addSublayer(MarginGleam.stream(height: rect.height, slot: slot))
-                    layer?.addSublayer(blade)
-                    blades.append(blade)
-                }
-                let blade = blades[index]
-                guard blade.frame != rect else { continue }
-                let resized = blade.bounds.size != rect.size
-                blade.frame = rect
-                if resized, let mask = blade.mask as? CAShapeLayer {
-                    mask.frame = blade.bounds
-                    mask.path = HChatPillar().path(in: blade.bounds).cgPath
-                }
-            }
-        }
-    }
-
+enum MarginGleam {
     static func stream(height: CGFloat, slot: Int) -> CAGradientLayer {
         let shimmer = CAGradientLayer()
         let tint = NSColor(srgbRed: 0.77, green: 0.87, blue: 1, alpha: 1)
@@ -786,11 +744,130 @@ extension View {
     func hchatWell() -> some View { modifier(HChatWell()) }
 }
 
-// The top notification gets the same swept edges and slow stream as Home.
-// No meter subscription, mouse events or centre bubbles on a reply panel.
+// Ethan's two blue blobs travel clockwise while the notification waits for
+// an answer. Both use the same animation, half a turn apart. The compositor
+// runs the loop without a SwiftUI clock, even while the draft changes.
+struct ReplyOrbit: NSViewRepresentable {
+    static let radius: CGFloat = 16
+    let dark: Bool
+    func makeNSView(context: Context) -> Host { Host() }
+    func updateNSView(_ view: Host, context: Context) { view.setPalette(dark: dark) }
+
+    // Distance along the rim in flipped view coordinates, starting just
+    // after the top-left bend. The other half is its exact point reflection.
+    struct Rim {
+        let size: CGSize
+        private var straight: CGFloat { size.width - 2 * radius }
+        private var side: CGFloat { size.height - 2 * radius }
+        private var bend: CGFloat { radius * .pi / 2 }
+        var half: CGFloat { straight + side + 2 * bend }
+
+        func point(_ distance: CGFloat, inset: CGFloat = 0) -> CGPoint {
+            var d = distance.truncatingRemainder(dividingBy: 2 * half)
+            if d < 0 { d += 2 * half }
+            if d >= half {
+                let p = point(d - half, inset: inset)
+                return CGPoint(x: size.width - p.x, y: size.height - p.y)
+            }
+            if d < straight { return CGPoint(x: radius + d, y: inset) }
+            d -= straight
+            if d >= bend, d < bend + side {
+                return CGPoint(x: size.width - inset, y: radius + d - bend)
+            }
+            let top = d < bend
+            let angle = (d - bend - (top ? 0 : side)) / radius
+            return CGPoint(x: size.width - radius + (radius - inset) * cos(angle),
+                           y: (top ? radius : size.height - radius) + (radius - inset) * sin(angle))
+        }
+
+        // Keep the same vertices as the tapered shoulder rolls around each
+        // corner. The crest stays inside the outer six points of the padding.
+        var length: CGFloat { min(150, half * 0.22) }
+        func blob(at head: CGFloat) -> CGPath {
+            let path = CGMutablePath()
+            path.move(to: point(head))
+            for i in 1...48 {
+                path.addLine(to: point(head - length * CGFloat(i) / 48))
+            }
+            for i in 1...47 {
+                let t = CGFloat(i) / 48
+                let depth = 6 * sin(.pi * t * t)
+                path.addLine(to: point(head - length * (1 - t), inset: depth))
+            }
+            path.closeSubpath()
+            return path
+        }
+
+        func unit(_ d: CGFloat) -> NSValue {
+            let p = point(d)
+            return NSValue(point: CGPoint(x: p.x / size.width, y: p.y / size.height))
+        }
+    }
+
+    final class Host: NSView {
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        private let start = CACurrentMediaTime()
+        private let pair = [CAGradientLayer(), CAGradientLayer()]
+        private var night: Bool?
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            setAccessibilityElement(false)
+            for blob in pair {
+                blob.mask = CAShapeLayer()
+                layer?.addSublayer(blob)
+            }
+            pair[1].setAffineTransform(CGAffineTransform(rotationAngle: .pi))
+        }
+        required init?(coder: NSCoder) { nil }
+
+        func setPalette(dark: Bool) {
+            guard night != dark else { return }
+            night = dark
+            let colors = VoiceMargin.gradient(dark: dark, frame: HChatFrame()).stops.map { NSColor($0.color).cgColor }
+            for blob in pair { blob.colors = colors }
+        }
+
+        override func layout() {
+            super.layout()
+            let size = bounds.size
+            guard size != pair[0].bounds.size, min(size.width, size.height) > 2 * radius else { return }
+            let rim = Rim(size: size)
+            // The first frame straddles two corners. Reuse the start time on
+            // resize so opening the editor doesn't restart the animation.
+            let heads = (0...180).map { rim.length * 0.34 + 2 * rim.half * CGFloat($0 % 180) / 180 }
+            func cycle(_ key: String, _ values: [Any]) -> CAKeyframeAnimation {
+                let animation = CAKeyframeAnimation(keyPath: key)
+                animation.values = values
+                animation.duration = 4.8
+                animation.beginTime = start
+                animation.repeatCount = .infinity
+                return animation
+            }
+            let shapes = cycle("path", heads.map { rim.blob(at: $0) })
+            let fronts = cycle("startPoint", heads.map { rim.unit($0) })
+            let tails = cycle("endPoint", heads.map { rim.unit($0 - rim.length) })
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            for blob in pair {
+                blob.bounds = bounds
+                blob.position = CGPoint(x: bounds.midX, y: bounds.midY)
+                blob.mask?.frame = bounds
+                (blob.mask as? CAShapeLayer)?.path = rim.blob(at: heads[0])
+                blob.startPoint = rim.unit(heads[0]).pointValue
+                blob.endPoint = rim.unit(heads[0] - rim.length).pointValue
+                blob.mask?.add(shapes, forKey: "orbit")
+                blob.add(fronts, forKey: "front")
+                blob.add(tails, forKey: "tail")
+            }
+        }
+    }
+}
+
 private struct NotificationEdges: View {
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var still
     var body: some View {
         GeometryReader { proxy in
             ForEach([false, true], id: \.self) { right in
@@ -800,11 +877,6 @@ private struct NotificationEdges: View {
                     gradient: VoiceMargin.gradient(dark: scheme == .dark, frame: HChatFrame()),
                     startPoint: .top, endPoint: .bottom))
                     .frame(width: w, height: h)
-                    .overlay {
-                        if !still {
-                            MarginGleam(rects: [CGRect(x: 0, y: 0, width: w, height: h)], trailing: right)
-                        }
-                    }
                     .scaleEffect(x: right ? -1 : 1, y: 1)
                     .position(x: right ? proxy.size.width - w/2 : w/2,
                               y: h/2 + (proxy.size.height - h) * (right ? 0.78 : 0.24))
@@ -818,6 +890,7 @@ private struct HChatSurface: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     enum Kind { case canvas, sheet, panel }
     let kind: Kind
+    var pending = false
     @State private var pointer = PassthroughSubject<CGPoint?, Never>()
     @State private var scroll = VoiceMargin.Scroll()
     @Environment(\.accessibilityReduceMotion) private var still
@@ -863,7 +936,12 @@ private struct HChatSurface: ViewModifier {
                         if kind == .canvas {
                             HallWalls(pointer: pointer, scroll: scroll, squares: !solid)
                         } else if kind == .panel {
-                            NotificationEdges()
+                            if pending && !still {
+                                ReplyOrbit(dark: scheme == .dark)
+                                    .allowsHitTesting(false).accessibilityHidden(true)
+                            } else {
+                                NotificationEdges()
+                            }
                         } else {
                             HChatPillar().fill(LinearGradient(
                                 gradient: VoiceMargin.gradient(dark: scheme == .dark, frame: HChatFrame()),
@@ -876,7 +954,7 @@ private struct HChatSurface: ViewModifier {
             }
             .overlay {
                 if kind == .panel {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    RoundedRectangle(cornerRadius: ReplyOrbit.radius, style: .continuous)
                         .strokeBorder(strong ? accent : accent.opacity(0.28), lineWidth: strong ? 2 : 1)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
@@ -889,8 +967,8 @@ extension View {
         formStyle(HChatFormStyle()).modifier(HChatSurface(kind: .canvas))
     }
     func hchatSheet() -> some View { modifier(HChatSurface(kind: .sheet)) }
-    func hchatPanel() -> some View {
-        modifier(HChatSurface(kind: .panel)).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    func hchatPanel(pending: Bool) -> some View {
+        modifier(HChatSurface(kind: .panel, pending: pending)).clipShape(RoundedRectangle(cornerRadius: ReplyOrbit.radius, style: .continuous))
     }
     func hchatRibbon() -> some View {
         self.font(.system(.body, design: .rounded).weight(.medium))

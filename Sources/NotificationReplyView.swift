@@ -584,7 +584,7 @@ enum NotificationReplyPlacement {
                 submitTyped: { [weak self] in self?.submitTyped() },
                 claimFocus: { [weak self] in self?.claimFocus(id) },
                 attachEditor: { [weak self] in self?.attach($0, on: id) }, openChat: openChat)
-                .padding(12).frame(width: width, alignment: .topLeading).hchatPanel())
+                .padding(12).frame(width: width, alignment: .topLeading).hchatPanel(pending: !Self.isOutcome(presentation.phase)))
             let existing = panels[id]
             let panel = existing ?? Panel(content: view)
             panel.host.rootView = view

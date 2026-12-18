@@ -348,14 +348,10 @@ import XCTest
     }
 
     func testDownwardGleamSharesTheBladeAndRepeatsThroughScrollWrap() throws {
-        let host = MarginGleam.Host()
-        let blade = CGRect(x: 0, y: 24, width: 14, height: 302)
-        let rects = [blade, blade.offsetBy(dx: 0, dy: 450), blade.offsetBy(dx: 0, dy: VoiceMargin.period)]
-        host.update(rects, trailing: false)
-        let layers = try XCTUnwrap(host.layer?.sublayers)
-        XCTAssertEqual(layers.count, 3)
+        let host = RisingMargin.Host(stream: VoiceMargin.left, trailing: false)
         XCTAssertNil(host.hitTest(.init(x: 3, y: 56)))
-        let waves = try layers.map { part -> CAKeyframeAnimation in
+        let waves = try host.lanes.map { lane -> CAKeyframeAnimation in
+            let part = try XCTUnwrap(lane.sublayers?.first)
             let mask = try XCTUnwrap(part.mask as? CAShapeLayer)
             XCTAssertEqual(mask.path, HChatPillar().path(in: part.bounds).cgPath)
             let band = try XCTUnwrap(part.sublayers?.first as? CAGradientLayer)
@@ -366,43 +362,101 @@ import XCTest
             XCTAssertTrue(wave.repeatCount.isInfinite)
             let points = try XCTUnwrap(wave.values as? [NSNumber]).map { CGFloat($0.doubleValue) }
             XCTAssertEqual(points.sorted(), points)
-            XCTAssertGreaterThan(try XCTUnwrap(points.last), blade.height * 2)
+            XCTAssertGreaterThan(try XCTUnwrap(points.last), part.bounds.height * 2)
             return wave
         }
-        XCTAssertEqual(waves[0].timeOffset, waves[2].timeOffset)
+        // A lane replicates the same animated blade through each wrap.
+        XCTAssertEqual(waves.count, 2)
         XCTAssertNotEqual(waves[0].timeOffset, waves[1].timeOffset)
-        host.update([blade.offsetBy(dx: 0, dy: 3)], trailing: false)
-        XCTAssertTrue(host.layer?.sublayers?.first === layers[0])
-        XCTAssertEqual(host.layer?.sublayers?.count, 1)
     }
 
-    func testReplyUsesTwoSharedStreamsOutsideTheControls() async throws {
+    func testReplyOrbitRunsClockwiseAroundThePaddingAtEveryPanelSize() throws {
+        let host = ReplyOrbit.Host()
+        var start: CFTimeInterval?
+        for size in [CGSize(width: 320, height: 88), CGSize(width: 440, height: 176), CGSize(width: 480, height: 286)] {
+            host.frame.size = size
+            host.layout()
+            let layers = try XCTUnwrap(host.layer?.sublayers as? [CAGradientLayer])
+            XCTAssertEqual(layers.count, 2)
+            XCTAssertTrue(host.isFlipped)
+            let rim = ReplyOrbit.Rim(size: size)
+            let inset = CGPath(roundedRect: CGRect(origin: .zero, size: size).insetBy(dx: 7, dy: 7),
+                               cornerWidth: ReplyOrbit.radius - 7, cornerHeight: ReplyOrbit.radius - 7, transform: nil)
+            for i in 0..<1000 {
+                let d = 2 * rim.half * CGFloat(i) / 1000
+                let p = rim.point(d)
+                let q = rim.point(d + rim.half)
+                XCTAssertEqual(p.x + q.x, size.width, accuracy: 0.001)
+                XCTAssertEqual(p.y + q.y, size.height, accuracy: 0.001)
+                XCTAssertFalse(inset.contains(rim.point(d, inset: 6)))
+            }
+            for (index, layer) in layers.enumerated() {
+                XCTAssertEqual(layer.affineTransform().a, index == 0 ? 1 : -1, accuracy: 0.0001)
+                XCTAssertEqual(layer.affineTransform().d, index == 0 ? 1 : -1, accuracy: 0.0001)
+                let orbit = try XCTUnwrap(layer.mask?.animation(forKey: "orbit") as? CAKeyframeAnimation)
+                XCTAssertTrue(orbit.repeatCount.isInfinite)
+                XCTAssertTrue((4...5).contains(orbit.duration))
+                if start == nil { start = orbit.beginTime }
+                XCTAssertEqual(start, orbit.beginTime)
+                let paths = try XCTUnwrap(orbit.values as? [CGPath])
+                XCTAssertEqual(paths.first, paths.last)
+                let heads = paths.map { $0.currentPoint }
+                var sides: [String] = []
+                for p in heads {
+                    let side = p.y == 0 ? "top" : p.x == size.width ? "right" :
+                        p.y == size.height ? "bottom" : p.x == 0 ? "left" : nil
+                    if let side, side != sides.last { sides.append(side) }
+                }
+                XCTAssertEqual(sides, ["top", "right", "bottom", "left", "top"])
+                for key in ["front", "tail"] {
+                    let animation = try XCTUnwrap(layer.animation(forKey: key) as? CAKeyframeAnimation)
+                    XCTAssertEqual(animation.values?.count, paths.count)
+                    XCTAssertEqual(animation.duration, orbit.duration)
+                    XCTAssertEqual(animation.beginTime, orbit.beginTime)
+                }
+            }
+        }
+    }
+
+    func testReplyUsesTwoOrbitingBlobsOnlyWhileWaitingForInput() async throws {
         _ = NSApplication.shared
-        let panel = NotificationReplyCoordinator.Presentation(event: UUID(), phase: .waiting, reason: "",
+        var panel = NotificationReplyCoordinator.Presentation(event: UUID(), phase: .waiting, reason: "",
             spokenText: "The export is ready.", replyText: "", replyAccepted: false, media: .none)
+        panel.canOpenChat = true
         let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 440, height: 176),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
+        func orbit(_ node: NSView) -> ReplyOrbit.Host? {
+            if let host = node as? ReplyOrbit.Host { return host }
+            return node.subviews.lazy.compactMap { orbit($0) }.first
+        }
         for dark in [false, true] {
-            let view = NSHostingView(rootView: NotificationReplyHUDContent(presentation: panel)
-                .padding(12).frame(width: 440, height: 176).hchatPanel().environment(\.colorScheme, dark ? .dark : .light))
+            func content(_ phase: NotificationReplyCore.Phase) -> some View {
+                NotificationReplyHUDContent(presentation: panel, referenceHeight: 28, dismiss: { XCTFail("Display only") },
+                                            openChat: { XCTFail("Display only") })
+                    .padding(12).frame(width: 440, alignment: .topLeading)
+                    .hchatPanel(pending: !NotificationReplyHUD.isOutcome(phase))
+                    .environment(\.colorScheme, dark ? .dark : .light)
+            }
+            let view = NSHostingView(rootView: content(.waiting))
+            window.setContentSize(view.fittingSize)
             window.contentView = view
             view.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(125))
-            func streams(_ node: NSView) -> [MarginGleam.Host] {
-                if let stream = node as? MarginGleam.Host { return [stream] }
-                return node.subviews.flatMap { streams($0) }
-            }
-            let reduced = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ||
-                          NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            XCTAssertEqual(streams(view).count, reduced ? 0 : 2)
-            for stream in streams(view) {
-                XCTAssertNil(stream.hitTest(.zero))
-                XCTAssertLessThanOrEqual(stream.bounds.width, 6)
-                XCTAssertNotNil(stream.layer?.sublayers?.first?.sublayers?.first?.animation(forKey: "stream"))
-            }
             XCTAssertFalse(window.isVisible)
+            if NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                XCTAssertNil(orbit(view))
+                continue
+            }
+            let host = try XCTUnwrap(orbit(view))
+            XCTAssertNil(host.hitTest(.zero))
+            let blobs = try XCTUnwrap(host.layer?.sublayers as? [CAGradientLayer])
+            XCTAssertEqual(blobs.count, 2)
+            for blob in blobs {
+                XCTAssertNotNil(blob.mask?.animation(forKey: "orbit"))
+                XCTAssertEqual(blob.colors?.count, 3)
+            }
             let env = ProcessInfo.processInfo.environment
             if let dir = env["HCHAT_COMMAND_SETTINGS_CAPTURE_DIR"], let root = env["HCHAT_CONTROL_FIXTURE_HOME"],
                root == env["CFFIXED_USER_HOME"], FileManager.default.fileExists(atPath: root + "/control-fixture-owner") {
@@ -410,6 +464,38 @@ import XCTest
                 view.cacheDisplay(in: view.bounds, to: image)
                 try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to:
                     URL(fileURLWithPath: dir).appendingPathComponent(dark ? "panel-night.png" : "panel-day.png"))
+                // Sample the actual layer keyframes offscreen. No live notification,
+                // desktop image, speech, clock manipulation or input is needed.
+                let url = URL(fileURLWithPath: dir)
+                if FileManager.default.fileExists(atPath: url.appendingPathComponent("orbit-frames").path) {
+                    let prefix = dark ? "night" : "day"
+                    let paths = try XCTUnwrap(blobs[0].mask?.animation(forKey: "orbit") as? CAKeyframeAnimation)
+                    let frames = try XCTUnwrap(paths.values as? [CGPath])
+                    let heads = try XCTUnwrap((blobs[0].animation(forKey: "front") as? CAKeyframeAnimation)?.values as? [NSValue])
+                    let tails = try XCTUnwrap((blobs[0].animation(forKey: "tail") as? CAKeyframeAnimation)?.values as? [NSValue])
+                    for i in 0..<frames.count - 1 {
+                        try autoreleasepool {
+                            CATransaction.begin()
+                            CATransaction.setDisableActions(true)
+                            for blob in blobs {
+                                (blob.mask as? CAShapeLayer)?.path = frames[i]
+                                blob.startPoint = heads[i].pointValue
+                                blob.endPoint = tails[i].pointValue
+                            }
+                            CATransaction.commit()
+                            view.cacheDisplay(in: view.bounds, to: image)
+                            try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to:
+                                url.appendingPathComponent(String(format: "%@-%03d.png", prefix, i)))
+                        }
+                    }
+                }
+            }
+            for phase in [NotificationReplyCore.Phase.composing, .queued, .cancelled, .delivered, .unavailable] {
+                view.rootView = content(phase)
+                view.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(35))
+                if phase == .composing { XCTAssertTrue(orbit(view) === host) }
+                else { XCTAssertNil(orbit(view)) }
             }
         }
     }

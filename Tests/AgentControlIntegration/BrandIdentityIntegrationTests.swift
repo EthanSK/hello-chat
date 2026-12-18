@@ -227,7 +227,7 @@ import XCTest
             message.canSayStopSpeaking = true
             try await render(NotificationReplyHUDContent(presentation: message, referenceHeight: 42,
                 dismiss: { XCTFail("Display only") }, openChat: { XCTFail("Display only") })
-                .padding(12).frame(width: 390).hchatPanel(), "reply", 390, 200)
+                .padding(12).frame(width: 390).hchatPanel(pending: !NotificationReplyHUD.isOutcome(message.phase)), "reply", 390, 200)
         }
         await model.notificationReplies.shutdown()
     }
