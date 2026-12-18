@@ -5,14 +5,14 @@ import hashlib
 SITE = "https://ethansk.github.io/hey-computer/"
 INSTALL = ("Set up Hey Computer", "./#setup")
 FEATURES = {
-    "light-cue": (
-        "Light Cue", "See your voice in the room.",
+    "lights-action": (
+        "Lights, Action", "See your voice in the room.",
         "A thought comes to you. You start talking and a lamp brightens with your voice. You can see the mic picking you up without looking away.",
         "One light in each selected room follows the sound level. In a blue room, it might glow amber. In a room with several colours, it chooses a lamp that already stands out.",
-        ["Switch on a compatible colour light. Connect your Philips Hue Bridge to the same network as your Mac. If you use the Light Cue app, connect Hue there.",
-         "For Hey Computer’s built-in effect instead, install Node.js 22 or later. On Home, open Apps → Light Cue and click the gear beside Microphone lights. Enter the bridge’s address, press its link button and click Connect. Hey Computer saves the key in Keychain.",
-         "In Apps, choose a room or all eligible rooms. Turn on Microphone lights. With Hey Computer listening, try “Set Light Cue” followed by a room name. “Stop Light Cue” stops the built-in effect. With the separate app, it pauses all lighting. “Start Light Cue” resumes the same sources. Add microphone, Codex or music to change just one. For example, “Stop Codex light” turns off the Codex lights switch for spoken replies. Your mic and music lights keep their settings."],
-        "The controller on your Mac uses sound levels. The bridge gets light settings. For a separate cue when a command starts, turn on Command flash under Light Cue. This needs a compatible Light Cue app. It uses the colour beside the command in Hey Computer. Check Last command for the result. Light Cue can stay on after a call. Manual changes take priority. Hallways, protected rooms and unsupported bulbs stay out of the effect.",
+        ["Switch on a compatible colour light. Connect your Philips Hue Bridge to the same network as your Mac. If you use the Lights, Action app, connect Hue there.",
+         "For Hey Computer’s built-in effect instead, install Node.js 22 or later. On Home, open Apps → Lights, Action and click the gear beside Microphone lights. Enter the bridge’s address, press its link button and click Connect. Hey Computer saves the key in Keychain.",
+         "In Apps, choose a room or all eligible rooms. Turn on Microphone lights. With Hey Computer listening, try “Set Lights Action” followed by a room name. “Stop Lights Action” stops the built-in effect. With the separate app, it pauses all lighting. “Start Lights Action” resumes the same sources. Add microphone, Codex or music to change just one. For example, “Stop Codex light” turns off the Codex lights switch for spoken replies. Your mic and music lights keep their settings."],
+        "The controller on your Mac uses sound levels. The bridge gets light settings. For a separate cue when a command starts, turn on Command flash under Lights, Action. This needs a compatible Lights, Action app. It uses the colour beside the command in Hey Computer. Check Last command for the result. Lights, Action can stay on after a call. Manual changes take priority. Hallways, protected rooms and unsupported bulbs stay out of the effect.",
         ("Get Node.js", "https://nodejs.org/en/download"), []),
     "agent-flow": (
         "Agent Flow", "Dictate without reaching for the record button.",
@@ -84,12 +84,12 @@ FEATURES = {
     "music-lights": (
         "Music lights", "Give music its own lighting.",
         "Let a song fill the room while a few lamps pick up your voice.",
-        "The separate Light Cue app follows music on your Mac. With a compatible version you can choose the player and give speech and music their own lamps. Hey Computer shows which app is playing and how many lamps each effect uses.",
-        ["You’ll need the separate Light Cue app running on your Mac. It’s an optional companion, distributed separately from Hey Computer.",
-         "Connect Hue in Light Cue. Choose the music apps there. If Hey Computer already has a built-in mic effect running, turn it off first.",
+        "The separate Lights, Action app follows music on your Mac. With a compatible version you can choose the player and give speech and music their own lamps. Hey Computer shows which app is playing and how many lamps each effect uses.",
+        ["You’ll need the separate Lights, Action app running on your Mac. It’s an optional companion, distributed separately from Hey Computer.",
+         "Connect Hue in Lights, Action. Choose the music apps there. If Hey Computer already has a built-in mic effect running, turn it off first.",
          "In Home → Apps, turn on Music lights. Turn on Microphone lights too for separate lamps that follow your voice. The switches work in either order."],
         "A switch can be on while there is no music to follow. Reply lighting requires a confirmed call and isolated Codex output. Your music stays in the player.",
-        ("Meet Hey Computer’s mic effect","./light-cue.html"),
+        ("Meet Hey Computer’s mic effect","./lights-action.html"),
         [("Music lights","Music","A selected player is sending music to the lights."),("Voice replies","Replies","An optional colour for isolated Codex speech."),("No signal","Idle","A silent player gives the effect nothing to follow.")])
 }
 
@@ -129,22 +129,22 @@ def icon(key):
         'speaker-destinations':'M5 20V4q0-2 2-2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2Zm11-5a4 4 0 1 1-8 0 4 4 0 1 1 8 0M12 6v1',
         'notification-replies':'M5 4h14q2 0 2 2v10q0 2-2 2H9l-5 4v-4q-1 0-1-2V6q0-2 2-2ZM7 9h10M7 13h6',
         'music-lights':'M2 13h4l3-9 5 16 3-9 2 2h3',
-        'light-cue':'M10 21h4M8 17C8 13 5 13 5 9a7 7 0 1 1 14 0c0 4-3 4-3 8ZM12 17v-6'
+        'lights-action':'M10 21h4M8 17C8 13 5 13 5 9a7 7 0 1 1 14 0c0 4-3 4-3 8ZM12 17v-6'
     }
     return f'<svg class="ex-symbol" width="28" height="28" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true"><path d="{paths[key]}"/></svg>'
 
 def home(docs):
     links=[]
     for slug,(name,title,desc,*_) in FEATURES.items():
-        if slug=='light-cue':continue
+        if slug=='lights-action':continue
         links.append(f'<a href="./{slug}.html">{icon(slug)}<h3>{name}</h3><p>{escape(desc)}</p><span>Explore {name} →</span></a>')
-    name,title,desc,*_=FEATURES['light-cue']
+    name,title,desc,*_=FEATURES['lights-action']
     return f"""<section id="extensions" class="extensions" aria-labelledby="extensions-title">
     <div class="ex-top"><div><p class="eyebrow">Apps</p><h2 id="extensions-title">Beyond the call.</h2></div>
     <p>From the music on your Mac to the lights in the room. Choose what to turn on under Apps on Home.</p></div>
     <div class="light-feature">
-      <div class="feature-copy"><p class="eyebrow">{icon('light-cue')} {name} · Philips Hue</p>
-      <h3>{title}</h3><p>{desc}</p><a class="button" href="./light-cue.html">Meet Light Cue →</a></div>
+      <div class="feature-copy"><p class="eyebrow">{icon('lights-action')} {name} · Philips Hue</p>
+      <h3>{title}</h3><p>{desc}</p><a class="button" href="./lights-action.html">Meet Lights, Action →</a></div>
       {room()}
     </div>
     <div class="feature-list">{''.join(links)}</div>
@@ -163,9 +163,9 @@ def preview(slug,examples):
 
 def page(docs,slug,feature,next_slug):
     name,title,desc,about,steps,limit,(link,url),examples=feature
-    interactive=room() if slug=='light-cue' else preview(slug,examples)
-    script="mic-light.js" if slug=='light-cue' else "examples.js"
-    tag="Philips Hue" if slug=="light-cue" else "Optional app" if slug=="music-lights" else "Hey Computer"
+    interactive=room() if slug=='lights-action' else preview(slug,examples)
+    script="mic-light.js" if slug=='lights-action' else "examples.js"
+    tag="Philips Hue" if slug=="lights-action" else "Optional app" if slug=="music-lights" else "Hey Computer"
     return f"""<!doctype html>
 <!-- Generated by scripts/extension_pages.py. -->
 <html lang="en"><head>

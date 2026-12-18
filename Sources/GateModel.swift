@@ -1057,7 +1057,7 @@ extension GateModel {
     private func commandTitle(_ action: String) -> String {
         if let slot = PhraseSlot(rawValue: action) { return slot.settingsTitle }
         if let audio = VoiceAudioAction(rawValue: action), let slot = audio.slots.first { return slot.settingsTitle }
-        if action == MicLightAction.key { return "Light Cue" }
+        if action == MicLightAction.key { return "Lights, Action" }
         if action == "customScript" { return "Custom command" }
         return action == "speakerOutput" ? HomeCommand.speakerOutput.title : "Switch app"
     }
@@ -7038,7 +7038,7 @@ extension GateModel {
                     else { return }
                     guard !micLight.busy, micLight.canUse(choice.target) else {
                         finishCommand(step, .failedBeforeDispatch, detail: micLight.busy ?
-                            "Light Cue is still changing." : "No available light in this room.", hasDispatched: false)
+                            "Lights, Action is still changing." : "No available light in this room.", hasDispatched: false)
                         return
                     }
                     guard transferSpeech(step) else { return }

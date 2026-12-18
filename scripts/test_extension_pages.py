@@ -41,7 +41,7 @@ class ExtensionTests(unittest.TestCase):
         for control in ("Command flash", "Codex lights", "Microphone lights"):
             self.assertEqual(labels.count(control), 1)
             labels.remove(control)
-            self.assertIn(control, (docs / "light-cue.html").read_text())
+            self.assertIn(control, (docs / "lights-action.html").read_text())
         names += labels
         self.assertCountEqual(names, [row[0] for row in FEATURES.values()])
         self.assertCountEqual(Tags(home(docs)).fields("href"), ["./" + key + ".html" for key in FEATURES])
@@ -71,7 +71,7 @@ class ExtensionTests(unittest.TestCase):
                                 self.assertIn(ref.fragment, ids)
                     elif not ref.path.endswith(".html"):
                         self.assertTrue((docs / ref.path).is_file(), ref.path)
-                if slug == "light-cue":
+                if slug == "lights-action":
                     self.assertEqual(tags.fields("data-scene"), ["blue", "accent"])
                     self.assertIn("range", tags.fields("type"))
                 else:
@@ -80,7 +80,7 @@ class ExtensionTests(unittest.TestCase):
     def test_share_preview_matches_each_extension(self):
         for slug, feature in FEATURES.items():
             with self.subTest(page=slug):
-                tags = Tags(page(docs, slug, feature, "light-cue"))
+                tags = Tags(page(docs, slug, feature, "lights-action"))
                 meta = {a.get("name") or a.get("property"): a["content"]
                         for tag, a in tags.tags if tag == "meta" and "content" in a}
                 self.assertEqual(meta["og:url"], SITE + slug + ".html")

@@ -117,7 +117,7 @@ import Foundation
         }
         add("micLight.rooms") { [model] _ in
             let light = model.micLight
-            guard !light.busy else { return .init(.conflict, message: "Light Cue is still changing.") }
+            guard !light.busy else { return .init(.conflict, message: "Lights, Action is still changing.") }
             guard await light.refresh() else { return .init(.unavailable, light.summary, message: light.status) }
             var result = light.summary
             result["rooms"] = try HControlField.json(light.rooms)
@@ -133,7 +133,7 @@ import Foundation
                 guard let room = UUID(uuidString: id) else { throw HControlFailure.invalid("Use a room ID, all or off.") }
                 target = .room(room)
             }
-            guard !light.busy else { return .init(.conflict, message: "Light Cue is still changing.") }
+            guard !light.busy else { return .init(.conflict, message: "Lights, Action is still changing.") }
             if target == .off && !light.shared && !light.enabled { return .init(.confirmed, light.summary) }
             guard light.installed else { return .init(.unavailable, light.summary, message: light.status) }
             let ok = await light.apply(target, before: request.expires)

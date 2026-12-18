@@ -123,10 +123,10 @@
       </div>
       <div class="tour-player">
         <video id="tour" controls playsinline preload="metadata" width="1600" height="900" aria-label="Hey Computer walkthrough" poster="./walkthrough.jpg?v=571a4a9935dc">
-          <source src="./walkthrough.mp4?v=969ce77537b5" type="video/mp4">
-          <track kind="captions" src="./walkthrough.vtt?v=2e292dacd273" srclang="en" label="English">
-          <track kind="chapters" src="./chapters.vtt?v=f5032351974c" srclang="en" label="Chapters" default>
-          <a href="./walkthrough.mp4?v=969ce77537b5">Watch the Hey Computer walkthrough</a>
+          <source src="./walkthrough.mp4?v=1513bfdf801f" type="video/mp4">
+          <track kind="captions" src="./walkthrough.vtt?v=f3692359a1b3" srclang="en" label="English">
+          <track kind="chapters" src="./chapters.vtt?v=e7ff0dff692d" srclang="en" label="Chapters" default>
+          <a href="./walkthrough.mp4?v=1513bfdf801f">Watch the Hey Computer walkthrough</a>
         </video>
         <nav hidden aria-label="Video chapters" id="tour-chapters"></nav>
       </div>
@@ -148,7 +148,7 @@
         <h3>Agent Flow</h3><p>Use Start and Stop Agent Flow for dictation. Say “Send Agent Flow” for the current chat. Add “new chat” to start a separate conversation.</p>
         <h3>Browser</h3><p>Agent Flow Bridge lets you pause, rewind, change YouTube volume and zoom a Chrome tab. You can also let it pause the video while you speak during a Voice call.</p>
         <h3>Music</h3><p>Play or pause music and skip tracks. Set Spotify volume without changing the Mac’s output. Undo and redo work separately for each control.</p>
-        <h3>Light Cue</h3><p>With Light Cue and compatible Hue lights, choose a room and let lights respond to your microphone, Codex replies or music. You can flash a command’s colour, too.</p>
+        <h3>Lights, Action</h3><p>Choose a room and let lights respond to your microphone, Codex replies or music. You can flash a command’s colour, too.</p>
         <h3>Settings</h3><p>In Settings, choose a theme, set up automatic listening, and decide what to keep in your transcript archive. Use Diagnostics to check a missed command. Then return to Home and try a phrase of your own.</p>
         <!-- TOUR:end -->
       </details>
@@ -159,8 +159,8 @@
     <div class="ex-top"><div><p class="eyebrow">Apps</p><h2 id="extensions-title">Beyond the call.</h2></div>
     <p>From the music on your Mac to the lights in the room. Choose what to turn on under Apps on Home.</p></div>
     <div class="light-feature">
-      <div class="feature-copy"><p class="eyebrow"><svg class="ex-symbol" width="28" height="28" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true"><path d="M10 21h4M8 17C8 13 5 13 5 9a7 7 0 1 1 14 0c0 4-3 4-3 8ZM12 17v-6"/></svg> Light Cue · Philips Hue</p>
-      <h3>See your voice in the room.</h3><p>A thought comes to you. You start talking and a lamp brightens with your voice. You can see the mic picking you up without looking away.</p><a class="button" href="./light-cue.html">Meet Light Cue →</a></div>
+      <div class="feature-copy"><p class="eyebrow"><svg class="ex-symbol" width="28" height="28" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true"><path d="M10 21h4M8 17C8 13 5 13 5 9a7 7 0 1 1 14 0c0 4-3 4-3 8ZM12 17v-6"/></svg> Lights, Action · Philips Hue</p>
+      <h3>See your voice in the room.</h3><p>A thought comes to you. You start talking and a lamp brightens with your voice. You can see the mic picking you up without looking away.</p><a class="button" href="./lights-action.html">Meet Lights, Action →</a></div>
       <div class="room-player" data-room>
       <div class="room-stage" data-stage>
         <canvas aria-label="Three-dimensional reading room with a lamp that rises with the example voice" role="img"></canvas>
@@ -323,7 +323,7 @@
             <li>Each command has a short sound. Settings → Sounds controls their volume without changing your system volume or speakers.</li>
             <li>Sound effects, optional Spotify control and paired-Mac priority observe Codex’s native call controls and read saved call-start/end metadata. This enables the End sound when you close Voice directly in Codex. No conversation text is read. Turn all three features off to stop background call monitoring.</li>
             <li>Optional Spotify control lowers its own volume during chat and restores it afterward, unless changed manually. It reads call controls and saved call-boundary metadata, never tracks or transcripts. This is off by default and needs macOS Automation permission.</li>
-            <li>Optional Light Cue uses the mic level on this Mac. Your Hue Bridge gets lighting changes only. Music lights uses the separate Light Cue app, which manages its own audio access.</li>
+            <li>Optional Lights, Action uses the mic level on this Mac. Your Hue Bridge gets lighting changes only. Music lights uses the separate Lights, Action app, which manages its own audio access.</li>
             <li>Recognition never uses the network. The English default is included; optional models download only when requested and every file is checked against its pinned SHA-256.</li>
           </ul>
         </div>

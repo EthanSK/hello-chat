@@ -400,7 +400,8 @@ import XCTest
         XCTAssertEqual(row.phrases.map(\.text), MicLightAction.switches.map(\.words))
         let forms = Set(row.phrases.map { $0.text.lowercased() })
         XCTAssertEqual(forms.count, row.phrases.count, "No duplicate spoken owners")
-        XCTAssertEqual(forms.filter { !$0.contains("light cue") }.count, 39)
+        XCTAssertEqual(forms.filter { !$0.contains("light cue") && !$0.contains("lights action") }.count, 39)
+        XCTAssertEqual(forms.filter { $0.contains("lights action") }.count, 23)
         XCTAssertEqual(forms.filter { $0.contains("light cue") }.count, 23)
         for alias in ["Start Codex light", "Stop Codex light", "Start Codex mic light", "Stop Codex mic light"] {
             XCTAssertEqual(row.phrases.filter { $0.text == alias }.count, 1)

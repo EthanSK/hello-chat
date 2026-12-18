@@ -69,16 +69,19 @@ struct MicLightAction: Equatable {
     }
     // Derive the renamed spoken forms from the same intent table. Never
     // rewrite a room name or the short, reply-only Codex aliases.
+    // The comma in Lights, Action is typography. Keep earlier names as speech aliases.
+    private static let spokenNames = ["Lights Action", "Light Cue"]
     private static func withCurrentName(_ forms: [Self]) -> [Self] {
-        let renamed = forms.compactMap { form -> Self? in
-            guard let range = form.words.range(of: "mic light", options: .caseInsensitive) else { return nil }
-            return Self(words: form.words.replacingCharacters(in: range, with: "Light Cue"), target: form.target)
-        }
-        return renamed + forms
+        Self.spokenNames.flatMap { name in
+            forms.compactMap { form -> Self? in
+                guard let range = form.words.range(of: "mic light", options: .caseInsensitive) else { return nil }
+                return Self(words: form.words.replacingCharacters(in: range, with: name), target: form.target)
+            }
+        } + forms
     }
     static let switches = withCurrentName(session + namedSources) + codexAliases + sourceSwitches
     private static let sourceSwitches: [Self] = Source.allCases.flatMap { source in
-        ["Light Cue", "Mic Light", "Mod Mic"].flatMap { prefix in
+        (spokenNames + ["Mic Light", "Mod Mic"]).flatMap { prefix in
             source.names.flatMap { name in
                 [true, false].map { on in
                     Self(words: "\(prefix) \(name) \(on ? "on" : "off")", target: .source(source, on))
@@ -284,7 +287,7 @@ struct MicLightHelper {
     @Published private(set) var selected: MicLightAction.Target = .all
     @Published private(set) var installed = false
     private var helper: MicLightHelper?
-    private static let occupied = "The Light Cue app is controlling the lights."
+    private static let occupied = "The Lights, Action app is controlling the lights."
     var canPair: Bool { !shared && !enabled && helper?.usesBundledController == true }
     func pair(address: String) async {
         guard canPair, !busy, let helper else { return }
@@ -495,8 +498,8 @@ struct MicLightHelper {
     func label(_ value: MicLightAction.Target) -> String {
         switch value {
         case .off: return "Off"
-        case .pause: return "Pause Light Cue"
-        case .resume: return "Resume Light Cue"
+        case .pause: return "Pause Lights, Action"
+        case .resume: return "Resume Lights, Action"
         case .source(let source, _): return source.names[0]
         case .all: return "All eligible rooms"
         case .room(let id): return rooms.first(where: { $0.id == id })?.name ?? "Room unavailable"
@@ -594,7 +597,7 @@ struct MicLightHelper {
         do {
             if target != .off {
                 if active?.target == target, try helper.session() == active { return true }
-                guard meter.display.rmsDBFS != nil else { status = "Start listening to use Light Cue."; return false }
+                guard meter.display.rmsDBFS != nil else { status = "Start listening to use Lights, Action."; return false }
                 let current = try await helper.discover()
                 // A manual stop during discovery must never turn into a new start.
                 guard active == original, try helper.session() == original else { throw MicLightHelper.Failure.changed }
@@ -609,7 +612,7 @@ struct MicLightHelper {
                 // Opening the companion isn't permission to hand a running local
                 // effect to it. In particular, refuse a room move before restore.
                 if target != .off && bridge?.instance != nil {
-                    status = "Turn off Hey Computer’s mic effect before moving to the Light Cue app."
+                    status = "Turn off Hey Computer’s mic effect before moving to the Lights, Action app."
                     return false
                 }
                 status = "Restoring the lights…"
@@ -617,8 +620,8 @@ struct MicLightHelper {
                 clear()
             }
             if target == .off { status = "Off · lights restored"; return true }
-            guard bridge?.instance == nil else { status = "Use the Light Cue app to change rooms."; return false }
-            status = "Starting Light Cue…"
+            guard bridge?.instance == nil else { status = "Use the Lights, Action app to change rooms."; return false }
+            status = "Starting Lights, Action…"
             let (child, session) = try await helper.begin(target, meter: meter)
             self.child = child
             observe(session)

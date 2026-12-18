@@ -283,7 +283,7 @@ private struct LightingCommands: View {
     let actions: [MicLightAction]
     var body: some View {
         ExtensionGroup(id: "lighting") {
-            ExtensionLabel(symbol: "lightbulb.2", title: "Light Cue")
+            ExtensionLabel(symbol: "lightbulb.2", title: "Lights, Action")
         } controls: {
             EmptyView()
         } content: {
@@ -325,7 +325,7 @@ private struct CommandLightRow: View {
                     .accessibilityIdentifier("commandLightPulse")
                     .help("Flash the command’s colour on your lights when Hey Computer starts the command.")
             }
-            Text("When Hey Computer starts a command, Light Cue briefly shows its colour on available lights that are on. Check Last command for the result.")
+            Text("When Hey Computer starts a command, Lights, Action briefly shows its colour on available lights that are on. Check Last command for the result.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if model.commandLightPulse, let detail = bridge.commandFlashDetail {
                 Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -365,7 +365,7 @@ struct MicLightRow: View {
                     ? bridge.explanation("mic") : light.status
                 ExtensionLabel(symbol: "lightbulb", title: "Microphone lights",
                                detail: (light.shared ? "Microphone · " : "Philips Hue · ") + detail)
-                if loading { ProgressView().controlSize(.small).accessibilityLabel("Updating Light Cue") }
+                if loading { ProgressView().controlSize(.small).accessibilityLabel("Updating Lights, Action") }
                 Toggle("Microphone lights", isOn: Binding(get: {
                     light.shared ? (bridge.pending["mic"] ?? (bridge.report?.mic == true)) : light.enabled
                 }, set: { on in
@@ -384,10 +384,10 @@ struct MicLightRow: View {
                 }
             }
             .sheet(isPresented: $expanded) {
-                AppOptionsDialog(title: "Light Cue", symbol: "lightbulb.fill") {
-                    Text("One light in each selected room follows your mic level. Light Cue picks a contrasting colour and stays on after a call. Changing the lights yourself takes priority.")
+                AppOptionsDialog(title: "Lights, Action", symbol: "lightbulb.fill") {
+                    Text("One light in each selected room follows your mic level. Lights, Action picks a contrasting colour and stays on after a call. Changing the lights yourself takes priority.")
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(light.shared ? "Choose a room in either app. Light Cue controls the lamps for both speech and music." :
+                    Text(light.shared ? "Choose a room in either app. Lights, Action controls the lamps for both speech and music." :
                          "Only the sound level goes to the local Hue controller. It gets no recordings or words.")
                         .font(.caption).foregroundStyle(.secondary)
                     if !light.installed {
@@ -407,12 +407,12 @@ struct MicLightRow: View {
                             .accessibilityIdentifier("micLightRoom")
                         if let example = light.rooms.first(where: { $0.selectable && .room($0.id) == light.selected })
                             ?? light.rooms.first(where: \.selectable) {
-                            Text("While on, say “Set Light Cue \(example.name)”, “Set Light Cue all rooms” or “Stop Light Cue”.")
+                            Text("While on, say “Set Lights Action \(example.name)”, “Set Lights Action all rooms” or “Stop Lights Action”.")
                                 .font(.caption).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     if light.shared {
-                        Text("“Stop Light Cue” pauses all lighting. “Start Light Cue” resumes the same sources. Add microphone, music or Codex to change just one. You can also say “Mute Light Cue music” or “Stop Codex light”.")
+                        Text("“Stop Lights Action” pauses all lighting. “Start Lights Action” resumes the same sources. Add microphone, music or Codex to change just one. You can also say “Mute Lights, Action music” or “Stop Codex light”.")
                             .font(.caption).fixedSize(horizontal: false, vertical: true)
                     }
                     if light.shared || !light.rooms.isEmpty {
@@ -464,13 +464,13 @@ struct MusicLightingRow: View {
                 let summary = light.active != nil && bridge.instance != nil
                     ? "Turn off Hey Computer’s mic effect first. Then you can use both switches together."
                     : bridge.explanation("music")
-                ExtensionLabel(symbol: "music.note.house", title: "Music lights", detail: "Light Cue app · " + summary)
+                ExtensionLabel(symbol: "music.note.house", title: "Music lights", detail: "Lights, Action app · " + summary)
                 if bridge.loading("music") { ProgressView().controlSize(.small).accessibilityLabel("Updating music lights") }
                 let musicUnavailable = light.active != nil || bridge.loading("music") || (!bridge.canEnable && bridge.report?.music != true)
                 Toggle("Music lights", isOn: setting("music", value: bridge.report?.music == true))
                     .toggleStyle(.switch).labelsHidden()
                     .disabled(musicUnavailable)
-                    .help(musicUnavailable ? summary : "Follow music from the apps you select in Light Cue. Playback stays unchanged.")
+                    .help(musicUnavailable ? summary : "Follow music from the apps you select in Lights, Action. Playback stays unchanged.")
                     .accessibilityIdentifier("musicLights")
                 CommandSettingsButton(title: "Music lights") {
                     open = true
@@ -478,7 +478,7 @@ struct MusicLightingRow: View {
             }
             .sheet(isPresented: $open) {
                 AppOptionsDialog(title: "Music lights", symbol: "music.note.house.fill") {
-                    Text("Choose music apps in Light Cue. Turn on both switches to use separate lights for music and your mic.")
+                    Text("Choose music apps in Lights, Action. Turn on both switches to use separate lights for music and your mic.")
                     Text("Say “Mod Mic Spotify on” or “Mod Mic Spotify off” to control music lights for the selected apps.")
                         .font(.caption).fixedSize(horizontal: false, vertical: true)
                     if let report = bridge.report {
@@ -492,7 +492,7 @@ struct MusicLightingRow: View {
                     }
                     Button("Check connection", systemImage: "arrow.clockwise") { Task { await bridge.recheck() } }
                         .disabled(bridge.busy)
-                        .help(bridge.busy ? "Wait for the current request to finish." : "Check that Light Cue is open and ready to control the lights.")
+                        .help(bridge.busy ? "Wait for the current request to finish." : "Check that Lights, Action is open and ready to control the lights.")
                 }
                 .task { _ = await bridge.send("status") }
             }

@@ -1,6 +1,6 @@
 ---
 name: hello-chat-voice-startup
-description: Recover opening words and finish the requested settings for a new Hey Computer Voice thread when a new actual local Codex Voice call starts, including a new call in its remembered Voice chat, after normal chat pinning. Also points to Hey Computer controls for explicit Light Cue or music lighting requests. Do not run startup steps for text chats, dictation, maintenance, subagents or an already-running call.
+description: Recover opening words and finish the requested settings for a new Hey Computer Voice thread when a new actual local Codex Voice call starts, including a new call in its remembered Voice chat, after normal chat pinning. Also points to Hey Computer controls for explicit Lights, Action or music lighting requests. Do not run startup steps for text chats, dictation, maintenance, subagents or an already-running call.
 ---
 
 # Hey Computer startup speech
@@ -13,9 +13,9 @@ Hey Computer owns this skill and installs it from its bundled `VoiceStartup.md`.
 
 Follow the host's skill-use announcement rules.
 
-## Light Cue and music lights
+## Lights, Action and music lights
 
-For an explicit request about these lights, use the installed Hey Computer MCP guide and capabilities. Use `micLight.status` for Hey Computer’s microphone effect or `lumaBeat.status` for the standalone Light Cue app and its music and reply effects. When Light Cue is running, Hey Computer can control both effects there. Check the current controller. Stopping the mic alone must leave music lighting alone. Follow the guide for room discovery, setting changes and restoration. Never switch lights as part of Voice startup. For a lighting request outside startup, stop here.
+For an explicit request about these lights, use the installed Hey Computer MCP guide and capabilities. Use `micLight.status` for Hey Computer’s microphone effect or `lumaBeat.status` for the standalone Lights, Action app and its music and reply effects. When Lights, Action is running, Hey Computer can control both effects there. Check the current controller. Stopping the mic alone must leave music lighting alone. Follow the guide for room discovery, setting changes and restoration. Never switch lights as part of Voice startup. For a lighting request outside startup, stop here.
 
 ## New Voice startup
 

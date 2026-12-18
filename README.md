@@ -230,7 +230,7 @@ Open **Apps** on Home. Click a heading to hide or show its commands. Groups star
 
 Use a command’s gear to edit its phrases. The coloured dot sets the flash you see in Hey Computer. The light commands share one dot under **Lighting**.
 
-**Command flash** in **Home → Apps → Light Cue** lets the Light Cue app briefly show the same colour on eligible lights that are already on. It starts off. Open a compatible version of Light Cue on this Mac and turn on Command flash. You can leave the microphone and music switches off. Hey Computer sends the colour, a request ID and a timestamp locally, without sending words or audio. Check **Last command** for the result.
+**Command flash** in **Home → Apps → Lights, Action** lets the Lights, Action app briefly show the same colour on eligible lights that are already on. It starts off. Open a compatible version of Lights, Action on this Mac and turn on Command flash. You can leave the microphone and music switches off. Hey Computer sends the colour, a request ID and a timestamp locally, without sending words or audio. Check **Last command** for the result.
 
 **Agent Flow** handles dictation. **Agent Flow Bridge** handles browser video and Set zoom. Under **Commands**, Zoom in and Zoom out work across apps. Play music, Pause music and Next track use the Mac’s playback controls. Spotify’s own volume is under **Spotify**.
 
@@ -242,28 +242,28 @@ During an active Codex Voice call, Hey Computer compares the command microphone 
 
 Other people in the room can trigger it. Brief words, quiet speech or a change in the room echo can cause missed or unwanted pauses. The Mac needs to hear playback through the audio tap before the first pause.
 
-### Light Cue
+### Lights, Action
 
-Light Cue was previously called Mic Light. Both names work in spoken commands. For example, **Start Light Cue** and **Start Mic Light** both resume the saved combination. The older **Mod Mic** phrases still work.
+Say **Start Lights Action** to resume your saved combination. The earlier **Start Light Cue** and **Start Mic Light** commands do the same thing. You can still use the **Mod Mic** phrases.
 
 
-See a light respond as you talk. With the standalone Light Cue app open, set up Hue there. In **Home → Apps**, turn on **Microphone lights** and **Music lights** in either order. They use separate lamps and share a room choice. The **Codex lights** switch follows spoken replies independently. Hey Computer shows the settings from Light Cue. An existing built-in effect stays in control until you turn it off.
+See a light respond as you talk. With the standalone Lights, Action app open, set up Hue there. In **Home → Apps**, turn on **Microphone lights** and **Music lights** in either order. They use separate lamps and share a room choice. The **Codex lights** switch follows spoken replies independently. Hey Computer shows the settings from Lights, Action. An existing built-in effect stays in control until you turn it off.
 
-To use Hey Computer’s built-in mic effect on its own, close the standalone app first. Install [Node.js 22 or later](https://nodejs.org/en/download) on the Mac. Open **Home → Apps → Light Cue**, click its settings button and enter the local IP address or .local name of your Philips Hue Bridge. Press the button on the bridge, then click **Connect**. This saves the local key in Keychain. An existing compatible Hue controller keeps its own connection and settings.
+To use Hey Computer’s built-in mic effect on its own, close the standalone app first. Install [Node.js 22 or later](https://nodejs.org/en/download) on the Mac. Open **Home → Apps → Lights, Action**, click its settings button and enter the local IP address or .local name of your Philips Hue Bridge. Press the button on the bridge, then click **Connect**. This saves the local key in Keychain. An existing compatible Hue controller keeps its own connection and settings.
 
 Choose one room or all eligible rooms, start listening and turn on Microphone lights. It uses one already lit, connected colour lamp with a supported gamut in each eligible room. Hallways and protected rooms are excluded. During ordinary lighting it chooses a contrasting colour or uses a distinct colour already present. Active effects or streaming can prevent it from starting.
 
-With the standalone app running, **Stop Light Cue** pauses all its lighting. **Start Light Cue** resumes the same sources. Add **microphone**, **Codex** or **music** to change one source. For example, **Mute Light Cue Codex** and **Stop Light Cue Codex** both turn off lighting for spoken replies.
+With the standalone app running, **Stop Lights Action** pauses all its lighting. **Start Lights Action** resumes the same sources. Add **microphone**, **Codex** or **music** to change one source. For example, **Mute Lights Action Codex** and **Stop Lights Action Codex** both turn off lighting for spoken replies.
 
-You can also say **Light Cue music on**, **Light Cue mic off** or **Light Cue speaker on**. Each changes just that light source. Say **Start Codex light** or **Stop Codex light** to control just the light for spoken Codex replies. **Start Codex mic light** and **Stop Codex mic light** do the same thing. You can also say “Mod Mic” for “Light Cue”, “Spotify” for “music”, “microphone” for “mic” and “voice” for “speaker”. These phrases leave playback and your actual microphone alone.
+You can also say **Lights Action music on**, **Lights Action mic off** or **Lights Action speaker on**. Each changes just that light source. Say **Start Codex light** or **Stop Codex light** to control just the light for spoken Codex replies. **Start Codex mic light** and **Stop Codex mic light** do the same thing. You can also say “Mod Mic” for “Lights, Action”, “Spotify” for “music”, “microphone” for “mic” and “voice” for “speaker”. These phrases leave playback and your actual microphone alone.
 
-While it’s on, say **Set Light Cue** followed by a room name or **Set Light Cue all rooms**. With the built-in effect, **Stop Light Cue** ends that effect. Refresh rooms after a rename. Light Cue can continue after a call. Turning it off stops the mic effect. Music can keep running. The controller restores lamps as it releases them. Manual changes and loss of control take priority over restoration. Stopping Hey Computer’s meter ends a run it started. A continuous session already running through the local controller keeps using its own meter.
+While it’s on, say **Set Lights Action** followed by a room name or **Set Lights Action all rooms**. With the built-in effect, **Stop Lights Action** ends that effect. Refresh rooms after a rename. Lights, Action can continue after a call. Turning it off stops the mic effect. Music can keep running. The controller restores lamps as it releases them. Manual changes and loss of control take priority over restoration. Stopping Hey Computer’s meter ends a run it started. A continuous session already running through the local controller keeps using its own meter.
 
 Only a numeric sound level goes to the bundled controller on this Mac. It sends light settings to the local bridge. The light shows that the mic picked up sound. It can’t show whether a phrase was recognised or someone heard you.
 
 ### Music lights
 
-Music lights connects to the optional standalone Light Cue app. Set up Hue and choose the apps to follow in Light Cue. A compatible version can use separate lamps for speech and music at the same time. In Hey Computer’s Apps, use the Music lights switch for music lighting or open its settings to check availability and select a separate colour for replies. The standalone app owns its audio and lighting. Hey Computer can tell it that a Voice call started or ended without sharing a conversation ID or audio. It must independently confirm the call and isolate Codex audio. Hey Computer and the standalone app cannot write to the same lighting session at once.
+Music lights connects to the optional standalone Lights, Action app. Set up Hue and choose the apps to follow in Lights, Action. A compatible version can use separate lamps for speech and music at the same time. In Hey Computer’s Apps, use the Music lights switch for music lighting or open its settings to check availability and select a separate colour for replies. The standalone app owns its audio and lighting. Hey Computer can tell it that a Voice call started or ended without sharing a conversation ID or audio. It must independently confirm the call and isolate Codex audio. Hey Computer and the standalone app cannot write to the same lighting session at once.
 
 ## Custom commands
 

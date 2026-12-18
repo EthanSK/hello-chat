@@ -27,7 +27,7 @@ import Foundation
         if !lightActions.isEmpty {
             let key = MicLightAction.key
             let rejection = commandRejectionWords.entry(for: key)
-            var row = CommandInventory.Row(kind: .independent, id: key, title: "Light Cue")
+            var row = CommandInventory.Row(kind: .independent, id: key, title: "Lights, Action")
             row.sentenceTimingKey = key
             row.sentenceTiming = commandTiming.mode(for: key).rawValue
             row.sentenceTimingEnabled = commandTiming.usesTiming(key, enabled: commandTimingEnabled)
