@@ -101,7 +101,7 @@ import XCTest
         XCTAssertTrue(model.commandFixtureFrame("Fixture failure", reset: true, completedCustom: [.init("Fixture failure")]))
         try await wait(model)
         XCTAssertEqual(model.lastCommandMessage, "Fixture failure · Failed")
-        XCTAssertEqual(model.lastCommandDetail, "Its script exited with status 7.")
+        XCTAssertEqual(model.lastCommandDetail, "The program exited with status 7.")
         XCTAssertEqual(try entries().filter { !before.contains($0.id) && $0.action == "customScript" }.map(\.phase), [.failedBeforeDispatch, .unknown])
         await model.notificationReplies.shutdown()
     }
