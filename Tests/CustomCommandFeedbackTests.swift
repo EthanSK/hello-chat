@@ -239,6 +239,36 @@ private actor PausedResolution {
         await paused.finish(); await pendingPreview.value
         check(previewAfterNewer == 1 && newerPlayer.plays == 1 && newerPlayer.stops == newerStops,
               "Cancelling an older sheet preview cannot stop, replace or replay a newer accepted cue")
+        // No real output. Exercise the shared player with an imported clip and fake audio.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Feedback-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let soundFiles = FeedbackSoundLibrary(imported: folder)
+        let id = try soundFiles.add(URL(fileURLWithPath: "Resources/Sounds/Back.wav"))
+        let fixturePlayer = Player()
+        var fileLabels: [String] = []
+        let localSounds = FeedbackSounds(locate: { _ in nil }, createFilePlayer: { _ in fixturePlayer },
+            defaults: preferences, library: soundFiles, playbackExecutor: FeedbackPlaybackExecutor(submit: { $0() }),
+            record: { name, _, fields in if name == "feedback.requested" { fileLabels.append(fields["cue"]!) } })
+        preferences.set(true, forKey: "soundEffects")
+        preferences.set(0.31, forKey: FeedbackVolume.defaultsKey)
+        var edited = FeedbackSounds.CustomSoundDraft(identity: sharedA, defaults: preferences)
+        edited.select(id)
+        check(FeedbackSounds.customValue(for: sharedA, defaults: preferences) != id, "A draft alone cannot assign a sound")
+        try edited.preparedEdit(identity: sharedA)?.commit(to: preferences)
+        check(FeedbackSounds.CustomSoundDraft(identity: sharedA, defaults: preferences).value == id, "Reopen the saved choice")
+        await localSounds.play(custom: sharedA).value
+        check(fixturePlayer.plays == 1 && abs(fixturePlayer.volume - 0.31) < 0.001, "Apply the normal cue gain to imports")
+        preferences.set(id, forKey: FeedbackSounds.preferenceKey("Wake"))
+        await localSounds.play(control: "Wake", default: .wake)?.value
+        preferences.set(id, forKey: FeedbackSounds.preferenceKey(FeedbackSounds.DedicatedCommand.notificationEnd.rawValue))
+        await localSounds.play(control: FeedbackSounds.DedicatedCommand.notificationEnd.rawValue, default: .notificationReplyEnded)?.value
+        check(fileLabels == ["Library", "Library", "Library"], "Shared playback for scripts, built-in and notification commands with private labels")
+        let stale = localSounds.play(custom: sharedA)
+        localSounds.play(.ended)
+        await stale.value
+        preferences.set(false, forKey: "soundEffects")
+        await localSounds.play(custom: sharedA).value
+        check(fixturePlayer.plays == 3, "No stale or disabled clip is played")
         print("Custom command feedback: \(checks) checks passed; fake players only, no audio.")
     }
 }

@@ -58,7 +58,7 @@ struct NotificationReplyCore {
         static let defaultOpenChatSpellings = ["Go to notification chat", "Show the notification chat", "Go to the notification chat", "Open chat"]
         static let finishHint = "Say \(endReplyPhrase) to send · \(cancelReplyPhrase) to discard."
         static let defaultReplySpellings: [String] = []
-        static let defaultEndReplySpellings = ["And reply"]
+        static let defaultEndReplySpellings = ["And reply", "Send reply", "Send a reply"]
         static let defaultCancelReplySpellings: [String] = []
         fileprivate static let canonicalEndForm = NotificationReplyCore.tokens(endReplyPhrase).map(\.word)
         fileprivate static let canonicalCancelForm = NotificationReplyCore.tokens(cancelReplyPhrase).map(\.word)

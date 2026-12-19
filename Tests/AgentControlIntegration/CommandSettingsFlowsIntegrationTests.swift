@@ -25,10 +25,10 @@ import XCTest
         try await capture(CustomCommandEditor(command: command, soundDefaults: preferences,
             previewSound: { _ in previews += 1 }, previewCustom: { _ in previews += 1; return Task {} },
             save: { _ in saves += 1 }), name: "custom-editor-sound-legacy", height: 950)
-        for value in ["default", "off", "Wake", "CustomScript", "NotificationReplyAccepted", "SpeakerOutput"] {
+        for value in ["default", "off", "Wake", "CustomScript", "NotificationReplyAccepted", "SpeakerOutput", "system:Glass.aiff", "import:missing"] {
             try await capture(CommandSoundPicker(control: command.soundIdentity.control, title: "Sound", defaultCue: nil,
                 draft: .constant(value), hasGeneratedDefault: true, previewDefault: { previews += 1 },
-                defaults: preferences, preview: { _ in previews += 1 }).padding(), name: "custom-sound-" + value, width: 480, height: 100)
+                defaults: preferences, preview: { _ in previews += 1 }).padding(), name: "custom-sound-" + value.replacingOccurrences(of: ":", with: "-"), width: 480, height: 100)
         }
         XCTAssertEqual(previews, 0, "Rendering cannot invoke Preview")
         XCTAssertEqual(saves, 0, "Rendering cannot invoke Done")

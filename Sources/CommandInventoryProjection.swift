@@ -70,7 +70,7 @@ import Foundation
         for (index, text) in (phraseConfiguration.rows[slot] ?? []).enumerated() {
             let saved = phraseDictionaries[slot.spellingKey(for: text)]
             var form = CommandInventory.Form(role: index == 0 ? "primary" : "alias", text: text,
-                spellingSource: saved == nil ? "default" : "saved", configuredSpellings: saved ?? slot.stockSpellings(for: text))
+                spellingSource: saved == nil ? "default" : "saved", configuredSpellings: saved ?? slot.stockSpellings(for: text, in: phraseConfiguration))
             switch phraseConfiguration.issue(slot, row: index) {
             case .duplicate(let other): form.issue = "duplicate"; form.ownerSlot = other.rawValue
             case .conflict(let other): form.issue = "conflict"; form.ownerSlot = other.rawValue

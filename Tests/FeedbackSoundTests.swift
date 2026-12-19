@@ -65,6 +65,33 @@ private func fingerprint(_ samples: [Double], rate: Int) -> [Double] {
         precondition(FeedbackSounds.selected("Wake", default: nil) == .wake)
         var checks = 0
         func check(_ condition: Bool, _ message: String) { precondition(condition, message); checks += 1 }
+        // Real, silent file decoding. A loaded clip survives removal of the original file.
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("CueTests-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let library = FeedbackSoundLibrary(imported: temp.appendingPathComponent("imported"))
+        let fixture = temp.appendingPathComponent("My chime.wav")
+        let originalClip = try Data(contentsOf: URL(fileURLWithPath: "Resources/Sounds/Back.wav"))
+        try originalClip.write(to: fixture)
+        let added = try library.add(fixture)
+        check(try library.add(fixture) == added && library.items(systemSounds: false).count == 1, "One clip is shared across commands")
+        try FileManager.default.removeItem(at: fixture)
+        check(library.items(systemSounds: false).first?.title == "My chime", "Keep a readable name")
+        check(try library.data(for: added) == originalClip && !added.contains("chime"), "Preferences store an ID, never the path")
+        check(FeedbackSounds.selected(added, default: .wake) == nil, "Files never fall back to the default sound")
+        check(FeedbackSounds.customChoice(added) == .file(added), "The same library handles custom commands")
+        let system = library.items(systemSounds: true)
+        check(!system.isEmpty, "Enumerate native Mac sounds")
+        for item in system {
+            check(try !library.data(for: item.id).isEmpty, "Every available system sound decodes")
+        }
+        try Data([0, 1, 2]).write(to: fixture)
+        check((try? library.add(fixture)) == nil, "Reject unreadable audio")
+        check((try? library.data(for: "system:../private.wav")) == nil, "Never use an arbitrary path")
+        let stored = try FileManager.default.contentsOfDirectory(at: library.imported, includingPropertiesForKeys: nil)[0]
+        try FileManager.default.removeItem(at: stored)
+        try FileManager.default.createSymbolicLink(at: stored, withDestinationURL: fixture)
+        check(library.items(systemSounds: false).isEmpty && (try? library.data(for: added)) == nil, "Ignore links and missing files")
         // Exercise the production executor with an owned silent player. A blocked native play
         // may finish only after the caller returns; no audio or live command is emitted.
         // Found and fixed by GPT-6.1 Sol. — GPT-6.1 Sol

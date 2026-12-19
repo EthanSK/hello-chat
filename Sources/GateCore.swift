@@ -106,8 +106,8 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .wakePhrase: return "Start Voice Phrase"
-        case .sleepPhrase: return "End Voice Phrase"
+        case .wakePhrase: return "Start Voice"
+        case .sleepPhrase: return "End Voice"
         case .mutePhrase: return "Mute phrase"
         case .unmutePhrase: return "Unmute phrase"
         case .silentPhrase: return "Silent phrase"
@@ -290,11 +290,25 @@ enum PhraseSlot: String, CaseIterable, Identifiable {
     func spellingKey(for text: String) -> String {
         isDefault(text) ? rawValue : rawValue + ":" + PhraseList.key(text)
     }
-    func stockSpellings(for text: String) -> [String] {
+    func stockSpellings(for text: String, in configuration: PhraseConfiguration? = nil) -> [String] {
         let additions = addedStockSpellings(for: text)
         let legacy = previousVoiceDefault.map { PhraseList.key($0) == PhraseList.key(text) } ?? false
         let existing = isDefault(text) || legacy ? Array(PhraseMatcher.knownSpellings(for: text, similar: true, ending: ending).dropFirst()) : []
         var seen = Set([PhraseList.key(text)])
+        // A phrase is something you choose to say. An alternate spelling is how it might
+        // come out in the transcript. Older compatibility lists also named complete rows.
+        // Keep one stock owner when both exist, without rewriting any saved dictionary.
+        if let configuration {
+            if self == .unsilencePhrase && legacy {
+                for row in configuration.phrases(for: self) where !isDefault(row) {
+                    seen.insert(PhraseList.key(row))
+                }
+            }
+            if self == .silentPhrase && legacy,
+               configuration.phrases(for: .silencePhrase).contains(where: PhraseSlot.silencePhrase.isDefault) {
+                seen.formUnion(PhraseSlot.silencePhrase.stockSpellings(for: PhraseSlot.silencePhrase.defaultText).map(PhraseList.key))
+            }
+        }
         return (existing + additions).filter { seen.insert(PhraseList.key($0)).inserted }
     }
     func addedStockSpellings(for text: String) -> [String] {
@@ -464,8 +478,8 @@ enum PhraseAction: String, CaseIterable {
     // 28 November exact Voice titles already name call playback/start/end. — GPT-6.1 Sol
     var settingsTitle: String {
         switch self {
-        case .wake: return "Start Voice Phrase"
-        case .end: return "End Voice Phrase"
+        case .wake: return PhraseSlot.wakePhrase.label
+        case .end: return PhraseSlot.sleepPhrase.label
         case .muteMicrophone: return "Mute microphone (Codex Voice)"
         case .unmuteMicrophone: return "Unmute microphone (Codex Voice)"
         case .silenceSpeakers: return "Silence Voice"
@@ -1402,7 +1416,7 @@ struct PhraseDictionaries: Equatable {
                 for phrase in configuration.phrases(for: slot) {
                     let key = slot.spellingKey(for: phrase)
                     if !slot.addedStockSpellings(for: phrase).isEmpty, saved[key] == nil {
-                        let stock = slot.stockSpellings(for: phrase)
+                        let stock = slot.stockSpellings(for: phrase, in: configuration)
                         let destination = slot.isDefault(phrase) ? PhraseList.key(phrase) : key
                         forms[destination] = respectingExactClaims(stock, for: slot)
                             .filter { !literalKeys.contains(PhraseList.key($0)) }
@@ -1420,7 +1434,7 @@ struct PhraseDictionaries: Equatable {
         }
         if let configuration, let plurals {
             Self.addPlurals(to: &forms, configuration: configuration, plurals: plurals, literalPhrases: literalPhrases,
-                            current: { slot, phrase in respectingExactClaims(slot.stockSpellings(for: phrase), for: slot) })
+                            current: { slot, phrase in respectingExactClaims(slot.stockSpellings(for: phrase, in: configuration), for: slot) })
         }
         self.init(forms)
     }

@@ -58,7 +58,7 @@ struct AppOptionsDialog<Content: View>: View {
             HStack {
                 HChatSectionTitle(title: title, symbol: symbol)
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Done", systemImage: "checkmark") { dismiss() }.keyboardShortcut(.cancelAction)
                     .help("Close these settings.")
             }
             content()

@@ -24,13 +24,13 @@ import Foundation
     }
     static func main() {
         check(NotificationReplyCore.Commands.defaultReplySpellings.isEmpty, "No invented initial Reply spellings")
-        check(NotificationReplyCore.Commands.defaultEndReplySpellings == ["And reply"], "Requested observed spelling is built-in")
+        check(NotificationReplyCore.Commands.defaultEndReplySpellings == ["And reply", "Send reply", "Send a reply"], "Requested observed spelling is built-in")
         let normalized = NotificationReplyCore.Commands(replySpellings: ["REPLY!", "respond now", "Respond, now", ""],
             endReplySpellings: ["And reply", "AND REPLY!", ""])
         check(normalized.replyForms == [["reply"], ["respond", "now"]], "Normalize/deduplicate exact token forms")
         check(normalized.endReplyForms == [["end", "reply"], ["and", "reply"]], "Canonical remains with configured end forms")
-        let send = NotificationReplyCore.Commands(endReplySpellings: ["And reply", "Send reply"])
-        for finish in ["Send reply", "End reply", "And reply"] {
+        let send = NotificationReplyCore.Commands()
+        for finish in ["Send reply", "End reply", "And reply", "Send a reply", "SEND A REPLY."] {
             let utterance = UUID()
             var draft = waiting(send)
             draft.observe(heard("Reply yes " + finish, batch: utterance, stable: 2), now: 12)
@@ -41,11 +41,14 @@ import Foundation
             draft.observe(heard("Reply yes " + finish, batch: utterance), now: 12.2)
             check(!draft.canDispatch && draft.phase == .queued, "Never submit the same notification twice")
         }
-        for text in ["Send reply", "Reply Send reply", "Reply I said Send reply yesterday", "Reply do not send reply"] {
+        for text in ["Send reply", "Reply Send reply", "Reply I said Send reply yesterday", "Reply do not send reply", "Reply do not send a reply", "Reply I said send a reply yesterday", "Reply Send a reply", "Send a reply"] {
             var draft = waiting(send)
             draft.observe(heard(text), now: 13)
             check(!draft.canDispatch, "No empty, negated or embedded Send reply submission")
         }
+        var screenshot = waiting(send)
+        screenshot.observe(heard("Reply It is now done. Send a reply."), now: 14)
+        check(screenshot.canDispatch && (screenshot.body ?? "").lowercased().trimmingCharacters(in: .punctuationCharacters) == "it is now done","excludes the finish phrase")
         let batch = UUID()
         var core = waiting()
         core.observe(heard("Reply yes And reply", batch: batch, stable: 2), now: 12)

@@ -80,7 +80,7 @@ struct NotificationReplySettingsSection: View {
     @Binding var stopSpeakingSpellings: [String]?
     let similar: Bool
     let readiness: () -> NotificationReplyCoordinator.Readiness
-    let preview: ((FeedbackSounds.Cue) -> Void)?
+    let preview: ((FeedbackSounds.Preview) -> Void)?
     var openChatSpellings: Binding<[String]?> = .constant(nil)
     var rejectionWords: ((NotificationReplyControl) -> Binding<CommandRejectionWords.Entry>)? = nil
     var rejectionLoadValid = true
@@ -197,7 +197,7 @@ struct NotificationReplyControlEditor: View {
     let unused: Int
     let similar: Bool
     let validate: ([String]) -> String?
-    let preview: ((FeedbackSounds.Cue) -> Void)?
+    let preview: ((FeedbackSounds.Preview) -> Void)?
     var rejectionWords: Binding<CommandRejectionWords.Entry>? = nil
     var rejectionLoadValid = true
     @Environment(\.dismiss) private var dismiss
@@ -207,7 +207,7 @@ struct NotificationReplyControlEditor: View {
             HStack {
                 HChatSectionTitle(title: control.title, symbol: "bubble.left.fill")
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Done", systemImage: "checkmark") { dismiss() }.keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier(control.settingsIdentifier + "Done")
                     .help("Close the settings for this notification command.")
             }
@@ -1092,7 +1092,7 @@ struct NotificationReplyHUDContent: View {
                     }
                     Spacer(minLength: 0)
                     if editing {
-                        Button("Cancel") { dismiss?() }.disabled(dismiss == nil)
+                        Button("Cancel", systemImage: "xmark") { dismiss?() }.disabled(dismiss == nil)
                             .accessibilityIdentifier("notificationReplyTypedCancel")
                             .help(dismiss == nil ? "This reply can no longer be cancelled." : "Cancel reply. Nothing is sent.")
                         Button("Submit reply", systemImage: "paperplane") { submitTyped?() }.buttonStyle(.borderedProminent)

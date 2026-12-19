@@ -5345,6 +5345,7 @@ extension GateModel {
         }
         refreshPermissions()
     }
+    func previewSound(_ choice: FeedbackSounds.Preview) { feedback.preview(choice) }
     func previewSound(_ cue: FeedbackSounds.Cue) { feedback.sample(cue) }
     func previewCustomSound(_ identity: CustomCommandSound.Identity) -> Task<Void, Never> {
         feedback.sample(custom: identity)

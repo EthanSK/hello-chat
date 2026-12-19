@@ -154,14 +154,14 @@ import Foundation
             } else { check(false, "Journal begins a Chat receipt after restart") }
         } else { check(false, "Journal begins mic receipts") }
         let home = HomeCommand.all.compactMap { $0.slots.first?.action }
-        check(HomeCommand.all.prefix(3).flatMap(\.slots) == [.wakePhrase, .sleepPhrase, .showVoicePhrase], "Start Voice Phrase is first, then End and Show Voice")
+        check(HomeCommand.all.prefix(3).flatMap(\.slots) == [.wakePhrase, .sleepPhrase, .showVoicePhrase], "Start Voice is first, then End and Show Voice")
         let homeSlots = HomeCommand.all.flatMap(\.slots)
         let activeSlots = PhraseSlot.allCases.filter { !$0.isRetiredWindowPreset }
         check(homeSlots.count == activeSlots.count && Set(homeSlots) == Set(activeSlots),
               "Display ordering keeps every active command and excludes retired personal presets")
-        check(PhraseSlot.wakePhrase.label == "Start Voice Phrase" && PhraseSlot.sleepPhrase.label == "End Voice Phrase", "Only field names change")
+        check(PhraseSlot.wakePhrase.label == "Start Voice" && PhraseSlot.sleepPhrase.label == "End Voice", "Only field names change")
         check(PhraseAction.silenceSpeakers.settingsTitle == "Silence Voice" && PhraseAction.unsilenceSpeakers.settingsTitle == "Unsilence Voice", "Shared titles use the exact requested words")
-        check(PhraseAction.wake.settingsTitle == "Start Voice Phrase" && PhraseAction.end.settingsTitle == "End Voice Phrase", "Wake/end command titles also use the exact requested words")
+        check(PhraseAction.wake.settingsTitle == "Start Voice" && PhraseAction.end.settingsTitle == "End Voice", "Wake/end command titles also use the exact requested words")
         let command = HomeCommand.containing(.playVideoPhrase)!
         let savedRows = PhraseConfiguration(rows: [.playVideoPhrase: ["Play video", "Resume my clip", "Play video"]])
         check(command.title == "Play video" && command.phrases(in: savedRows) == ["Play video", "Resume my clip", "Play video"], "Caption retains the matching first phrase and saved order independently from title")

@@ -187,13 +187,13 @@ struct CustomCommandEditor: View {
     private let save: (CustomScriptPhrases.Command) throws -> Void
     private let saveWithSound: ((CustomScriptPhrases.Command, FeedbackSounds.CustomSoundEdit?) throws -> Void)?
     private let soundDefaults: UserDefaults
-    private let previewSound: ((FeedbackSounds.Cue) -> Void)?
+    private let previewSound: ((FeedbackSounds.Preview) -> Void)?
     private let previewCustom: ((CustomCommandSound.Identity) -> Task<Void, Never>)?
     private let delete: (() throws -> Void)?
 
     init(command: CustomScriptPhrases.Command?, otherOwners: [String: String] = [:],
          searchPath: String = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin",
-         soundDefaults: UserDefaults = .standard, previewSound: ((FeedbackSounds.Cue) -> Void)? = nil,
+         soundDefaults: UserDefaults = .standard, previewSound: ((FeedbackSounds.Preview) -> Void)? = nil,
          previewCustom: ((CustomCommandSound.Identity) -> Task<Void, Never>)? = nil,
          timing: CommandTimingSettings.Mode = .inherited, timingEnabled: Bool = CommandTimingSettings.defaultEnabled,
          timingValid: Bool = true,
@@ -241,11 +241,11 @@ struct CustomCommandEditor: View {
                 HStack {
                     HChatSectionTitle(title: title, symbol: "terminal.fill")
                     Spacer()
-                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Cancel", systemImage: "xmark") { dismiss() }.keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("customCommandCancel")
                         .help("Close without saving changes to this command.")
                     let problem = saveProblem
-                    Button("Done", action: finish).keyboardShortcut(.defaultAction)
+                    Button("Done", systemImage: "checkmark", action: finish).keyboardShortcut(.defaultAction)
                         .disabled(problem != nil).accessibilityIdentifier("customCommandSave")
                         .help(problem ?? "Save the command without running the script.")
                 }

@@ -239,7 +239,7 @@ struct SwitchInputFallbackEditor: View {
                 HStack {
                     HChatSectionTitle(title: "Fallbacks for \(title)", symbol: "mic.fill")
                     Spacer()
-                    Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Done", systemImage: "checkmark") { dismiss() }.keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("switchInputFallbackDone")
                             .help("Close the list. Changes to the fallback order are saved as you edit.")
                 }

@@ -2,6 +2,93 @@
 // under macOS/user control; each cue has its own gain and a real completion receipt.
 import AVFoundation
 import Foundation
+import CryptoKit
+
+// Ethan calls these "system sounds" and "your own sounds". One local library serves all
+// commands, including scripts and notification replies. Preferences never store a source path.
+struct FeedbackSoundLibrary: Sendable {
+    struct Item: Identifiable, Sendable {
+        let id: String
+        let title: String
+        fileprivate let url: URL
+    }
+    enum Problem: LocalizedError {
+        case invalid, long, unavailable
+        var errorDescription: String? {
+            switch self {
+            case .invalid: return "Choose a playable audio file up to 10 MB."
+            case .long: return "Choose a sound that lasts 10 seconds or less."
+            case .unavailable: return "This sound is missing. Choose a different sound or add the file again."
+            }
+        }
+    }
+    static let local = FeedbackSoundLibrary()
+    let system: URL
+    let imported: URL
+    init(system: URL = URL(fileURLWithPath: "/System/Library/Sounds", isDirectory: true),
+         imported: URL = AppPaths.support.appendingPathComponent("Command Sounds", isDirectory: true)) {
+        self.system = system
+        self.imported = imported
+    }
+    static func isFile(_ value: String) -> Bool { value.hasPrefix("system:") || value.hasPrefix("import:") }
+    private static let limit = 10_000_000
+    private static func regular(_ url: URL) -> Bool {
+        guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              info.isRegularFile == true, info.isSymbolicLink != true,
+              let size = info.fileSize, (1...limit).contains(size) else { return false }
+        return true
+    }
+    private static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+    func items(systemSounds: Bool) -> [Item] {
+        let directory = systemSounds ? system : imported
+        guard (try? directory.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink != true,
+              let urls = try? FileManager.default.contentsOfDirectory(at: directory,
+                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey], options: [.skipsHiddenFiles])
+        else { return [] }
+        var seen = Set<String>()
+        return urls.sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { url -> Item? in
+            guard Self.regular(url) else { return nil }
+            let name = url.deletingPathExtension().lastPathComponent
+            if systemSounds {
+                guard ["aif", "aiff", "caf", "wav"].contains(url.pathExtension.lowercased()) else { return nil }
+                return Item(id: "system:" + url.lastPathComponent, title: name, url: url)
+            }
+            let hash = String(name.prefix(64))
+            guard hash.count == 64, hash.allSatisfy({ $0.isHexDigit }), name.hasPrefix(hash + "-"),
+                  seen.insert(hash).inserted else { return nil }
+            return Item(id: "import:" + hash, title: String(name.dropFirst(65)), url: url)
+        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+    private func audio(_ url: URL) throws -> Data {
+        guard url.isFileURL, Self.regular(url), let data = try? Data(contentsOf: url), data.count <= Self.limit,
+              let player = try? AVAudioPlayer(data: data), player.duration.isFinite, player.duration > 0 else { throw Problem.invalid }
+        guard player.duration <= 10 else { throw Problem.long }
+        return data
+    }
+    func data(for id: String) throws -> Data {
+        // Resolve only from the indexed directories. Never turn an arbitrary preference into a path.
+        guard let item = items(systemSounds: id.hasPrefix("system:")).first(where: { $0.id == id }) else { throw Problem.unavailable }
+        let data = try audio(item.url)
+        if id.hasPrefix("import:"), id != "import:" + Self.digest(data) { throw Problem.unavailable }
+        return data
+    }
+    func add(_ file: URL) throws -> String {
+        let data = try audio(file)
+        let hash = Self.digest(data)
+        let id = "import:" + hash
+        try FileManager.default.createDirectory(at: imported, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        guard try imported.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw Problem.unavailable }
+        let title = file.deletingPathExtension().lastPathComponent.components(separatedBy: .controlCharacters).joined()
+        let name = hash + "-" + String((title.isEmpty ? "Sound" : title).unicodeScalars.prefix(42)) + ".audio"
+        let url = items(systemSounds: false).first(where: { $0.id == id })?.url ?? imported.appendingPathComponent(name)
+        try data.write(to: url, options: .atomic)
+        return id
+    }
+}
+
 
 enum FeedbackVolume {
     static let defaultsKey = "soundEffectsVolume"
@@ -146,11 +233,14 @@ private final class FeedbackPlaybackGeneration: @unchecked Sendable {
     }
     private var sounds: [Cue: any FeedbackPlayback] = [:]
     private var customSound: (recipe: UInt32, player: any FeedbackPlayback)?
+    private var fileSound: (any FeedbackPlayback)?
+    private let library: FeedbackSoundLibrary
     private let playbackGeneration = FeedbackPlaybackGeneration()
     private var requestGeneration = UUID() { didSet { playbackGeneration.replace(requestGeneration) } }
     private var customLevel = 0.1
     private let defaults: UserDefaults
     private let playbackExecutor: FeedbackPlaybackExecutor
+    private let createFilePlayer: @Sendable (Data) throws -> any FeedbackPlayback
     private let createCustomPlayer: (Data) throws -> any FeedbackPlayback
     private let resolveCustom: @Sendable (CustomCommandSound.Identity) async throws -> UInt32
     private let record: (String, [String: Double], [String: String]) -> Void
@@ -158,10 +248,13 @@ private final class FeedbackPlaybackGeneration: @unchecked Sendable {
     init(locate: (Cue) -> URL? = { Bundle.main.url(forResource: $0.rawValue, withExtension: "wav", subdirectory: "Sounds") },
          createPlayer: (URL) throws -> any FeedbackPlayback = { try AVAudioPlayer(contentsOf: $0) },
          createCustomPlayer: @escaping (Data) throws -> any FeedbackPlayback = { try AVAudioPlayer(data: $0) },
+         createFilePlayer: @escaping @Sendable (Data) throws -> any FeedbackPlayback = { try AVAudioPlayer(data: $0) },
          resolveCustom: (@Sendable (CustomCommandSound.Identity) async throws -> UInt32)? = nil,
          defaults: UserDefaults = .standard,
+         library: FeedbackSoundLibrary = .local,
          playbackExecutor: FeedbackPlaybackExecutor = FeedbackPlaybackExecutor(),
          record: @escaping (String, [String: Double], [String: String]) -> Void = { Diagnostics.shared.record($0, numbers: $1, info: $2) }) {
+        self.library = library; self.createFilePlayer = createFilePlayer
         self.defaults = defaults; self.playbackExecutor = playbackExecutor
         self.createCustomPlayer = createCustomPlayer; self.record = record
         let store = CustomCommandSound.Store()
@@ -181,11 +274,13 @@ private final class FeedbackPlaybackGeneration: @unchecked Sendable {
     }
     nonisolated static func preferenceKey(_ control: String) -> String { "commandSound." + control }
     nonisolated static func selected(_ value: String?, default cue: Cue?) -> Cue? {
-        if value == "off" { return nil }
+        if value == "off" || value.map(FeedbackSoundLibrary.isFile) == true { return nil }
         return value.flatMap(Cue.init(rawValue:)) ?? cue
     }
-    enum CustomChoice: Equatable { case generated, cue(Cue), off }
+    enum Preview { case cue(Cue), file(String) }
+    enum CustomChoice: Equatable { case generated, cue(Cue), file(String), off }
     nonisolated static func customChoice(_ value: String?) -> CustomChoice {
+        if let value, FeedbackSoundLibrary.isFile(value) { return .file(value) }
         if value == "off" { return .off }
         return value.flatMap(Cue.init(rawValue:)).map(CustomChoice.cue) ?? .generated
     }
@@ -244,6 +339,7 @@ private final class FeedbackPlaybackGeneration: @unchecked Sendable {
         case .generated: return "default"
         case .off: return "off"
         case .cue(let cue): return cue.rawValue
+        case .file(let id): return id
         }
     }
     private var enabled: Bool { defaults.object(forKey: "soundEffects") as? Bool ?? true }
@@ -258,10 +354,16 @@ private final class FeedbackPlaybackGeneration: @unchecked Sendable {
         case .custom(let identity): play(custom: identity, valid: valid)
         }
     }
-    func play(control: String, default cue: Cue?) {
+    @discardableResult func play(control: String, default cue: Cue?) -> Task<Void, Never>? {
         requestGeneration = UUID()
-        guard let selected = Self.selected(defaults.string(forKey: Self.preferenceKey(control)), default: cue) else { return }
+        let key = Self.preferenceKey(control)
+        let value = defaults.string(forKey: key)
+        if let value, FeedbackSoundLibrary.isFile(value) {
+            return playFile(value, valid: { [weak self] in self?.defaults.string(forKey: key) == value })
+        }
+        guard let selected = Self.selected(value, default: cue) else { return nil }
         sampleStatic(selected)
+        return nil
     }
     // The process was already accepted by GateModel. Resolve/render away from
     // recognition/UI; an older asynchronous cue cannot overtake a newer cue.
@@ -273,6 +375,11 @@ private final class FeedbackPlaybackGeneration: @unchecked Sendable {
         switch Self.customChoice(Self.customValue(for: identity, defaults: defaults)) {
         case .off: return Task {}
         case .cue(let choice): sampleStatic(choice); return Task {}
+        case .file(let id):
+            return playFile(id) { [weak self] in
+                guard let self else { return false }
+                return valid() && Self.customValue(for: identity, defaults: self.defaults) == id
+            }
         case .generated: break
         }
         return generated(identity, generation: generation, valid: valid) { [weak self] in
@@ -326,6 +433,34 @@ private final class FeedbackPlaybackGeneration: @unchecked Sendable {
     private func current(_ generation: UUID, valid: () -> Bool, selectionIsCurrent: () -> Bool) -> Bool {
         !Task.isCancelled && requestGeneration == generation && enabled && valid() && selectionIsCurrent()
     }
+    func preview(_ choice: Preview) {
+        switch choice {
+        case .cue(let cue): sample(cue)
+        case .file(let id):
+            requestGeneration = UUID()
+            playFile(id, valid: { true })
+        }
+    }
+    // User files follow exactly the same master switch, volume and latest-request ownership.
+    // Disk reads, decoding and player preparation must never delay the command or its next cue.
+    @discardableResult private func playFile(_ id: String, valid: @escaping () -> Bool) -> Task<Void, Never> {
+        let generation = requestGeneration, library = library, create = createFilePlayer
+        guard enabled, valid() else { return Task {} }
+        return Task { [weak self] in
+            do {
+                let work = try await Task.detached(priority: .userInitiated) {
+                    try FeedbackPlaybackWork(player: create(library.data(for: id)), previous: [])
+                }.value
+                guard let self, self.current(generation, valid: valid, selectionIsCurrent: { true }) else { return }
+                (work.player as? AVAudioPlayer)?.delegate = self
+                self.sample(work.player, label: "Library")
+                self.fileSound = work.player
+            } catch {
+                guard let self, self.current(generation, valid: valid, selectionIsCurrent: { true }) else { return }
+                self.record("feedback.skipped", [:], ["cue": "Library", "reason": "sound_unavailable"])
+            }
+        }
+    }
     func sample(_ cue: Cue) {
         requestGeneration = UUID()
         sampleStatic(cue)
@@ -350,7 +485,7 @@ private final class FeedbackPlaybackGeneration: @unchecked Sendable {
         }
         let requestedAt = Diagnostics.now
         record("feedback.requested", ["uptime": requestedAt], ["cue": label])
-        let work = FeedbackPlaybackWork(player: sound, previous: Array(sounds.values) + (customSound.map { [$0.player] } ?? []), preferences: defaults)
+        let work = FeedbackPlaybackWork(player: sound, previous: Array(sounds.values) + [customSound?.player, fileSound].compactMap { $0 }, preferences: defaults)
         let level = FeedbackVolume.level(defaults.object(forKey: FeedbackVolume.defaultsKey))
         let generation = requestGeneration, ownership = playbackGeneration
         playbackExecutor.perform { [weak self] in
@@ -376,6 +511,7 @@ private final class FeedbackPlaybackGeneration: @unchecked Sendable {
         let label: String?
         if let cue = sounds.first(where: { $0.value === player })?.key { label = cue.rawValue }
         else if let customSound, customSound.player === player { label = "CustomScript:\(customSound.recipe)" }
+        else if let fileSound, fileSound === player { label = "Library" }
         else { label = nil }
         guard let label else { return }
         record("feedback.finished", ["duration_s": player.duration],

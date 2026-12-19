@@ -6,6 +6,7 @@ import SwiftUI
 import CoreML
 import FluidAudio
 import AVFoundation
+import UniformTypeIdentifiers
 import Darwin
 
 @main enum Main {
@@ -643,7 +644,7 @@ struct HelloChatApp: App {
                 OpenSettingsButton().keyboardShortcut(",", modifiers: .command)
             }
             CommandGroup(replacing: .appTermination) {
-                Button("Quit Hey Computer") { model.quit() }.keyboardShortcut("q")
+                Button("Quit Hey Computer", systemImage: "power") { model.quit() }.keyboardShortcut("q")
                     .help(MenuView.quitHelp)
             }
             CommandGroup(after: .toolbar) {
@@ -1102,7 +1103,7 @@ struct MainView: View {
             .confirmationDialog(Text(speechModelDownload.map { "Download \($0.title)?" } ?? "Download speech model?"),
                                 isPresented: Binding(get: { speechModelDownload != nil }, set: { if !$0 { speechModelDownload = nil } }),
                                 titleVisibility: .visible, presenting: speechModelDownload) { choice in
-                Button("Download") { model.downloadSpeechModel(choice, select: true) }
+                Button("Download", systemImage: "arrow.down.circle") { model.downloadSpeechModel(choice, select: true) }
                     .accessibilityIdentifier("speechModelConfirmDownload")
                     .help("Download this model and use it for speech recognition when it’s ready.")
                 Button("Cancel", role: .cancel) {}
@@ -1247,7 +1248,7 @@ private struct MicrophonePriorityPreviewApp: App {
             Form {
                 Section("Commands", symbol: "waveform") {
                     MicrophoneSettings(inputs: preview.inputs, setupURL: MicrophoneSettings.recommendedSetupURL) { editing = true }
-                    Button(preview.unplugged ? "Plug in USB microphone" : "Unplug USB microphone") { preview.toggleUSB() }
+                    Button(preview.unplugged ? "Plug in USB microphone" : "Unplug USB microphone", systemImage: "cable.connector") { preview.toggleUSB() }
                         .help("Simulate a change to the microphone list in this preview.")
                         .accessibilityIdentifier("microphonePreviewToggleUSB")
                 }
@@ -1326,7 +1327,7 @@ struct SpeakerOutputEditor: View {
     let otherPatterns: [PhrasePattern]
     let literalPhrases: [String]
     let save: (SpeakerOutputSettings) -> Bool
-    let preview: ((FeedbackSounds.Cue) -> Void)?
+    let preview: ((FeedbackSounds.Preview) -> Void)?
     // Validation expands every phrase, spelling and name, so it runs once per draft change rather
     // than on every render. Done stays off until the draft is valid; Cancel always discards it.
     private struct Validation {
@@ -1345,7 +1346,7 @@ struct SpeakerOutputEditor: View {
          saveTiming: @escaping (CommandTimingSettings.Mode) -> Void = { _ in },
          initialRejection: CommandRejectionWords.Entry = .init(), rejectionLoadValid: Bool = true,
          saveRejection: @escaping (CommandRejectionWords.Entry) -> Void = { _ in },
-         preview: ((FeedbackSounds.Cue) -> Void)? = nil, save: @escaping (SpeakerOutputSettings) -> Bool) {
+         preview: ((FeedbackSounds.Preview) -> Void)? = nil, save: @escaping (SpeakerOutputSettings) -> Bool) {
         _draft = State(initialValue: initial); self.otherPatterns = otherPatterns; self.literalPhrases = literalPhrases; self.preview = preview; self.save = save
         self.initial = initial; self.saveEnabled = saveEnabled; self.savePlurals = savePlurals
         self.initialTiming = initialTiming; self.timingEnabled = timingEnabled; self.saveTiming = saveTiming
@@ -1402,9 +1403,9 @@ struct SpeakerOutputEditor: View {
                 HStack {
                     HChatSectionTitle(title: HomeCommand.speakerOutput.title, symbol: "speaker.wave.2.fill")
                     Spacer()
-                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Cancel", systemImage: "xmark") { dismiss() }.keyboardShortcut(.cancelAction)
                         .help("Discard changes to speaker names, outputs and command settings.")
-                    Button("Done") { finish() }
+                    Button("Done", systemImage: "checkmark") { finish() }
                         .disabled(!rejectionValid || problem != nil && !onlyDisabling)
                         .keyboardShortcut(.defaultAction).accessibilityIdentifier("speakerOutputSave")
                         .help(!rejectionValid ? "Check the phrases and rejection words before saving."
@@ -1767,11 +1768,14 @@ private struct RepeatCountToggle: View {
         }
     }
     var body: some View {
-        Toggle("Repeat count", isOn: draft ?? $saved)
+        HStack(spacing: 5) {
+            Toggle("Repeat count", isOn: draft ?? $saved)
             .toggleStyle(.checkbox)
             .help(tooltip)
             .accessibilityIdentifier(command + "RepeatCount")
             .onChange(of: saved) { _, value in CommandRepetition.setEnabled(value, command: command) }
+            CommandInfoButton(title: "Repeat count", detail: tooltip)
+        }
     }
 }
 
@@ -1781,14 +1785,14 @@ struct CommandSoundPicker: View {
     let control: String
     let title: String
     let defaultCue: FeedbackSounds.Cue?
-    let preview: ((FeedbackSounds.Cue) -> Void)?
+    let preview: ((FeedbackSounds.Preview) -> Void)?
     let hasGeneratedDefault: Bool
     let previewDefault: (() -> Void)?
     @AppStorage private var choice: String
     let draft: Binding<String>?
     init(control: String, title: String, defaultCue: FeedbackSounds.Cue?, draft: Binding<String>? = nil,
          hasGeneratedDefault: Bool = false, previewDefault: (() -> Void)? = nil, defaults: UserDefaults? = nil,
-         preview: ((FeedbackSounds.Cue) -> Void)?) {
+         preview: ((FeedbackSounds.Preview) -> Void)?) {
         self.control = control; self.title = title; self.defaultCue = defaultCue; self.preview = preview; self.draft = draft
         self.hasGeneratedDefault = hasGeneratedDefault; self.previewDefault = previewDefault
         _choice = AppStorage(wrappedValue: "default", FeedbackSounds.preferenceKey(control), store: defaults)
@@ -1798,10 +1802,53 @@ struct CommandSoundPicker: View {
     private var value: String { draft?.wrappedValue ?? choice }
     private var selected: FeedbackSounds.Cue? { FeedbackSounds.selected(value, default: defaultCue) }
     private var generated: Bool { hasGeneratedDefault && FeedbackSounds.customChoice(value) == .generated }
-    private var canPreview: Bool { generated ? previewDefault != nil : selected != nil && preview != nil }
+    @State private var systemSounds: [FeedbackSoundLibrary.Item] = []
+    @State private var imports: [FeedbackSoundLibrary.Item] = []
+    @State private var importing = false
+    @State private var loading = false
+    @State private var importProblem: String?
+    @State private var loaded = false
+    @State private var selectionWhenOpened = ""
+    private var file: Bool { FeedbackSoundLibrary.isFile(value) }
+    private var available: Bool { (systemSounds + imports).contains { $0.id == value } }
+    private var canPreview: Bool { generated ? previewDefault != nil : (file ? available : selected != nil) && preview != nil }
+    private func refresh() async {
+        let library = FeedbackSoundLibrary.local
+        let items = await Task.detached(priority: .utility) {
+            (library.items(systemSounds: true), library.items(systemSounds: false))
+        }.value
+        guard !Task.isCancelled else { return }
+        systemSounds = items.0
+        imports = items.1
+        loaded = true
+    }
+    private func importSound(_ result: Result<URL, Error>) {
+        guard case .success(let url) = result else {
+            if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
+                importProblem = "Couldn’t open the file. Try choosing it again."
+            }
+            return
+        }
+        loading = true
+        Task {
+            defer { loading = false }
+            do {
+                let id = try await Task.detached(priority: .userInitiated) {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try FeedbackSoundLibrary.local.add(url)
+                }.value
+                await refresh()
+                if value == selectionWhenOpened, imports.contains(where: { $0.id == id }) {
+                    (draft ?? $choice).wrappedValue = id
+                }
+            } catch { importProblem = error.localizedDescription }
+        }
+    }
     private var previewHelp: String {
         if !enabled { return "Turn on Sound effects in Settings first." }
-        if !generated && selected == nil { return "Choose a sound to preview." }
+        if file && !available { return "Choose an available sound or add the file again." }
+        if !file && !generated && selected == nil { return "Choose a sound to preview." }
         return canPreview ? "Play the selected sound without running the command." : "No preview available for this sound."
     }
     // Non-slot cues use the same command titles as their editors. Keeping them in this shared
@@ -1822,6 +1869,18 @@ struct CommandSoundPicker: View {
             Picker(title, selection: draft ?? $choice) {
                 Text(defaultCue == nil && !hasGeneratedDefault ? "None (default)" : "Default").tag("default")
                 if defaultCue != nil || hasGeneratedDefault { Text("None").tag("off") }
+                if file && !available { Text(loaded ? "Sound missing" : "Loading…").tag(value) }
+                if !imports.isEmpty {
+                    Section("Your sounds") {
+                        ForEach(imports) { item in Text(verbatim: item.title).tag(item.id) }
+                    }
+                }
+                if !systemSounds.isEmpty {
+                    Section("System sounds") {
+                        ForEach(systemSounds) { item in Text(verbatim: item.title).tag(item.id) }
+                    }
+                }
+                Divider()
                 ForEach(PhraseSlot.allCases) { slot in Text(slot.soundTitle).tag(slot.cue.rawValue) }
                 Text("Microphone command heard").tag(FeedbackSounds.Cue.microphoneDetected.rawValue)
                 ForEach(FeedbackSounds.DedicatedCommand.allCases, id: \.rawValue) { command in
@@ -1832,11 +1891,28 @@ struct CommandSoundPicker: View {
                 .help("Sound used for this command's feedback. A highlighted phrase alone doesn't confirm its action.")
             Button {
                 if generated { previewDefault?() }
-                else if let selected { preview?(selected) }
+                else if file && available { preview?(.file(value)) }
+                else if let selected { preview?(.cue(selected)) }
             } label: { Image(systemName: "play.fill") }
                 .disabled(!enabled || !canPreview)
                 .accessibilityLabel("Preview " + title).help(previewHelp)
+            Button {
+                selectionWhenOpened = value
+                importing = true
+            } label: {
+                Label(loading ? "Adding…" : "Add sound…", systemImage: "plus")
+                    .labelStyle(.iconOnly)
+            }
+            .accessibilityIdentifier(control + "AddSound")
+            .help("Add an audio file to use with any command on this Mac. Choose a sound up to 10 seconds and 10 MB.")
         }
+        .disabled(loading)
+        .task { await refresh() }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.audio], onCompletion: importSound)
+        .alert("Couldn’t add the sound", isPresented: Binding(get: { importProblem != nil },
+            set: { if !$0 { importProblem = nil } })) {
+            Button("OK", role: .cancel) { importProblem = nil }.help("Close this message.")
+        } message: { Text(importProblem ?? "") }
     }
 }
 
@@ -1997,7 +2073,7 @@ struct CommandPhrasesView: View {
                     HChatSectionTitle(title: slots.first?.settingsTitle ?? "Phrases", symbol: "waveform")
                     Spacer()
                     // Rows save as you type, so Done only closes. Escape does the same.
-                    Button("Done") { commitFocused(); dismiss() }.buttonStyle(HChatButtonStyle(primary: true)).keyboardShortcut(.cancelAction)
+                    Button("Done", systemImage: "checkmark") { commitFocused(); dismiss() }.buttonStyle(HChatButtonStyle(primary: true)).keyboardShortcut(.cancelAction)
                         .help("Finish editing and close. Phrase changes are saved as you type.")
                 }
                 if let first = slots.first, let command = HomeCommand.containing(first) {
@@ -2148,7 +2224,7 @@ struct CommandPhrasesView: View {
         guard model.similarPhrases else { return nil }
         for slot in command.slots where !slot.isRetiredWindowPreset {
             for phrase in model.phraseConfiguration.phrases(for: slot) {
-                let listed = Set(([phrase] + (model.phraseDictionaries[slot.spellingKey(for: phrase)] ?? slot.stockSpellings(for: phrase)))
+                let listed = Set(([phrase] + (model.phraseDictionaries[slot.spellingKey(for: phrase)] ?? slot.stockSpellings(for: phrase, in: model.phraseConfiguration)))
                     .map(PhraseList.key))
                 let pattern = PhrasePattern(slot: slot, text: phrase, similar: true, dictionaries: model.matchingDictionaries)
                 if let example = CommandPluralsToggle.example(phrases: [phrase], recognizes: { _, plural in
@@ -2253,7 +2329,7 @@ private struct AppSpellingsView: View {
             HStack {
                 HChatSectionTitle(title: "App spellings", symbol: "app.dashed")
                 Spacer()
-                Button("Done") { dismiss() }.disabled(editing)
+                Button("Done", systemImage: "checkmark") { dismiss() }.disabled(editing)
                     .accessibilityIdentifier("appSpellingsClose")
                     .help(editing ? Self.finishEditingHelp : "Close the list of app names and spellings.")
             }
@@ -2303,10 +2379,10 @@ private struct AppSpellingsView: View {
                 if let validation { Text(validation).font(.caption).foregroundStyle(.red).accessibilityIdentifier("appSpellingError") }
                 // An edit inside the sheet uses Save; Done closes the sheet.
                 HStack {
-                    Button("Cancel") { editing = false }.accessibilityIdentifier("appSpellingCancel")
+                    Button("Cancel", systemImage: "xmark") { editing = false }.accessibilityIdentifier("appSpellingCancel")
                         .help("Discard changes to these names.")
                     Spacer()
-                    Button("Save") {
+                    Button("Save", systemImage: "checkmark") {
                         guard let values = try? AppNameSpellings.parse(draft), validation == nil else { return }
                         if editingExclusions { model.appNameSpellings.exclusionOverrides[app.id] = values }
                         else { model.appNameSpellings.overrides[app.id] = values }
@@ -2442,7 +2518,7 @@ struct SpellingCountButton: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Button(title, systemImage: "pencil", action: edit)
+            Button(title, systemImage: count == 0 ? "plus" : "pencil", action: edit)
                 .help("Edit other ways speech recognition might write this phrase.")
                 .accessibilityIdentifier(identifier ?? "speakerPrefixSpellings")
             if unused > 0 {
@@ -2484,7 +2560,7 @@ private struct TriggerPhraseEditor: View, Equatable {
         lhs.slot == rhs.slot && lhs.value == rhs.value && lhs.id == rhs.id && lhs.number == rhs.number && lhs.issue == rhs.issue
             && lhs.saved == rhs.saved && lhs.similar == rhs.similar && lhs.dictionaries == rhs.dictionaries
     }
-    private var builtIn: [String] { slot.stockSpellings(for: value) }
+    private var builtIn: [String] { slot.stockSpellings(for: value, in: model.phraseConfiguration) }
     private var identifier: String { slot.identifier + (id == nil ? "" : String(number)) }
     private var listed: [String] { saved ?? builtIn }
     private var unused: Int {
@@ -2551,9 +2627,9 @@ struct PhraseDictionaryEditor: View {
                     Text("For “\(phrase)”").font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel", systemImage: "xmark") { dismiss() }.keyboardShortcut(.cancelAction)
                     .help("Discard changes to these spellings.")
-                Button("Done") { finish() }.accessibilityIdentifier("phraseDictionarySave").help("Save these spellings.")
+                Button("Done", systemImage: "checkmark") { finish() }.accessibilityIdentifier("phraseDictionarySave").help("Save these spellings.")
             }
             Text("One per line. Leave empty to use only the phrase.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -3155,7 +3231,7 @@ struct MicrophonePriorityEditor: View {
                 HStack {
                     HChatSectionTitle(title: title, symbol: "mic.fill")
                     Spacer()
-                    Button("Done") { dismiss() }.buttonStyle(HChatButtonStyle(primary: true)).keyboardShortcut(.cancelAction)
+                    Button("Done", systemImage: "checkmark") { dismiss() }.buttonStyle(HChatButtonStyle(primary: true)).keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("microphonePriorityDone")
                         .help("Close the list. Changes to microphone priority are saved as you edit.")
                 }
@@ -3250,7 +3326,7 @@ struct MenuView: View {
             .help("Open recent commands and their results in your text editor.")
         Button("Settings…", systemImage: "gearshape") { openWindow(id: "settings"); NSApp.activate(ignoringOtherApps: true) }
             .help(OpenSettingsButton.helpText)
-        Button("Quit Hey Computer") { model.quit() }
+        Button("Quit Hey Computer", systemImage: "power") { model.quit() }
             .help(Self.quitHelp)
     }
     // The top menu row opens Home without changing listener, call or recording state. — GPT-6.1 Sol

@@ -192,7 +192,7 @@ struct SpeechModelPicker: View {
                     Text("\(model.title): \(progress.lowercasedFirst). Using \(selection.running.title) until it's ready.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    Button("Cancel") { cancel(model) }.controlSize(.small)
+                    Button("Cancel", systemImage: "xmark") { cancel(model) }.controlSize(.small)
                         .accessibilityLabel("Cancel downloading \(model.title)").accessibilityIdentifier("speechModelCancel")
                         .help("Stop downloading \(model.title).")
                 }
@@ -204,7 +204,7 @@ struct SpeechModelPicker: View {
                     Spacer(minLength: 8)
                     Button("Try Again", systemImage: "arrow.clockwise") { retry(model) }.controlSize(.small).accessibilityIdentifier("speechModelRetry").help("Download \(model.title) again.")
                     if model == selection.pending {
-                        Button("Cancel") { cancel(model) }.controlSize(.small).accessibilityIdentifier("speechModelCancel").help("Stop downloading \(model.title).")
+                        Button("Cancel", systemImage: "xmark") { cancel(model) }.controlSize(.small).accessibilityIdentifier("speechModelCancel").help("Stop downloading \(model.title).")
                     }
                 }
             } else if status.usable {
@@ -305,7 +305,7 @@ struct SpeechModelLibrarySection: View {
 
     @ViewBuilder private func control(_ model: SpeechModel, _ status: SpeechModelLibrary.Status) -> some View {
         if status.transfer.active {
-            Button("Cancel") { cancel(model) }
+            Button("Cancel", systemImage: "xmark") { cancel(model) }
                 .accessibilityLabel("Cancel downloading \(model.title)").accessibilityIdentifier("speechModelCancel-\(model.rawValue)")
                 .help("Stop downloading \(model.title).")
         } else if case .failed = status.transfer, status.availability == .notDownloaded {

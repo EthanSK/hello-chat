@@ -275,7 +275,7 @@ extension HAgentControl {
             do { entries = try PhraseDictionary.parse(request.string("text"), for: slot) }
             catch { throw HControlFailure.invalid(error.localizedDescription) }
             if let conflict = model.spellingConflict(entries, for: slot, phrase: phrase) { throw HControlFailure.conflict(conflict) }
-            let stock = slot.stockSpellings(for: phrase)
+            let stock = slot.stockSpellings(for: phrase, in: model.phraseConfiguration)
             model.phraseDictionaries[slot.spellingKey(for: phrase)] = entries.map(PhraseList.key) == stock.map(PhraseList.key) ? nil : entries
         }
         write("settings.spellings.restore", ["slot": slots, "row": .text]) { [model] request in
@@ -360,7 +360,7 @@ extension HAgentControl {
             let main = model[keyPath: model.phraseKeyPath(for: slot)]
             @MainActor func row(_ id: String, _ text: String) -> [String: Any] {
                 let key = slot.spellingKey(for: text)
-                return ["id": id, "text": text, "spellings": model.phraseDictionaries[key] ?? slot.stockSpellings(for: text)]
+                return ["id": id, "text": text, "spellings": model.phraseDictionaries[key] ?? slot.stockSpellings(for: text, in: model.phraseConfiguration)]
             }
             let rows = [row("main", main)] + (model.phraseAliases[slot] ?? []).map { row($0.id.uuidString, $0.text) }
             return (slot.rawValue, rows)

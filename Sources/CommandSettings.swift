@@ -133,6 +133,8 @@ struct CommandRejectionWordsEditor: View {
                 Text("Rejection words")
                 CommandInfoButton(title: "Rejection words", detail: "Hey Computer skips this command when one of these words comes right before or after it. For example, with “to” in Back’s Before list, “I want to go back” is skipped, but “go back” still works.\n\nWith After words, the command waits for your next word or for you to stop speaking. These words still apply while a video is playing.")
             }
+            Text("Skip this command if one of these words comes immediately before or after it.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
                 GridRow {
                     Text("Before")

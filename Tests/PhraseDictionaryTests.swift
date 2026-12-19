@@ -7,6 +7,23 @@ import Foundation
         func check(_ condition: Bool, _ message: String) { precondition(condition, message); checks += 1 }
         // Exact long/spelled commands outrank a shorter dictionary prefix even
         // when the exact word span later fails its acoustic timing check. — GPT-6.1 Sol
+        let full = PhraseConfiguration(rows: [.unsilencePhrase: ["Unsilence Voice", "Unsilence Chat", "Unmute speaker", "Unmute speakers"],
+                                                .silentPhrase: ["Silence Voice", "Silent Chat"], .silencePhrase: ["Silence Chat"]])
+        let stock = PhraseDictionaries(savedByTrigger: [:], active: full)
+        let legacy = PhrasePattern(slot: .unsilencePhrase, text: "Unsilence Chat", similar: true, dictionaries: stock)
+        check(legacy.kind(for: "Unmute speaker") == nil && legacy.kind(for: "Unmute the speaker") != nil,
+              "Keep literal speaker rows out of alternate spellings while preserving the article variant")
+        let older = PhraseConfiguration(rows: [.unsilencePhrase: ["Unsilence Chat"]])
+        check(PhrasePattern(slot: .unsilencePhrase, text: "Unsilence Chat", similar: true,
+              dictionaries: PhraseDictionaries(savedByTrigger: [:], active: older)).kind(for: "Unmute speaker") != nil,
+              "Older configurations with no literal row retain the spelling")
+        let explicitRestoreList = PhraseDictionaries(savedByTrigger: [PhraseSlot.unsilencePhrase.spellingKey(for: "Unsilence Chat"): ["Unmute speaker"]], active: full)
+        check(PhrasePattern(slot: .unsilencePhrase, text: "Unsilence Chat", similar: true, dictionaries: explicitRestoreList).kind(for: "Unmute speaker") != nil,
+              "Authored dictionaries stay editable")
+        let silenceRows = [PhraseSlot.silentPhrase, .silencePhrase].flatMap { slot in
+            full.phrases(for: slot).map { PhrasePattern(slot: slot, text: $0, similar: true, dictionaries: stock) }
+        }
+        check(silenceRows.filter { $0.kind(for: "silenced chat") != nil }.count == 1, "One built-in owner for silenced chat")
         let spelled = PhraseMatcher.words("h e l l o c h a t")
         let overlap = PhraseDictionaries(["hellochat": ["h e l l o c h"]])
         check(PhraseMatcher.matches(in: spelled, phrase: "Hello chat", similar: true, dictionaries: overlap)

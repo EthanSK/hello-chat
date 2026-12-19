@@ -85,33 +85,33 @@ import SwiftUI
                 Section("Display Preview") {
                     Text("Display only. No microphone, sound or message.").foregroundStyle(.secondary)
                     ForEach([NotificationReplyCore.Phase.preparing, .announcing, .waiting, .composing, .unavailable], id: \.rawValue) { phase in
-                        Button(phase.rawValue.capitalized) { preview(phase, reason: phase == .unavailable ? "voiceActive" : "") }
+                        Button(phase.rawValue.capitalized, systemImage: "bell") { preview(phase, reason: phase == .unavailable ? "voiceActive" : "") }
                             .help("Show this stage of a reply without listening or sending anything.")
                     }
-                    Button("Long notification") {
+                    Button("Long notification", systemImage: "text.alignleft") {
                         hud.show(.init(event: UUID(), phase: .composing, reason: "", spokenText: String(repeating: "The original notification stays visible while you speak. ", count: 36)))
                     }.help("Show a long notification to test scrolling.")
                     // Later states, display only. The video line is the wording a confirmed pause owner would use. — Claude Opus 5.5
-                    Button("Reply with words") {
+                    Button("Reply with words", systemImage: "arrowshape.turn.up.left") {
                         preview(.composing, replyText: words) { $0.replyAccepted = true; $0.manualFinish = true; $0.media = .paused }
                     }.help("Show sample words and a paused video indicator.")
-                    Button("Confirming End reply") {
+                    Button("Confirming End reply", systemImage: "checkmark.circle") {
                         preview(.composing, replyText: words) { $0.replyAccepted = true; $0.manualFinish = true; $0.confirmingFinish = .end }
                     }.help("Show the check before finishing a spoken reply.")
-                    Button("Sending") {
+                    Button("Sending", systemImage: "paperplane") {
                         preview(.releasing, reason: "end-reply", replyText: words) { $0.replyAccepted = true; $0.deliveryPending = true }
                     }.help("Preview a reply waiting for delivery.")
-                    Button("Interrupted") {
+                    Button("Interrupted", systemImage: "pause.circle") {
                         preview(.cancelled, reason: "recognition-audio-gap", replyText: words) { $0.replyAccepted = true }
                     }.help("Show what happens if speech recognition cuts out.")
-                    Button("Sent") { preview(.delivered, reason: "delivered", replyText: words) { $0.replyAccepted = true } }
+                    Button("Sent", systemImage: "checkmark") { preview(.delivered, reason: "delivered", replyText: words) { $0.replyAccepted = true } }
                         .help("Preview a successful reply without sending a message.")
-                    Button("Delivery unconfirmed") {
+                    Button("Delivery unconfirmed", systemImage: "questionmark.circle") {
                         preview(.unavailable, reason: "relay-send-unconfirmed", replyText: words) { $0.replyAccepted = true; $0.deliveryCommitted = true }
                     }.help("Show a reply with no delivery confirmation.")
-                    Button("Hide") { hud.clear() }
+                    Button("Hide", systemImage: "eye.slash") { hud.clear() }
                         .help("Hide the reply panel and keep these preview controls open.")
-                    Button("Close preview") { hud.clear(); NSApplication.shared.terminate(nil) }
+                    Button("Close preview", systemImage: "xmark") { hud.clear(); NSApplication.shared.terminate(nil) }
                         .help("Close the reply panel and quit the preview.")
                 }
             }.formStyle(.grouped)
