@@ -35,7 +35,7 @@ import Foundation
             for text in ["Silence Voice", "Silent Chat", "Silence Chat", "Silence speakers", "Shush"] {
                 check(actions(text, similar: similar) == [.silenceSpeakers], "Silence compatibility, including alternate spellings off: " + text)
             }
-            for text in ["Unsilence Voice", "Unsilence Chat", "Unsilence speakers", "Unshush"] {
+            for text in ["Unsilence Voice", "Unsilence Chat", "Unsilence speakers", "Unshush", "Speak", "Speak again"] {
                 check(actions(text, similar: similar) == [.unsilenceSpeakers], "Restore compatibility: " + text)
             }
             check(actions("No shut up", similar: similar) == [.unsilenceSpeakers], "The full alias only restores Voice speakers")

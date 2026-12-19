@@ -712,6 +712,7 @@ enum PhraseList {
     static let defaultsKey = "phraseAliases"
     static let editableShortFormsKey = "appShortFormsAreEditable"
     static let outputVolumeShortPhraseDefaultsKey = "outputVolumeShortPhrase20261207"
+    private static let speakerSpeakDefaultsKey = "speakerSpeakPhrase20261219"
     static let outputVolumePrimaryDefaultsKey = "outputVolumePrimary20261208"
     // Ethan: saying the name in conversation must not start a recording.
     // Only the formerly shipped bare forms are retired. A saved empty dictionary
@@ -787,6 +788,10 @@ enum PhraseList {
             // custom primaries, deletions and microphone command separate.
             // — GPT-6.1 Sol
             ("speakerSpeakAgainPhrase20261206", [(.unsilencePhrase, ["Speak again"])]),
+            // Ethan’s “Speak” means the same as “unshut up”. An independent row
+            // also works with alternate spellings off, and can be removed without
+            // changing “Speak again”. The Voice microphone has a separate owner.
+            (speakerSpeakDefaultsKey, [(.unsilencePhrase, ["Speak"])]),
             ("switchInputPhrases20261203", [(.switchInputPhrase, ["Switch input"])]),
             // Both requested absolute forms are editable rows and work with spellings off.
             // A later deleted row stays deleted; this is not a second phrase source. — GPT-6.1 Sol
@@ -800,7 +805,7 @@ enum PhraseList {
                 let phrases = [slot.savedValue(in: defaults)] + (rows[slot] ?? [])
                 return phrases + phrases.flatMap { dictionaries[slot.spellingKey(for: $0)] ?? [] }
             }.map(key))
-            if batch.key == outputVolumeShortPhraseDefaultsKey {
+            if batch.key == outputVolumeShortPhraseDefaultsKey || batch.key == speakerSpeakDefaultsKey {
                 // An existing custom script keeps its exact phrase. Unknown custom-file state
                 // defers this batch until the normal loader can establish those owners.
                 guard let customPhrases else { continue }

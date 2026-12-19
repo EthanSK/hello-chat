@@ -230,16 +230,32 @@ import Foundation
         var speakRows = PhraseList.decode(speakDefaults.object(forKey: PhraseList.defaultsKey))
         check(speakRows[.unsilencePhrase, default: []].filter { PhraseList.key($0) == "speakagain" }.count == 1,
               "Speak again is one editable row under the existing Voice-output action")
-        speakRows[.unsilencePhrase]?.removeAll { PhraseList.key($0) == "speakagain" }
+        check(speakRows[.unsilencePhrase, default: []].filter { PhraseList.key($0) == "speak" }.count == 1,
+              "Speak is an editable phrase for just the Voice speaker")
+        speakRows[.unsilencePhrase]?.removeAll { ["speak", "speakagain"].contains(PhraseList.key($0)) }
         speakDefaults.set(PhraseList.encode(speakRows, preserving: speakDefaults.object(forKey: PhraseList.defaultsKey)), forKey: PhraseList.defaultsKey)
         PhraseList.seedDefaults(in: speakDefaults)
         check(!PhraseList.decode(speakDefaults.object(forKey: PhraseList.defaultsKey))[.unsilencePhrase, default: []].contains("Speak again"),
               "Deleting Speak again remains effective after another startup")
+        func hasSpeakRow() -> Bool {
+            PhraseList.decode(speakDefaults.object(forKey: PhraseList.defaultsKey))[.unsilencePhrase, default: []].contains("Speak")
+        }
+        check(!hasSpeakRow(), "A removed Speak stays removed independently of Speak again")
+        speakDefaults.removePersistentDomain(forName: speakSuite)
+        PhraseList.seedDefaults(in: speakDefaults, customPhrases: nil)
+        check(!hasSpeakRow(), "An unread custom list cannot be shadowed by Speak")
+        PhraseList.seedDefaults(in: speakDefaults, customPhrases: ["SPEAK!"])
+        check(!hasSpeakRow(), "A custom Speak command stays in charge")
+        speakDefaults.removePersistentDomain(forName: speakSuite)
+        speakDefaults.set(true, forKey: "speakerSpeakAgainPhrase20261206")
+        PhraseList.seedDefaults(in: speakDefaults)
+        check(hasSpeakRow(), "An upgrade gets Speak even when the older Speak again migration has run")
         speakDefaults.removePersistentDomain(forName: speakSuite)
         speakDefaults.set("Personal restore phrase", forKey: PhraseSlot.unsilencePhrase.rawValue)
         PhraseList.seedDefaults(in: speakDefaults)
         check(!PhraseList.decode(speakDefaults.object(forKey: PhraseList.defaultsKey))[.unsilencePhrase, default: []].contains("Speak again"),
               "A customized primary keeps its explicit phrase set")
+        check(!hasSpeakRow(), "A custom restore primary does not acquire Speak")
         for phrase in ["Don't unmute speaker", "I said unmute speaker", "The phrase unmute speaker",
                        "Unmute my microphone", "Unmute the TV"] {
             check(detectedAudio(phrase, finalized: true, timed: true) == [.unsilenceSpeakers],
@@ -256,6 +272,12 @@ import Foundation
         // not a new command or a microphone control. — GPT-6.1 Sol
         for similar in [false, true] {
             for timed in [false, true] {
+                for word in ["Speaker", "Speaking", "Speech", "Unspeakable", "Speakeasy"] {
+                    check(detectedAudio(word, finalized: true, timed: timed, similar: similar).isEmpty,
+                          "Speak keeps a whole-word boundary: " + word)
+                }
+                check(detectedAudio("SPEAK!", finalized: true, timed: timed, similar: similar) == [.unsilenceSpeakers],
+                      "Speak alone restores only the Voice speaker")
                 for phrase in ["Speak again", "Please speak again", "Could you speak again?", "Speak again two times"] {
                     check(detectedAudio(phrase, finalized: false, timed: timed, similar: similar) == [.unsilenceSpeakers],
                           "Speak again shares the existing speaker action: " + phrase)

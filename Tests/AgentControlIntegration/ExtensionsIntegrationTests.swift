@@ -16,9 +16,63 @@ import XCTest
         return GateModel(enableSpotifyControl: false, speechModels: SpeechModelLibrary(preview: [.nemotron560: .init(availability: .bundled)]))
     }
 
+    // A tracking control may wait inside mouseDown for the corresponding up.
+    // Deliver it to this test process only if AppKit enters that nested loop.
+    // Ordinary SwiftUI buttons still get the event synchronously after down.
+    private func clickInFixture(_ window: NSWindow, at point: NSPoint) throws {
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        let down = try event(.leftMouseDown)
+        let up = try event(.leftMouseUp)
+        let postRelease: @MainActor @Sendable () -> Void = { NSApp.postEvent(up, atStart: true) }
+        let release = Timer(timeInterval: 0.03, repeats: false) { _ in
+            MainActor.assumeIsolated { postRelease() }
+        }
+        RunLoop.main.add(release, forMode: .eventTracking)
+        window.sendEvent(down)
+        if release.isValid {
+            release.invalidate()
+            window.sendEvent(up)
+        }
+    }
+
+    // Bound a stalled fixture even when AppKit has blocked the main thread.
+    // A failure here must fail the suite and show which call was still active.
+    private func limitFixture(_ name: String = #function) -> DispatchWorkItem {
+        let timeout = DispatchWorkItem { fatalError("Offscreen fixture timed out in \(name)") }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 120, execute: timeout)
+        return timeout
+    }
+
+    func testTrackingControlReceivesReleaseInsideMouseDown() throws {
+        _ = try fixture()
+        final class Tracker: NSView {
+            var tracked = false
+            override func mouseDown(with event: NSEvent) {
+                let up = window?.nextEvent(matching: .leftMouseUp,
+                    until: Date(timeIntervalSinceNow: 1), inMode: .eventTracking, dequeue: true)
+                tracked = up?.windowNumber == event.windowNumber && up?.locationInWindow == event.locationInWindow
+            }
+        }
+        let panel = NSPanel(contentRect: NSRect(x: -20000, y: -20000, width: 80, height: 80),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        let target = Tracker(frame: panel.contentLayoutRect)
+        panel.contentView = target
+        panel.orderBack(nil)
+        try clickInFixture(panel, at: NSPoint(x: 40, y: 40))
+        XCTAssertTrue(target.tracked)
+    }
+
     // Press the same + used by every real row, with an off switch beside it.
     // Capture the editor request here instead of opening a sheet on the desktop.
     func testEveryHeadingAddsToItselfWithoutChangingItsSwitch() async throws {
+        let limit = limitFixture()
+        defer { limit.cancel() }
         _ = try fixture()
         var requests = [CommandSection]()
         let context = CustomCommandContext(commands: [], saved: nil) { section, index in
@@ -56,12 +110,7 @@ import XCTest
             let frame = control.convert(control.bounds, to: nil)
             let point = NSPoint(x: frame.minX - 20, y: frame.midY)
             let count = requests.count
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-                panel.sendEvent(event)
-            }
+            try clickInFixture(panel, at: point)
             try await Task.sleep(for: .milliseconds(25))
             XCTAssertEqual(control.state, .off)
             XCTAssertEqual(requests.count, count + 1)
@@ -73,6 +122,8 @@ import XCTest
     // Ethan: “keep the same scroll position”. Checking only the scroll bar missed
     // a whole panel disappearing *above* the clicked header. — GPT-6.3 Astra
     func testKeepPlaceWhenOpeningAnotherExtension() async throws {
+        let limit = limitFixture()
+        defer { limit.cancel() }
         let defaults = UserDefaults.standard
         let keys = ["extensionsExpanded", CommandAvailability.preferenceKey, HomeIntegration.video.savedGroup, "commandLightPulse"]
         let saved = keys.map { defaults.object(forKey: $0) }
@@ -135,12 +186,7 @@ import XCTest
                 try await settle()
                 return
             }
-            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let event = try XCTUnwrap(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-                window.sendEvent(event)
-            }
+            try clickInFixture(window, at: point)
             try await settle()
         }
         func capture(_ name: String) throws {
