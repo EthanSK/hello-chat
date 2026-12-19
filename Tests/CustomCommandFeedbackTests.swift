@@ -240,9 +240,9 @@ private actor PausedResolution {
         check(previewAfterNewer == 1 && newerPlayer.plays == 1 && newerPlayer.stops == newerStops,
               "Cancelling an older sheet preview cannot stop, replace or replay a newer accepted cue")
         // No real output. Exercise the shared player with an imported clip and fake audio.
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Feedback-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let soundFiles = FeedbackSoundLibrary(imported: folder)
+        let importedSoundsFolder = FileManager.default.temporaryDirectory.appendingPathComponent("Feedback-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: importedSoundsFolder) }
+        let soundFiles = FeedbackSoundLibrary(imported: importedSoundsFolder)
         let id = try soundFiles.add(URL(fileURLWithPath: "Resources/Sounds/Back.wav"))
         let fixturePlayer = Player()
         var fileLabels: [String] = []

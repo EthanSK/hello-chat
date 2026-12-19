@@ -84,7 +84,7 @@ import Foundation
             }
             for phrase in stockRows[slot] ?? [] {
                 let pattern = PhrasePattern(slot: slot, text: phrase, similar: true, dictionaries: configured)
-                for spelling in slot.stockSpellings(for: phrase) {
+                for spelling in slot.stockSpellings(for: phrase, in: active) {
                     check(pattern.kind(for: spelling) == .dictionary,
                           "Visible stock spelling is recognized for its own row: \(phrase): \(spelling)")
                 }

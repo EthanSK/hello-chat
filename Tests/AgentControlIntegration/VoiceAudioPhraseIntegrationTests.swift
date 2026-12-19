@@ -66,13 +66,20 @@ import XCTest
             XCTAssertEqual(execution.ownsVoiceAudio(action.rawValue), action.controlsSpeakers)
         }
         for action in VoiceAudioAction.allCases where action.controlsSpeakers {
+            // The older per-row defaults repeated some forms across rows of this same action.
+            // Verify their complete union is still reachable, then check each actual owner.
+            var previousForms = Set<String>()
+            var currentForms = Set<String>()
             for slot in action.slots {
                 let rows = model.phraseConfiguration.phrases(for: slot)
                 for phrase in rows {
                     var seen = Set<String>()
-                    let forms = ([phrase] + (model.phraseDictionaries[slot.spellingKey(for: phrase)] ?? slot.stockSpellings(for: phrase)))
+                    let saved = model.phraseDictionaries[slot.spellingKey(for: phrase)]
+                    previousForms.formUnion(([phrase] + (saved ?? slot.stockSpellings(for: phrase))).map(PhraseList.key))
+                    let forms = ([phrase] + (saved ?? slot.stockSpellings(for: phrase, in: model.phraseConfiguration)))
                         .filter { seen.insert(PhraseList.key($0)).inserted }
                     for text in forms {
+                        currentForms.insert(PhraseList.key(text))
                         let before = Set(try entries().map(\.id)), count = sends.commands.count
                         let patterns = model.patterns(for: slot)
                         XCTAssertTrue(PhraseHighlights.runs(in: text, phrase: "", similar: true, patterns: patterns).contains { $0.kind != nil }, text)
@@ -93,6 +100,7 @@ import XCTest
                     }
                 }
             }
+            XCTAssertEqual(currentForms, previousForms, "A stock spelling cleanup cannot remove a spoken command")
         }
         XCTAssertGreaterThan(checked, 100, "Execute the full configured audio spelling surface")
         print("Actual highlighted Voice audio forms checked: \(checked); no native keys/audio/calls")
