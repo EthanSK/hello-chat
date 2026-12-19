@@ -58,9 +58,34 @@ export HCHAT_COMMAND_SETTINGS_CAPTURE_DIR="${HCHAT_COMMAND_SETTINGS_CAPTURE_DIR:
 export HCHAT_MICROPHONE_RENDER_DIR="${HCHAT_MICROPHONE_RENDER_DIR:-${renders:A}}"
 swift test --scratch-path "$build_dir" list --skip-build > "$fixture/discovered.txt"
 grep '^AgentControlIntegrationTests\.' "$fixture/discovered.txt" | grep -v '^AgentControlIntegrationTests\.VoiceAudioPhraseIntegrationTests/' > "$fixture/selected.txt"
-count="$(awk 'END{print NR}' "$fixture/selected.txt")"
+# The synthetic mouse-down tests run an AppKit event-tracking loop. Keep their
+# windows and queued events in a separate process, including from the next
+# asynchronous lighting case. Check the partition against SwiftPM discovery.
+prefix=AgentControlIntegrationTests.ExtensionsIntegrationTests
+clicks=(
+  "$prefix/testEveryHeadingAddsToItselfWithoutChangingItsSwitch"
+  "$prefix/testKeepPlaceWhenOpeningAnotherExtension"
+  "$prefix/testTrackingControlReceivesReleaseInsideMouseDown"
+)
+printf '%s\n' "$clicks[@]" > "$fixture/clicks.txt"
+grep -Fvx -f "$fixture/clicks.txt" "$fixture/selected.txt" > "$fixture/remaining.txt"
+LC_ALL=C sort "$fixture/selected.txt" > "$fixture/expected.txt"
+LC_ALL=C sort "$fixture/clicks.txt" "$fixture/remaining.txt" | cmp - "$fixture/expected.txt"
+(
+  profile="$fixture/clicks"
+  mkdir -m 700 "$profile"
+  touch "$profile/control-fixture-owner"
+  export HCHAT_CONTROL_FIXTURE_HOME="$profile" CFFIXED_USER_HOME="$profile"
+  echo "Running $#clicks offscreen control tests"
+  "$(xcrun --find xctest)" -XCTest "$(paste -sd, "$fixture/clicks.txt")" "$bundle" 2>&1 | tee "$fixture/clicks.log"
+  grep -Fq "Executed $#clicks tests, with 0 failures" "$fixture/clicks.log"
+  for test_name in "$clicks[@]"; do
+    grep -Fq "ExtensionsIntegrationTests ${test_name##*/}]' passed" "$fixture/clicks.log"
+  done
+)
+count="$(awk 'END{print NR}' "$fixture/remaining.txt")"
 [[ "$count" -gt 0 ]]
-selected="$(paste -sd, "$fixture/selected.txt")"
+selected="$(paste -sd, "$fixture/remaining.txt")"
 echo "Running $count control tests"
 "$(xcrun --find xctest)" -XCTest "$selected" "$bundle" 2>&1 | tee "$fixture/control.log"
 grep -Eq "Executed $count tests, (with [0-9]+ tests? skipped and |with )0 failures" "$fixture/control.log"
