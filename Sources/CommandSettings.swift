@@ -49,11 +49,20 @@ struct CommandTimingPicker: View {
     @Binding var mode: CommandTimingSettings.Mode
     let appEnabled: Bool
     var isValid = true
+    var commandKey = ""
+    private var inheritedLabel: String {
+        switch CommandTimingSettings.inheritedMode(for: commandKey, enabled: appEnabled) {
+        case .both: "Before and after"
+        case .timed: "After only"
+        case .literal, .inherited: "Off"
+        }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Picker(selection: $mode) {
-                Text("Use app setting (\(appEnabled ? "On" : "Off"))").tag(CommandTimingSettings.Mode.inherited)
-                Text("On").tag(CommandTimingSettings.Mode.timed)
+                Text("Use app setting (\(inheritedLabel))").tag(CommandTimingSettings.Mode.inherited)
+                Text("After only").tag(CommandTimingSettings.Mode.timed)
+                Text("Before and after").tag(CommandTimingSettings.Mode.both)
                 Text("Off").tag(CommandTimingSettings.Mode.literal)
             } label: {
                 HStack(spacing: 6) {
@@ -199,13 +208,13 @@ struct CommandRejectionWordsEditor: View {
 // — GPT-6.1 Sol
 enum CommandTimingCopy {
     static let title = "Sentence timing"
-    static let commandHelp = "Use the app’s pause setting or turn it on or off for this command."
-    static let appHelp = "Wait for a short pause after each command. You can change this for individual commands."
+    static let commandHelp = "Choose when you need to pause around this command."
+    static let appHelp = "Wait for a pause after commands. Go back and Zoom in also need a pause before them."
     static let loadFailure = "Command timing settings couldn’t be read. Saved choices have been kept."
     static var detail: String {
         let gap = CommandEnding.threshold.formatted(.number.precision(.fractionLength(1)))
         let videoGap = CommandEnding.videoBackGap.formatted(.number.precision(.fractionLength(1)))
-        return "Pause for \(gap) seconds after a command and its volume, duration or name. You can start a command mid-sentence. If you keep talking before the pause ends, Hey Computer skips it.\n\nComplete commands spoken together need no pause. When Agent Flow Bridge confirms a video is playing, pause for \(videoGap) seconds after Go back. Most other commands need no pause during playback. If video playback is unknown, the usual pause applies. Each command’s gear can follow the app setting or choose On or Off."
+        return "Usually, pause for \(gap) seconds after the full command. Include any name, number or duration. If you keep talking, Hey Computer skips it.\n\nGo back and Zoom in also need a pause before them. This helps ignore phrases like “as we zoom in”. Choose Before and after for any command that runs too easily.\n\nYou can chain complete commands together. During video, most commands need no pause. Before and after still applies, and Go back waits \(videoGap) seconds at the end."
     }
 }
 

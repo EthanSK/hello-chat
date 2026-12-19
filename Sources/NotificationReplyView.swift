@@ -110,8 +110,8 @@ struct NotificationReplySettingsSection: View {
     var body: some View {
         Group {
             if onHome {
-                ExtensionGroup(id: "notifications") {
-                    ExtensionLabel(symbol: "bubble.left", title: "Notification replies", detail: "Reply to spoken Codex notifications.")
+                ExtensionGroup(section: .notifications) {
+                    ExtensionLabel(symbol: "bubble.left", title: CommandSection.notifications.title, detail: "Reply to spoken Codex notifications.")
                 } controls: {
                     Toggle("Notification replies", isOn: $settings.enabled).labelsHidden().toggleStyle(.switch)
                         .accessibilityIdentifier("extension.notifications")

@@ -1012,6 +1012,7 @@ struct StandaloneWake {
     // Diagnostic vocabulary for a held sentence-timing decision. No words, ranges or IDs.
     static func waitReason(_ decision: CommandEnding.Decision) -> String {
         switch decision {
+        case .missingStart: return "missing_leading_gap"
         case .continued: return "waiting_for_trailing_gap"
         case .rejectionWord: return "held_by_rejection_word"
         case .pending, .literal, .nextCommand, .chainedTail, .measuredGap, .quietTail: return "waiting_for_ending"

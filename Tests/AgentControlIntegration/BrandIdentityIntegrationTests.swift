@@ -228,7 +228,7 @@ import XCTest
             }, "overview", 474, 380)
             try await render(Form { MacCommands(model: model) }.hchatForm(),
                 "commands", 496, 620, scroll: true)
-            try await render(Form { CustomCommandsSection(model: model) }.hchatForm(),
+            try await render(Form { CustomCommandsSection(model: model).modifier(CustomCommandEditing(model: model)) }.hchatForm(),
                 "custom", 492, 180)
             try await render(Form {
                 Section("Listening", symbol: "mic") {

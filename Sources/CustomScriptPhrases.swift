@@ -8,6 +8,11 @@ struct CustomScriptPhrases {
         let executable: String
         let arguments: [String]?
         let workingDirectory: String?
+        var group: String? = nil
+        var mcp: CustomToolCall? = nil
+        // Only the picker opts into guided editing. A legacy script invoking
+        // open, shortcuts or curl must keep its literal editor and arguments.
+        var guided: Bool? = nil
     }
 
     static let file = AppPaths.support.appendingPathComponent("CustomPhrases.json")
@@ -20,7 +25,7 @@ struct CustomScriptPhrases {
     // its registered stop invocation, never a display name or a spoken alias. — GPT-6.3 Astra
     var skydiveStop: Command? {
         let helper = AppPaths.support.appendingPathComponent("Scripts/StartSkydive").path
-        let matches = entries.filter { $0.executable == helper && $0.arguments == ["--stop"] && $0.workingDirectory == nil }
+        let matches = entries.filter { $0.mcp == nil && $0.executable == helper && $0.arguments == ["--stop"] && $0.workingDirectory == nil }
         return matches.count == 1 ? matches.first : nil
     }
 
@@ -33,7 +38,7 @@ struct CustomScriptPhrases {
         for entry in entries {
             let keys = Set(entry.phrases.map(PhraseList.key))
             guard !entry.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !keys.isEmpty, !keys.contains(""), entry.executable.hasPrefix("/"),
+                  !keys.isEmpty, !keys.contains(""), entry.executable.hasPrefix("/"), entry.mcp?.problem == nil,
                   entry.workingDirectory?.hasPrefix("/") != false else { throw ConfigError.invalidEntry }
             for key in keys {
                 guard commands[key] == nil else { throw ConfigError.duplicatePhrase }
@@ -179,6 +184,7 @@ extension CustomScriptPhrases.Command {
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments ?? []
         process.currentDirectoryURL = workingDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        if let mcp { return try mcp.start(process, onExit: onExit) }
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -229,6 +235,14 @@ struct CustomCommandDraft: Equatable {
     var executable: String
     var arguments: [String]
     var workingDirectory: String
+    var group: String?
+    var action = CustomAction.script
+    var application = ""
+    var shortcut = ""
+    var link = ""
+    var webhook = ""
+    var payload = "{}"
+    var tool = CustomToolCall(name: "", input: "{}")
     let original: CustomScriptPhrases.Command?
 
     init(_ command: CustomScriptPhrases.Command?) {
@@ -238,6 +252,30 @@ struct CustomCommandDraft: Equatable {
         executable = command?.executable ?? ""
         arguments = command?.arguments ?? []
         workingDirectory = command?.workingDirectory ?? ""
+        group = command?.group
+        if let mcp = command?.mcp {
+            action = .mcp
+            tool = mcp
+        } else if let command, command.guided == true, command.workingDirectory == nil,
+                  let values = command.arguments, let last = values.last {
+            // Recognise only exact invocations generated here. Leave every other
+            // script, flag, empty argument and working directory untouched.
+            for mode in CustomAction.allCases where mode.invocation(target: last, json: values.dropLast(2).last ?? "") == Invocation(path: command.executable, arguments: values) {
+                action = mode
+                switch mode {
+                case .application: application = last
+                case .shortcut: shortcut = last
+                case .link: link = last
+                case .webhook:
+                    webhook = last
+                    payload = values[values.count - 3]
+                default: break
+                }
+                executable = ""
+                arguments = []
+                break
+            }
+        }
     }
 
     private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -261,18 +299,56 @@ struct CustomCommandDraft: Equatable {
         return issues
     }
 
+    var target: String {
+        switch action {
+        case .application: application
+        case .link: link
+        case .shortcut: shortcut
+        case .webhook: webhook
+        case .script, .mcp: executable
+        }
+    }
+
+    var actionProblem: String? {
+        let value = Self.trimmed(target)
+        if value.isEmpty { return action.missing }
+        if value.utf8.contains(0) || value.contains(where: \.isNewline) { return "Use a single line." }
+        switch action {
+        case .application:
+            guard value.hasPrefix("/"), value.lowercased().hasSuffix(".app"), Bundle(path: value)?.executableURL != nil
+            else { return "Choose a Mac app." }
+        case .link, .webhook:
+            guard let url = URL(string: value, encodingInvalidCharacters: false), let scheme = url.scheme?.lowercased(),
+                  !["javascript","data","file"].contains(scheme), value.count > scheme.count + 1,
+                  url.user == nil, url.password == nil, !(url.host?.isEmpty ?? true) || !["http","https"].contains(scheme)
+            else { return "Enter a full link without login details." }
+            if action == .webhook {
+                guard scheme == "https" else { return "Use an HTTPS address." }
+                guard CustomToolCall.object(payload) != nil else { return "Use a JSON object for the request body." }
+            }
+        case .shortcut: if value.hasPrefix("-") { return "Choose a shortcut name that starts with a word." }
+        case .mcp: return tool.problem
+        case .script: break
+        }
+        return nil
+    }
+
     var command: CustomScriptPhrases.Command {
         let finalName: String
         if let original, Self.trimmed(name) == Self.trimmed(original.name) { finalName = original.name }
         else { finalName = Self.trimmed(name).isEmpty ? mainPhrase : Self.trimmed(name) }
         let finalPhrases = original.map(\.phrases) == phrases ? original!.phrases : cleanedPhrases
+        if let call = action.invocation(target: Self.trimmed(target), json: payload) {
+            return .init(name: finalName, phrases: finalPhrases, executable: call.path,
+                         arguments: call.arguments, workingDirectory: nil, group: group, guided: true)
+        }
         let finalExecutable: String
         if let original, Self.trimmed(executable) == Self.trimmed(original.executable) { finalExecutable = original.executable }
         else { finalExecutable = Self.trimmed(executable) }
         // Arguments are literal values: never trimmed, split or expanded. Only rows left empty
         // in a changed list are dropped; an untouched list keeps its saved form, nil or [].
         let finalArguments: [String]?
-        if arguments == (original?.arguments ?? []) { finalArguments = original?.arguments }
+        if original?.guided != true, arguments == (original?.arguments ?? []) { finalArguments = original?.arguments }
         else {
             let values = arguments.filter { !$0.isEmpty }
             finalArguments = values.isEmpty ? nil : values
@@ -281,7 +357,7 @@ struct CustomCommandDraft: Equatable {
         if Self.trimmed(workingDirectory) == Self.trimmed(original?.workingDirectory ?? "") { finalFolder = original?.workingDirectory }
         else { finalFolder = Self.trimmed(workingDirectory).isEmpty ? nil : Self.trimmed(workingDirectory) }
         return .init(name: finalName, phrases: finalPhrases, executable: finalExecutable,
-                     arguments: finalArguments, workingDirectory: finalFolder)
+                     arguments: finalArguments, workingDirectory: finalFolder, group: group, mcp: action == .mcp ? tool : nil)
     }
 }
 

@@ -19,7 +19,7 @@ struct CommandEnding {
     }
     func tailDelay(_ tail: CommandTimingCandidate, clock: SpeechOccurrenceTimings,
                    checkedAt: Int = Int(Date().timeIntervalSince1970 * 1000)) -> Double {
-        guard !CommandTimingSettings.bypassesDuringPlayback(tail.key),
+        guard tail.key == PhraseSlot.backPhrase.rawValue,
               let base = completed.first(where: { $0.key == tail.key && $0.range.lowerBound == tail.range.lowerBound }),
               playing(base, clock: clock, at: checkedAt) else { return destinationDelay(tail) }
         return Self.videoBackGap
@@ -35,6 +35,7 @@ struct CommandEnding {
         return Self.destinationWindow
     }
     var enabled = Set<String>()
+    var bothGaps = Set<String>()
     var counts = Set<String>()
     var words = [String]()
     var starts = Set<Int>()
@@ -79,11 +80,11 @@ struct CommandEnding {
     var hasDecodedProgress = false
     var rejected: [String: [Range<Int>]] = [:]
     enum Decision: Equatable {
-        case literal, nextCommand, chainedTail, measuredGap, quietTail, pending, continued, rejectionWord
+        case literal, nextCommand, chainedTail, measuredGap, quietTail, pending, continued, missingStart, rejectionWord
         var allows: Bool {
             switch self {
             case .literal, .nextCommand, .chainedTail, .measuredGap, .quietTail: return true
-            case .pending, .continued, .rejectionWord: return false
+            case .pending, .continued, .missingStart, .rejectionWord: return false
             }
         }
     }
@@ -133,11 +134,12 @@ struct CommandEnding {
         guard enabled.contains(key) else { return .literal }
         let clock = fullClock ?? clock
         let candidate = CommandTimingCandidate(key: key, range: range)
+        // A pause after “as we zoom in” can never repair the missing
+        // start. Check this before the video, chain and elapsed-tail paths.
+        if let refusal = startRefusal(candidate, clock: clock) { return refusal }
         let video = playing(candidate, clock: clock, at: checkedAt)
-        if video && CommandTimingSettings.bypassesDuringPlayback(key) { return .literal }
-        let gap = video ? Self.videoBackGap : Self.threshold
-        // Ethan's sentence timing only checks the pause AFTER the complete command.
-        // Complete neighboring commands still need no pause. — GPT-6.3 Astra
+        if video && CommandTimingSettings.bypassesDuringPlayback(key, both: bothGaps.contains(key)) { return .literal }
+        let gap = video && key == PhraseSlot.backPhrase.rawValue ? Self.videoBackGap : Self.threshold
         if let chain = adjoiningChain(candidate, clock: clock) { return chain }
         guard clock.spans.map(\.word) == words, clock.hasMeasuredWords(in: (end - 1)..<end) else { return .pending }
         if end < words.count {
@@ -172,10 +174,32 @@ struct CommandEnding {
         return rejectionWords?.match(key, words: words, range: range.lowerBound..<end, starts: beginnings, breaks: sentenceBreaks)
     }
 
+    // A real utterance start has a measured identity retained across decoder
+    // revisions. Position zero alone could be a clipped or renumbered prefix.
+    // A completed command directly to the left still supplies a chain boundary.
+    private func startRefusal(_ candidate: CommandTimingCandidate, clock: SpeechOccurrenceTimings) -> Decision? {
+        guard enabled.contains(candidate.key), bothGaps.contains(candidate.key) else { return nil }
+        guard clock.spans.map(\.word) == words else { return .pending }
+        // Follow only attached, measured predecessors. A refused “as we zoom in”
+        // must not itself grant permission to an immediately following “go back”.
+        var cursor = candidate
+        while bothGaps.contains(cursor.key) {
+            let start = cursor.range.lowerBound
+            guard start >= 0, start < words.count, clock.hasMeasuredWords(in: start..<(start + 1)) else { return .pending }
+            if start == 0 { return utteranceStart == 0 || utteranceStarts.contains(0) ? nil : .missingStart }
+            guard clock.hasMeasuredWords(in: (start - 1)..<(start + 1)) else { return .pending }
+            if clock.spans[start].start - clock.spans[start - 1].end + 1e-9 >= Self.threshold { return nil }
+            guard let prior = completed.last(where: { connected($0, to: cursor, clock: clock) }) else { return .missingStart }
+            cursor = prior
+        }
+        return nil
+    }
+
     // Owners with an existing finalization path may start early only when real
     // adjacent commands prove the chain. Normal admission and deadlines still apply.
     func chainBoundary(_ candidate: CommandTimingCandidate, clock: SpeechOccurrenceTimings) -> Decision? {
         let clock = fullClock ?? clock
+        guard startRefusal(candidate, clock: clock) == nil else { return nil }
         return adjoiningChain(candidate, clock: clock)
     }
 
@@ -186,7 +210,7 @@ struct CommandEnding {
         // Adjacency already validates the tail's entire attached argument or count.
         // Later ordinary words do not undo the complete chain in the same ASR frame.
         if completed.contains(where: { prior in
-            connected(prior, to: candidate, clock: clock)
+            connected(prior, to: candidate, clock: clock) && startRefusal(prior, clock: clock) == nil
         }) { return .chainedTail }
         return nil
     }
@@ -284,7 +308,7 @@ struct FinalEndingProof {
               zip(clock.spans[proof.range], proof.measured).allSatisfy({ $0 == $1 })
         else { return nil }
         switch decision {
-        case .pending, .continued, .rejectionWord: slot = proof; return nil
+        case .pending, .continued, .missingStart, .rejectionWord: slot = proof; return nil
         case .literal, .nextCommand, .chainedTail, .measuredGap, .quietTail: return proof.range
         }
     }

@@ -400,6 +400,9 @@ extension HAgentControl {
             }),
             "commandTimingEnabled": model.commandTimingEnabled,
             "commandTimingModes": Dictionary(uniqueKeysWithValues: model.commandTimingKeys.map { ($0, model.commandTiming.mode(for: $0).rawValue) }),
+            "commandTimingEffectiveModes": Dictionary(uniqueKeysWithValues: model.commandTimingKeys.map {
+                ($0, model.commandTiming.effectiveMode(for: $0, enabled: model.commandTimingEnabled).rawValue)
+            }),
             "commandSentenceRulesValid": model.commandRejectionWords.loadValid,
             "commandSentenceRules": Dictionary(uniqueKeysWithValues: model.commandRejectionKeys.map {
                 ($0, model.commandRejectionWords.entry(for: $0).sentence.fields)

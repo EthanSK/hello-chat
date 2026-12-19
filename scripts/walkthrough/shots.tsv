@@ -3,10 +3,10 @@ identity-light-inputs	identity-light-inputs	Command microphone	Choose the input 
 model-home-fresh	model-narrow-downloaded-hints	Local speech model	Use word hints on supported models
 identity-dark-overview	identity-light-legend	Show live transcription	Check the result in Last command
 identity-light-command	identity-dark-palette	Play video	Choose a phrase, sound and colour
-identity-light-command	groups-bridge	Go back	0.3 s normally   /   0.6 s during video
-identity-light-commands-end	identity-dark-custom	Open Safari	Apps & navigation   /   Custom commands
+identity-light-command	groups-bridge	Go back and Zoom in	Pause before and after
+identity-light-commands-end	identity-dark-custom	Open Safari	Choose a group   /   Choose an action
 identity-light-commands-middle	identity-light-commands	Volume thirty	Volume undo   /   Volume redo
-groups-folded	groups-dictation	Apps	Expand a group to see its commands
+groups-folded	action-new-bridge	Commands	Use + to add a command to any group
 voice-command-order	voice-command-order	Hello Chat	Show Voice   /   Mute chat   /   Bye Chat
 identity-light-defaults	identity-dark-defaults	New Voice chats	Model Bar sets up the new conversation
 identity-light-reply	groups-replies	Reply	End reply   /   Cancel reply

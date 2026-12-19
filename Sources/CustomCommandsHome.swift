@@ -1,16 +1,34 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-// Ethan: a custom command is a phrase first, and it runs a script. Home is the one place to add,
-// edit and remove them; CustomPhrases.json stays the only store, and its file controls live here
-// for hand edits and recovery. Settings no longer has a second copy. — Claude Opus 5.5
-struct CustomCommandsSection: View {
+// Keep the sheet on the form. Moving or deleting the row underneath must
+// never leave a stale sheet, and a disclosure must never start an edit.
+struct CustomCommandContext {
+    struct Saved: Identifiable {
+        let id = UUID()
+        let section: CommandSection
+    }
+    let commands: [CustomScriptPhrases.Command]?
+    let saved: Saved?
+    let open: (CommandSection, Int?) -> Void
+
+    func indices(in section: CommandSection) -> [Int] {
+        guard let commands else { return [] }
+        return commands.indices.filter { CommandSection.resolve(commands[$0].group) == section }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var customCommandContext: CustomCommandContext? = nil
+}
+
+struct CustomCommandEditing: ViewModifier {
     @ObservedObject var model: GateModel
     @State private var edit: Edit?
-    @AppStorage("customCommandsExpanded") private var expanded = true
-
+    @State private var saved: CustomCommandContext.Saved?
     private struct Edit: Identifiable {
         let id = UUID()
+        let section: CommandSection
         let index: Int?
         let commands: [CustomScriptPhrases.Command]
 
@@ -25,92 +43,82 @@ struct CustomCommandsSection: View {
         }
     }
 
-    var body: some View {
-        Section {
-            if expanded {
-                if let commands = model.customCommands {
-                    if commands.isEmpty {
-                        Text("Add a phrase that runs a script.").foregroundStyle(.secondary)
-                            .accessibilityIdentifier("customCommandsEmpty")
-                    }
-                    ForEach(commands.indices, id: \.self) { index in
-                        CustomCommandRow(command: commands[index], number: index + 1) {
-                            edit = Edit(index: index, commands: commands)
-                        }
-                    }
-                    Button {
-                        edit = Edit(index: nil, commands: commands)
-                    } label: {
-                        Label("Add", systemImage: "plus")
-                    }
-                    .accessibilityIdentifier("addCustomCommand")
-                    .help("Add a phrase that runs a script.")
-                    if !model.customScriptStatus.isEmpty { problem(model.customScriptStatus) }
-                } else {
-                    // An unreadable file is never rewritten. Adding stays unavailable until it loads again.
-                    problem(model.customScriptStatus)
-                    Text("Custom commands are off until CustomPhrases.json is fixed. Hey Computer doesn’t change the file.")
-                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Button("Open CustomPhrases.json", systemImage: "doc.text") { model.openCustomScriptPhrases() }
-                            .accessibilityIdentifier("openCustomCommandsFile")
-                            .help("Open CustomPhrases.json to fix it.")
-                        Button("Reload", systemImage: "arrow.clockwise") { model.loadCustomScriptPhrases() }
-                            .accessibilityIdentifier("reloadCustomCommands")
-                            .help("Read CustomPhrases.json again.")
-                    }
-                }
-            }
-        } header: {
-            HStack {
-                Button { expanded.toggle() } label: {
-                    HStack {
-                        HChatSectionTitle(title: "Custom commands", symbol: "terminal.fill")
-                        DisclosureArrow(expanded: expanded)
-                    }.contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-                .accessibilityIdentifier("customCommandsDisclosure")
-                .help("Show or hide your custom commands.")
-                Spacer()
-                if model.customCommands != nil {
-                    Menu {
-                        Button("Open CustomPhrases.json", systemImage: "doc.text") { model.openCustomScriptPhrases() }
-                            .help("Open the file that stores your custom commands.")
-                        Button("Reload CustomPhrases.json", systemImage: "arrow.clockwise") { model.loadCustomScriptPhrases() }
-                            .help("Use the latest phrases and scripts saved in the file.")
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .help("Open or reload CustomPhrases.json").accessibilityLabel("Custom commands file")
-                    .accessibilityIdentifier("customCommandsFileMenu")
-                }
-            }
-            .textCase(nil)
+    func body(content: Content) -> some View {
+        let snapshot = model.customCommands
+        let context = CustomCommandContext(commands: snapshot, saved: saved) { section, index in
+            guard let snapshot, index.map(snapshot.indices.contains) ?? true else { return }
+            edit = Edit(section: section, index: index, commands: snapshot)
         }
-        .sheet(item: $edit) { draft in
-            let remove: (() throws -> Void)? = draft.index.map { index in
-                { try model.removeCustomCommand(at: index, replacing: draft.commands) }
+        return content.environment(\.customCommandContext, context)
+            .sheet(item: $edit) { draft in
+                let remove: (() throws -> Void)? = draft.index.map { index in
+                    { try model.removeCustomCommand(at: index, replacing: draft.commands) }
+                }
+                CustomCommandEditor(command: draft.command, section: draft.section, otherOwners: draft.otherOwners,
+                    previewSound: model.previewSound,
+                    previewCustom: model.previewCustomSound,
+                    timing: draft.command.flatMap(model.customTimingKey).map { model.commandTiming.mode(for: $0) } ?? .inherited,
+                    timingEnabled: model.commandTimingEnabled,
+                    timingValid: model.commandTiming.loadValid,
+                    saveTiming: { command, mode in
+                        if let key = model.customTimingKey(command) { model.setCommandTimingMode(mode, key: key) }
+                    },
+                    rejection: draft.command.flatMap(model.customTimingKey).map { model.commandRejectionWords.entry(for: $0) } ?? .init(),
+                    rejectionLoadValid: model.commandRejectionWords.loadValid,
+                    saveRejection: { command, entry in
+                        if let key = model.customTimingKey(command) { model.setCommandRejectionWords(entry, key: key) }
+                    },
+                    save: { try model.saveCustomCommand($0, at: draft.index, replacing: draft.commands) },
+                    saveWithSound: { command, sound in
+                        try model.saveCustomCommand(command, at: draft.index, replacing: draft.commands, sound: sound)
+                        saved = .init(section: .resolve(command.group))
+                    },
+                    delete: remove)
             }
-            CustomCommandEditor(command: draft.command, otherOwners: draft.otherOwners,
-                previewSound: model.previewSound,
-                previewCustom: model.previewCustomSound,
-                timing: draft.command.flatMap(model.customTimingKey).map { model.commandTiming.mode(for: $0) } ?? .inherited,
-                timingEnabled: model.commandTimingEnabled,
-                timingValid: model.commandTiming.loadValid,
-                saveTiming: { command, mode in
-                    if let key = model.customTimingKey(command) { model.setCommandTimingMode(mode, key: key) }
-                },
-                rejection: draft.command.flatMap(model.customTimingKey).map { model.commandRejectionWords.entry(for: $0) } ?? .init(),
-                rejectionLoadValid: model.commandRejectionWords.loadValid,
-                saveRejection: { command, entry in
-                    if let key = model.customTimingKey(command) { model.setCommandRejectionWords(entry, key: key) }
-                },
-                save: { try model.saveCustomCommand($0, at: draft.index, replacing: draft.commands) },
-                saveWithSound: { try model.saveCustomCommand($0, at: draft.index, replacing: draft.commands, sound: $1) },
-                delete: remove)
+    }
+}
+
+struct CustomCommandsSection: View {
+    @ObservedObject var model: GateModel
+    var body: some View {
+        ExtensionGroup(section: .custom) {
+            ExtensionLabel(symbol: "terminal", title: CommandSection.custom.title)
+        } controls: {
+            if model.customCommands != nil {
+                Menu {
+                    Button("Open CustomPhrases.json", systemImage: "doc.text") { model.openCustomScriptPhrases() }
+                        .help("Open the file that stores your custom commands.")
+                    Button("Reload CustomPhrases.json", systemImage: "arrow.clockwise") { model.loadCustomScriptPhrases() }
+                        .help("Use the latest phrases and scripts saved in the file.")
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("Open or reload CustomPhrases.json").accessibilityLabel("Custom commands file")
+                .accessibilityIdentifier("customCommandsFileMenu")
+            }
+        } content: {
+            if let commands = model.customCommands {
+                if !commands.contains(where: { CommandSection.resolve($0.group) == .custom }) {
+                    Text("Use + beside any heading to add a command. Move it here by choosing Custom commands in its settings.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("customCommandsEmpty")
+                }
+                if !model.customScriptStatus.isEmpty { problem(model.customScriptStatus) }
+            } else {
+                // An unreadable file is never rewritten. Adding stays unavailable until it loads again.
+                problem(model.customScriptStatus)
+                Text("Custom commands are off until CustomPhrases.json is fixed. Hey Computer doesn’t change the file.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Open CustomPhrases.json", systemImage: "doc.text") { model.openCustomScriptPhrases() }
+                        .accessibilityIdentifier("openCustomCommandsFile")
+                        .help("Open CustomPhrases.json to fix it.")
+                    Button("Reload", systemImage: "arrow.clockwise") { model.loadCustomScriptPhrases() }
+                        .accessibilityIdentifier("reloadCustomCommands")
+                        .help("Read CustomPhrases.json again.")
+                }
+            }
         }
     }
 
@@ -151,6 +159,9 @@ struct CustomCommandRow: View {
 extension CustomScriptPhrases.Command {
     // Each argument is shown in quotes, so a value with spaces reads as one value.
     var runDescription: String {
+        let draft = CustomCommandDraft(self)
+        if draft.action == .webhook { return "Send a JSON request to the saved webhook." }
+        if let mcp { return "Call \(mcp.name) on the local MCP server." }
         var lines = ["Runs \(executable)"]
         if let arguments, !arguments.isEmpty { lines.append("Arguments: " + arguments.map { "“\($0)”" }.joined(separator: " ")) }
         if let workingDirectory { lines.append("Starts in \(workingDirectory)") }
@@ -179,7 +190,7 @@ struct CustomCommandEditor: View {
     private let timingEnabled: Bool
     private let timingValid: Bool
     private let saveTiming: ((CustomScriptPhrases.Command, CommandTimingSettings.Mode) -> Void)?
-    private enum ImportTarget { case script, folder }
+    private enum ImportTarget { case script, folder, app }
 
     private let title: String
     private let otherOwners: [String: String]
@@ -191,7 +202,7 @@ struct CustomCommandEditor: View {
     private let previewCustom: ((CustomCommandSound.Identity) -> Task<Void, Never>)?
     private let delete: (() throws -> Void)?
 
-    init(command: CustomScriptPhrases.Command?, otherOwners: [String: String] = [:],
+    init(command: CustomScriptPhrases.Command?, section: CommandSection = .custom, otherOwners: [String: String] = [:],
          searchPath: String = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin",
          soundDefaults: UserDefaults = .standard, previewSound: ((FeedbackSounds.Preview) -> Void)? = nil,
          previewCustom: ((CustomCommandSound.Identity) -> Task<Void, Never>)? = nil,
@@ -203,8 +214,9 @@ struct CustomCommandEditor: View {
          save: @escaping (CustomScriptPhrases.Command) throws -> Void,
          saveWithSound: ((CustomScriptPhrases.Command, FeedbackSounds.CustomSoundEdit?) throws -> Void)? = nil,
          delete: (() throws -> Void)? = nil) {
-        title = command?.name ?? "Add Custom Command"
-        let initial = CustomCommandDraft(command)
+        title = command?.name ?? "Add custom command"
+        var initial = CustomCommandDraft(command)
+        if command == nil { initial.group = section.assignment }
         _draft = State(initialValue: initial)
         _timingDraft = State(initialValue: timing)
         _rejectionDraft = State(initialValue: rejection)
@@ -219,11 +231,12 @@ struct CustomCommandEditor: View {
 
     private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var issues: [Int: CustomCommandDraft.PhraseIssue] { draft.phraseIssues(otherOwners: otherOwners) }
-    private var incomplete: Bool { draft.mainPhrase.isEmpty || Self.trimmed(draft.executable).isEmpty }
-    private static let incompleteHelp = "Add a phrase and choose a script."
+    private var usesProgram: Bool { draft.action == .script || draft.action == .mcp }
+    private var incomplete: Bool { draft.mainPhrase.isEmpty || draft.actionProblem != nil }
     private var saveProblem: String? {
-        if incomplete { return Self.incompleteHelp }
-        if let message = scriptCheck?.problem ?? folderProblem { return message }
+        if draft.mainPhrase.isEmpty { return "Add a phrase to say." }
+        if let problem = draft.actionProblem { return problem }
+        if usesProgram, let message = scriptCheck?.problem ?? folderProblem { return message }
         if issues.values.contains(where: { $0 != .repeated }) { return "Fix the marked phrases before saving." }
         if !rejectionValid { return "Check the phrases and rejection words before saving." }
         return nil
@@ -247,18 +260,18 @@ struct CustomCommandEditor: View {
                     let problem = saveProblem
                     Button("Done", systemImage: "checkmark", action: finish).keyboardShortcut(.defaultAction)
                         .disabled(problem != nil).accessibilityIdentifier("customCommandSave")
-                        .help(problem ?? "Save the command without running the script.")
+                        .help(problem ?? "Save without running this command.")
                 }
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("customCommandError")
-                } else if incomplete {
-                    Text(Self.incompleteHelp).foregroundStyle(.secondary)
+                } else if incomplete, let issue = saveProblem {
+                    Text(issue).foregroundStyle(.secondary)
                         .accessibilityIdentifier("customCommandError")
                 }
                 if soundChanges {
-                    Text("Saving gives this command a new sound, because its name or script changed.")
+                    Text("Saving gives this command a new sound, because its name or action changed.")
                         .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("customCommandSoundChange")
                 }
             }
@@ -275,29 +288,32 @@ struct CustomCommandEditor: View {
                 } footer: {
                     Text("Shown on Home. Leave empty to use the main phrase.").font(.caption).foregroundStyle(.secondary)
                 }
-                scriptSection
+                actionSection
+                if usesProgram { scriptSection }
                 if saveTiming != nil {
                     Section { CommandTimingPicker(mode: $timingDraft, appEnabled: timingEnabled, isValid: timingValid) }
                 }
                 if saveRejection != nil {
                     Section { CommandRejectionWordsEditor(entry: $rejectionDraft, isValid: rejectionLoadValid, validation: { rejectionValid = $0 }) }
                 }
-                argumentSection
-                Section {
-                    HStack {
-                        TextField("Working folder", text: $draft.workingDirectory, prompt: Text("Optional"))
-                            .labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced())
-                            .accessibilityIdentifier("customCommandFolder")
-                            .help("Folder the script starts in. Optional.")
-                        Button("Choose…", systemImage: "folder") { importTarget = .folder; importing = true }
-                            .accessibilityIdentifier("customCommandChooseFolder")
-                            .help("Choose the working folder.")
+                if usesProgram {
+                    argumentSection
+                    Section {
+                        HStack {
+                            TextField("Working folder", text: $draft.workingDirectory, prompt: Text("Optional"))
+                                .labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced())
+                                .accessibilityIdentifier("customCommandFolder")
+                                .help("Folder the script starts in. Optional.")
+                            Button("Choose…", systemImage: "folder") { importTarget = .folder; importing = true }
+                                .accessibilityIdentifier("customCommandChooseFolder")
+                                .help("Choose the working folder.")
+                        }
+                        if let folderProblem { problem(folderProblem, identifier: "customCommandFolderStatus") }
+                    } header: {
+                        Text("Working folder")
+                    } footer: {
+                        Text("The script starts in this folder.").font(.caption).foregroundStyle(.secondary)
                     }
-                    if let folderProblem { problem(folderProblem, identifier: "customCommandFolderStatus") }
-                } header: {
-                    Text("Working folder")
-                } footer: {
-                    Text("The script starts in this folder.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section {
                     CommandSoundPicker(control: draft.command.soundIdentity.control, title: "Sound", defaultCue: nil,
@@ -312,7 +328,7 @@ struct CustomCommandEditor: View {
                     Section {
                         Button("Remove command…", systemImage: "trash", role: .destructive) { confirmingRemove = true }
                             .accessibilityIdentifier("customCommandRemove")
-                            .help("Remove this command. The script file stays on your Mac.")
+                            .help("Remove this command and keep its files.")
                     }
                 }
             }
@@ -329,19 +345,23 @@ struct CustomCommandEditor: View {
             soundDraft.update(identity: identity, defaults: soundDefaults)
         }
         .onDisappear { soundPreview?.cancel() }
-        .fileImporter(isPresented: $importing, allowedContentTypes: importTarget == .folder ? [.folder] : [.item]) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: importTarget == .folder ? [.folder] : (importTarget == .app ? [.applicationBundle] : [.item])) { result in
             switch result {
             case .success(let url):
                 let path = url.standardizedFileURL.path
-                if importTarget == .folder { draft.workingDirectory = path } else { draft.executable = path }
+                switch importTarget {
+                case .folder: draft.workingDirectory = path
+                case .script: draft.executable = path
+                case .app: draft.application = path
+                }
             case .failure(let failure): error = failure.localizedDescription
             }
         }
         .confirmationDialog("Remove “\(draft.original?.name ?? title)”?", isPresented: $confirmingRemove) {
             Button("Remove", role: .destructive, action: remove)
-                .help("Remove the command and keep the script on your Mac.")
+                .help("Remove the command and keep its files.")
         } message: {
-            Text("Its phrases stop running the script. The script file stays on your Mac.")
+            Text("Its phrases stop working. Your files stay on your Mac.")
         }
     }
 
@@ -372,8 +392,75 @@ struct CustomCommandEditor: View {
         } header: {
             Text("Phrases")
         } footer: {
-            Text("Say a phrase to run the script. Phrases must match exactly. Capitalization, spaces and punctuation can differ.")
+            Text("Say a phrase to run this command. Phrases must match exactly. Capitalization, spaces and punctuation can differ.")
                 .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var actionSection: some View {
+        Section {
+            Picker("Group", selection: Binding(
+                get: { CommandSection.resolve(draft.group) },
+                set: { draft.group = $0.assignment })) {
+                ForEach(CommandSection.choices) { section in Text(section.title).tag(section) }
+            }
+            .accessibilityIdentifier("customCommandGroup")
+            .help("Choose where to show this command. Choose Custom commands to remove it from another group.")
+            Picker("Action", selection: $draft.action) {
+                ForEach(CustomAction.allCases, id: \.self) { action in Text(action.rawValue).tag(action) }
+            }
+            .accessibilityIdentifier("customCommandAction")
+            .help("Choose what happens when you say the phrase.")
+            switch draft.action {
+            case .script: EmptyView()
+            case .application:
+                HStack {
+                    Text(draft.application.isEmpty ? "No app selected" : URL(fileURLWithPath: draft.application).lastPathComponent)
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button("Choose app…", systemImage: "app") { importTarget = .app; importing = true }
+                        .help("Choose the Mac app to open or bring to the front.")
+                        .accessibilityIdentifier("customCommandApp")
+                }
+            case .shortcut:
+                LabeledContent("Shortcut name") {
+                    TextField("Shortcut name", text: $draft.shortcut, prompt: Text("Start my day"))
+                        .labelsHidden().help("Enter its exact name in Apple Shortcuts.")
+                }
+            case .link:
+                LabeledContent("Link") {
+                    TextField("Link", text: $draft.link, prompt: Text("https://example.com"))
+                        .labelsHidden().help("Enter a full web address or an app link.")
+                }
+            case .webhook:
+                LabeledContent("HTTPS address") {
+                    TextField("HTTPS address", text: $draft.webhook, prompt: Text("https://example.com/notify"))
+                        .labelsHidden().help("Send a single POST request to this address.")
+                }
+                LabeledContent("JSON body") {
+                    TextField("JSON body", text: $draft.payload, axis: .vertical)
+                        .labelsHidden().lineLimit(2...6).help("Enter the fixed data to send each time.")
+                }
+            case .mcp:
+                LabeledContent("Tool name") {
+                    TextField("Tool name", text: $draft.tool.name, prompt: Text("open_project"))
+                        .labelsHidden().help("Enter the exact tool name from your MCP server.")
+                }
+                LabeledContent("Tool arguments") {
+                    TextField("Tool arguments", text: $draft.tool.input, axis: .vertical)
+                        .labelsHidden().lineLimit(2...6).help("Enter a JSON object. Use {} if the tool needs no arguments.")
+                }
+            }
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Groups organise your commands. Turning off an app’s built-in commands leaves yours on.")
+                if draft.action == .mcp {
+                    Text("Choose a trusted server that uses standard input and output (stdio). Add its startup arguments below. Each call has 15 seconds.")
+                }
+                if draft.action == .webhook || draft.action == .mcp || draft.action == .script || draft.action == .link {
+                    Text("Keep passwords and tokens out of these fields. They’re saved as plain text. Use Keychain in a local script instead.")
+                }
+            }.font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -400,10 +487,13 @@ struct CustomCommandEditor: View {
                 }
             }
         } header: {
-            Text("Script")
+            Text(draft.action == .mcp ? "Local MCP server" : "Script")
         } footer: {
-            Text("A script or other program. Hey Computer runs it directly, not in Terminal, so your shell profile isn’t loaded. It gets Hey Computer’s PATH: \(searchPath). Use full paths for other tools, or set PATH in the script.")
-                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            DisclosureGroup("Program search folders") {
+                Text(searchPath.split(separator: ":").joined(separator: "\n"))
+                    .font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            .help("Show the folders Hey Computer searches for tools. Your shell profile isn’t loaded.")
         }
     }
 
@@ -457,7 +547,7 @@ struct CustomCommandEditor: View {
     }
 
     private func finish() {
-        guard rejectionValid else { return }
+        guard saveProblem == nil else { return }
         do {
             let command = draft.command
             if let saveWithSound {

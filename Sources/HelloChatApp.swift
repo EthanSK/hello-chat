@@ -1082,12 +1082,14 @@ struct MainView: View {
                             .accessibilityLabel("More settings").accessibilityIdentifier("moreSettings")
                     }
                 }
-                MacCommands(model: model)
-                    .id(GateModel.HomeSection.commands.rawValue)
-                HomeExtensions(model: model)
-                CustomCommandsSection(model: model)
+                Section("Commands", symbol: "desktopcomputer") {
+                    MacCommands(model: model)
+                    HomeExtensions(model: model)
+                    CustomCommandsSection(model: model)
+                }.id(GateModel.HomeSection.commands.rawValue)
             }
             .hchatForm()
+            .modifier(CustomCommandEditing(model: model))
             .font(.system(size: 13 * zoom.scale))
             .controlSize(zoom.scale >= 1.3 ? .large : .regular)
             .coordinateSpace(name: TranscriptPane.coordinateSpace)
@@ -2085,7 +2087,7 @@ struct CommandPhrasesView: View {
                         CommandTimingPicker(mode: Binding(
                             get: { model.commandTiming.mode(for: command.id) },
                             set: { model.setCommandTimingMode($0, key: command.id) }), appEnabled: model.commandTimingEnabled,
-                            isValid: model.commandTiming.loadValid)
+                            isValid: model.commandTiming.loadValid, commandKey: command.id)
                         Divider()
                         CommandRejectionWordsEditor(entry: Binding(
                             get: { model.commandRejectionWords.entry(for: command.id) },

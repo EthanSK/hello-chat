@@ -6,12 +6,12 @@ Commands	Make the words yours.	Open the gear beside a command to change its phra
 Timing	Leave a short pause.	With sentence timing on, pause briefly after a command. You can chain complete commands together. During video, most commands work without a pause. Go back waits a little longer to avoid accidental jumps.
 Desktop	Move around your Mac.	Try “Open Safari,” then “Go back.” Run your own scripts with custom commands. Use app spellings to choose the names you want to say, and exclude ones you don’t.
 Audio	Choose where you listen.	Name your headphones or speakers, then say “Switch audio” and the name. Switch input changes the microphone. Say “Volume thirty,” then “Volume undo” to go back one step.
-Apps	Connect the apps you use.	Expand Apps on Home. Each group keeps its commands together. Turn on the integrations you want and check the setup instructions for any missing app or permission.
+Apps	Connect the apps you use.	Each group keeps its commands together. Turn on the integrations you want and check the setup instructions for any missing app or permission.
 Voice	Talk to Codex.	“Hello Chat” starts Codex Voice. “Show Voice” opens the conversation. Mute chat targets both sound and microphone. Name just one to control it separately. “Bye Chat” ends the call.
 Voice settings	Set up new chats.	Choose how to reuse a chat, or pick the model, speed and reasoning for new ones. Codex may start answering before those preferences take effect.
 Replies	Reply without switching.	With notification replies set up, plug your Mac into power and an external display. After the readout, say “Reply,” dictate your message, then say “End reply.” Or type your answer instead.
 Agent Flow	Capture a thought.	Use Start and Stop Agent Flow for dictation. Say “Send Agent Flow” for the current chat. Add “new chat” to start a separate conversation.
 Browser	Stay with your video.	Agent Flow Bridge lets you pause, rewind, change YouTube volume and zoom a Chrome tab. You can also let it pause the video while you speak during a Voice call.
 Music	Turn down just the music.	Play or pause music and skip tracks. Set Spotify volume without changing the Mac’s output. Undo and redo work separately for each control.
-Lights, Action	See your voice in the room.	Choose a room and let lights respond to your microphone, Codex replies or music. You can flash a command’s colour, too.
+Lights Action	See your voice in the room.	Choose a room and let lights respond to your microphone, Codex replies or music. You can flash a command’s colour, too.
 Settings	Keep the controls you need.	In Settings, choose a theme, set up automatic listening, and decide what to keep in your transcript archive. Use Diagnostics to check a missed command. Then return to Home and try a phrase of your own.

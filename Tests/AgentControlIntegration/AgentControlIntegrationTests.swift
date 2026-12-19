@@ -256,6 +256,11 @@ final class AgentControlIntegrationTests: XCTestCase {
         XCTAssertTrue(model.commandTimingEnabled, "An unset preference uses the requested default-on timing")
         let before = try await perform("settings.read")
         let revision = try XCTUnwrap((before.result as? [String: Any])?["revision"] as? String)
+        let snapshot = try XCTUnwrap((before.result as? [String: Any])?["settings"] as? [String: Any])
+        let effective = try XCTUnwrap(snapshot["commandTimingEffectiveModes"] as? [String:String])
+        XCTAssertEqual(effective[PhraseSlot.backPhrase.rawValue], "both")
+        XCTAssertEqual(effective[PhraseSlot.zoomInPhrase.rawValue], "both")
+        XCTAssertEqual(effective[PhraseSlot.pauseMusicPhrase.rawValue], "timed")
         let key = PhraseSlot.pauseMusicPhrase.rawValue
         let saved = try await perform("settings.commandTiming", ["command": key, "mode": "literal", "revision": revision])
         XCTAssertEqual(saved.state, .confirmed)
@@ -270,9 +275,15 @@ final class AgentControlIntegrationTests: XCTestCase {
         XCTAssertEqual(disabled.state, .confirmed)
         XCTAssertFalse(model.commandTimingEnabled)
         XCTAssertEqual(model.commandTiming.mode(for: key), .literal, "The app setting does not overwrite per-command overrides")
+        let newRevision = try XCTUnwrap((disabled.result as? [String: Any])?["revision"] as? String)
+        let customMode = try await perform("settings.commandTiming", ["command": PhraseSlot.pauseVideoPhrase.rawValue,
+            "mode": "both", "revision": newRevision])
+        XCTAssertEqual(customMode.state, .confirmed)
         let reloaded = GateModel(enableSpotifyControl: false)
         XCTAssertFalse(reloaded.commandTimingEnabled)
         XCTAssertEqual(reloaded.commandTiming.mode(for: key), .literal)
+        XCTAssertEqual(reloaded.commandTiming.effectiveMode(for: PhraseSlot.pauseVideoPhrase.rawValue, enabled: false), .both)
+        XCTAssertEqual(reloaded.commandTiming.effectiveMode(for: PhraseSlot.backPhrase.rawValue, enabled: false), .literal)
         await model.notificationReplies.shutdown()
         await reloaded.notificationReplies.shutdown()
     }

@@ -1,10 +1,7 @@
-// Ethan's 12 December sentence-timing policy: a short pause after a complete command outside
-// actual video playback, with one override in each command's gear. This never restores the
-// rejected sentence/opener classifier or extends a dispatch deadline. — GPT-6.1 Sol
 import Foundation
 
 struct CommandTimingSettings: Equatable {
-    enum Mode: String, CaseIterable { case inherited, literal, timed }
+    enum Mode: String, CaseIterable { case inherited, literal, timed, both }
     static let preferenceKey = "commandTimingModes"
     static let enabledPreferenceKey = "commandTimingEnabled"
     static let defaultEnabled = true
@@ -22,15 +19,22 @@ struct CommandTimingSettings: Equatable {
     func mode(for command: String) -> Mode {
         overrides[command].flatMap(Mode.init(rawValue:)) ?? .inherited
     }
-    // Ethan wants Go back harder to trigger during a video. A playing
-    // video must never relax this command's configured timing. — GPT-6.3 Astra
-    static func bypassesDuringPlayback(_ key: String) -> Bool {
-        key != PhraseSlot.backPhrase.rawValue
+    // Ethan’s “layers of sensitivity”. Keep an inherited recommendation
+    // separate from an explicit choice, including when the app switch is off.
+    static let sensitive: Set<String> = [PhraseSlot.backPhrase.rawValue, PhraseSlot.zoomInPhrase.rawValue]
+    static func inheritedMode(for command: String, enabled: Bool) -> Mode {
+        enabled ? (sensitive.contains(command) ? .both : .timed) : .literal
+    }
+    func effectiveMode(for command: String, enabled: Bool = Self.defaultEnabled) -> Mode {
+        let choice = mode(for: command)
+        return choice == .inherited ? Self.inheritedMode(for: command, enabled: enabled) : choice
+    }
+    static func bypassesDuringPlayback(_ key: String, both: Bool) -> Bool {
+        !both && key != PhraseSlot.backPhrase.rawValue
     }
     func usesTiming(_ command: String, enabled: Bool = Self.defaultEnabled, videoPlaying: Bool = false) -> Bool {
-        guard !videoPlaying || !Self.bypassesDuringPlayback(command) else { return false }
-        let mode = mode(for: command)
-        return mode == .inherited ? enabled : mode == .timed
+        let mode = effectiveMode(for: command, enabled: enabled)
+        return mode != .literal && !(videoPlaying && Self.bypassesDuringPlayback(command, both: mode == .both))
     }
     @discardableResult mutating func set(_ mode: Mode, for command: String) -> Bool {
         guard loadValid, !command.isEmpty else { return false }

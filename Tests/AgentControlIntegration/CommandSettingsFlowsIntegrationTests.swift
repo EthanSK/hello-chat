@@ -116,6 +116,109 @@ import XCTest
         return url.path
     }
 
+    func testOneCommandMovesBetweenEveryHeadingAndBack() async throws {
+        let home = try isolatedHome()
+        let file = CustomScriptPhrases.file
+        let previous = try? Data(contentsOf: file)
+        defer { if let previous { try? previous.write(to: file) } else { try? FileManager.default.removeItem(at: file) } }
+        try? FileManager.default.removeItem(at: file)
+        let model = GateModel(enableSpotifyControl: false)
+        model.loadCustomScriptPhrases()
+        let path = try fixture("Moveable script", in: home, "#!/bin/sh\nexit 0\n")
+        let original = CustomScriptPhrases.Command(name: "Fixture", phrases: ["Run blue fixture"], executable: path,
+                                                  arguments: ["--flag", "two words"], workingDirectory: home.path)
+        XCTAssertEqual(Set(CommandSection.choices.map(\.id)).count, 12)
+        XCTAssertEqual(CommandSection.choices.last, .custom)
+        XCTAssertEqual(CommandSection.resolve("retired"), .custom)
+        for heading in CommandSection.choices {
+            var draft = CustomCommandDraft(original)
+            draft.group = heading.assignment
+            let command = draft.command
+            let expected = try XCTUnwrap(model.customCommands)
+            let index: Int? = expected.isEmpty ? nil : 0
+            try model.saveCustomCommand(command, at: index, replacing: expected)
+            let loaded = try CustomScriptPhrases.load()
+            XCTAssertEqual(loaded.entries, [command])
+            XCTAssertEqual(loaded.command(for: "RUN blue fixture!"), command)
+            XCTAssertEqual(command.soundIdentity, original.soundIdentity)
+            let context = CustomCommandContext(commands: model.customCommands, saved: nil, open: { _, _ in XCTFail() })
+            XCTAssertEqual(CommandSection.choices.filter { !context.indices(in: $0).isEmpty }, [heading])
+            XCTAssertEqual(context.indices(in: heading), [0])
+            XCTAssertThrowsError(try model.saveCustomCommand(command, at: nil, replacing: [command]))
+            XCTAssertThrowsError(try model.removeCustomCommand(at: 0, replacing: []))
+            var cancelled = CustomCommandDraft(command)
+            cancelled.group = "video"
+            cancelled.phrases = ["Never save this"]
+            XCTAssertEqual(try CustomScriptPhrases.load().entries, [command])
+        }
+        XCTAssertEqual(model.customCommands, [original])
+        try model.removeCustomCommand(at: 0, replacing: [original])
+        XCTAssertEqual(try CustomScriptPhrases.load().entries, [])
+    }
+
+    func testActionFormsSaveOnlyLiteralValues() async throws {
+        _ = try isolatedHome()
+        for action in CustomAction.allCases {
+            var draft = CustomCommandDraft(nil)
+            draft.action = action
+            draft.phrases = ["Run blue fixture"]
+            draft.group = HomeIntegration.video.id
+            XCTAssertNotNil(draft.actionProblem)
+            draft.application = "/System/Applications/Calculator.app"
+            draft.shortcut = "Project $HOME & stuff"
+            draft.link = "example://project/42"
+            draft.webhook = "https://example.invalid/notify"
+            draft.payload = "{\"event\":\"blue\"}"
+            draft.tool = .init(name: "open_project", input: draft.payload)
+            draft.executable = "/bin/echo"
+            draft.arguments = ["two words", "$(ignored)"]
+            XCTAssertNil(draft.actionProblem)
+            let command = draft.command
+            let data = try JSONEncoder().encode([command])
+            let loaded = try XCTUnwrap(try CustomScriptPhrases(data: data).command(for: "Run blue fixture"))
+            let restored = CustomCommandDraft(loaded)
+            XCTAssertEqual(restored.action, action)
+            XCTAssertEqual(restored.command, command)
+            XCTAssertNil(restored.actionProblem)
+            switch action {
+            case .shortcut: XCTAssertEqual(command.arguments, ["run", draft.shortcut])
+            case .application: XCTAssertEqual(command.arguments, ["-a", draft.application])
+            case .link: XCTAssertEqual(command.arguments, ["--", draft.link])
+            case .script: XCTAssertEqual(command.arguments, draft.arguments)
+            case .webhook:
+                XCTAssertEqual(restored.payload, draft.payload)
+                XCTAssertTrue(command.arguments?.contains("--globoff") == true)
+                XCTAssertEqual(command.arguments?.last, draft.webhook)
+            case .mcp: XCTAssertEqual(command.mcp, draft.tool)
+            }
+            try await capture(CustomCommandEditor(command: loaded, save: { _ in XCTFail("No save on display") }),
+                              name: "action-" + String(describing: action))
+        }
+        let legacy = CustomScriptPhrases.Command(name: "Original", phrases: ["Run original"],
+            executable: "/usr/bin/open", arguments: ["-a", "Safari"], workingDirectory: nil)
+        XCTAssertEqual(CustomCommandDraft(legacy).action, .script)
+        XCTAssertEqual(CustomCommandDraft(legacy).command, legacy)
+        try await capture(CustomCommandEditor(command: nil, section: HomeIntegration.video.section,
+            save: { _ in XCTFail("Opening the editor must not save") }), name: "action-new-bridge")
+        var invalid = CustomCommandDraft(nil)
+        invalid.action = .link
+        for url in ["foo", "file:///etc", "javascript:alert(1)", "https://me:secret@example.com", "http://"] {
+            invalid.link = url
+            XCTAssertNotNil(invalid.actionProblem)
+        }
+        invalid.action = .webhook
+        invalid.webhook = "http://example.invalid"
+        XCTAssertNotNil(invalid.actionProblem)
+        invalid.webhook = "https://example.invalid"
+        invalid.payload = "[]"
+        XCTAssertNotNil(invalid.actionProblem)
+        invalid.action = .shortcut
+        invalid.shortcut = "--help"
+        XCTAssertNotNil(invalid.actionProblem)
+        XCTAssertNotNil(CustomToolCall(name: "a b", input: "{}").problem)
+        XCTAssertNotNil(CustomToolCall(name: "test", input: "null").problem)
+    }
+
     func testCustomCommandsFreshExistingInvalidAndRecoveryUseOneFile() async throws {
         let home = try isolatedHome()
         let file = CustomScriptPhrases.file
@@ -134,7 +237,7 @@ import XCTest
         XCTAssertEqual(model.customCommands, [])
         XCTAssertEqual(model.customScriptStatus, "")
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
-        try await capture(Form { CustomCommandsSection(model: model) }.formStyle(.grouped), name: "custom-home-fresh", width: 480, height: 200)
+        try await capture(Form { CustomCommandsSection(model: model).modifier(CustomCommandEditing(model: model)) }.formStyle(.grouped), name: "custom-home-fresh", width: 480, height: 200)
         try await capture(CustomCommandEditor(command: nil, searchPath: "/usr/bin:/bin:/usr/sbin:/sbin",
             save: { _ in XCTFail("Rendering cannot save") }), name: "custom-editor-fresh")
 
@@ -183,7 +286,7 @@ import XCTest
         let desk = command("Desk fixture")
         try model.saveCustomCommand(desk, at: nil, replacing: [lamp])
         XCTAssertEqual(model.customCommands, [lamp, desk])
-        try await capture(Form { CustomCommandsSection(model: model) }.formStyle(.grouped), name: "custom-home-existing", width: 480, height: 260)
+        try await capture(Form { CustomCommandsSection(model: model).modifier(CustomCommandEditing(model: model)) }.formStyle(.grouped), name: "custom-home-existing", width: 480, height: 260)
         var saved: [CustomScriptPhrases.Command] = []
         try await capture(CustomCommandEditor(command: lamp, otherOwners: [PhraseList.key("Desk fixture"): "Desk fixture"],
             searchPath: "/usr/bin:/bin:/usr/sbin:/sbin", save: { saved.append($0) }, delete: { XCTFail("Rendering cannot remove") }),
@@ -206,7 +309,7 @@ import XCTest
         XCTAssertThrowsError(try model.saveCustomCommand(desk, at: nil, replacing: []))
         XCTAssertThrowsError(try model.removeCustomCommand(at: 0, replacing: [desk]))
         XCTAssertEqual(try Data(contentsOf: file), invalid, "Recovery never overwrites the user's file")
-        try await capture(Form { CustomCommandsSection(model: model) }.formStyle(.grouped), name: "custom-home-invalid-file", width: 480, height: 260)
+        try await capture(Form { CustomCommandsSection(model: model).modifier(CustomCommandEditing(model: model)) }.formStyle(.grouped), name: "custom-home-invalid-file", width: 480, height: 260)
         try JSONEncoder().encode([desk]).write(to: file)
         model.loadCustomScriptPhrases()
         XCTAssertEqual(model.customCommands, [desk])

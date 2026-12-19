@@ -6,20 +6,20 @@ SITE = "https://ethansk.github.io/hey-computer/"
 INSTALL = ("Set up Hey Computer", "./#setup")
 FEATURES = {
     "lights-action": (
-        "Lights, Action", "See your voice in the room.",
+        "Lights Action", "See your voice in the room.",
         "A thought comes to you. You start talking and a lamp brightens with your voice. You can see the mic picking you up without looking away.",
         "One light in each selected room follows the sound level. In a blue room, it might glow amber. In a room with several colours, it chooses a lamp that already stands out.",
-        ["Switch on a compatible colour light. Connect your Philips Hue Bridge to the same network as your Mac. If you use the Lights, Action app, connect Hue there.",
-         "For Hey Computer’s built-in effect instead, install Node.js 22 or later. On Home, open Apps → Lights, Action and click the gear beside Microphone lights. Enter the bridge’s address, press its link button and click Connect. Hey Computer saves the key in Keychain.",
-         "In Apps, choose a room or all eligible rooms. Turn on Microphone lights. With Hey Computer listening, try “Set Lights Action” followed by a room name. “Stop Lights Action” stops the built-in effect. With the separate app, it pauses all lighting. “Start Lights Action” resumes the same sources. Add microphone, Codex or music to change just one. For example, “Stop Codex light” turns off the Codex lights switch for spoken replies. Your mic and music lights keep their settings."],
-        "The controller on your Mac uses sound levels. The bridge gets light settings. For a separate cue when a command starts, turn on Command flash under Lights, Action. This needs a compatible Lights, Action app. It uses the colour beside the command in Hey Computer. Check Last command for the result. Lights, Action can stay on after a call. Manual changes take priority. Hallways, protected rooms and unsupported bulbs stay out of the effect.",
+        ["Switch on a compatible colour light. Connect your Philips Hue Bridge to the same network as your Mac. If you use the Lights Action app, connect Hue there.",
+         "For Hey Computer’s built-in effect instead, install Node.js 22 or later. On Home, open Commands → Lights Action and click the gear beside Microphone lights. Enter the bridge’s address, press its link button and click Connect. Hey Computer saves the key in Keychain.",
+         "Under Lights Action, choose a room or all eligible rooms. Turn on Microphone lights. With Hey Computer listening, try “Set Lights Action” followed by a room name. “Stop Lights Action” stops the built-in effect. With the separate app, it pauses all lighting. “Start Lights Action” resumes the same sources. Add microphone, Codex or music to change just one. For example, “Stop Codex light” turns off the Codex lights switch for spoken replies. Your mic and music lights keep their settings."],
+        "The controller on your Mac uses sound levels. The bridge gets light settings. For a separate cue when a command starts, turn on Command flash under Lights Action. This needs a compatible Lights Action app. It uses the colour beside the command in Hey Computer. Check Last command for the result. Lights Action can stay on after a call. Manual changes take priority. Hallways, protected rooms and unsupported bulbs stay out of the effect.",
         ("Get Node.js", "https://nodejs.org/en/download"), []),
     "agent-flow": (
         "Agent Flow", "Dictate without reaching for the record button.",
         "Start a thought out loud. Finish it with your voice or the mouse.",
         "Start and Stop control the same Agent Flow recording. Starting twice leaves a recording alone. Stopping when idle won’t start one.",
         ["Install and open Agent Flow on this Mac. Enable dictation in the app.",
-         "In Hey Computer, open Apps on Home. Under Agent Flow, choose which commands to use. Start and Stop control dictation. Send Agent Flow records a message for Codex.",
+         "In Hey Computer, open Commands on Home. Under Agent Flow, choose which commands to use. Start and Stop control dictation. Send Agent Flow records a message for Codex.",
          "Say “Start Agent Flow”, dictate your text, then say “Stop Agent Flow”. Just saying the name leaves recording alone."],
         "Stopping by voice needs an Agent Flow version that supports Stop. A sent request alone can’t confirm that dictation finished.",
         ("Get Agent Flow","https://github.com/EthanSK/AgentFlow/releases/latest"),
@@ -39,7 +39,7 @@ FEATURES = {
         "Open Voice, bring the call forward or control which side you can hear.",
         "Choose the exact phrase that opens your call. During a conversation, control the microphone and spoken replies separately or address both together.",
         ["Install Codex for Mac and make sure Voice works there. Set up Hey Computer’s microphone and shortcut permissions.",
-         "Enable Codex Voice in Home’s Apps. Check the Start and End phrases and the shortcuts shown in Hey Computer.",
+         "Enable Codex Voice in Commands on Home. Check the Start and End phrases and the shortcuts shown in Hey Computer.",
          "Say “Hello Chat” to open Voice. Use “Show Voice” to return to your conversation."],
         "Hey Computer runs the configured shortcuts. Sent means the shortcut went out. Check the call controls for the resulting mute state.",
         INSTALL, [("Show Voice","Call in view","Return to the Voice conversation."),("Mute mic","Microphone","Send the microphone shortcut only."),("Mute Chat","Both sides","Send the microphone and sound shortcuts once each.")]),
@@ -48,7 +48,7 @@ FEATURES = {
         "Ask for a different response speed while you’re in Voice.",
         "The Set speed command uses Codex Model Bar to change the current Voice chat’s speed. It keeps the model and reasoning effort you chose.",
         ["Install and open Codex Model Bar build 62 or later. Follow its permission prompts.",
-         "Enable Codex Model Bar under Apps on Home. Use the gear beside Set speed to check your phrases.",
+         "Enable Codex Model Bar under Commands on Home. Use the gear beside Set speed to check your phrases.",
          "During a Voice call, say “Set speed Fast”. Choose a speed supported by the current model."],
         "Available speeds depend on the model. Codex may remember a choice for later chats. Startup preferences for new calls live separately in Hey Computer Settings.",
         ("Get Codex Model Bar","https://ethansk.github.io/codex-model-bar/"),
@@ -58,7 +58,7 @@ FEATURES = {
         "Soften a track for a conversation without turning down your whole Mac.",
         "Give Spotify an exact level or adjust it a little. Automatic lowering during Voice has its own limit, so an ordinary volume command won’t rewrite it.",
         ["Open the Spotify desktop app on this Mac. Start the music you want to adjust.",
-         "Turn on Spotify under Apps on Home. Allow Hey Computer to control Spotify if macOS asks.",
+         "Turn on Spotify under Commands on Home. Allow Hey Computer to control Spotify if macOS asks.",
          "Try “Spotify volume forty”. For automatic lowering, choose your maximum Spotify volume during Voice in Settings."],
         "These commands adjust Spotify itself. Play music and Pause music use the Mac’s media key, which can control another player.",
         INSTALL, [("Spotify volume forty","40%","Only the Spotify player changes."),("Spotify volume plus ten","50%","Add ten percentage points."),("Spotify volume minus ten","40%","Return to the first level.")]),
@@ -66,7 +66,7 @@ FEATURES = {
         "Speaker destinations", "Take your sound with you.",
         "Give an output a short name and switch to it as you leave your desk.",
         "The same spoken name can refer to a playback device or a supported relay. Your command microphone and alert output have their own settings.",
-        ["Connect a playback device. In Hey Computer, open Speaker destinations under Apps on Home.",
+        ["Connect a playback device. In Hey Computer, open Speaker destinations under Commands on Home.",
          "Use Switch audio’s settings to choose the output and give it a name you’ll remember, like Kitchen.",
          "Say “Switch audio Kitchen”. Once you’ve moved, say “Switch audio Previous” to go back to the last available route."],
         "The example uses made-up room names. Your speakers must be available. A relay also needs its own working local setup.",
@@ -76,7 +76,7 @@ FEATURES = {
         "Reply out loud, open the original conversation or quiet a spoken notification.",
         "When a compatible notification arrives, Hey Computer keeps the reply tied to the conversation that sent it. A floating panel shows what you’re replying to.",
         ["Connect a compatible Codex notification speaker and reply client. Ordinary macOS notifications don’t provide a reply session.",
-         "Open Apps on Home and enable Notification replies. Check listening and the notification settings.",
+         "Open Commands on Home and enable Notification replies. Check listening and the notification settings.",
          "When the panel offers Reply, say “Reply”, dictate, then say “End reply” to submit. Use “Cancel reply” to discard a draft."],
         "During a Voice call, spoken reply capture is unavailable. With supported notifications, Shut up stops that announcement and closes the panel without sending anything.",
         ("Read the client requirements","https://github.com/EthanSK/hey-computer/blob/main/docs/notification-replies.md"),
@@ -84,10 +84,10 @@ FEATURES = {
     "music-lights": (
         "Music lights", "Give music its own lighting.",
         "Let a song fill the room while a few lamps pick up your voice.",
-        "The separate Lights, Action app follows music on your Mac. With a compatible version you can choose the player and give speech and music their own lamps. Hey Computer shows which app is playing and how many lamps each effect uses.",
-        ["You’ll need the separate Lights, Action app running on your Mac. It’s an optional companion, distributed separately from Hey Computer.",
-         "Connect Hue in Lights, Action. Choose the music apps there. If Hey Computer already has a built-in mic effect running, turn it off first.",
-         "In Home → Apps, turn on Music lights. Turn on Microphone lights too for separate lamps that follow your voice. The switches work in either order."],
+        "The separate Lights Action app follows music on your Mac. With a compatible version you can choose the player and give speech and music their own lamps. Hey Computer shows which app is playing and how many lamps each effect uses.",
+        ["You’ll need the separate Lights Action app running on your Mac. It’s an optional companion, distributed separately from Hey Computer.",
+         "Connect Hue in Lights Action. Choose the music apps there. If Hey Computer already has a built-in mic effect running, turn it off first.",
+         "In Home → Commands, turn on Music lights. Turn on Microphone lights too for separate lamps that follow your voice. The switches work in either order."],
         "A switch can be on while there is no music to follow. Reply lighting requires a confirmed call and isolated Codex output. Your music stays in the player.",
         ("Meet Hey Computer’s mic effect","./lights-action.html"),
         [("Music lights","Music","A selected player is sending music to the lights."),("Voice replies","Replies","An optional colour for isolated Codex speech."),("No signal","Idle","A silent player gives the effect nothing to follow.")])
@@ -141,10 +141,10 @@ def home(docs):
     name,title,desc,*_=FEATURES['lights-action']
     return f"""<section id="extensions" class="extensions" aria-labelledby="extensions-title">
     <div class="ex-top"><div><p class="eyebrow">Apps</p><h2 id="extensions-title">Beyond the call.</h2></div>
-    <p>From the music on your Mac to the lights in the room. Choose what to turn on under Apps on Home.</p></div>
+    <p>From the music on your Mac to the lights in the room. Choose what to turn on under Commands on Home.</p></div>
     <div class="light-feature">
       <div class="feature-copy"><p class="eyebrow">{icon('lights-action')} {name} · Philips Hue</p>
-      <h3>{title}</h3><p>{desc}</p><a class="button" href="./lights-action.html">Meet Lights, Action →</a></div>
+      <h3>{title}</h3><p>{desc}</p><a class="button" href="./lights-action.html">Meet Lights Action →</a></div>
       {room()}
     </div>
     <div class="feature-list">{''.join(links)}</div>
@@ -193,7 +193,7 @@ def page(docs,slug,feature,next_slug):
 {interactive}</section>
 <section class="ex-story"><p class="eyebrow">How it works</p><h2>{escape(about)}</h2></section>
 <section id="setup" class="ex-setup"><div><h2>Set up {name}</h2>
-<p>Start with the <a href="./#setup">Mac setup guide</a>. Open Apps on Home to find each app’s commands and settings. If it’s missing, check for an Hey Computer update. Some extensions need a newer version than the current download.</p>
+<p>Start with the <a href="./#setup">Mac setup guide</a>. Open Commands on Home to find each app’s commands and settings. If it’s missing, check for a Hey Computer update. Some extensions need a newer version than the current download.</p>
 <a href="{url}" class="button">{link} ↗</a></div>
 <div><ol>{''.join(f'<li>{escape(step)}</li>' for step in steps)}</ol>
 <p class="ex-limit">{escape(limit)}</p></div></section>

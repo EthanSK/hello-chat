@@ -73,9 +73,11 @@ struct LumaBeatReport: Codable, Equatable {
     enum Failure: Error { case unavailable, expired, unconfirmed, timeout, refused(String) }
     typealias Exchange = (Data,Double) async throws -> Data
     nonisolated static let identifier = "com.ethansk.LumaBeat"
-    nonisolated static let location = URL(fileURLWithPath: "/Applications/Lights, Action.app", isDirectory: true)
+    nonisolated static let location = URL(fileURLWithPath: "/Applications/Lights Action.app", isDirectory: true)
     nonisolated static let supportedBundles = [
         location,
+        // Older Lights, Action, Light Cue and Mic Light installations share this identity.
+        URL(fileURLWithPath: "/Applications/Lights, Action.app", isDirectory: true),
         URL(fileURLWithPath: "/Applications/Light Cue.app", isDirectory: true),
         URL(fileURLWithPath: "/Applications/Mic Light.app", isDirectory: true)
     ]
@@ -100,7 +102,7 @@ struct LumaBeatReport: Codable, Equatable {
     }
     @Published private(set) var report: LumaBeatReport?
     @Published private(set) var busy = false
-    @Published private(set) var detail = "Open the Lights, Action app to use music lighting."
+    @Published private(set) var detail = "Open the Lights Action app to use music lighting."
     private var call: String?
     private var observed = -Double.infinity
     private var lastHint: Bool?
@@ -119,15 +121,15 @@ struct LumaBeatReport: Codable, Equatable {
     }
     var commandFlashDetail: String? {
         guard let report else {
-            if instance == nil { return "Open Lights, Action to flash your lights." }
-            return busy ? "Checking the connection to Lights, Action…" : "Check the connection in Lights, Action."
+            if instance == nil { return "Open Lights Action to flash your lights." }
+            return busy ? "Checking the connection to Lights Action…" : "Check the connection in Lights Action."
         }
-        guard report.commandPulseProtocol == 1 else { return "Update Lights, Action to use Command flash." }
+        guard report.commandPulseProtocol == 1 else { return "Update Lights Action to use Command flash." }
         guard report.commandPulseAvailable == true, report.paused != true else {
-            if report.paused == true { return "Lights, Action is paused." }
+            if report.paused == true { return "Lights Action is paused." }
             if let reason = report.commandPulseReason, !reason.isEmpty, reason.utf8.count <= 256,
                reason.rangeOfCharacter(from: .controlCharacters) == nil { return reason }
-            return "Lights, Action can’t flash your lights right now."
+            return "Lights Action can’t flash your lights right now."
         }
         return nil
     }
@@ -163,7 +165,7 @@ struct LumaBeatReport: Codable, Equatable {
         }
         let valid = await submitPulse(.azure, id: UUID(), started: Date(), check: true, before: deadline)
         return valid ? .init(.confirmed, ["validated": true, "sentToLights": false])
-                     : .init(.unknown, message: "Lights, Action couldn’t confirm the connection.")
+                     : .init(.unknown, message: "Lights Action couldn’t confirm the connection.")
     }
     private func submitPulse(_ hue: CommandPulse.Hue, id: UUID, started: Date,
                              check: Bool, before deadline: Double) async -> Bool {
@@ -245,15 +247,15 @@ struct LumaBeatReport: Codable, Equatable {
         guard bytes.count < 65536, let response = try? JSONSerialization.jsonObject(with: bytes) as? [String:Any],
               response["ok"] as? Bool == false else { return .unconfirmed }
         switch response["error"] as? String {
-        case "Stop before changing room", "Stop before changing rooms": return .refused("Stop the lights in Lights, Action before changing rooms.")
+        case "Stop before changing room", "Stop before changing rooms": return .refused("Stop the lights in Lights Action before changing rooms.")
         case "Room unavailable", "No available lamps": return .refused("There are no available lights in that room.")
-        case "Busy": return .refused("Lights, Action is busy. Wait for it to finish.")
-        case "Lights changed": return .refused("Someone changed the lights. Check Lights, Action.")
-        case "Restoration unconfirmed": return .refused("Lights, Action couldn’t confirm the lights were restored.")
+        case "Busy": return .refused("Lights Action is busy. Wait for it to finish.")
+        case "Lights changed": return .refused("Someone changed the lights. Check Lights Action.")
+        case "Restoration unconfirmed": return .refused("Lights Action couldn’t confirm the lights were restored.")
         case "Another effect is running": return .refused("Another effect is running.")
         case "Lights unavailable" where response["status"] as? String == "Another controller has the lights":
             return .refused("Another controller has the lights.")
-        case "Hue unavailable", "Lights unavailable": return .refused("Can’t control the lights. Check Lights, Action.")
+        case "Hue unavailable", "Lights unavailable": return .refused("Can’t control the lights. Check Lights Action.")
         default: return .unconfirmed
         }
     }
@@ -266,7 +268,7 @@ struct LumaBeatReport: Codable, Equatable {
     func explanation(_ key: String) -> String {
         if let on = pending[key] { return on ? "Turning on…" : "Turning off…" }
         if let error = errors[key] { return error }
-        guard let report else { return busy ? "Checking Lights, Action…" : detail }
+        guard let report else { return busy ? "Checking Lights Action…" : detail }
         guard report.available, report.updating != true, !report.interrupted(key) else { return report.status }
         if key == "music" {
             if !report.music { return "Off" }
@@ -320,7 +322,7 @@ struct LumaBeatReport: Codable, Equatable {
         if requireMic {
             let check = await send("status", before: deadline)
             guard check.state == .confirmed, report?.mic == true, report?.active == true, report?.available == true,
-                  epoch == generation, instance == host else { return .init(.conflict, message: "Lights, Action changed.") }
+                  epoch == generation, instance == host else { return .init(.conflict, message: "Lights Action changed.") }
         }
         if let room = fields["room"] as? String, room != "all" {
             let check = await send("rooms", before: deadline)
@@ -330,12 +332,12 @@ struct LumaBeatReport: Codable, Equatable {
         }
         guard !Task.isCancelled else { return .init(.invalid, message: "Cancelled.") }
         let write = await send("set", arguments: fields, before: deadline)
-        guard epoch == generation, instance == host else { return .init(.unknown, message: "Lights, Action closed.") }
+        guard epoch == generation, instance == host else { return .init(.unknown, message: "Lights Action closed.") }
         let read = await send("status", before: deadline)
         guard write.state == .confirmed else { return write }
         guard read.state == .confirmed, let report,
               (try? LumaBeatReport.read(JSONEncoder().encode(report), request: fields)) != nil else {
-            return .init(.unknown, message: read.message ?? "The settings changed. Check Lights, Action.")
+            return .init(.unknown, message: read.message ?? "The settings changed. Check Lights Action.")
         }
         return read
     }
@@ -354,7 +356,7 @@ struct LumaBeatReport: Codable, Equatable {
         } else {
             if initial.active { return !wasPaused && (initial.mic || initial.music || initial.replies) }
             guard let prior = initial.resumeSources, prior.mic || prior.music || prior.replies else {
-                detail = "Choose a source in Lights, Action first."
+                detail = "Choose a source in Lights Action first."
                 return false
             }
             expected = prior
@@ -379,19 +381,19 @@ struct LumaBeatReport: Codable, Equatable {
         errors = [:]
         report = nil
         lastHint = nil
-        detail = "Open the Lights, Action app to use music lighting."
+        detail = "Open the Lights Action app to use music lighting."
         didChange?()
     }
     @discardableResult func send(_ operation: String, arguments: [String:Any] = [:],
                                     before: Double = Date().timeIntervalSince1970+5) async -> HControlOutcome {
-        guard !busy else { return .init(.conflict, message: "The Lights, Action app is still responding.") }
+        guard !busy else { return .init(.conflict, message: "The Lights Action app is still responding.") }
         guard before > Date().timeIntervalSince1970 else { return .init(.invalid, message: "The request expired.") }
         if operation == "set" {
             guard !arguments.isEmpty, Set(arguments.keys).isSubset(of: ["music","mic","replies","room","leadMs"]) else {
-                return .init(.invalid, message: "Choose a setting for the Lights, Action app.")
+                return .init(.invalid, message: "Choose a setting for the Lights Action app.")
             }
             if let room = arguments["room"] as? String, room != "all", UUID(uuidString: room) == nil {
-                return .init(.invalid, message: "Use a room ID from the Lights, Action app or all.")
+                return .init(.invalid, message: "Use a room ID from the Lights Action app or all.")
             }
         }
         busy = true
@@ -422,7 +424,7 @@ struct LumaBeatReport: Codable, Equatable {
             if instance == nil { disconnected() }
             else {
                 report = nil
-                detail = "Can’t connect to Lights, Action. Check the app in Applications."
+                detail = "Can’t connect to Lights Action. Check the app in Applications."
             }
             return .init(.unavailable, ["available":false], message: detail)
         } catch Failure.refused(let reason) {
@@ -430,14 +432,14 @@ struct LumaBeatReport: Codable, Equatable {
             return .init(.unknown, message: reason)
         } catch Failure.timeout {
             report = nil
-            detail = "Lights, Action took too long to respond. Check its settings."
+            detail = "Lights Action took too long to respond. Check its settings."
             return .init(.unknown, message: detail)
         } catch Failure.expired {
             return .init(.invalid, message: "The request expired before it was sent.")
         } catch {
             report = nil
             lastHint = nil
-            detail = "Couldn’t confirm the Lights, Action app’s settings. Check the app."
+            detail = "Couldn’t confirm the Lights Action app’s settings. Check the app."
             return .init(.unknown, message: detail)
         }
     }

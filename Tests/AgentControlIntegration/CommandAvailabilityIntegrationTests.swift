@@ -434,7 +434,18 @@ import SwiftUI
         let original = UserDefaults.standard.object(forKey: CommandAvailability.preferenceKey)
         defer { UserDefaults.standard.set(original, forKey: CommandAvailability.preferenceKey) }
         UserDefaults.standard.removeObject(forKey: CommandAvailability.preferenceKey)
+        // Render the actual default labels, independent of the literal-mode
+        // command fixtures above. Leave the test domain as we found it.
+        let timingKeys = [CommandTimingSettings.enabledPreferenceKey, CommandTimingSettings.preferenceKey]
+        let oldTiming = timingKeys.map { UserDefaults.standard.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(timingKeys, oldTiming) { UserDefaults.standard.set(value, forKey: key) }
+        }
+        for key in timingKeys { UserDefaults.standard.removeObject(forKey: key) }
         let model = GateModel(enableSpotifyControl: false)
+        XCTAssertTrue(model.commandTimingEnabled)
+        XCTAssertEqual(model.commandTiming.effectiveMode(for: PhraseSlot.backPhrase.rawValue), .both)
+        XCTAssertEqual(model.commandTiming.effectiveMode(for: PhraseSlot.zoomInPhrase.rawValue), .both)
         func capture<V: View>(_ root: V, name: String, width: CGFloat = 600, height: CGFloat = 660) throws {
             let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: width, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false

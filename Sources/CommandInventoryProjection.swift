@@ -27,9 +27,10 @@ import Foundation
         if !lightActions.isEmpty {
             let key = MicLightAction.key
             let rejection = commandRejectionWords.entry(for: key)
-            var row = CommandInventory.Row(kind: .independent, id: key, title: "Lights, Action")
+            var row = CommandInventory.Row(kind: .independent, id: key, title: "Lights Action")
             row.sentenceTimingKey = key
             row.sentenceTiming = commandTiming.mode(for: key).rawValue
+            row.sentenceTimingEffective = commandTiming.effectiveMode(for: key, enabled: commandTimingEnabled).rawValue
             row.sentenceTimingEnabled = commandTiming.usesTiming(key, enabled: commandTimingEnabled)
             row.rejectionWordsKey = key
             row.rejectionWords = .init(before: rejection.before, after: rejection.after)
@@ -54,6 +55,7 @@ import Foundation
             operationRefs: slot.inventoryOperations, grammar: slot.inventoryGrammar(self))
         if let group {
             row.sentenceTiming = commandTiming.mode(for: group.id).rawValue
+            row.sentenceTimingEffective = commandTiming.effectiveMode(for: group.id, enabled: commandTimingEnabled).rawValue
             row.sentenceTimingKey = group.id
             let rejection = commandRejectionWords.entry(for: group.id)
             row.rejectionWords = .init(before: rejection.before, after: rejection.after); row.rejectionWordsKey = group.id
@@ -140,6 +142,7 @@ import Foundation
                 let rejection = commandRejectionWords.entry(for: key)
                 row.rejectionWords = .init(before: rejection.before, after: rejection.after); row.rejectionWordsKey = key
                 row.sentenceTiming = commandTiming.mode(for: key).rawValue
+                row.sentenceTimingEffective = commandTiming.effectiveMode(for: key, enabled: commandTimingEnabled).rawValue
                 row.sentenceTimingEnabled = commandTiming.usesTiming(key, enabled: commandTimingEnabled)
             }
             row.phrases = command.phrases.enumerated().map { position, phrase in
@@ -184,6 +187,7 @@ import Foundation
             grammar: "destination", repeats: .init(enabled: CommandRepetition.enabled(HomeCommand.speakerOutput.id),
                 maximum: CommandRepetition.maximum, requiresTimes: false), pluralsEnabled: commandPlurals.isEnabled(.speakerOutput))
         row.sentenceTiming = commandTiming.mode(for: HomeCommand.speakerOutput.id).rawValue
+        row.sentenceTimingEffective = commandTiming.effectiveMode(for: HomeCommand.speakerOutput.id, enabled: commandTimingEnabled).rawValue
         row.sentenceTimingKey = HomeCommand.speakerOutput.id
         let rejection = commandRejectionWords.entry(for: HomeCommand.speakerOutput.id)
         row.rejectionWords = .init(before: rejection.before, after: rejection.after)

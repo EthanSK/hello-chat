@@ -48,7 +48,19 @@ swift build --build-tests --scratch-path "$build_dir" --jobs 3
 # Offscreen device-editor checks need destinations even when a caller does not retain
 # screenshots. Keep caller-owned output paths; otherwise clean these with the fixture.
 # Found and fixed by GPT-6.1 Sol.
-HCHAT_CONTROL_FIXTURE_HOME="${fixture:A}" CFFIXED_USER_HOME="${fixture:A}" \
-HCHAT_COMMAND_SETTINGS_CAPTURE_DIR="${HCHAT_COMMAND_SETTINGS_CAPTURE_DIR:-${renders:A}}" \
-HCHAT_MICROPHONE_RENDER_DIR="${HCHAT_MICROPHONE_RENDER_DIR:-${renders:A}}" \
-swift test --skip-build --scratch-path "$build_dir" --filter AgentControlIntegrationTests --skip VoiceAudioPhraseIntegrationTests
+# SwiftPM buffered many minutes of XCTest output on the hosted runner.
+# Keep its actual discovery list, but run the same bundle directly so we get
+# case-by-case progress. Only the four raw Voice cases above run separately.
+bin_path="$(swift build --show-bin-path --scratch-path "$build_dir")"
+bundle="$(python3 -I scripts/command-test-product.py "${bin_path:A}")"
+export HCHAT_CONTROL_FIXTURE_HOME="${fixture:A}" CFFIXED_USER_HOME="${fixture:A}"
+export HCHAT_COMMAND_SETTINGS_CAPTURE_DIR="${HCHAT_COMMAND_SETTINGS_CAPTURE_DIR:-${renders:A}}"
+export HCHAT_MICROPHONE_RENDER_DIR="${HCHAT_MICROPHONE_RENDER_DIR:-${renders:A}}"
+swift test --scratch-path "$build_dir" list --skip-build > "$fixture/discovered.txt"
+grep '^AgentControlIntegrationTests\.' "$fixture/discovered.txt" | grep -v '^AgentControlIntegrationTests\.VoiceAudioPhraseIntegrationTests/' > "$fixture/selected.txt"
+count="$(awk 'END{print NR}' "$fixture/selected.txt")"
+[[ "$count" -gt 0 ]]
+selected="$(paste -sd, "$fixture/selected.txt")"
+echo "Running $count control tests"
+"$(xcrun --find xctest)" -XCTest "$selected" "$bundle" 2>&1 | tee "$fixture/control.log"
+grep -Eq "Executed $count tests, (with [0-9]+ tests? skipped and |with )0 failures" "$fixture/control.log"

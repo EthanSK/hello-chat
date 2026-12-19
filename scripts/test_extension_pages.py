@@ -42,6 +42,11 @@ class ExtensionTests(unittest.TestCase):
             self.assertEqual(labels.count(control), 1)
             labels.remove(control)
             self.assertIn(control, (docs / "lights-action.html").read_text())
+        # The group picker and heading now share these two native title owners.
+        sections = dict(re.findall(r'static let (\w+) = Self\(id: "[^"]+", title: "([^"]+)"\)', source))
+        for key in re.findall(r'ExtensionLabel\(\s*symbol:\s*"[^"]+",\s*title:\s*CommandSection\.(\w+)\.title', rows):
+            if key != "custom":
+                labels.append(sections[key])
         names += labels
         self.assertCountEqual(names, [row[0] for row in FEATURES.values()])
         self.assertCountEqual(Tags(home(docs)).fields("href"), ["./" + key + ".html" for key in FEATURES])

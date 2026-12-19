@@ -407,6 +407,43 @@ import Foundation
         check(backDuringVideo("go back to work", playing: true, gap: 0.300, checkedAt: 3501) == .measuredGap, "expired proof uses normal timing")
         check(backDuringVideo("go back to work", playing: true, gap: 0, timed: false) == .literal, "Back Off remains literal")
         check(backDuringVideo("go back pause music", playing: true, gap: 0, chain: true) == .nextCommand, "complete adjacent command still counts")
+        // A gap at the end of narration is not a gap before the command.
+        func sensitiveStart(_ text: String, key: String, start: Int, gap: Double = 0,
+                            quiet: Double = 0.65, playing: Bool? = true, beginning: Int? = 0,
+                            prior: CommandTimingCandidate? = nil) -> CommandEnding.Decision {
+            let words = PhraseMatcher.words(text)
+            let candidate = CommandTimingCandidate(key: key, range: start..<(start+2))
+            let timedSpans = spans(text, gapAt: start, gap: gap)
+            let clock = SpeechOccurrenceTimings(spans: timedSpans)
+            var evidence = CommandPlaybackEvidence()
+            let read = evidence.observe([candidate], scope: scope, words: words, clock: clock, now: 1000)[0]
+            evidence.complete(read, playing: playing, now: 1010)
+            var ending = CommandEnding(enabled: [key], bothGaps: [backKey, zoom.endKey], counts: [key],
+                words: words, completed: [prior, candidate].compactMap { $0 }, utteranceStart: beginning)
+            ending.playback = evidence
+            return ending.decision(key, range: candidate.range, valueCountWords: nil, clock: clock, logical: timedSpans,
+                progress: timedSpans.last!.end + quiet, quiet: quiet, checkedAt: 1100)
+        }
+        for playing: Bool? in [true, false, nil] {
+            for (phrase, key) in [("go back", backKey), ("zoom in", zoom.endKey)] {
+                let required = playing == true && key == backKey ? 0.600 : 0.300
+                check(sensitiveStart(phrase, key: key, start: 0, quiet: required - 0.001, playing: playing) == .pending, "short after \(phrase)")
+                check(sensitiveStart(phrase, key: key, start: 0, quiet: required, playing: playing) == .quietTail, "real start \(phrase)")
+                check(sensitiveStart(phrase, key: key, start: 0, playing: playing, beginning: nil) == .missingStart, "lost start \(phrase)")
+                check(sensitiveStart("as we " + phrase, key: key, start: 2, gap: 0.299, playing: playing) == .missingStart, "short before \(phrase)")
+                check(sensitiveStart("as we " + phrase, key: key, start: 2, gap: 0.300, playing: playing) == .quietTail, "gap before \(phrase)")
+                check(sensitiveStart(phrase + " and look", key: key, start: 0, playing: playing) == .continued, "speech continues \(phrase)")
+            }
+        }
+        check(sensitiveStart("pause music go back", key: backKey, start: 2, quiet: 0,
+            prior: .init(key: pause.endKey, range: 0..<2)) == .chainedTail, "intentional chain")
+        check(sensitiveStart("as we zoom in go back", key: backKey, start: 4,
+            prior: .init(key: zoom.endKey, range: 2..<4)) == .missingStart, "rejected start does not unlock successor")
+        var modes = CommandTimingSettings()
+        check(modes.usesTiming(zoom.endKey, videoPlaying: true), "Zoom in keeps both gaps during playback")
+        check(modes.set(.timed, for: zoom.endKey) && !modes.usesTiming(zoom.endKey, videoPlaying: true), "explicit after only")
+        check(modes.set(.both, for: pause.endKey) && modes.usesTiming(pause.endKey, enabled: false, videoPlaying: true), "explicit before and after")
+        check(modes.set(.literal, for: backKey) && !modes.usesTiming(backKey), "explicit off")
         var rejects = CommandRejectionWords()
         func checkContext(_ text: String, gapAt: Int? = nil, gap: Double = 0, expected: Bool) {
             let words = PhraseMatcher.words(text)

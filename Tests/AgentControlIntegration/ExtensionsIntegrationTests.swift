@@ -16,6 +16,60 @@ import XCTest
         return GateModel(enableSpotifyControl: false, speechModels: SpeechModelLibrary(preview: [.nemotron560: .init(availability: .bundled)]))
     }
 
+    // Press the same + used by every real row, with an off switch beside it.
+    // Capture the editor request here instead of opening a sheet on the desktop.
+    func testEveryHeadingAddsToItselfWithoutChangingItsSwitch() async throws {
+        _ = try fixture()
+        var requests = [CommandSection]()
+        let context = CustomCommandContext(commands: [], saved: nil) { section, index in
+            XCTAssertNil(index)
+            requests.append(section)
+        }
+        let panel = NSPanel(contentRect: NSRect(x: -20000, y: -20000, width: 440, height: 165),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        func row(_ section: CommandSection) -> some View {
+            ExtensionGroup(section: section) {
+                ExtensionLabel(symbol: "app", title: section.title)
+            } controls: {
+                Toggle("Built in", isOn: Binding(get: { false }, set: { _ in XCTFail("Unexpected toggle") }))
+                    .toggleStyle(.switch).labelsHidden()
+            } content: {
+                Text("Contents")
+            }.environment(\.customCommandContext, context).padding(12)
+        }
+        let host = NSHostingView(rootView: row(.custom))
+        panel.contentView = host
+        panel.orderBack(nil)
+        func findSwitch(_ view: NSView) -> NSSwitch? {
+            if let control = view as? NSSwitch { return control }
+            for child in view.subviews {
+                if let control = findSwitch(child) { return control }
+            }
+            return nil
+        }
+        for section in CommandSection.choices {
+            host.rootView = row(section)
+            for _ in 0..<3 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(20)) }
+            let control = try XCTUnwrap(findSwitch(host))
+            let frame = control.convert(control.bounds, to: nil)
+            let point = NSPoint(x: frame.minX - 20, y: frame.midY)
+            let count = requests.count
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                panel.sendEvent(event)
+            }
+            try await Task.sleep(for: .milliseconds(25))
+            XCTAssertEqual(control.state, .off)
+            XCTAssertEqual(requests.count, count + 1)
+            XCTAssertEqual(requests.last, section)
+        }
+        XCTAssertEqual(requests, CommandSection.choices)
+    }
+
     // Ethan: “keep the same scroll position”. Checking only the scroll bar missed
     // a whole panel disappearing *above* the clicked header. — GPT-6.3 Astra
     func testKeepPlaceWhenOpeningAnotherExtension() async throws {
@@ -29,10 +83,15 @@ import XCTest
                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
+        var additions: [CommandSection] = []
+        let custom = CustomCommandContext(commands: [], saved: nil) { section, index in
+            XCTAssertNil(index)
+            additions.append(section)
+        }
         func content(large: Bool) -> some View {
             Form {
                 Section { Color.clear.frame(height: 650) }
-                HomeExtensions(model: model)
+                HomeExtensions(model: model).environment(\.customCommandContext, custom)
             }.hchatForm().font(.system(size: large ? 23.4 : 13)).controlSize(large ? .large : .regular)
         }
         let view = NSHostingView(rootView: content(large: false))
@@ -66,6 +125,16 @@ import XCTest
         func click(x: CGFloat, y: CGFloat) async throws {
             let point = view.convert(NSPoint(x: x, y: y), to: nil)
             guard window.contentLayoutRect.contains(point) else { return XCTFail("Target outside window") }
+            // NSSwitch can track mouseDown synchronously until its matching up.
+            // A test delivering up on the next line cannot satisfy that wait.
+            // Exercise the actual native control at these same coordinates.
+            if let control = descendants(doc, NSSwitch.self).first(where: {
+                $0.convert($0.bounds, to: view).contains(NSPoint(x: x, y: y))
+            }) {
+                control.performClick(nil)
+                try await settle()
+                return
+            }
             for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let event = try XCTUnwrap(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -101,6 +170,11 @@ import XCTest
         XCTAssertEqual(box.contentView.bounds.minY, offset, accuracy: 1)
         XCTAssertEqual(switches()[bridge].midY, header.midY, accuracy: 1)
         try capture("folded")
+        let collapsed = switches()[bridge]
+        try await click(x: collapsed.minX - 20, y: collapsed.midY)
+        XCTAssertEqual(additions, [HomeIntegration.video.section])
+        XCTAssertEqual(switches().count, folded)
+        XCTAssertEqual(model.commandAvailability, before)
         let first = try await reveal(voice, at: 80)
         try await click(x: 65, y: first.midY)
         XCTAssertEqual(switches().count, folded - count(.codex))
@@ -427,7 +501,7 @@ import XCTest
         app.error = nil
         app.state["paused"] = true
         await bridge.send("status")
-        XCTAssertEqual(bridge.commandFlashDetail, "Lights, Action is paused.")
+        XCTAssertEqual(bridge.commandFlashDetail, "Lights Action is paused.")
         model.commandLightPulse = true
         app.requests.removeAll()
         model.flashCommand(pulse, id: UUID())
@@ -735,8 +809,8 @@ import XCTest
     }
 
     func testLumaBeatAbsentAndRefusedCommandsNeverActivateLights() async throws {
-        XCTAssertEqual(LumaBeatBridge.location.path, "/Applications/Lights, Action.app")
-        XCTAssertEqual(LumaBeatBridge.supportedBundles.map(\.path), ["/Applications/Lights, Action.app", "/Applications/Light Cue.app", "/Applications/Mic Light.app"])
+        XCTAssertEqual(LumaBeatBridge.location.path, "/Applications/Lights Action.app")
+        XCTAssertEqual(LumaBeatBridge.supportedBundles.map(\.path), ["/Applications/Lights Action.app", "/Applications/Lights, Action.app", "/Applications/Light Cue.app", "/Applications/Mic Light.app"])
         XCTAssertEqual(LumaBeatBridge.identifier, "com.ethansk.LumaBeat")
         var calls = 0
         let client = LumaBeatBridge { _,_ in calls += 1; throw LumaBeatBridge.Failure.unavailable }

@@ -28,10 +28,10 @@ enum HomeIntegration: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .agentFlow: "Dictate to an app or send a message to Codex."
-        case .video: "Browser video and Chrome zoom. Zoom in and Zoom out work across apps under Commands."
+        case .video: "Control browser video and Chrome zoom. For other apps, see Apps and navigation."
         case .codex: "Start, show and control Codex Voice calls."
         case .modelBar: "Change the current Voice chat’s speed."
-        case .spotify: "Spotify volume. For playback, see Music under Commands."
+        case .spotify: "Change Spotify volume. For playback, see Music."
         case .audio: "Switch audio to a device or a configured relay."
         }
     }
@@ -84,35 +84,39 @@ enum MacCommandGroup: String, CaseIterable, Identifiable {
     var commands: [HomeCommand] { Self.groups[self] ?? [] }
 }
 
+// Ethan's headings organise one list. The saved key stays independent of
+// wording changes. A missing or retired heading keeps the command visible.
+struct CommandSection: Identifiable, Hashable {
+    let id: String
+    let title: String
+    static let lighting = Self(id: "lighting", title: "Lights Action")
+    static let notifications = Self(id: "notifications", title: "Notification replies")
+    static let custom = Self(id: "custom", title: "Custom commands")
+    static let choices = MacCommandGroup.allCases.map(\.section)
+        + HomeIntegration.allCases.map(\.section) + [lighting, notifications, custom]
+    static func resolve(_ key: String?) -> Self { choices.first { $0.id == key } ?? .custom }
+    var assignment: String? { self == .custom ? nil : id }
+}
+
+extension MacCommandGroup {
+    var section: CommandSection { .init(id: id, title: title) }
+}
+extension HomeIntegration {
+    var section: CommandSection { .init(id: id, title: title) }
+}
+
 struct HomeExtensions: View {
     @ObservedObject var model: GateModel
-    @AppStorage("extensionsExpanded") private var expanded = true
-
     var body: some View {
-        Section {
-            if expanded {
-                ForEach(HomeIntegration.allCases) { group in
-                    IntegrationRow(model: model, group: group, availability: model.commandAvailability,
-                                   conflict: group == .audio ? model.speakerOutputConflict : nil,
-                                   fields: PhraseFields(model: model, configuration: model.phraseConfiguration,
-                                       slots: group.commands.flatMap(\.slots), rewindSeconds: model.rewindVideoSeconds,
-                                       integration: group)).equatable()
-                }
-                LightingCommands(model: model, actions: model.lightActions)
-                NotificationReplySettingsSection.live(model: model, onHome: true)
-            }
-        } header: {
-            Button { expanded.toggle() } label: {
-                HStack {
-                    HChatSectionTitle(title: "Apps", symbol: "square.grid.2x2.fill")
-                    DisclosureArrow(expanded: expanded)
-                }.contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-            .accessibilityIdentifier("homeExtensions")
-            .help(expanded ? "Hide app commands without turning them off." : "Show commands and features that use other apps or devices.")
+        ForEach(HomeIntegration.allCases) { group in
+            IntegrationRow(model: model, group: group, availability: model.commandAvailability,
+                           conflict: group == .audio ? model.speakerOutputConflict : nil,
+                           fields: PhraseFields(model: model, configuration: model.phraseConfiguration,
+                               slots: group.commands.flatMap(\.slots), rewindSeconds: model.rewindVideoSeconds,
+                               integration: group)).equatable()
         }
+        LightingCommands(model: model, actions: model.lightActions)
+        NotificationReplySettingsSection.live(model: model, onHome: true)
     }
 }
 
@@ -156,7 +160,8 @@ struct ExtensionLabel: View {
 // Ethan wants each extension open by default. Keep disclosure independent
 // of enablement and never collapse a sibling above the clicked header. — GPT-6.3 Astra
 struct ExtensionGroup<Label: View, Controls: View, Content: View>: View {
-    let id: String
+    let section: CommandSection
+    @Environment(\.customCommandContext) private var custom
     @ViewBuilder let label: () -> Label
     @ViewBuilder let controls: () -> Controls
     @ViewBuilder let content: () -> Content
@@ -172,13 +177,35 @@ struct ExtensionGroup<Label: View, Controls: View, Content: View>: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("disclosure." + id)
+                .accessibilityIdentifier("disclosure." + section.id)
                 .help(expanded ? "Hide this group without turning anything off." : "Show the commands and settings in this group.")
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                if let custom {
+                    Button {
+                        custom.open(section, nil)
+                    } label: {
+                        Image(systemName: "plus").fontWeight(.medium).frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("addCustomCommand." + section.id)
+                    .accessibilityLabel("Add a command to " + section.title)
+                    .disabled(custom.commands == nil)
+                    .help(custom.commands == nil ? "Fix CustomPhrases.json before adding commands." : "Add a custom command to " + section.title + ".")
+                }
                 controls()
             }
             if expanded {
-                VStack(alignment: .leading, spacing: 12, content: content)
+                VStack(alignment: .leading, spacing: 12) {
+                    content()
+                    if let custom, let commands = custom.commands {
+                        ForEach(custom.indices(in: section), id: \.self) { index in
+                            CustomCommandRow(command: commands[index], number: index + 1) {
+                                custom.open(section, index)
+                            }
+                        }
+                    }
+                }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, 20)
                     .overlay(alignment: .leading) {
@@ -187,6 +214,9 @@ struct ExtensionGroup<Label: View, Controls: View, Content: View>: View {
                     }
             }
         }.padding(.vertical, 3)
+        .onChange(of: custom?.saved?.id) { _, _ in
+            if custom?.saved?.section == section { expanded = true }
+        }
     }
 }
 
@@ -225,12 +255,12 @@ private struct IntegrationRow: View, Equatable {
         let commands = group.commands
         let count = commands.filter(availability.isEnabled).count
         let summary = count > 0 && count < commands.count ? "\(count) of \(commands.count) commands on. " : ""
-        ExtensionGroup(id: group.id) {
+        ExtensionGroup(section: group.section) {
             ExtensionLabel(symbol: group.symbol, title: group.title, detail: summary + group.detail)
         } controls: {
             Toggle(group.title, isOn: Binding(get: { count > 0 }, set: { model.setIntegration(group, enabled: $0) }))
                 .labelsHidden().toggleStyle(.switch)
-                .help("Turn this group off and back on without losing your command choices.")
+                .help("Turn built-in commands on or off. Your custom commands stay available.")
                 .accessibilityIdentifier("extension." + group.id)
         } content: {
             if group == .audio {
@@ -257,21 +287,17 @@ private struct IntegrationRow: View, Equatable {
 struct MacCommands: View {
     @ObservedObject var model: GateModel
     var body: some View {
-        Section("Commands", symbol: "desktopcomputer") {
-            ForEach(MacCommandGroup.allCases) { group in
-                let slots = group.commands.filter { model.isCommandListed($0, on: .home) }.flatMap(\.slots)
-                if !slots.isEmpty || (group == .desktop && model.transcriptionPhraseConflict) {
-                    ExtensionGroup(id: group.id) {
-                        ExtensionLabel(symbol: group.symbol, title: group.title)
-                    } controls: {
-                        EmptyView()
-                    } content: {
-                        PhraseFields(model: model, configuration: model.phraseConfiguration, slots: slots).equatable()
-                        if group == .desktop && model.transcriptionPhraseConflict {
-                            Text("A custom command already uses a Show live transcription phrase. Change that phrase in its gear to use both commands.")
-                                .foregroundStyle(.orange).accessibilityIdentifier("transcriptionPhraseConflict")
-                        }
-                    }
+        ForEach(MacCommandGroup.allCases) { group in
+            let slots = group.commands.filter { model.isCommandListed($0, on: .home) }.flatMap(\.slots)
+            ExtensionGroup(section: group.section) {
+                ExtensionLabel(symbol: group.symbol, title: group.title)
+            } controls: {
+                EmptyView()
+            } content: {
+                PhraseFields(model: model, configuration: model.phraseConfiguration, slots: slots).equatable()
+                if group == .desktop && model.transcriptionPhraseConflict {
+                    Text("A custom command already uses a Show live transcription phrase. Change that phrase in its gear to use both commands.")
+                        .foregroundStyle(.orange).accessibilityIdentifier("transcriptionPhraseConflict")
                 }
             }
         }
@@ -282,8 +308,8 @@ private struct LightingCommands: View {
     let model: GateModel
     let actions: [MicLightAction]
     var body: some View {
-        ExtensionGroup(id: "lighting") {
-            ExtensionLabel(symbol: "lightbulb.2", title: "Lights, Action")
+        ExtensionGroup(section: .lighting) {
+            ExtensionLabel(symbol: "lightbulb.2", title: CommandSection.lighting.title)
         } controls: {
             EmptyView()
         } content: {
@@ -325,7 +351,7 @@ private struct CommandLightRow: View {
                     .accessibilityIdentifier("commandLightPulse")
                     .help("Flash the command’s colour on your lights when Hey Computer starts the command.")
             }
-            Text("When Hey Computer starts a command, Lights, Action briefly shows its colour on available lights that are on. Check Last command for the result.")
+            Text("When Hey Computer starts a command, Lights Action briefly shows its colour on available lights that are on. Check Last command for the result.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if model.commandLightPulse, let detail = bridge.commandFlashDetail {
                 Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -365,7 +391,7 @@ struct MicLightRow: View {
                     ? bridge.explanation("mic") : light.status
                 ExtensionLabel(symbol: "lightbulb", title: "Microphone lights",
                                detail: (light.shared ? "Microphone · " : "Philips Hue · ") + detail)
-                if loading { ProgressView().controlSize(.small).accessibilityLabel("Updating Lights, Action") }
+                if loading { ProgressView().controlSize(.small).accessibilityLabel("Updating Lights Action") }
                 Toggle("Microphone lights", isOn: Binding(get: {
                     light.shared ? (bridge.pending["mic"] ?? (bridge.report?.mic == true)) : light.enabled
                 }, set: { on in
@@ -384,10 +410,10 @@ struct MicLightRow: View {
                 }
             }
             .sheet(isPresented: $expanded) {
-                AppOptionsDialog(title: "Lights, Action", symbol: "lightbulb.fill") {
-                    Text("One light in each selected room follows your mic level. Lights, Action picks a contrasting colour and stays on after a call. Changing the lights yourself takes priority.")
+                AppOptionsDialog(title: "Lights Action", symbol: "lightbulb.fill") {
+                    Text("One light in each selected room follows your mic level. Lights Action picks a contrasting colour and stays on after a call. Changing the lights yourself takes priority.")
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(light.shared ? "Choose a room in either app. Lights, Action controls the lamps for both speech and music." :
+                    Text(light.shared ? "Choose a room in either app. Lights Action controls the lamps for both speech and music." :
                          "Only the sound level goes to the local Hue controller. It gets no recordings or words.")
                         .font(.caption).foregroundStyle(.secondary)
                     if !light.installed {
@@ -412,7 +438,7 @@ struct MicLightRow: View {
                         }
                     }
                     if light.shared {
-                        Text("“Stop Lights Action” pauses all lighting. “Start Lights Action” resumes the same sources. Add microphone, music or Codex to change just one. You can also say “Mute Lights, Action music” or “Stop Codex light”.")
+                        Text("“Stop Lights Action” pauses all lighting. “Start Lights Action” resumes the same sources. Add microphone, music or Codex to change just one. You can also say “Mute Lights Action music” or “Stop Codex light”.")
                             .font(.caption).fixedSize(horizontal: false, vertical: true)
                     }
                     if light.shared || !light.rooms.isEmpty {
@@ -464,13 +490,13 @@ struct MusicLightingRow: View {
                 let summary = light.active != nil && bridge.instance != nil
                     ? "Turn off Hey Computer’s mic effect first. Then you can use both switches together."
                     : bridge.explanation("music")
-                ExtensionLabel(symbol: "music.note.house", title: "Music lights", detail: "Lights, Action app · " + summary)
+                ExtensionLabel(symbol: "music.note.house", title: "Music lights", detail: "Lights Action app · " + summary)
                 if bridge.loading("music") { ProgressView().controlSize(.small).accessibilityLabel("Updating music lights") }
                 let musicUnavailable = light.active != nil || bridge.loading("music") || (!bridge.canEnable && bridge.report?.music != true)
                 Toggle("Music lights", isOn: setting("music", value: bridge.report?.music == true))
                     .toggleStyle(.switch).labelsHidden()
                     .disabled(musicUnavailable)
-                    .help(musicUnavailable ? summary : "Follow music from the apps you select in Lights, Action. Playback stays unchanged.")
+                    .help(musicUnavailable ? summary : "Follow music from the apps you select in Lights Action. Playback stays unchanged.")
                     .accessibilityIdentifier("musicLights")
                 CommandSettingsButton(title: "Music lights") {
                     open = true
@@ -478,7 +504,7 @@ struct MusicLightingRow: View {
             }
             .sheet(isPresented: $open) {
                 AppOptionsDialog(title: "Music lights", symbol: "music.note.house.fill") {
-                    Text("Choose music apps in Lights, Action. Turn on both switches to use separate lights for music and your mic.")
+                    Text("Choose music apps in Lights Action. Turn on both switches to use separate lights for music and your mic.")
                     Text("Say “Mod Mic Spotify on” or “Mod Mic Spotify off” to control music lights for the selected apps.")
                         .font(.caption).fixedSize(horizontal: false, vertical: true)
                     if let report = bridge.report {
@@ -492,7 +518,7 @@ struct MusicLightingRow: View {
                     }
                     Button("Check connection", systemImage: "arrow.clockwise") { Task { await bridge.recheck() } }
                         .disabled(bridge.busy)
-                        .help(bridge.busy ? "Wait for the current request to finish." : "Check that Lights, Action is open and ready to control the lights.")
+                        .help(bridge.busy ? "Wait for the current request to finish." : "Check that Lights Action is open and ready to control the lights.")
                 }
                 .task { _ = await bridge.send("status") }
             }

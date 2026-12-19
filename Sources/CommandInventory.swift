@@ -26,6 +26,7 @@ struct CommandInventory {
         var repeats: Repeats?
         var pluralsEnabled: Bool?
         var sentenceTiming: String?
+        var sentenceTimingEffective: String?
         var sentenceTimingEnabled: Bool?
         var sentenceTimingKey: String? // Private operation key; never copied into shareable rows.
         var rejectionWords: Rejections? // Private configured text; omitted in shareable rows.
@@ -173,6 +174,7 @@ private extension CommandInventory.Row {
                        recognition: recognition, actionAvailability: actionAvailability, operationRefs: operationRefs,
                        grammar: grammar, repeats: repeats, pluralsEnabled: pluralsEnabled)
         row.sentenceTiming = sentenceTiming
+        row.sentenceTimingEffective = sentenceTimingEffective
         row.sentenceTimingEnabled = sentenceTimingEnabled
         row.phrases = phrases.enumerated().map { index, form in
             .init(role: form.role, text: "phrase-\(position)-\(index)", issue: form.issue,
@@ -195,6 +197,7 @@ private extension CommandInventory.Row {
         if kind != .custom { fields["owner"] = id }
         if let grammar { fields["argument"] = grammar }
         if let sentenceTiming { fields["sentenceTiming"] = sentenceTiming }
+        if let sentenceTimingEffective { fields["sentenceTimingEffective"] = sentenceTimingEffective }
         if let sentenceTimingEnabled { fields["sentenceTimingEnabled"] = sentenceTimingEnabled }
         if let rule = sentenceDetection, rule.mode != "off" {
             fields["sentenceDetection"] = ["mode": rule.mode, "before": rule.before, "after": rule.after] as [String: Any]

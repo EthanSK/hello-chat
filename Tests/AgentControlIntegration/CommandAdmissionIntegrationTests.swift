@@ -752,6 +752,37 @@ import XCTest
             _ = await model.commandFixtureTeardown()
         }
     }
+    func testSensitiveStartsWithAndWithoutPlayback() async throws {
+        for phrase in ["as we zoom in", "if we go back"] {
+            for playing in [true, false] {
+                for gap in [0.0, 0.299, 0.300] {
+                    let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
+                    let spans: [SpeechOccurrenceTimings.Span] = PhraseMatcher.words(phrase).enumerated().map { i, word in
+                        let start = 1 + Double(i) * 0.10 + (i >= 2 ? gap : 0)
+                        return (word, start, start + 0.10)
+                    }
+                    let audio = try XCTUnwrap(spans.last?.end)
+                    XCTAssertTrue(model.commandFixtureFrame(phrase, reset: true, timings: spans, capturedAt: now,
+                        inputAudioTime: audio, liveDeadline: now + 3))
+                    // A count-capable prefix may settle only on finalization.
+                    let beforeFinal = !effects.playback.reads.isEmpty
+                    if beforeFinal { effects.playback.reply(playing) }
+                    XCTAssertTrue(model.commandFixtureFrame(phrase, timings: spans, finalized: true, capturedAt: now,
+                        inputAudioTime: audio, liveDeadline: now + 3))
+                    if !beforeFinal && !effects.playback.reads.isEmpty { effects.playback.reply(playing) }
+                    XCTAssertEqual(effects.playback.reads.count, 1, phrase)
+                    model.commandFixtureQuiet(seconds: 0.8, capturedAt: now, inputTime: audio + 0.8, deadline: now + 3)
+                    let expected = gap >= 0.300 ? 1 : 0
+                    let label = "\(phrase), playback \(playing), gap \(gap)"
+                    XCTAssertEqual(effects.buttons.count, phrase.hasSuffix("back") ? expected : 0, label)
+                    XCTAssertEqual(effects.zoomTargets.count, phrase.hasSuffix("in") ? expected : 0, label)
+                    XCTAssertEqual(effects.cues.count, expected, label)
+                    XCTAssertEqual(timingRuns(model).contains(where: \.skipped), expected == 0, label)
+                    _ = await model.commandFixtureTeardown()
+                }
+            }
+        }
+    }
     func testPlayingVideoBackTailWaitsLongerAndFiresJustOnceWithNoMoreWords() async throws {
         let effects = Effects(), model = try model(effects, timing: true), now = Diagnostics.now
         let spans: [SpeechOccurrenceTimings.Span] = [("go",1,1.1),("back",1.12,1.22)]

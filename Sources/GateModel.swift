@@ -960,7 +960,7 @@ extension GateModel {
                   !commandContext.claimedByCustom(in: range) else { return false }
             let decision = ending.decision(key, range: range, valueCountWords: nil, clock: clock, logical: spans,
                 progress: progress, quiet: standaloneWake.quietSeconds)
-            return decision == .continued || (expired && decision == .pending)
+            return decision == .missingStart || decision == .continued || (expired && decision == .pending)
         }
         let titleStart = showChatDetector.protectedPrefix?.lowerBound
         for candidate in candidates where titleStart.map({ candidate.range.lowerBound < $0 || candidate.key == PhraseSlot.showChatPhrase.rawValue }) ?? true {
@@ -1057,7 +1057,7 @@ extension GateModel {
     private func commandTitle(_ action: String) -> String {
         if let slot = PhraseSlot(rawValue: action) { return slot.settingsTitle }
         if let audio = VoiceAudioAction(rawValue: action), let slot = audio.slots.first { return slot.settingsTitle }
-        if action == MicLightAction.key { return "Lights, Action" }
+        if action == MicLightAction.key { return "Lights Action" }
         if action == "customScript" { return "Custom command" }
         return action == "speakerOutput" ? HomeCommand.speakerOutput.title : "Switch app"
     }
@@ -2207,17 +2207,19 @@ extension GateModel {
         let custom: [CustomScriptPhrases.Command]?
     }
     private static let builtInKeys = Set(HomeCommand.all.map(\.id))
-    private var lastTiming: (inputs: TimingInputs, keys: Set<String>)?
-    private var timedCommandKeys: Set<String> {
+    private var lastTiming: (inputs: TimingInputs, keys: Set<String>, both: Set<String>)?
+    private var timedCommandKeys: Set<String> { timingOwnership.keys }
+    private var timingOwnership: (keys: Set<String>, both: Set<String>) {
         let inputs = TimingInputs(enabled: commandTimingEnabled, settings: commandTiming,
                                   hasLights: !lightPatterns.isEmpty, custom: customCommands)
-        if let lastTiming, lastTiming.inputs == inputs { return lastTiming.keys }
+        if let lastTiming, lastTiming.inputs == inputs { return (lastTiming.keys, lastTiming.both) }
         var keys = Self.builtInKeys
         if inputs.hasLights { keys.insert(MicLightAction.key) }
         for command in inputs.custom ?? [] { if let key = customTimingKey(command) { keys.insert(key) } }
         keys = keys.filter { inputs.settings.usesTiming($0, enabled: inputs.enabled) }
-        lastTiming = (inputs, keys)
-        return keys
+        let both = keys.filter { inputs.settings.effectiveMode(for: $0, enabled: inputs.enabled) == .both }
+        lastTiming = (inputs, keys, both)
+        return (keys, both)
     }
     private func commandBoundaryAllows(_ key: String, range: Range<Int>) -> Bool {
         guard timedCommandKeys.contains(key) || !commandRejectionWords.entry(for: key).isEmpty else { return true }
@@ -5128,7 +5130,7 @@ extension GateModel {
                     // nonzero exit after launch cannot authorize a blind fallback replay.
                     self.finishCommand(receipt, status == 0 ? .submitted : .unknown,
                         message: "\(command.name) · " + (status == 0 ? "Finished" : "Failed"),
-                        detail: status == 0 ? nil : "Its script exited with status \(status).")
+                        detail: status == 0 ? nil : (command.mcp == nil ? "The program exited with status \(status)." : "The MCP tool failed or didn’t reply in time."))
                 }
             }
             repetitions.didDispatch(receipt)
@@ -5136,8 +5138,8 @@ extension GateModel {
             lastEvent = "Running: \(command.name)"
             Diagnostics.shared.record("custom_script.started", info: ["receipt": root.uuidString])
         } catch {
-            lastEvent = "Couldn't run \(command.name). Check its script and working folder in Custom Commands."
-            finishCommand(receipt, .failedBeforeDispatch, detail: "Check its script and working folder in Custom Commands.")
+            lastEvent = "Couldn't run \(command.name). Check the action in this command’s settings."
+            finishCommand(receipt, .failedBeforeDispatch, detail: "Check the action in this command’s settings.")
             Diagnostics.shared.failure("custom_script.launch_failed", error)
         }
     }
@@ -6274,7 +6276,7 @@ extension GateModel {
                 // A playing reply may arrive after the one-shot check was armed.
                 // Wait only the remainder on this same task, with the original
                 // owner and deadline. Browser replies never send commands.
-                if !CommandTimingSettings.bypassesDuringPlayback(candidate.key),
+                if candidate.key == PhraseSlot.backPhrase.rawValue,
                    let current = self?.commandContext.sequence?.ending, current.tailPause === pause {
                     let remaining = current.tailDelay(candidate, clock: clock) - (Diagnostics.now - start)
                     if remaining > 0 { try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
@@ -6315,7 +6317,8 @@ extension GateModel {
     private func updateCommandOwners() {
         let text = commandContext.text, timings = commandContext.spans
         let words = PhraseMatcher.words(text)
-        var timing = timedCommandKeys
+        let currentTiming = timingOwnership
+        var timing = currentTiming.keys
         timing.insert(PhraseSlot.sendAgentFlowPhrase.rawValue)
         // The requested title can contain End/mute/video phrases. Preserve real
         // transcription/startup capture while ambient detectors receive no title
@@ -6404,6 +6407,7 @@ extension GateModel {
         candidates.append(contentsOf: endRanges)
         candidates.append(contentsOf: bareInputRanges)
         var ending = commandSequence.ending
+        ending.bothGaps = currentTiming.both
         ending.utteranceStarts = commandContext.sentenceBeginnings
         ending.sentenceBreaks = sentenceBreaks
         ending.finalized = commandContext.finalized
@@ -7039,7 +7043,7 @@ extension GateModel {
                     else { return }
                     guard !micLight.busy, micLight.canUse(choice.target) else {
                         finishCommand(step, .failedBeforeDispatch, detail: micLight.busy ?
-                            "Lights, Action is still changing." : "No available light in this room.", hasDispatched: false)
+                            "Lights Action is still changing." : "No available light in this room.", hasDispatched: false)
                         return
                     }
                     guard transferSpeech(step) else { return }

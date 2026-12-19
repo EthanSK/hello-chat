@@ -203,9 +203,12 @@ enum CustomCommandSound {
 
 // The existing command schema stays unchanged; its saved name and action own the cue.
 extension CustomScriptPhrases.Command {
-    // Aliases are excluded: spelling edits retain the named action's cue.
+    // Group placement and aliases are excluded: spelling edits retain the named action's cue.
     // A changed executable/argument definition is a different action.
     var soundIdentity: CustomCommandSound.Identity {
-        .init(name: name, executable: executable, arguments: arguments ?? [], workingDirectory: workingDirectory ?? "")
+        // A tool and its fixed input distinguish actions on the same server.
+        let role = mcp.map { ["mcp", $0.name, $0.input] } ?? []
+        return .init(name: name, executable: mcp == nil ? executable : "mcp:" + executable,
+                     arguments: role + (arguments ?? []), workingDirectory: workingDirectory ?? "")
     }
 }
